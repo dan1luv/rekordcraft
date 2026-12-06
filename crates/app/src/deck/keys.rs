@@ -194,6 +194,21 @@ pub const APP_KEYS: &[(u16, &str, Combo, AppCmd)] = &[
     (0x3005, "Mute", cmd(Key::F10), AppCmd::Mute),
 ];
 
+/// The player key pressed: player 1 for the key as written, player 2 for it with Shift (only
+/// when both players are shown).
+fn deck_key(key: Key, m: egui::Modifiers, two: bool) -> Option<(u8, DeckCmd)> {
+    let hit = |c: &Combo, shift: bool| c.key == key && c.command == m.command && c.ctrl == (m.ctrl && !m.command) && shift == m.shift;
+    DECK_KEYS.iter().find_map(|(_, _, c, d)| {
+        if hit(c, c.shift) {
+            Some((1u8, *d))
+        } else if m.shift && !c.shift && hit(c, true) {
+            two.then_some((2u8, *d))
+        } else {
+            None
+        }
+    })
+}
+
 /// How far one Search step (a key press or its auto-repeat) moves, in seconds.
 const SEARCH_STEP_S: f64 = 0.25;
 
@@ -224,15 +239,7 @@ impl App {
                 }
             }
             let two = self.prefs.player_layout == PlayerLayout::Two;
-            let found = DECK_KEYS.iter().find_map(|(_, _, c, d)| {
-                if hit(c, false) && !m.shift {
-                    Some((1u8, *d))
-                } else if hit(c, true) && m.shift && !c.shift {
-                    two.then_some((2u8, *d))
-                } else {
-                    None
-                }
-            });
+            let found = deck_key(key, m, two);
             let Some((n, d)) = found else { continue };
             let held = matches!(d, DeckCmd::Cue | DeckCmd::HotCue(_));
             let searching = matches!(d, DeckCmd::SearchForward | DeckCmd::SearchBack);
@@ -514,5 +521,20 @@ mod tests {
         for (_, n, c, _) in APP_KEYS {
             add(*c, n);
         }
+    }
+
+    #[test]
+    fn shift_goes_to_player_2() {
+        let shift = egui::Modifiers { shift: true, ..Default::default() };
+        let none = egui::Modifiers::default();
+        let cmd = egui::Modifiers { command: true, mac_cmd: true, ..Default::default() };
+        assert_eq!(deck_key(Key::C, none, true).map(|x| x.0), Some(1));
+        assert_eq!(deck_key(Key::C, shift, true).map(|x| x.0), Some(2));
+        assert!(deck_key(Key::C, shift, false).is_none(), "one player shown: no player 2");
+        assert_eq!(deck_key(Key::Num1, shift, true).map(|x| x.0), Some(2));
+        assert_eq!(deck_key(Key::ArrowRight, cmd, true).map(|x| x.0), Some(1));
+        let shift_cmd = egui::Modifiers { shift: true, ..cmd };
+        assert_eq!(deck_key(Key::ArrowRight, shift_cmd, true).map(|x| x.0), Some(2));
+        assert!(deck_key(Key::C, cmd, true).is_none(), "⌘C is the Cue/Loop panel, not CUE");
     }
 }
