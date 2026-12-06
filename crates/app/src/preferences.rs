@@ -364,9 +364,13 @@ impl App {
             locked(ui, "Light");
         });
         card(ui, "Waveform color", |ui| {
-            locked(ui, "BLUE");
-            radio(ui, &mut self.prefs.three_band, false, "RGB");
-            radio(ui, &mut self.prefs.three_band, true, "3Band");
+            let mut c = self.prefs.wave_color();
+            for v in crate::waveform::WaveColor::ALL {
+                radio(ui, &mut c, v, v.label());
+            }
+            if c != self.prefs.wave_color() {
+                self.prefs.set_wave_color(c);
+            }
         });
         card(ui, "HOT CUE color", |ui| locked(ui, "CDJ colors (rekordcraft uses its own hot cue colors)"));
     }
@@ -478,7 +482,7 @@ impl App {
                 card(ui, "Waveform color", |ui| {
                     ui.horizontal(|ui| {
                         ui.add_space(30.0);
-                        ui.label(RichText::new("Exports carry both the RGB and the 3Band waveforms; pick on the player.").size(12.0).color(Color32::from_gray(0xb0)));
+                        ui.label(RichText::new("Exports carry the BLUE, RGB and 3Band waveforms; pick on the player.").size(12.0).color(Color32::from_gray(0xb0)));
                     });
                 });
                 card(ui, "Waveform Current Position", |ui| locked(ui, "LEFT / CENTER on CDJ/XDJ"));
@@ -675,7 +679,7 @@ impl App {
                 s.tree_counts = true;
                 self.prefs.show_palette = true;
             }
-            (0, _) => self.prefs.three_band = false,
+            (0, _) => self.prefs.set_wave_color(crate::waveform::WaveColor::Rgb),
             (1, _) => {
                 s.output_device = None;
                 s.buffer = 0;

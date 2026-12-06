@@ -733,7 +733,7 @@ impl App {
         let ov = egui::Rect::from_min_max(egui::pos2(l + 120.0, top + 27.0), egui::pos2(r - 223.0, top + 55.0));
         let mut c = ui.new_child(egui::UiBuilder::new().max_rect(ov));
         let wave = self.player.wave.clone().filter(|_| self.player.track_id == self.deck.track_id);
-        if let Some(t) = waveform::overview(&mut c, ov.size(), v.analysis.as_deref(), v.pos, &v.cues, v.looping, self.prefs.three_band, wave.as_deref()) {
+        if let Some(t) = waveform::overview(&mut c, ov.size(), v.analysis.as_deref(), v.pos, &v.cues, v.looping, self.prefs.wave_color(), wave.as_deref()) {
             if self.deck.scrub.is_none() && self.deck.hold.is_none() {
                 self.player.seek(t);
             }
@@ -899,7 +899,7 @@ impl App {
         let ov = egui::Rect::from_min_max(egui::pos2(cl + 83.0, top + 21.0), egui::pos2(cr - 14.0, top + 57.0));
         let mut ov_ui = ui.new_child(egui::UiBuilder::new().max_rect(ov));
         let wave = self.player.wave.clone().filter(|_| self.player.track_id == self.deck.track_id);
-        if let Some(t) = waveform::overview(&mut ov_ui, ov.size(), v.analysis.as_deref(), v.pos, &v.cues, v.looping, self.prefs.three_band, wave.as_deref()) {
+        if let Some(t) = waveform::overview(&mut ov_ui, ov.size(), v.analysis.as_deref(), v.pos, &v.cues, v.looping, self.prefs.wave_color(), wave.as_deref()) {
             if self.deck.scrub.is_none() && self.deck.hold.is_none() {
                 self.player.seek(t);
             }
@@ -940,7 +940,7 @@ impl App {
                 &v.cues,
                 v.track.as_ref().map(|_| self.deck.cue_point),
                 v.looping,
-                self.prefs.three_band,
+                self.prefs.wave_color(),
                 &waveform::GridView { editing: self.deck.mode == DeckMode::Grid, marker: self.deck.grid_marker, area: None },
                 self.player.wave.clone().filter(|_| self.player.track_id == self.deck.track_id).as_deref(),
             );
@@ -1553,13 +1553,11 @@ impl App {
         let mut menu_ui = ui.new_child(egui::UiBuilder::new().max_rect(menu_rect));
         let burger = egui::Button::new(RichText::new("☰").size(18.0).color(Color32::WHITE)).frame(false);
         egui::containers::menu::MenuButton::from_button(burger).ui(&mut menu_ui, |ui| {
-            if ui.radio(!self.prefs.three_band, "Waveform: RGB").clicked() {
-                self.prefs.three_band = false;
-                self.save_prefs();
-            }
-            if ui.radio(self.prefs.three_band, "Waveform: 3Band").clicked() {
-                self.prefs.three_band = true;
-                self.save_prefs();
+            for c in waveform::WaveColor::ALL {
+                if ui.radio(self.prefs.wave_color() == c, format!("Waveform: {}", c.label())).clicked() {
+                    self.prefs.set_wave_color(c);
+                    self.save_prefs();
+                }
             }
         });
     }

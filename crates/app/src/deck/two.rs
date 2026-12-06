@@ -355,7 +355,7 @@ impl App {
         let ov = egui::Rect::from_min_max(egui::pos2(cl + 6.0, top + pl.ov_y), egui::pos2(cr - 10.0, top + pl.ov_y + OV_H));
         let mut c = ui.new_child(egui::UiBuilder::new().max_rect(ov));
         let wave = self.player.wave.clone().filter(|_| self.player.track_id == self.deck.track_id);
-        if let Some(t) = waveform::overview(&mut c, ov.size(), v.analysis.as_deref(), v.pos, &v.cues, v.looping, self.prefs.three_band, wave.as_deref()) {
+        if let Some(t) = waveform::overview(&mut c, ov.size(), v.analysis.as_deref(), v.pos, &v.cues, v.looping, self.prefs.wave_color(), wave.as_deref()) {
             if self.deck.scrub.is_none() && self.deck.hold.is_none() {
                 self.player.seek(t);
             }
@@ -375,7 +375,7 @@ impl App {
             &v.cues,
             v.track.as_ref().map(|_| self.deck.cue_point),
             v.looping,
-            self.prefs.three_band,
+            self.prefs.wave_color(),
             &GridView { editing: false, marker: None, area: Some((detail, half)) },
             wave.as_deref(),
         );

@@ -14,8 +14,6 @@ pub struct Frame {
     pub low: f32,
     pub mid: f32,
     pub high: f32,
-    /// Peak of the low, mid and high band signals (for the detail height).
-    pub band_peak: [f32; 3],
 }
 
 pub struct WaveData {
@@ -23,14 +21,10 @@ pub struct WaveData {
     pub samples: Arc<Vec<f32>>,
     pub rate: u32,
     pub frames: Vec<Frame>,
-    /// Loudest peak of the track, for scaling.
-    pub max_peak: f32,
     /// Loudest band levels, for scaling the 3-band view.
     pub max_band: [f32; 3],
-    /// Typical loud band peaks, for weighing the bands in the detail height.
-    pub peak_band: [f32; 3],
-    /// Loudest detail level, so the loudest moment just reaches the edges.
-    pub max_level: f32,
+    /// Typical loud peak (a high percentile, so a lone click doesn't shrink the rest).
+    pub loud_peak: f32,
 }
 
 /// RBJ biquad.
@@ -79,7 +73,6 @@ pub fn compute(samples: Arc<Vec<f32>>, rate: u32) -> WaveData {
     let mut bp = [Biquad::new(r, LOW_HZ, true), Biquad::new(r, LOW_HZ, true), Biquad::new(r, HIGH_HZ, false), Biquad::new(r, HIGH_HZ, false)];
     let mut frames = Vec::with_capacity((n as f64 / hop) as usize + 1);
     let (mut acc, mut cnt, mut next) = ([0f32; 4], 0u32, hop);
-    let mut bpk = [0f32; 3];
     for i in 0..n {
         let x = 0.5 * (samples[i * 2] + samples[i * 2 + 1]);
         let l0 = lp[0].run(x);
@@ -91,15 +84,11 @@ pub fn compute(samples: Arc<Vec<f32>>, rate: u32) -> WaveData {
         acc[1] += low * low;
         acc[2] += mid * mid;
         acc[3] += high * high;
-        bpk[0] = bpk[0].max(low.abs());
-        bpk[1] = bpk[1].max(mid.abs());
-        bpk[2] = bpk[2].max(high.abs());
         cnt += 1;
         if i as f64 + 1.0 >= next {
             let c = cnt.max(1) as f32;
-            frames.push(Frame { peak: acc[0], low: (acc[1] / c).sqrt(), mid: (acc[2] / c).sqrt(), high: (acc[3] / c).sqrt(), band_peak: bpk });
+            frames.push(Frame { peak: acc[0], low: (acc[1] / c).sqrt(), mid: (acc[2] / c).sqrt(), high: (acc[3] / c).sqrt() });
             acc = [0.0; 4];
-            bpk = [0.0; 3];
             cnt = 0;
             next += hop;
         }
@@ -110,40 +99,17 @@ pub fn compute(samples: Arc<Vec<f32>>, rate: u32) -> WaveData {
         v.sort_by(f32::total_cmp);
         v.get(v.len() * 995 / 1000).copied().unwrap_or(1.0).max(1e-4)
     };
+    let loud_peak = pct(|f| f.peak).min(max_peak);
     let max_band = [pct(|f| f.low), pct(|f| f.mid), pct(|f| f.high)];
-    let peak_band = [pct(|f| f.band_peak[0]), pct(|f| f.band_peak[1]), pct(|f| f.band_peak[2])];
-    let max_level = frames.iter().map(|f| frame_level(f, peak_band)).fold(0.0, f32::max).max(1e-4);
-    WaveData { samples, rate, frames, max_peak, max_band, peak_band, max_level }
+    WaveData { samples, rate, frames, max_band, loud_peak }
 }
 
 /// Samples only, with no envelope frames: for players that draw no waveform.
 pub fn bare(samples: Arc<Vec<f32>>, rate: u32) -> WaveData {
-    WaveData { samples, rate, frames: Vec::new(), max_peak: 1.0, max_band: [1.0; 3], peak_band: [1.0; 3], max_level: 1.0 }
-}
-
-/// Raw level of one frame for the detail height: the band signals' peaks, bass weighing
-/// most (each band against its own loudness). Peaks rather than energy, so at close zoom the
-/// kick's cycles show as rekordbox's jagged edge.
-fn frame_level(f: &Frame, max_band: [f32; 3]) -> f32 {
-    let l = f.band_peak[0] / max_band[0];
-    let m = 0.26 * f.band_peak[1] / max_band[1];
-    let h = 0.2 * f.band_peak[2] / max_band[2];
-    (l * l + m * m + h * h).sqrt()
+    WaveData { samples, rate, frames: Vec::new(), max_band: [1.0; 3], loud_peak: 1.0 }
 }
 
 impl WaveData {
-    /// Height of the detail waveform between two times (0–1): the loudest short-window level.
-    /// Energy rather than peak, so a kick keeps its body while sharp hi-hats stay low, as in
-    /// rekordbox.
-    pub fn level(&self, t0: f64, t1: f64) -> f32 {
-        if t1 <= 0.0 || t0 >= self.duration_s() {
-            return 0.0;
-        }
-        let (a, b) = self.frame_range(t0, t1);
-        let l = self.frames[a..b].iter().map(|f| frame_level(f, self.peak_band)).fold(0.0, f32::max);
-        (l / self.max_level).min(1.0).powf(0.85)
-    }
-
     pub fn duration_s(&self) -> f64 {
         (self.samples.len() / 2) as f64 / f64::from(self.rate.max(1))
     }
@@ -201,17 +167,4 @@ impl WaveData {
 /// stay low and kicks reach the edges as in rekordbox.
 pub fn height(peak: f32, max_peak: f32) -> f32 {
     (peak / max_peak).clamp(0.0, 1.0).powf(1.5)
-}
-
-/// rekordbox's RGB colouring: bass red, mids green, highs blue, saturated so the strongest
-/// band names the colour.
-pub fn rgb(bands: [f32; 3]) -> eframe::egui::Color32 {
-    // The upper bands carry less energy for the same loudness.
-    let w = [bands[0], bands[1] * 1.1, bands[2] * 2.8];
-    let top = w[0].max(w[1]).max(w[2]);
-    if top <= 1e-6 {
-        return eframe::egui::Color32::from_gray(120);
-    }
-    let c = |x: f32| (255.0 * (x / top).powf(2.2)) as u8;
-    eframe::egui::Color32::from_rgb(c(w[0]), c(w[1]), c(w[2]))
 }

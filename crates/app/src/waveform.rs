@@ -68,11 +68,164 @@ fn draw_cue_flag(p: &egui::Painter, x: f32, rect: Rect, cue: &Cue, top: bool) {
     p.line_segment([Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())], Stroke::new(1.0, color.gamma_multiply(0.7)));
 }
 
-/// Full-track overview. Returns a seek target (seconds) when clicked or dragged.
+/// How waveforms are coloured, as the players offer it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum WaveColor {
+    /// One colour: blue, whiter where the sound is brighter (the classic player look).
+    Blue,
+    /// Bass red, mids green, highs blue, mixed.
+    Rgb,
+    /// Low (blue), mid (amber) and high (white) bands overlaid.
+    ThreeBand,
+}
+
+impl WaveColor {
+    pub const ALL: [WaveColor; 3] = [WaveColor::Blue, WaveColor::Rgb, WaveColor::ThreeBand];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            WaveColor::Blue => "BLUE",
+            WaveColor::Rgb => "RGB",
+            WaveColor::ThreeBand => "3Band",
+        }
+    }
+}
+
+// Band palettes measured from the players' looks: a moment's colour is the mix of its
+// bands' colours, weighted by how strong each band is against its loudest in the track.
+const BLUE_PAL: [[f32; 3]; 3] = [[55.0, 105.0, 210.0], [60.0, 208.0, 218.0], [200.0, 225.0, 232.0]];
+/// The BLUE overview is quieter than its close-up: bass a deep sea blue, mids a pale grey-blue.
+const BLUE_OVERVIEW_PAL: [[f32; 3]; 3] = [[25.0, 115.0, 180.0], [150.0, 185.0, 212.0], [215.0, 230.0, 240.0]];
+const RGB_PAL: [[f32; 3]; 3] = [[225.0, 45.0, 25.0], [40.0, 200.0, 60.0], [40.0, 130.0, 235.0]];
+
+/// Colour of a moment in the BLUE or RGB look from its band levels, each against the band's
+/// loudest in the track (about 0–1).
+fn band_mix(color: WaveColor, rel: [f32; 3]) -> Color32 {
+    mix(color, if color == WaveColor::Blue { BLUE_PAL } else { RGB_PAL }, rel)
+}
+
+/// [`band_mix`] for the overview.
+fn overview_mix(color: WaveColor, rel: [f32; 3]) -> Color32 {
+    mix(color, if color == WaveColor::Blue { BLUE_OVERVIEW_PAL } else { RGB_PAL }, rel)
+}
+
+fn mix(color: WaveColor, pal: [[f32; 3]; 3], rel: [f32; 3]) -> Color32 {
+    let w = rel.map(|v| v.max(0.0) * v.max(0.0));
+    let sum = w[0] + w[1] + w[2];
+    let share = if sum <= 1e-9 { [0.0, 1.0, 0.0] } else { w.map(|v| v / sum) };
+    let mut c = [0f32; 3];
+    for k in 0..3 {
+        for ch in 0..3 {
+            c[ch] += share[k] * pal[k][ch];
+        }
+    }
+    if color != WaveColor::Blue {
+        // Mixed bands keep full brightness rather than going muddy.
+        let top = c[0].max(c[1]).max(c[2]).max(1.0);
+        c = c.map(|v| v * 215.0 / top);
+    }
+    Color32::from_rgb(c[0].min(255.0) as u8, c[1].min(255.0) as u8, c[2].min(255.0) as u8)
+}
+
+/// Band levels of the audio, each against the band's loudest in the track.
+fn rel_bands(wd: &crate::wave::WaveData, bands: [f32; 3]) -> [f32; 3] {
+    [bands[0] / wd.max_band[0], bands[1] / wd.max_band[1], bands[2] / wd.max_band[2]]
+}
+
+/// [`band_mix`] for the audio's band levels.
+fn wave_mix(color: WaveColor, wd: &crate::wave::WaveData, bands: [f32; 3]) -> Color32 {
+    band_mix(color, rel_bands(wd, bands))
+}
+
+/// Band levels for a whiteness (0–1) of the mono waveforms: dull is bass, bright is highs.
+fn white_rel(white: f32) -> [f32; 3] {
+    let w = white.clamp(0.0, 1.0);
+    [1.0 - w, 0.8, w * w * 0.7]
+}
+
+/// Width (points) of one column of the close-up waveform.
+const COLUMN_PX: f32 = 0.5;
+
+/// The waveform itself, as the players draw it close up: one column per pixel from the
+/// lowest to the highest sample under it, joined to its neighbours, so at close zoom the
+/// trace of the signal shows (a bass note as a wavy line), not a mirrored outline. Columns
+/// sit on a grid fixed in track time, so they keep their shape while the track scrolls.
+#[allow(clippy::too_many_arguments)]
+fn trace(p: &egui::Painter, rect: Rect, mid: f32, half: f32, wd: &crate::wave::WaveData, start_t: f64, visible_s: f32, color: WaveColor) {
+    let px_per_s = f64::from(rect.width() / visible_s);
+    let r = f64::from(wd.rate);
+    let n = wd.samples.len() / 2;
+    let s = &wd.samples;
+    let mono = |i: usize| 0.5 * (s[i * 2] + s[i * 2 + 1]);
+    // Single samples rarely land on the peaks, so the line is scaled up a little.
+    let scale = half * 1.3 / wd.loud_peak;
+    let y = |v: f32| mid - (v * scale).clamp(-half, half);
+    let x_of = |t: f64| rect.left() + ((t - start_t) * px_per_s) as f32;
+    let end_t = start_t + f64::from(visible_s);
+    // Colour from at least one envelope frame around the moment, so it changes smoothly.
+    let col_at = |t: f64| wave_mix(color, wd, wd.bands(t - 0.006, t + 0.006));
+    let spp = r / px_per_s;
+    let width = 1.2;
+    if spp <= f64::from(COLUMN_PX) {
+        // Fewer samples than pixels: a line through the samples.
+        let (i0, i1) = (((start_t * r).floor().max(0.0)) as usize, ((end_t * r).ceil() as usize + 1).min(n));
+        let mut prev: Option<Pos2> = None;
+        let mut c = Color32::WHITE;
+        for i in i0..i1 {
+            let t = i as f64 / r;
+            if i % 64 == 0 || prev.is_none() {
+                c = col_at(t);
+            }
+            let pt = Pos2::new(x_of(t), y(mono(i)));
+            if let Some(q) = prev {
+                p.line_segment([q, pt], Stroke::new(width, c));
+            }
+            prev = Some(pt);
+        }
+        return;
+    }
+    // Otherwise the line runs through one sample per column, taken on a grid fixed in track
+    // time: loud parts read as uneven spikes around a dense core, a lone bass note as a clean
+    // curve, and nothing shimmers while the track scrolls.
+    let span = f64::from(COLUMN_PX) / px_per_s;
+    let (k0, k1) = ((start_t / span).floor() as i64 - 1, (end_t / span).ceil() as i64 + 1);
+    let mut prev: Option<Pos2> = None;
+    for k in k0..=k1 {
+        let t = k as f64 * span;
+        let i = (t * r).round();
+        if i < 0.0 || i as usize >= n {
+            prev = None;
+            continue;
+        }
+        let pt = Pos2::new(x_of(t), y(mono(i as usize)));
+        if let Some(q) = prev {
+            p.line_segment([q, pt], Stroke::new(width, col_at(t)));
+        }
+        prev = Some(pt);
+    }
+}
+
+/// Height (0–1) and whiteness (0–1) of a byte of the mono waveforms (`height(5) | white(3) << 5`).
+fn mono(byte: u8) -> (f32, f32) {
+    (f32::from(byte & 31) / 31.0, f32::from(byte >> 5) / 7.0)
+}
+
 /// 3-band colours, in the spirit of the players: low blue, mid amber, high white.
 const LOW: Color32 = Color32::from_rgb(0x1f, 0x6f, 0xff);
 const MID: Color32 = Color32::from_rgb(0xf0, 0xa8, 0x3c);
 const HIGH: Color32 = Color32::from_rgb(0xf4, 0xf4, 0xf4);
+
+/// Draw one column of a 3-band waveform: bands overlaid, the biggest (low) at the back.
+fn three_band_column(p: &egui::Painter, x: f32, w: f32, mid_y: f32, half: f32, bands: [f32; 3], dim: bool) {
+    for (k, color) in [(0usize, LOW), (1, MID), (2, HIGH)] {
+        let h = bands[k].clamp(0.0, 1.0) * half;
+        if h < 0.5 {
+            continue;
+        }
+        let c = if dim { color.gamma_multiply(0.45) } else { color };
+        p.rect_filled(Rect::from_min_max(Pos2::new(x, mid_y - h), Pos2::new(x + w, mid_y + h)), 0.0, c);
+    }
+}
 
 /// Fill a waveform mirrored around `mid` through the given (x, half-height, colour) points,
 /// as one mesh: heights and colours blend between points, with no seams between columns.
@@ -93,19 +246,7 @@ fn envelope(p: &egui::Painter, mid: f32, pts: impl Iterator<Item = (f32, f32, Co
     }
 }
 
-/// Draw one column of a 3-band waveform: bands overlaid, the biggest (low) at the back.
-fn three_band_column(p: &egui::Painter, x: f32, w: f32, mid_y: f32, half: f32, bands: [f32; 3], dim: bool, centred: bool) {
-    for (k, color) in [(0usize, LOW), (1, MID), (2, HIGH)] {
-        let h = bands[k].clamp(0.0, 1.0) * half;
-        if h < 0.5 {
-            continue;
-        }
-        let c = if dim { color.gamma_multiply(0.45) } else { color };
-        let (top, bottom) = if centred { (mid_y - h, mid_y + h) } else { (mid_y - 2.0 * h, mid_y) };
-        p.rect_filled(Rect::from_min_max(Pos2::new(x, top), Pos2::new(x + w, bottom)), 0.0, c);
-    }
-}
-
+/// Full-track overview. Returns a seek target (seconds) when clicked or dragged.
 pub fn overview(
     ui: &mut egui::Ui,
     size: Vec2,
@@ -113,9 +254,10 @@ pub fn overview(
     position_s: f64,
     cues: &[Cue],
     looping: Option<(f64, f64)>,
-    three_band: bool,
+    color: WaveColor,
     wave: Option<&crate::wave::WaveData>,
 ) -> Option<f64> {
+    let three_band = color == WaveColor::ThreeBand;
     let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
     let p = ui.painter_at(rect);
     p.rect_filled(rect, 0.0, BG);
@@ -138,21 +280,24 @@ pub fn overview(
         for px in 0..rect.width() as usize {
             let t0 = px as f64 * span;
             let x = rect.left() + px as f32;
-            let peak = crate::wave::height(wd.peak(t0, t0 + span), wd.max_peak);
+            let top = wd.loud_peak;
+            let peak = crate::wave::height(wd.peak(t0, t0 + span), top);
             let bands = wd.bands(t0, t0 + span);
             let dim = x < played_x;
             if three_band {
                 let b = [bands[0] / wd.max_band[0], 0.7 * bands[1] / wd.max_band[1], 0.45 * bands[2] / wd.max_band[2]];
-                three_band_column(&p, x, 1.0, mid, half, b, dim, true);
+                three_band_column(&p, x, 1.0, mid, half, b, dim);
                 continue;
             }
-            let mut c = crate::wave::rgb(bands);
+            let mut c = overview_mix(color, rel_bands(wd, bands));
+            let mut outline = c.gamma_multiply(0.45);
             if dim {
                 c = c.gamma_multiply(0.5);
+                outline = outline.gamma_multiply(0.5);
             }
             let h = peak * half;
-            p.line_segment([Pos2::new(x + 0.5, mid - h), Pos2::new(x + 0.5, mid + h)], Stroke::new(1.0, c.gamma_multiply(0.45)));
-            let body = crate::wave::height(wd.body(t0, t0 + span) * 1.6, wd.max_peak).min(peak) * half;
+            p.line_segment([Pos2::new(x + 0.5, mid - h), Pos2::new(x + 0.5, mid + h)], Stroke::new(1.0, outline));
+            let body = crate::wave::height(wd.body(t0, t0 + span) * 1.6, top).min(peak) * half;
             p.line_segment([Pos2::new(x + 0.5, mid - body), Pos2::new(x + 0.5, mid + body)], Stroke::new(1.0, c));
         }
     } else if three_band && a.three_band_preview.len() >= 3 {
@@ -164,7 +309,19 @@ pub fn overview(
             let x = rect.left() + i as f32 * w;
             // Bands are normalised separately in the preview; nest them so each stays visible.
             let b = [f32::from(tb[i * 3]) / top, 0.7 * f32::from(tb[i * 3 + 1]) / top, 0.45 * f32::from(tb[i * 3 + 2]) / top];
-            three_band_column(&p, x, w.max(1.0), mid, half, b, x < played_x, true);
+            three_band_column(&p, x, w.max(1.0), mid, half, b, x < played_x);
+        }
+    } else if color == WaveColor::Blue && !a.preview.is_empty() {
+        let n = a.preview.len();
+        let w = rect.width() / n as f32;
+        for (i, &byte) in a.preview.iter().enumerate() {
+            let (h, white) = mono(byte);
+            let x = rect.left() + i as f32 * w;
+            let mut c = overview_mix(WaveColor::Blue, white_rel(white));
+            if x < played_x {
+                c = c.gamma_multiply(0.45);
+            }
+            p.rect_filled(Rect::from_min_max(Pos2::new(x, mid - h * half), Pos2::new(x + w.max(1.0), mid + h * half)), 0.0, c);
         }
     } else {
     let means = a.band_means();
@@ -249,10 +406,11 @@ pub fn detail(
     cues: &[Cue],
     cue_point_s: Option<f64>,
     looping: Option<(f64, f64)>,
-    three_band: bool,
+    color: WaveColor,
     grid: &GridView,
     wave: Option<&crate::wave::WaveData>,
 ) -> DetailInput {
+    let three_band = color == WaveColor::ThreeBand;
     let half_of = grid.area.map(|(_, h)| h);
     let (rect, resp, clip) = match grid.area {
         Some((r, h)) => {
@@ -285,16 +443,18 @@ pub fn detail(
     let cols_per_px = WAVE_FPS as f32 / px_per_s;
     let start_t = position_s - f64::from(visible_s) / 2.0;
     let tb = &a.three_band;
-    if let Some(wd) = wave {
+    if let Some(wd) = wave.filter(|_| !three_band) {
+        trace(&p, rect, mid, half, wd, start_t, visible_s, color);
+    } else if let Some(wd) = wave {
         // One column per pixel, laid on a grid fixed in track time (column k covers
         // [k·span, (k+1)·span)), so a column keeps its shape while the track scrolls and only
         // moves by sub-pixel steps; windows that follow the playhead would make the peaks jump.
-        // The columns are joined into one mesh, so the outline is continuous between them.
+        // Each band is one mesh, so its outline is continuous between columns.
         let span = 1.0 / f64::from(px_per_s);
         let end_t = start_t + f64::from(visible_s);
         let (k0, k1) = ((start_t / span).floor() as i64 - 1, (end_t / span).ceil() as i64 + 1);
         let dur = wd.duration_s();
-        let mut cols: Vec<(f32, [f32; 3], Color32)> = Vec::with_capacity((k1 - k0 + 1).max(0) as usize);
+        let mut cols: Vec<(f32, [f32; 3])> = Vec::with_capacity((k1 - k0 + 1).max(0) as usize);
         for k in k0..=k1 {
             let t0 = k as f64 * span;
             if t0 + span <= 0.0 || t0 >= dur {
@@ -302,20 +462,11 @@ pub fn detail(
             }
             let x = x_of(t0 + span / 2.0);
             let bands = wd.bands(t0 - 0.002, t0 + span + 0.002);
-            if three_band {
-                let b = [bands[0] / wd.max_band[0] * 0.95, bands[1] / wd.max_band[1] * 0.75, bands[2] / wd.max_band[2] * 0.5];
-                cols.push((x, b.map(|v| v.clamp(0.0, 1.0) * half), Color32::TRANSPARENT));
-            } else {
-                let h = wd.level(t0, t0 + span) * half * 0.96;
-                cols.push((x, [h; 3], crate::wave::rgb(bands)));
-            }
+            let b = [bands[0] / wd.max_band[0] * 0.95, bands[1] / wd.max_band[1] * 0.75, bands[2] / wd.max_band[2] * 0.5];
+            cols.push((x, b.map(|v| v.clamp(0.0, 1.0) * half)));
         }
-        if three_band {
-            for (k, color) in [(0usize, LOW), (1, MID), (2, HIGH)] {
-                envelope(&p, mid, cols.iter().map(|&(x, h, _)| (x, h[k], color)));
-            }
-        } else {
-            envelope(&p, mid, cols.iter().map(|&(x, h, c)| (x, h[0], c)));
+        for (k, color) in [(0usize, LOW), (1, MID), (2, HIGH)] {
+            envelope(&p, mid, cols.iter().map(|&(x, h)| (x, h[k], color)));
         }
     } else if three_band && tb.len() >= 3 {
         let n = tb.len() / 3;
@@ -336,7 +487,24 @@ pub fn detail(
                     b[k] = b[k].max(f32::from(tb[i * 3 + k]) / 127.0);
                 }
             }
-            three_band_column(&p, rect.left() + px as f32, 1.0, mid, half, b, false, true);
+            three_band_column(&p, rect.left() + px as f32, 1.0, mid, half, b, false);
+        }
+    } else if color == WaveColor::Blue && !a.detail.is_empty() {
+        for px in 0..rect.width() as usize {
+            let t0 = start_t + f64::from(px as f32 / px_per_s);
+            let i0 = (t0 * f64::from(WAVE_FPS)).floor();
+            if i0 < 0.0 {
+                continue;
+            }
+            let i0 = i0 as usize;
+            let i1 = (i0 + cols_per_px.ceil().max(1.0) as usize).min(a.detail.len());
+            if i0 >= i1 {
+                continue;
+            }
+            let byte = *a.detail[i0..i1].iter().max_by_key(|b| *b & 31).unwrap();
+            let (h, white) = mono(byte);
+            let x = rect.left() + px as f32;
+            p.line_segment([Pos2::new(x, mid - h * half), Pos2::new(x, mid + h * half)], Stroke::new(1.0, band_mix(WaveColor::Blue, white_rel(white))));
         }
     } else {
     for px in 0..rect.width() as usize {

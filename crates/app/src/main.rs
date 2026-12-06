@@ -101,14 +101,34 @@ impl Category {
     }
 }
 
+impl Prefs {
+    pub fn wave_color(&self) -> waveform::WaveColor {
+        if self.blue_wave {
+            waveform::WaveColor::Blue
+        } else if self.three_band {
+            waveform::WaveColor::ThreeBand
+        } else {
+            waveform::WaveColor::Rgb
+        }
+    }
+
+    pub fn set_wave_color(&mut self, c: waveform::WaveColor) {
+        self.blue_wave = c == waveform::WaveColor::Blue;
+        self.three_band = c == waveform::WaveColor::ThreeBand;
+    }
+}
+
 /// UI preferences persisted next to the library.
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 pub struct Prefs {
     pub columns: Vec<browser::Col>,
     pub camelot: bool,
-    /// Draw waveforms in 3-band colours instead of RGB.
+    /// Draw waveforms in 3-band colours instead of RGB (unless `blue_wave`).
     pub three_band: bool,
+    /// Draw waveforms in the one-colour blue look (wins over `three_band`).
+    #[serde(default)]
+    pub blue_wave: bool,
     /// Show the My Tag panel above the track list.
     pub my_tag_panel: bool,
     /// Layout revision, to bring old column sets up to date once (0 in files written before).
@@ -317,6 +337,7 @@ impl Default for Prefs {
             columns: browser::Col::default_set(),
             camelot: false,
             three_band: false,
+            blue_wave: false,
             my_tag_panel: false,
             layout: 1,
             palette: vec![None; 12],
@@ -1168,7 +1189,13 @@ impl App {
             changed |= ui.checkbox(&mut self.prefs.artwork_view, "Artwork list").changed();
             changed |= ui.checkbox(&mut self.prefs.category_filter, "Category Filter").changed();
             changed |= ui.checkbox(&mut self.prefs.track_filter, "Track Filter").changed();
-            changed |= ui.checkbox(&mut self.prefs.three_band, "3-band waveforms").changed();
+            ui.separator();
+            for c in waveform::WaveColor::ALL {
+                if ui.radio(self.prefs.wave_color() == c, format!("Waveform: {}", c.label())).clicked() {
+                    self.prefs.set_wave_color(c);
+                    changed = true;
+                }
+            }
         })
         .0
         .on_hover_text("Panels");
