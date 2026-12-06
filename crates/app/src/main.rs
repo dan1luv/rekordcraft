@@ -35,7 +35,10 @@ fn main() -> eframe::Result {
             .with_inner_size([1440.0, 900.0])
             .with_maximized(true)
             .with_min_inner_size([1000.0, 640.0])
-            .with_drag_and_drop(true),
+            .with_drag_and_drop(true)
+            // Our icon in the Dock and app switcher (eframe shows its own otherwise, over the
+            // bundle's .icns).
+            .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../../../assets/rekordcraft.png")).expect("app icon")),
         ..Default::default()
     };
     eframe::run_native("rekordcraft", options, Box::new(|cc| Ok(Box::new(App::new(cc)))))

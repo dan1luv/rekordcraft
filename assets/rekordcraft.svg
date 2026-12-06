@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- rekordcraft: five white stripes, each stepping up once, the steps moving right from
+       top to bottom, on a black macOS icon tile (824 px square, 185 px corners). -->
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="#000"/>
+  <g fill="#fff" transform="translate(100 100) scale(0.65710)">
+    <polygon points="306,356 400,356 455,300 948,300 948,357 475,357 418,413 306,413"/>
+    <polygon points="306,486 500,486 550,436 948,436 948,492 570,492 518,544 306,544"/>
+    <polygon points="306,601 620,601 655,571 948,571 948,628 673,628 637,659 306,659"/>
+    <polygon points="306,739 703,739 748,697 948,697 948,754 768,754 722,797 306,797"/>
+    <polygon points="306,881 793,881 844,830 948,830 948,887 868,887 813,943 306,943"/>
+  </g>
+</svg>
