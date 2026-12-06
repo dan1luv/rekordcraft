@@ -362,13 +362,18 @@ fn downbeat(nov: &Novelty, first: f64, period_s: f64, count: usize) -> usize {
     (0..4).max_by(|a, b| total[*a].total_cmp(&total[*b])).unwrap_or(0)
 }
 
-/// Weights of the cues of [`downbeat_scores`], fitted on rekordbox's own grids (it finds
-/// the bar of 85% of 150 tracks there).
-const DOWNBEAT_WEIGHTS: [f64; 5] = [1.0, 0.5, 1.0, 1.0, 2.0];
+/// Weights of the cues of [`downbeat_scores`], in its order, fitted on rekordbox's own grids
+/// of 1144 tracks: it finds rekordbox's bar on 88% of tracks it was not fitted on (5-fold
+/// cross-validation; 74% with the five cues before). The strongest cues: rekordbox counts
+/// bars from the track's first beat on 85% of tracks, the kick coming in, and harmony
+/// changes. Zero weights are cues that did not help.
+const DOWNBEAT_WEIGHTS: [f64; 14] = [1.0, 0.5, 2.75, 0.0, 2.5, 0.0, 0.0, 2.75, -0.25, 3.5, -1.0, 0.75, -0.25, 5.75];
 
 /// Per downbeat cue, a score for each of the four beat positions (beat index mod 4):
-/// band-energy change over one and two bars, harmony (pitch-class) change over half a
-/// bar, one bar and two bars. Arrangements and chords change on bar starts.
+/// band-energy change over 1, 2, 4 and 8 bars, harmony (pitch-class) change over ½, 1, 2
+/// and 4 bars (arrangements and chords change on bar starts), where the music and the kick
+/// start, the rise of the high band, the kick band and the broadband flux on the beat, and
+/// the first beat of the track.
 #[doc(hidden)]
 pub fn downbeat_scores(nov: &Novelty, first: f64, period_s: f64, count: usize) -> Vec<[f64; 4]> {
     let span = |n: usize| (nov.frame(first + n as f64 * period_s), nov.frame(first + (n + 1) as f64 * period_s).min(nov.bands.len()));
@@ -408,7 +413,7 @@ pub fn downbeat_scores(nov: &Novelty, first: f64, period_s: f64, count: usize) -
             })
             .sum()
     };
-    let mut out = vec![[0.0f64; 4]; 5];
+    let mut out = vec![[0.0f64; 4]; 14];
     for i in 0..count {
         let r = i % 4;
         out[0][r] += change(&bands, 4, i);
@@ -416,7 +421,42 @@ pub fn downbeat_scores(nov: &Novelty, first: f64, period_s: f64, count: usize) -
         out[2][r] += change(&chroma, 2, i);
         out[3][r] += change(&chroma, 4, i);
         out[4][r] += change(&chroma, 8, i);
+        out[5][r] += change(&bands, 16, i);
+        out[6][r] += change(&bands, 32, i);
+        out[7][r] += change(&chroma, 16, i);
     }
+    // Where the music starts (most tracks start on a bar): the first beat with its typical
+    // energy, overall and in the kick band.
+    let level = |b: usize| -> Vec<f64> { bands.iter().map(|v| v.get(b).map_or(0.0, |x| f64::from(*x).exp())).collect() };
+    let total: Vec<f64> = (0..count).map(|n| (0..3).map(|b| bands[n].get(b).map_or(0.0, |x| f64::from(*x).exp())).sum()).collect();
+    for (row, series) in [(8usize, total), (9, level(0))] {
+        let mut sorted = series.clone();
+        sorted.sort_by(f64::total_cmp);
+        let typical = sorted.get(sorted.len() / 2).copied().unwrap_or(0.0);
+        if let Some(i) = series.iter().position(|v| *v > 0.3 * typical) {
+            out[row][i % 4] = 1.0;
+        }
+    }
+    // Accents on the beat: how much the high band (crashes), the kick band and the broadband
+    // flux rise in the first quarter of the beat against the last quarter of the one before.
+    let q = (period_s / 4.0).max(0.01);
+    let mean_band = |b: usize, t0: f64, t1: f64| -> f64 {
+        let (a, z) = (nov.frame(t0.max(0.0)), nov.frame(t1).min(nov.bands.len()));
+        if z <= a {
+            return 0.0;
+        }
+        (a..z).map(|i| f64::from(nov.bands[i][b])).sum::<f64>() / (z - a) as f64
+    };
+    for i in 1..count {
+        let t = first + i as f64 * period_s;
+        let r = i % 4;
+        out[10][r] += (mean_band(2, t, t + q) - mean_band(2, t - q, t)).max(0.0);
+        out[11][r] += (mean_band(0, t, t + q) - mean_band(0, t - q, t)).max(0.0);
+        let f = nov.frame(t);
+        out[12][r] += (f.saturating_sub(2)..(f + 3).min(nov.full.len())).map(|k| f64::from(nov.full[k])).fold(0.0, f64::max);
+    }
+    // rekordbox counts bars from the first beat of the track on most tracks.
+    out[13][0] = 1.0;
     out
 }
 
