@@ -1,0 +1,27 @@
+#!/bin/sh
+# Build a minimal macOS app bundle: target/rekordcraft.app
+set -e
+export PATH="$HOME/.cargo/bin:$PATH"
+cd "$(dirname "$0")/.."
+cargo build --release -p rekordcraft
+APP=target/rekordcraft.app
+rm -rf "$APP"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+cp target/release/rekordcraft "$APP/Contents/MacOS/rekordcraft"
+# The icon (redraw it with scripts/make-icon.py).
+cp assets/rekordcraft.icns "$APP/Contents/Resources/rekordcraft.icns"
+cat > "$APP/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleName</key><string>rekordcraft</string>
+<key>CFBundleIdentifier</key><string>dev.rekordcraft.app</string>
+<key>CFBundleExecutable</key><string>rekordcraft</string>
+<key>CFBundleIconFile</key><string>rekordcraft</string>
+<key>CFBundleDisplayName</key><string>rekordcraft</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>0.1.0</string>
+<key>NSHighResolutionCapable</key><true/>
+</dict></plist>
+PLIST
+echo "$APP"

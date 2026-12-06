@@ -1,0 +1,768 @@
+//! The 2 PLAYER layout as rekordbox draws it: player A on top (title, overview, controls),
+//! one enlarged waveform in the middle with A above the centre line and B below it, player B
+//! at the bottom (controls, overview, title). CUE / PLAY of both players and a vertical
+//! crossfader on the left, each player's cue list on the right.
+//!
+//! Places are measured from rekordbox screenshots (points from the panel's corners).
+
+use super::*;
+use crate::waveform::{GridView, Half};
+
+/// Panel height, left column, right column, zoom column.
+const H: f32 = 410.0;
+const LW: f32 = 76.0;
+const SW: f32 = 208.0;
+const OV_H: f32 = 33.0;
+const ROW_H: f32 = 25.0;
+/// The shared enlarged waveform, top and bottom.
+const DETAIL: (f32, f32) = (135.0, 275.0);
+
+const PANEL: Color32 = Color32::from_rgb(0x1e, 0x1e, 0x1e);
+const BOX: Color32 = Color32::from_rgb(0x28, 0x28, 0x28);
+const BLUE: Color32 = Color32::from_rgb(0x14, 0x73, 0xe9);
+
+/// Where one player's parts sit (y from the panel top).
+struct Place {
+    art_y: f32,
+    title_y: f32,
+    info_y: f32,
+    sync_y: f32,
+    master_y: f32,
+    ov_y: f32,
+    row_y: f32,
+    cue_y: f32,
+    play_y: f32,
+    /// The cue list on the right: first row top, tabs centre.
+    list_y: f32,
+    tabs_y: f32,
+}
+
+const PLACE_A: Place = Place {
+    art_y: 6.0,
+    title_y: 15.0,
+    info_y: 34.0,
+    sync_y: 13.5,
+    master_y: 34.0,
+    ov_y: 48.0,
+    row_y: 102.0,
+    cue_y: 73.0,
+    play_y: 123.0,
+    list_y: 6.0,
+    tabs_y: 186.0,
+};
+
+const PLACE_B: Place = Place {
+    art_y: 362.0,
+    title_y: 375.0,
+    info_y: 394.0,
+    sync_y: 373.0,
+    master_y: 394.0,
+    ov_y: 311.0,
+    row_y: 282.0,
+    cue_y: 289.0,
+    play_y: 338.0,
+    list_y: 212.0,
+    tabs_y: 390.0,
+};
+
+/// Sizes of a cue list (1 PLAYER and 2 PLAYER differ).
+pub(super) struct CueListStyle {
+    pub row_h: f32,
+    pub tab_h: f32,
+    pub font: f32,
+    pub margin: f32,
+    /// Fill of the tabs that are not selected.
+    pub tab_fill: Color32,
+}
+
+/// rekordbox names the players A and B.
+pub fn deck_letter(n: u8) -> char {
+    if n == 2 {
+        'B'
+    } else {
+        'A'
+    }
+}
+
+/// Icons of the 2 PLAYER control row.
+#[derive(Clone, Copy)]
+enum RowIcon {
+    JumpBack,
+    JumpFwd,
+    CueMark,
+    Minus,
+    Plus,
+    BendDown,
+    BendUp,
+}
+
+fn draw_row_icon(p: &egui::Painter, r: egui::Rect, icon: RowIcon, c: Color32) {
+    let o = r.center();
+    let v = |x: f32, y: f32| o + Vec2::new(x, y);
+    let st = egui::Stroke::new(1.5, c);
+    let bars = |x0: f32| {
+        for i in 0..3 {
+            let x = x0 + i as f32 * 3.0;
+            p.rect_filled(egui::Rect::from_min_size(v(x, -5.0), Vec2::new(1.6, 10.0)), 0.0, c);
+        }
+    };
+    match icon {
+        RowIcon::JumpBack => {
+            p.add(egui::Shape::convex_polygon(vec![v(-7.0, 0.0), v(-4.0, -2.5), v(-4.0, 2.5)], c, egui::Stroke::NONE));
+            bars(-2.5);
+        }
+        RowIcon::JumpFwd => {
+            bars(-5.5);
+            p.add(egui::Shape::convex_polygon(vec![v(7.0, 0.0), v(4.0, -2.5), v(4.0, 2.5)], c, egui::Stroke::NONE));
+        }
+        RowIcon::CueMark => {
+            p.rect_filled(egui::Rect::from_center_size(o, Vec2::new(2.0, 10.0)), 0.0, Color32::from_rgb(0xe8, 0x20, 0x20));
+            p.rect_filled(egui::Rect::from_center_size(v(0.0, 4.0), Vec2::new(2.0, 2.0)), 0.0, Color32::WHITE);
+        }
+        RowIcon::Minus => {
+            p.line_segment([v(-5.0, 0.0), v(5.0, 0.0)], egui::Stroke::new(2.0, c));
+        }
+        RowIcon::Plus => {
+            p.line_segment([v(-5.0, 0.0), v(5.0, 0.0)], egui::Stroke::new(2.0, c));
+            p.line_segment([v(0.0, -5.0), v(0.0, 5.0)], egui::Stroke::new(2.0, c));
+        }
+        RowIcon::BendDown | RowIcon::BendUp => {
+            // A flat line with a slanted end: slow down (left end up) / speed up (right end up).
+            let s = if matches!(icon, RowIcon::BendDown) { -1.0 } else { 1.0 };
+            p.line_segment([v(-8.0, 2.0), v(8.0, 2.0)], egui::Stroke::new(2.0, c));
+            p.line_segment([v(4.0 * s, 2.0), v(8.0 * s, -2.0)], st);
+        }
+    }
+}
+
+/// A dark box button of the control row with a text label.
+fn text_box(ui: &mut egui::Ui, rect: egui::Rect, id: &str, label: &str, fill: Color32, enabled: bool) -> egui::Response {
+    let r = row_box(ui, rect, id, fill, enabled);
+    let c = if enabled { Color32::WHITE } else { Color32::from_gray(0x60) };
+    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, label, theme::bold(9.5), c);
+    r
+}
+
+fn icon_box(ui: &mut egui::Ui, rect: egui::Rect, id: &str, icon: RowIcon, fill: Option<Color32>, enabled: bool) -> egui::Response {
+    let r = match fill {
+        Some(f) => row_box(ui, rect, id, f, enabled),
+        None => ui.interact(rect, ui.scope_id().with(id), if enabled { egui::Sense::click() } else { egui::Sense::hover() }),
+    };
+    let c = if !enabled {
+        Color32::from_gray(0x60)
+    } else if r.hovered() {
+        Color32::WHITE
+    } else {
+        Color32::from_gray(0xe0)
+    };
+    draw_row_icon(ui.painter(), rect, icon, c);
+    r
+}
+
+impl App {
+    /// Deck gains: master knob times the crossfader (2 PLAYER only).
+    pub fn apply_gains(&self) {
+        let m = crate::master_gain(self.prefs.master);
+        let two = self.prefs.player_layout == PlayerLayout::Two;
+        let x = self.xfader;
+        for n in [1u8, 2] {
+            let f = if !two {
+                1.0
+            } else if n == 1 {
+                (2.0 * (1.0 - x)).min(1.0)
+            } else {
+                (2.0 * x).min(1.0)
+            };
+            let p = if n == self.active_no { &self.player } else { &self.other_player };
+            p.set_master(m * f);
+        }
+    }
+
+    pub fn two_player(&mut self, ui: &mut egui::Ui) {
+        let w = ui.available_width();
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(w, H), egui::Sense::hover());
+        let center = egui::Rect::from_min_max(egui::pos2(rect.left() + LW, rect.top()), egui::pos2(rect.right() - SW, rect.bottom()));
+        {
+            let p = ui.painter();
+            p.rect_filled(rect, 0.0, Color32::BLACK);
+            p.rect_filled(egui::Rect::from_min_max(rect.min, egui::pos2(center.left(), rect.bottom())), 0.0, PANEL);
+            p.rect_filled(egui::Rect::from_min_max(egui::pos2(center.right(), rect.top()), rect.max), 0.0, PANEL);
+            // The seam between the two cue lists.
+            let y = rect.top() + 205.0;
+            p.line_segment([egui::pos2(center.right(), y), egui::pos2(rect.right(), y)], egui::Stroke::new(2.0, Color32::from_gray(0x0a)));
+        }
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+        let ui = &mut child;
+        for n in [1u8, 2] {
+            let place = if n == 1 { &PLACE_A } else { &PLACE_B };
+            ui.push_id(("two", n), |ui| self.with_deck(n, |s| s.two_deck(ui, rect, center, n, place)));
+        }
+        self.two_zoom(ui, rect, center);
+        self.crossfader(ui, rect);
+        let mid = rect.top() + DETAIL.0 + (DETAIL.1 - DETAIL.0) / 2.0;
+        self.deck_drop(ui, egui::Rect::from_min_max(rect.min, egui::pos2(rect.right(), mid)), 1);
+        self.deck_drop(ui, egui::Rect::from_min_max(egui::pos2(rect.left(), mid), rect.max), 2);
+    }
+
+    /// Zoom in / RST / zoom out, for both players' waveforms.
+    fn two_zoom(&mut self, ui: &mut egui::Ui, rect: egui::Rect, center: egui::Rect) {
+        let x = center.left() + 14.0;
+        let zin = egui::Rect::from_center_size(egui::pos2(x, rect.top() + 176.0), Vec2::splat(18.0));
+        let rst = egui::Rect::from_center_size(egui::pos2(x, rect.top() + 203.0), Vec2::new(24.0, 14.0));
+        let zout = egui::Rect::from_center_size(egui::pos2(x, rect.top() + 228.0), Vec2::splat(18.0));
+        let mut zoom = None;
+        let r = ui.interact(zin, ui.scope_id().with("two-zin"), egui::Sense::click()).on_hover_text("Zoom in");
+        draw_icon(ui.painter(), zin, Icon::ZoomIn, if r.hovered() { Color32::WHITE } else { Color32::from_gray(0xc8) });
+        if r.clicked() {
+            zoom = Some(self.deck.visible_s * 0.75);
+        }
+        let r = ui.interact(rst, ui.scope_id().with("two-rst"), egui::Sense::click()).on_hover_text("Reset zoom");
+        ui.painter().text(rst.center(), egui::Align2::CENTER_CENTER, "RST", egui::FontId::proportional(9.0), if r.hovered() { Color32::WHITE } else { Color32::from_gray(0xc8) });
+        if r.clicked() {
+            zoom = Some(4.0);
+        }
+        let r = ui.interact(zout, ui.scope_id().with("two-zout"), egui::Sense::click()).on_hover_text("Zoom out");
+        draw_icon(ui.painter(), zout, Icon::ZoomOut, if r.hovered() { Color32::WHITE } else { Color32::from_gray(0xc8) });
+        if r.clicked() {
+            zoom = Some(self.deck.visible_s / 0.75);
+        }
+        if let Some(z) = zoom {
+            let z = z.clamp(1.0, 64.0);
+            self.deck.visible_s = z;
+            self.other_deck.visible_s = z;
+        }
+    }
+
+    /// The vertical crossfader between A (top) and B (bottom); double-click centres it.
+    fn crossfader(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
+        let x = rect.left() + 38.0;
+        let (top, bottom) = (rect.top() + 180.0, rect.top() + 234.0);
+        let p = ui.painter();
+        p.text(egui::pos2(x, rect.top() + 166.0), egui::Align2::CENTER_CENTER, "A", egui::FontId::proportional(9.0), Color32::from_gray(0xb0));
+        p.text(egui::pos2(x, rect.top() + 247.0), egui::Align2::CENTER_CENTER, "B", egui::FontId::proportional(9.0), Color32::from_gray(0xb0));
+        p.rect_filled(egui::Rect::from_min_max(egui::pos2(x - 1.0, top), egui::pos2(x + 1.0, bottom)), 0.0, Color32::from_gray(0x32));
+        let area = egui::Rect::from_min_max(egui::pos2(x - 16.0, top - 4.0), egui::pos2(x + 16.0, bottom + 4.0));
+        let r = ui.interact(area, ui.scope_id().with("xfader"), egui::Sense::click_and_drag());
+        if r.dragged() {
+            if let Some(pos) = r.interact_pointer_pos() {
+                self.xfader = ((pos.y - top) / (bottom - top)).clamp(0.0, 1.0);
+            }
+        }
+        if r.double_clicked() {
+            self.xfader = 0.5;
+        }
+        let y = top + self.xfader * (bottom - top);
+        let c = if r.hovered() || r.dragged() { Color32::from_gray(0x80) } else { Color32::from_gray(0x66) };
+        ui.painter().rect_filled(egui::Rect::from_center_size(egui::pos2(x, y), Vec2::new(29.0, 4.0)), 0.0, c);
+        r.on_hover_text("Crossfader: drag towards A or B, double-click to centre");
+    }
+
+    /// One player of the 2 PLAYER layout (the one in `self.deck` / `self.player`).
+    fn two_deck(&mut self, ui: &mut egui::Ui, rect: egui::Rect, center: egui::Rect, n: u8, pl: &Place) {
+        // BEAT SYNC: follow the MASTER player's tempo.
+        if self.deck.sync && !self.deck.tempo_master && self.other_deck.tempo_master {
+            let own = self.deck.track_id.and_then(|id| self.lib.track(id)).map(|t| f64::from(t.bpm)).unwrap_or(0.0);
+            let other = self.other_deck.track_id.and_then(|id| self.lib.track(id)).map(|t| f64::from(t.bpm)).unwrap_or(0.0);
+            if own > 0.0 && other > 0.0 {
+                self.deck.tempo = other * self.other_deck.tempo / own;
+            }
+        }
+        let v = self.deck_view(ui);
+        // The first player to play becomes MASTER when there is none.
+        if v.playing && !self.deck.tempo_master && !self.other_deck.tempo_master {
+            self.deck.tempo_master = true;
+        }
+        let top = rect.top();
+        let enabled = v.loaded;
+
+        // --- Left: CUE and PLAY -------------------------------------------------------------
+        let held_cue = matches!(self.deck.hold, Some(Hold::Cue { .. }));
+        let at_cue = (v.pos - self.deck.cue_point).abs() < 0.03;
+        let lit = v.loaded && (!v.playing && at_cue || held_cue);
+        let cue_rect = egui::Rect::from_center_size(egui::pos2(rect.left() + LW / 2.0, top + pl.cue_y), Vec2::new(LW, 40.0));
+        let mut c = ui.new_child(egui::UiBuilder::new().max_rect(cue_rect));
+        let r = round_button_sized(&mut c, 40.0, v.loaded, theme::CUE, lit, RoundLabel::Text("CUE"));
+        if v.loaded && pressed(ui, &r) && self.deck.hold.is_none() {
+            self.cue_pressed(v.pos, v.playing);
+        }
+        let playing = v.playing && !held_cue;
+        let play_rect = egui::Rect::from_center_size(egui::pos2(rect.left() + LW / 2.0, top + pl.play_y), Vec2::new(LW, 40.0));
+        let mut c = ui.new_child(egui::UiBuilder::new().max_rect(play_rect));
+        let r = round_button_sized(&mut c, 40.0, v.loaded, theme::PLAY, playing, RoundLabel::PlayPause(playing));
+        if v.loaded && r.clicked() {
+            self.toggle_play();
+        }
+
+        // --- Header: artwork, title, times, key, BPM, BEAT SYNC / MASTER ---------------------
+        let cl = center.left();
+        let cr = center.right();
+        let art = egui::Rect::from_min_size(egui::pos2(cl + 7.0, top + pl.art_y), Vec2::splat(36.0));
+        match v.track.as_ref().and_then(|t| self.artwork_texture(ui.ctx(), t.id)) {
+            Some(tex) => {
+                ui.painter().image(tex.id(), art, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+            }
+            None => {
+                ui.painter().rect_filled(art, 0.0, Color32::from_gray(0x1a));
+                ui.painter().circle_filled(art.center(), 13.0, Color32::from_gray(0x24));
+                ui.painter().circle_filled(art.center(), 3.0, Color32::from_gray(0x1a));
+            }
+        }
+        if let Some(t) = &v.track {
+            let clip = egui::Rect::from_min_max(egui::pos2(cl + 52.0, top + pl.title_y - 12.0), egui::pos2(cr - 90.0, top + pl.title_y + 12.0));
+            ui.painter().with_clip_rect(clip).text(egui::pos2(cl + 52.0, top + pl.title_y), egui::Align2::LEFT_CENTER, t.display_title(), theme::bold(16.0), Color32::WHITE);
+        }
+        let iy = top + pl.info_y;
+        let p = ui.painter();
+        for off in [376.0, 237.0, 180.0] {
+            p.rect_filled(egui::Rect::from_center_size(egui::pos2(cr - off, iy), Vec2::new(1.0, 15.0)), 0.0, Color32::from_gray(0x62));
+        }
+        if v.track.is_some() {
+            let bpm = v.analysis.as_ref().map(|a| a.bpm_at(v.pos * 1000.0)).or(v.track.as_ref().map(|t| t.bpm)).unwrap_or(0.0) * self.deck.tempo as f32;
+            let key = v.track.as_ref().map(|t| self.key_display(&t.key)).unwrap_or_default();
+            let f = egui::FontId::proportional(13.0);
+            p.text(egui::pos2(cr - 329.0, iy), egui::Align2::CENTER_CENTER, format!("-{}", fmt_clock(v.dur - v.pos)), f.clone(), Color32::WHITE);
+            p.text(egui::pos2(cr - 275.0, iy), egui::Align2::CENTER_CENTER, fmt_clock(v.pos), f.clone(), Color32::from_gray(0x70));
+            p.text(egui::pos2(cr - 207.0, iy), egui::Align2::CENTER_CENTER, if key.is_empty() { "-".to_string() } else { key }, f.clone(), Color32::WHITE);
+            p.text(egui::pos2(cr - 140.0, iy), egui::Align2::CENTER_CENTER, format_bpm(bpm), f, Color32::WHITE);
+        }
+        if self.player.is_loading() {
+            p.text(egui::pos2(cl + 52.0, top + pl.info_y), egui::Align2::LEFT_CENTER, "Loading…", egui::FontId::proportional(11.0), theme::DIM);
+        }
+        let sync = egui::Rect::from_center_size(egui::pos2(cr - 43.0, top + pl.sync_y), Vec2::new(66.0, 15.0));
+        let r = text_box(ui, sync, "beat-sync", "BEAT SYNC", if self.deck.sync { BLUE } else { BOX }, true)
+            .on_hover_text("Follow the MASTER player's tempo (and line up the beats)");
+        if r.clicked() {
+            self.deck.sync = !self.deck.sync;
+            if self.deck.sync {
+                self.align_to_other();
+            }
+        }
+        let master = egui::Rect::from_center_size(egui::pos2(cr - 43.0, top + pl.master_y), Vec2::new(66.0, 15.0));
+        let r = ui.interact(master, ui.scope_id().with("tempo-master"), egui::Sense::click()).on_hover_text("Make this player the tempo MASTER");
+        let on = self.deck.tempo_master;
+        let p = ui.painter();
+        p.rect_filled(master, 2.0, Color32::BLACK);
+        let edge = if on { Color32::from_rgb(0x6a, 0x9c, 0xf0) } else if r.hovered() { Color32::from_gray(0xa0) } else { Color32::from_gray(0x70) };
+        p.rect_stroke(master, 2.0, egui::Stroke::new(1.0, edge), egui::StrokeKind::Inside);
+        p.text(master.center(), egui::Align2::CENTER_CENTER, "MASTER", theme::bold(9.5), if on { Color32::WHITE } else { Color32::from_gray(0xc0) });
+        if r.clicked() {
+            self.deck.tempo_master = true;
+            self.other_deck.tempo_master = false;
+            self.deck.sync = false;
+        }
+
+        // --- Overview ----------------------------------------------------------------------
+        let ov = egui::Rect::from_min_max(egui::pos2(cl + 6.0, top + pl.ov_y), egui::pos2(cr - 10.0, top + pl.ov_y + OV_H));
+        let mut c = ui.new_child(egui::UiBuilder::new().max_rect(ov));
+        let wave = self.player.wave.clone().filter(|_| self.player.track_id == self.deck.track_id);
+        if let Some(t) = waveform::overview(&mut c, ov.size(), v.analysis.as_deref(), v.pos, &v.cues, v.looping, self.prefs.three_band, wave.as_deref()) {
+            if self.deck.scrub.is_none() && self.deck.hold.is_none() {
+                self.player.seek(t);
+            }
+        }
+
+        // --- Enlarged waveform: A above the centre line, B below -------------------------------
+        // As rekordbox, the waveform runs under the zoom buttons, so the playhead sits at the
+        // centre of the deck.
+        let detail = egui::Rect::from_min_max(egui::pos2(cl + 6.0, top + DETAIL.0), egui::pos2(cr, top + DETAIL.1));
+        let half = if n == 1 { Half::Top } else { Half::Bottom };
+        let input = waveform::detail(
+            ui,
+            detail.size(),
+            v.analysis.as_deref(),
+            v.pos,
+            self.deck.visible_s,
+            &v.cues,
+            v.track.as_ref().map(|_| self.deck.cue_point),
+            v.looping,
+            self.prefs.three_band,
+            &GridView { editing: false, marker: None, area: Some((detail, half)) },
+            wave.as_deref(),
+        );
+        self.detail_input(input, &v);
+
+        // --- Control row ---------------------------------------------------------------------
+        self.two_row(ui, center, top + pl.row_y, &v, enabled);
+
+        // --- Cue list --------------------------------------------------------------------------
+        self.cue_list(
+            ui,
+            egui::Rect::from_min_max(egui::pos2(center.right(), top), rect.max),
+            top + pl.list_y,
+            top + pl.tabs_y,
+            &v,
+            &CueListStyle { row_h: 16.0, tab_h: 16.0, font: 11.0, margin: 7.0, tab_fill: Color32::BLACK },
+        );
+    }
+
+    /// Seek so this player's beat phase matches the other player's (BEAT SYNC on).
+    pub(super) fn align_to_other(&mut self) {
+        let (Some(a), Some(b)) = (
+            self.deck.track_id.and_then(|id| self.analysis_for(id)),
+            self.other_deck.track_id.and_then(|id| self.analysis_for(id)),
+        ) else {
+            return;
+        };
+        let phase = |an: &Analysis, t: f64| -> Option<(usize, f64)> {
+            let ms = t * 1000.0;
+            let i = an.beats.partition_point(|x| f64::from(x.time_ms) <= ms);
+            if i == 0 || i >= an.beats.len() {
+                return None;
+            }
+            let (b0, b1) = (f64::from(an.beats[i - 1].time_ms), f64::from(an.beats[i].time_ms));
+            Some((i - 1, (ms - b0) / (b1 - b0)))
+        };
+        let Some((_, frac)) = phase(&b, self.other_player.position_s()) else { return };
+        let Some((i, _)) = phase(&a, self.player.position_s()) else { return };
+        let (b0, b1) = (f64::from(a.beats[i].time_ms), f64::from(a.beats[i + 1].time_ms));
+        self.player.seek((b0 + frac * (b1 - b0)) / 1000.0);
+    }
+
+    /// The control row: beat jump, cue, MEMORY, loops, tempo, pitch bend, MT / RST / Q.
+    fn two_row(&mut self, ui: &mut egui::Ui, center: egui::Rect, y: f32, v: &View, enabled: bool) {
+        let cl = center.left();
+        let cr = center.right();
+        ui.painter().rect_filled(egui::Rect::from_min_max(egui::pos2(cl, y), egui::pos2(cr, y + ROW_H)), 0.0, PANEL);
+        let cy = y + ROW_H / 2.0;
+        let at = |x0: f32, x1: f32| egui::Rect::from_min_max(egui::pos2(cl + x0, cy - 8.5), egui::pos2(cl + x1, cy + 8.5));
+        let atr = |x0: f32, x1: f32| egui::Rect::from_min_max(egui::pos2(cr - x0, cy - 8.5), egui::pos2(cr - x1, cy + 8.5));
+        let pos = v.pos;
+
+        // Beat jump by the jump size, and back to the cue point.
+        let jump = self.beat_period() * f64::from(self.deck.jump_beats);
+        if icon_box(ui, at(8.0, 47.0), "jb-back", RowIcon::JumpBack, Some(BOX), enabled)
+            .on_hover_text(format!("Beat jump back {}", fmt_jump(self.deck.jump_beats)))
+            .clicked()
+        {
+            self.player.seek((pos - jump).max(0.0));
+        }
+        if icon_box(ui, at(51.0, 81.0), "to-cue", RowIcon::CueMark, Some(BOX), enabled).on_hover_text("Back to the cue point").clicked() {
+            self.player.seek(self.deck.cue_point);
+        }
+        if icon_box(ui, at(85.5, 125.0), "jb-fwd", RowIcon::JumpFwd, Some(BOX), enabled)
+            .on_hover_text(format!("Beat jump forward {}", fmt_jump(self.deck.jump_beats)))
+            .clicked()
+        {
+            self.player.seek((pos + jump).min(v.dur));
+        }
+        if text_box(ui, at(149.0, 219.0), "two-mem", "MEMORY", BOX, enabled).on_hover_text("Add a memory cue (or memory loop) here").clicked() {
+            self.add_memory_cue();
+        }
+
+        // Loops: AU | MA, then < length > (or IN / OUT / EXIT in MA).
+        let manual = self.deck.loop_manual;
+        let (au, ma) = (at(243.0, 283.0), at(288.0, 327.0));
+        let r = ui.interact(au, ui.scope_id().with("two-au"), egui::Sense::click()).on_hover_text("Auto beat loop");
+        let r2 = ui.interact(ma, ui.scope_id().with("two-ma"), egui::Sense::click()).on_hover_text("Manual loop: IN, then OUT");
+        for (rect, on, label) in [(au, !manual, "AU"), (ma, manual, "MA")] {
+            let p = ui.painter();
+            if on {
+                p.rect_filled(rect, 2.0, BLUE);
+            } else {
+                p.rect_filled(rect, 2.0, Color32::from_gray(0x1d));
+                p.rect_stroke(rect, 2.0, egui::Stroke::new(1.0, Color32::from_gray(0xc0)), egui::StrokeKind::Inside);
+            }
+            p.text(rect.center(), egui::Align2::CENTER_CENTER, label, theme::bold(9.5), Color32::WHITE);
+        }
+        if enabled && r.clicked() {
+            self.deck.loop_manual = false;
+            self.deck.loop_in = None;
+        }
+        if enabled && r2.clicked() {
+            self.deck.loop_manual = true;
+        }
+        let (back, field, fwd) = (at(337.0, 357.0), at(362.0, 427.0), at(431.0, 451.0));
+        let ic = if enabled { Color32::WHITE } else { Color32::from_gray(0x60) };
+        if manual {
+            let (label, hint) = match (v.looping, self.deck.loop_in) {
+                (Some(_), _) => ("EXIT", "Leave the loop"),
+                (None, Some(_)) => ("OUT", "Loop out here"),
+                (None, None) => ("IN", "Loop in here"),
+            };
+            let lit = v.looping.is_some() || self.deck.loop_in.is_some();
+            let r = row_box(ui, field, "two-loop-io", if lit { theme::CUE } else { BOX }, enabled).on_hover_text(hint);
+            ui.painter().text(field.center(), egui::Align2::CENTER_CENTER, label, theme::bold(10.0), if lit { Color32::BLACK } else { theme::CUE });
+            if r.clicked() {
+                match (v.looping, self.deck.loop_in) {
+                    (Some(_), _) => self.player.set_loop(None),
+                    (None, Some(a)) => {
+                        let b = self.quantized(pos);
+                        if b > a + 0.01 {
+                            self.player.set_loop(Some((a, b)));
+                            self.player.seek(a);
+                        }
+                        self.deck.loop_in = None;
+                    }
+                    (None, None) => self.deck.loop_in = Some(self.quantized(pos)),
+                }
+            }
+        } else {
+            let r = ui.interact(back, ui.scope_id().with("two-loop-half"), egui::Sense::click()).on_hover_text("Halve loop length");
+            draw_icon(ui.painter(), back, Icon::Back, ic);
+            if enabled && r.clicked() {
+                self.deck.loop_beats = (self.deck.loop_beats / 2.0).max(0.125);
+                self.resize_loop(v.looping);
+            }
+            let lit = v.looping.is_some();
+            let r = row_box(ui, field, "two-loop-len", if lit { theme::CUE } else { BOX }, enabled)
+                .on_hover_text("Loop this many beats from here (click again to leave)");
+            ui.painter().text(field.center(), egui::Align2::CENTER_CENTER, fmt_beats(self.deck.loop_beats), egui::FontId::proportional(12.0), if lit { Color32::BLACK } else { ic });
+            if r.clicked() {
+                if lit {
+                    self.player.set_loop(None);
+                } else {
+                    let start = self.quantized(pos);
+                    let len = self.beat_period() * f64::from(self.deck.loop_beats);
+                    self.player.set_loop(Some((start, start + len)));
+                }
+            }
+            let r = ui.interact(fwd, ui.scope_id().with("two-loop-double"), egui::Sense::click()).on_hover_text("Double loop length");
+            draw_icon(ui.painter(), fwd, Icon::Forward, ic);
+            if enabled && r.clicked() {
+                self.deck.loop_beats = (self.deck.loop_beats * 2.0).min(64.0);
+                self.resize_loop(v.looping);
+            }
+        }
+
+        // Tempo: − BPM + (drag the BPM sideways for fine steps), pitch bend while held.
+        let base = v.track.as_ref().map(|t| f64::from(t.bpm)).filter(|b| *b > 0.0);
+        let step_bpm = |s: &mut Self, d: f64| {
+            if let Some(b) = base {
+                s.deck.tempo = ((b * s.deck.tempo + d) / b).clamp(0.5, 2.0);
+                s.deck.sync = false;
+            }
+        };
+        if icon_box(ui, at(475.0, 505.0), "tempo-down", RowIcon::Minus, Some(BOX), enabled).on_hover_text("Tempo −0.1 BPM").clicked() {
+            step_bpm(self, -0.1);
+        }
+        let bf = at(509.0, 573.0);
+        let r = ui.interact(bf, ui.scope_id().with("tempo-field"), if enabled { egui::Sense::click_and_drag() } else { egui::Sense::hover() });
+        ui.painter().rect_filled(bf, 2.0, BOX);
+        let shown = base.map(|b| b * self.deck.tempo).unwrap_or(0.0);
+        let tc = if !enabled {
+            Color32::from_gray(0x60)
+        } else if (self.deck.tempo - 1.0).abs() > 1e-6 {
+            Color32::from_rgb(0xf0, 0xa0, 0x30)
+        } else {
+            Color32::WHITE
+        };
+        ui.painter().text(bf.center(), egui::Align2::CENTER_CENTER, format!("{shown:.2}"), egui::FontId::proportional(12.0), tc);
+        if r.dragged() {
+            step_bpm(self, f64::from(r.drag_delta().x) * 0.01);
+        }
+        r.on_hover_text("Tempo: drag sideways to change it");
+        if icon_box(ui, at(578.0, 608.0), "tempo-up", RowIcon::Plus, Some(BOX), enabled).on_hover_text("Tempo +0.1 BPM").clicked() {
+            step_bpm(self, 0.1);
+        }
+        let down = icon_box(ui, at(634.0, 671.0), "bend-down", RowIcon::BendDown, Some(BOX), enabled).on_hover_text("Pitch bend: slow down while held");
+        let up = icon_box(ui, at(677.0, 716.0), "bend-up", RowIcon::BendUp, Some(BOX), enabled).on_hover_text("Pitch bend: speed up while held");
+        self.deck.bend = if down.is_pointer_button_down_on() {
+            0.96
+        } else if up.is_pointer_button_down_on() {
+            1.04
+        } else {
+            1.0
+        };
+
+        // MT, RST (tempo back to the track's own), Q.
+        let mt = atr(196.0, 136.0);
+        let r = text_box(ui, mt, "two-mt", "MT", if self.deck.master_tempo { BLUE } else { BOX }, true).on_hover_text("Master Tempo");
+        if r.clicked() {
+            self.deck.master_tempo = !self.deck.master_tempo;
+        }
+        if text_box(ui, atr(132.0, 72.0), "tempo-rst", "RST", BOX, true).on_hover_text("Tempo back to the track's own BPM").clicked() {
+            self.deck.tempo = 1.0;
+            self.deck.sync = false;
+        }
+        let q = atr(48.0, 9.0);
+        if text_box(ui, q, "two-q", "Q", if self.deck.quantize { BLUE } else { BOX }, true).on_hover_text("Quantize").clicked() {
+            self.deck.quantize = !self.deck.quantize;
+        }
+    }
+
+    /// The cue list of a player: time, name and × per row (ten rows), then MEMORY / HOT CUE /
+    /// INFO tabs.
+    pub(super) fn cue_list(&mut self, ui: &mut egui::Ui, side: egui::Rect, list_y: f32, tabs_y: f32, v: &View, st: &CueListStyle) {
+        let row_h = st.row_h;
+        let rows = 10;
+        let x0 = side.left() + st.margin;
+        let x1 = side.right() - st.margin - 1.0;
+        let mut delete: Option<Cue> = None;
+        match self.deck.side_tab {
+            SideTab::Memory | SideTab::HotCue => {
+                let hot = self.deck.side_tab == SideTab::HotCue;
+                let list: Vec<Cue> = v.cues.iter().filter(|c| (c.hot_cue > 0) == hot).cloned().collect();
+                for i in 0..rows {
+                    let row = egui::Rect::from_min_size(egui::pos2(x0, list_y + i as f32 * row_h), Vec2::new(x1 - x0, row_h - 2.0));
+                    // Dark rows with a lighter seam between them.
+                    ui.painter().rect_filled(row.expand2(Vec2::new(0.0, 1.0)), 0.0, Color32::from_gray(0x16));
+                    ui.painter().rect_filled(row, 0.0, Color32::from_gray(0x0f));
+                    let xr = egui::Rect::from_center_size(egui::pos2(row.right() - 9.0, row.center().y), Vec2::splat(12.0));
+                    let Some(c) = list.get(i) else {
+                        draw_icon(ui.painter(), xr, Icon::SmallCross, Color32::from_gray(0x40));
+                        continue;
+                    };
+                    let resp = ui.interact(row, ui.scope_id().with(("two-cue", i)), egui::Sense::click());
+                    if resp.hovered() {
+                        ui.painter().rect_filled(row, 0.0, Color32::from_gray(0x2a));
+                    }
+                    let mut x = row.left() + 13.0;
+                    if hot {
+                        let r = egui::Rect::from_center_size(egui::pos2(x + 2.0, row.center().y), Vec2::new(11.0, 11.0));
+                        ui.painter().rect_filled(r, 1.0, hot_cue_color(c.hot_cue));
+                        ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, hot_cue_letter(c.hot_cue), egui::FontId::proportional(9.0), Color32::BLACK);
+                        x += 12.0;
+                    }
+                    let f = egui::FontId::proportional(st.font);
+                    ui.painter().text(egui::pos2(x, row.center().y), egui::Align2::LEFT_CENTER, fmt_cue_time(c.time_ms), f.clone(), Color32::WHITE);
+                    let name = if c.loop_end_ms.is_some() && c.comment.is_empty() { "Loop".to_string() } else { c.comment.clone() };
+                    ui.painter().text(egui::pos2(x + 56.0, row.center().y), egui::Align2::LEFT_CENTER, name, f, Color32::WHITE);
+                    let xresp = ui.interact(xr, ui.scope_id().with(("two-cue-del", i)), egui::Sense::click());
+                    draw_icon(ui.painter(), xr, Icon::SmallCross, if xresp.hovered() { Color32::WHITE } else { Color32::from_gray(0xc0) });
+                    if xresp.clicked() {
+                        delete = Some(c.clone());
+                    } else if resp.clicked() {
+                        self.trigger_cue(c);
+                        if !hot {
+                            self.deck.cue_point = f64::from(c.time_ms) / 1000.0;
+                        }
+                    }
+                }
+            }
+            SideTab::Info => {
+                if let Some(t) = &v.track {
+                    let key = self.key_display(&t.key);
+                    let lines = [
+                        ("Title", t.display_title()),
+                        ("Artist", t.artist.clone()),
+                        ("Album", t.album.clone()),
+                        ("Genre", t.genre.clone()),
+                        ("BPM", format_bpm(t.bpm)),
+                        ("Key", key),
+                        ("Time", crate::format_time(t.duration_s)),
+                        ("Rating", "★".repeat(t.rating as usize)),
+                        ("Comment", t.comment.clone()),
+                    ];
+                    for (i, (k, val)) in lines.into_iter().enumerate() {
+                        let y = list_y + i as f32 * row_h + row_h / 2.0;
+                        ui.painter().text(egui::pos2(x0 + 4.0, y), egui::Align2::LEFT_CENTER, k, egui::FontId::proportional(10.0), theme::DIM);
+                        let clip = egui::Rect::from_min_max(egui::pos2(x0 + 56.0, y - 8.0), egui::pos2(x1, y + 8.0));
+                        ui.painter().with_clip_rect(clip).text(egui::pos2(x0 + 56.0, y), egui::Align2::LEFT_CENTER, val, egui::FontId::proportional(11.0), Color32::WHITE);
+                    }
+                }
+            }
+        }
+        if let Some(d) = delete {
+            if let Some(cues) = self.deck_cues_mut() {
+                cues.retain(|c| *c != d);
+            }
+            self.save();
+        }
+        let bw = (x1 - x0 - 8.0) / 3.0;
+        let tab_h = st.tab_h;
+        for (i, (t, label)) in [(SideTab::Memory, "MEMORY"), (SideTab::HotCue, "HOT CUE"), (SideTab::Info, "INFO")].into_iter().enumerate() {
+            let r = egui::Rect::from_center_size(egui::pos2(x0 + bw / 2.0 + i as f32 * (bw + 4.0), tabs_y), Vec2::new(bw, tab_h));
+            let sel = self.deck.side_tab == t;
+            let resp = ui.interact(r, ui.scope_id().with(("two-tab", i)), egui::Sense::click());
+            let p = ui.painter();
+            if sel {
+                p.rect_filled(r, 2.0, BLUE);
+            } else {
+                p.rect_filled(r, 2.0, st.tab_fill);
+                p.rect_stroke(r, 2.0, egui::Stroke::new(1.0, Color32::from_gray(if resp.hovered() { 0xa0 } else { 0x7a })), egui::StrokeKind::Inside);
+            }
+            p.text(r.center(), egui::Align2::CENTER_CENTER, label, theme::bold(9.0), Color32::WHITE);
+            if resp.clicked() {
+                self.deck.side_tab = t;
+            }
+        }
+    }
+
+    /// "PLAYER A ▾" above the list: which player double-clicked tracks and Space go to.
+    /// The deck holding player `n` (1 = A, 2 = B).
+    fn deck_no(&self, n: u8) -> &Deck {
+        if n == self.active_no {
+            &self.deck
+        } else {
+            &self.other_deck
+        }
+    }
+
+    /// The master player: in 2 PLAYER the one marked MASTER (A when neither is), else A.
+    pub fn master_no(&self) -> u8 {
+        if self.prefs.player_layout == PlayerLayout::Two && self.deck_no(2).tempo_master && !self.deck_no(1).tempo_master {
+            2
+        } else {
+            1
+        }
+    }
+
+    /// The track that Traffic Light compares keys with: the master player's or the chosen
+    /// player's.
+    pub fn traffic_track(&self) -> Option<&rekordcraft_core::library::Track> {
+        let n = match self.prefs.traffic {
+            0 => self.master_no(),
+            2 if self.prefs.player_layout == PlayerLayout::Two => 2,
+            _ => 1,
+        };
+        self.deck_no(n).track_id.and_then(|id| self.lib.track(id))
+    }
+
+    /// The master player's BPM at its current tempo, for the Track Filter.
+    pub fn master_bpm(&self) -> Option<f32> {
+        let d = self.deck_no(self.master_no());
+        let t = d.track_id.and_then(|id| self.lib.track(id))?;
+        (t.bpm > 0.0).then(|| t.bpm * d.tempo as f32)
+    }
+
+    /// "PLAYER A ⌄" in the browser header: which player Traffic Light follows (the Key column
+    /// lights the keys that mix with that player's track), as in rekordbox.
+    pub fn player_target(&mut self, ui: &mut egui::Ui) {
+        let two = self.prefs.player_layout == PlayerLayout::Two;
+        let current = if self.prefs.traffic == 2 && !two { 1 } else { self.prefs.traffic };
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(80.0, 18.0), egui::Sense::click());
+        let p = ui.painter();
+        let box_r = egui::Rect::from_min_size(rect.min, Vec2::new(63.0, 18.0));
+        p.rect_filled(box_r, 2.0, Color32::BLACK);
+        p.rect_stroke(box_r, 2.0, egui::Stroke::new(1.0, BLUE), egui::StrokeKind::Inside);
+        let label = if current == 0 { "MASTER".to_string() } else { format!("PLAYER {}", deck_letter(current)) };
+        p.text(box_r.center(), egui::Align2::CENTER_CENTER, label, theme::bold(10.0), Color32::WHITE);
+        let o = egui::pos2(rect.right() - 8.0, rect.center().y);
+        let st = egui::Stroke::new(1.3, theme::TEXT);
+        p.line_segment([o + Vec2::new(-4.0, -2.0), o + Vec2::new(0.0, 2.0)], st);
+        p.line_segment([o + Vec2::new(0.0, 2.0), o + Vec2::new(4.0, -2.0)], st);
+        let mut pick = None;
+        egui::Popup::menu(&resp)
+            .frame(egui::Frame::new().fill(Color32::from_gray(0x1e)).stroke(egui::Stroke::new(1.0, Color32::from_gray(0x80))).inner_margin(egui::Margin::symmetric(0, 3)))
+            .show(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let mut options = vec![(0u8, "MASTER DECK - Traffic Light".to_string()), (1, "PLAYER A - Traffic Light".to_string())];
+                if two {
+                    options.push((2, "PLAYER B - Traffic Light".to_string()));
+                }
+                for (n, text) in options {
+                    let (r, row) = ui.allocate_exact_size(Vec2::new(222.0, 24.0), egui::Sense::click());
+                    let p = ui.painter();
+                    if row.hovered() {
+                        p.rect_filled(r, 0.0, Color32::from_gray(0x34));
+                    }
+                    if n == current {
+                        let o = egui::pos2(r.left() + 12.0, r.center().y);
+                        let st = egui::Stroke::new(1.3, Color32::WHITE);
+                        p.line_segment([o + Vec2::new(-3.5, 0.0), o + Vec2::new(-1.0, 3.0)], st);
+                        p.line_segment([o + Vec2::new(-1.0, 3.0), o + Vec2::new(4.0, -3.5)], st);
+                    }
+                    p.text(egui::pos2(r.left() + 27.0, r.center().y), egui::Align2::LEFT_CENTER, text, egui::FontId::proportional(13.0), Color32::WHITE);
+                    if row.clicked() {
+                        pick = Some(n);
+                        ui.close();
+                    }
+                }
+            });
+        resp.on_hover_text("Traffic Light: the Key column lights the keys that mix with this player's track");
+        if let Some(n) = pick {
+            self.prefs.traffic = n;
+            self.save_prefs();
+        }
+    }
+}

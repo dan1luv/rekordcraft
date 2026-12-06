@@ -1,0 +1,874 @@
+//! Audio analysis: decoding, waveforms in the player formats, tempo and beat grid.
+
+use anyhow::{anyhow, Context, Result};
+use serde::{Deserialize, Serialize};
+use std::fs::File;
+use std::path::Path;
+
+use symphonia::core::codecs::audio::AudioDecoderOptions;
+use symphonia::core::errors::Error as SymError;
+use symphonia::core::formats::probe::Hint;
+use symphonia::core::formats::{FormatOptions, TrackType};
+use symphonia::core::io::MediaSourceStream;
+use symphonia::core::meta::MetadataOptions;
+
+/// Waveform frames per second in the detailed waveforms (fixed by the player format).
+pub const WAVE_FPS: u32 = 150;
+/// Onset-envelope rate used for tempo detection.
+const ONSET_FPS: u32 = 600;
+const SUB: u32 = ONSET_FPS / WAVE_FPS;
+/// Approximate sample rate of the signal used for key detection.
+const KEY_RATE: f32 = 11_025.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Beat {
+    /// Position in the bar, 1–4.
+    pub number: u16,
+    /// BPM × 100.
+    pub tempo: u16,
+    pub time_ms: u32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Analysis {
+    pub duration_s: f64,
+    pub sample_rate: u32,
+    pub bit_depth: u16,
+    pub bpm: f32,
+    pub beats: Vec<Beat>,
+    /// 400 columns, `height(5) | whiteness(3) << 5`.
+    pub preview: Vec<u8>,
+    /// 100 columns, height 0–15.
+    pub tiny_preview: Vec<u8>,
+    /// 150 columns per second, same byte format as `preview`.
+    pub detail: Vec<u8>,
+    /// 150 columns per second, `r(3) g(3) b(3) height(5) 00`.
+    pub color_detail: Vec<u16>,
+    /// 1200 columns × 6 bytes.
+    pub color_preview: Vec<u8>,
+    /// Detected key in classic notation (`Am`, `F#`), if any.
+    #[serde(default)]
+    pub key: Option<String>,
+    /// 3-band detail waveform: 150 columns per second, bytes `low, mid, high` (0–127).
+    #[serde(default)]
+    pub three_band: Vec<u8>,
+    /// 3-band preview: 1200 columns × `low, mid, high`, each band normalised on its own.
+    #[serde(default)]
+    pub three_band_preview: Vec<u8>,
+    /// Phrase analysis (Intro, Up, Down, Chorus, Outro …) on the beat grid.
+    #[serde(default)]
+    pub phrases: Option<crate::phrase::Phrases>,
+    /// Timeline the analysis was made on: 0 = MP3s trimmed of their encoder delay (before
+    /// v0.7), 1 = rekordbox's timeline ([`TIMELINE`]).
+    #[serde(default)]
+    pub timeline: u8,
+}
+
+/// The current [`Analysis::timeline`].
+pub const TIMELINE: u8 = 1;
+
+impl Analysis {
+    /// Time of the first downbeat (beat number 1), or the first beat.
+    /// Move the waveforms of an analysis made on the old timeline `lead_s` seconds later.
+    /// The grid stays: grids from rekordbox were on its timeline already, and a detected
+    /// one is better detected again.
+    pub fn move_to_timeline(&mut self, lead_s: f64) {
+        let n = (lead_s * f64::from(WAVE_FPS)).round() as usize;
+        if n > 0 {
+            self.detail.splice(0..0, std::iter::repeat_n(0, n));
+            self.color_detail.splice(0..0, std::iter::repeat_n(0, n));
+            if !self.three_band.is_empty() {
+                self.three_band.splice(0..0, std::iter::repeat_n(0, 3 * n));
+            }
+            self.duration_s += lead_s;
+        }
+        self.timeline = TIMELINE;
+    }
+
+    pub fn grid_anchor_ms(&self) -> f64 {
+        self.beats
+            .iter()
+            .find(|b| b.number == 1)
+            .or(self.beats.first())
+            .map(|b| f64::from(b.time_ms))
+            .unwrap_or(0.0)
+    }
+
+    /// Rebuild the beat grid at one tempo so that a downbeat falls on `anchor_ms`.
+    pub fn regrid(&mut self, anchor_ms: f64, bpm: f32) {
+        self.set_sections(&[GridSection { start_ms: anchor_ms, bpm, number: 1 }]);
+    }
+
+    /// Move the whole grid by `delta_ms`.
+    pub fn shift_grid(&mut self, delta_ms: f64) {
+        self.edit_sections(|s| shift_sections(s, 0, delta_ms));
+    }
+
+    /// Make the beat nearest to `time_ms` a downbeat (and snap the grid to it).
+    pub fn set_downbeat_at(&mut self, time_ms: f64) {
+        let nearest = self.snap_to_beat(time_ms);
+        self.edit_sections(|s| {
+            let k = section_at(s, nearest);
+            set_downbeat(s, k, nearest);
+        });
+    }
+
+    /// The grid as tempo sections. A new section starts wherever the tempo changes or the
+    /// beats stop following the previous section (a shifted or re-numbered part).
+    pub fn sections(&self) -> Vec<GridSection> {
+        let mut out: Vec<GridSection> = Vec::new();
+        let mut count = 0i64;
+        for b in &self.beats {
+            let t = f64::from(b.time_ms);
+            let bpm = f32::from(b.tempo) / 100.0;
+            let fits = out.last().is_some_and(|s| {
+                let expect = s.start_ms + count as f64 * s.period_ms();
+                (s.bpm - bpm).abs() < 0.005 && (t - expect).abs() <= 2.0 && b.number == s.number_of(count)
+            });
+            if fits {
+                count += 1;
+            } else {
+                out.push(GridSection { start_ms: t, bpm, number: b.number });
+                count = 1;
+            }
+        }
+        out
+    }
+
+    /// Rebuild the beats from tempo sections (sorted by start). The first section also
+    /// extends back to the start of the track.
+    pub fn set_sections(&mut self, secs: &[GridSection]) {
+        let mut secs: Vec<GridSection> = secs.to_vec();
+        secs.sort_by(|a, b| a.start_ms.total_cmp(&b.start_ms));
+        let duration_ms = self.duration_s * 1000.0;
+        self.beats.clear();
+        for (k, s) in secs.iter().enumerate() {
+            let s = GridSection { bpm: round_bpm(s.bpm), ..*s };
+            let period = s.period_ms();
+            let end = secs.get(k + 1).map_or(duration_ms, |n| n.start_ms - period * 0.5).min(duration_ms);
+            let tempo = (s.bpm * 100.0).round() as u16;
+            let mut i: i64 = if k == 0 { -(s.start_ms / period).floor() as i64 } else { 0 };
+            loop {
+                let t = s.start_ms + i as f64 * period;
+                if t >= end {
+                    break;
+                }
+                if t >= 0.0 && self.beats.last().is_none_or(|b| f64::from(b.time_ms) < t.round()) {
+                    self.beats.push(Beat { number: s.number_of(i), tempo, time_ms: t.round() as u32 });
+                }
+                i += 1;
+            }
+        }
+        if let Some(s) = secs.first() {
+            self.bpm = round_bpm(s.bpm);
+        }
+        // Phrases sit on bars, so they follow the grid.
+        self.phrases = crate::phrase::detect(self);
+    }
+
+    /// Edit the grid as sections and rebuild the beats.
+    pub fn edit_sections(&mut self, f: impl FnOnce(&mut Vec<GridSection>)) {
+        let mut secs = self.sections();
+        if secs.is_empty() {
+            secs.push(GridSection { start_ms: 0.0, bpm: if self.bpm > 0.0 { self.bpm } else { 120.0 }, number: 1 });
+        }
+        f(&mut secs);
+        self.set_sections(&secs);
+    }
+
+    /// Mean low, mid and high energy of the colour preview, for normalising its colours.
+    pub fn band_means(&self) -> [f32; 3] {
+        let mut m = [0f32; 3];
+        let mut n = 0f32;
+        for c in self.color_preview.chunks_exact(6).filter(|c| c[1] > 8) {
+            for k in 0..3 {
+                m[k] += f32::from(c[3 + k]);
+            }
+            n += 1.0;
+        }
+        m.map(|x| (x / n.max(1.0)).max(1.0))
+    }
+
+    /// Display colour of one colour-preview column: each band against its own track-wide
+    /// mean, so the colour shows where the sound changes (bass red, mids green, highs blue)
+    /// instead of bass always winning.
+    pub fn preview_color(c: &[u8], means: [f32; 3]) -> [u8; 3] {
+        let v = [f32::from(c[3]) / means[0], f32::from(c[4]) / means[1], f32::from(c[5]) / means[2]];
+        let top = v[0].max(v[1]).max(v[2]).max(0.01);
+        let ch = |x: f32| (10.0 + 245.0 * (x / top).powf(3.0)) as u8;
+        [ch(v[0]), ch(v[1]), ch(v[2])]
+    }
+
+    /// A small colour waveform for track lists: 100 columns × `height, r, g, b`.
+    pub fn list_thumb(&self) -> Vec<u8> {
+        const N: usize = 100;
+        let cols = self.color_preview.len() / 6;
+        if cols == 0 {
+            return Vec::new();
+        }
+        let means = self.band_means();
+        let mut out = Vec::with_capacity(N * 4);
+        for i in 0..N {
+            let (a, b) = (i * cols / N, ((i + 1) * cols / N).max(i * cols / N + 1).min(cols));
+            let mut h = 0u8;
+            let mut sum = [0f32; 6];
+            for c in self.color_preview[a * 6..b * 6].chunks_exact(6) {
+                h = h.max(c[1]);
+                for k in 3..6 {
+                    sum[k] += f32::from(c[k]);
+                }
+            }
+            let n = (b - a) as f32;
+            let avg = [0, 0, 0, (sum[3] / n) as u8, (sum[4] / n) as u8, (sum[5] / n) as u8];
+            let [r, g, bl] = Analysis::preview_color(&avg, means);
+            out.extend_from_slice(&[h, r, g, bl]);
+        }
+        out
+    }
+
+    /// Tempo at `time_ms`.
+    pub fn bpm_at(&self, time_ms: f64) -> f32 {
+        let i = self.beats.partition_point(|b| f64::from(b.time_ms) <= time_ms);
+        self.beats.get(i.saturating_sub(1)).map_or(self.bpm, |b| f32::from(b.tempo) / 100.0)
+    }
+
+    /// Bar and beat at `time_ms`, counted from the first downbeat as bar 1 (`(1, 1)` there).
+    pub fn bar_beat_at(&self, time_ms: f64) -> Option<(i64, u16)> {
+        let i = self.beats.partition_point(|b| f64::from(b.time_ms) <= time_ms + 0.5);
+        let b = self.beats.get(i.checked_sub(1)?)?;
+        let first_down = self.beats.iter().position(|b| b.number == 1)? as i64;
+        let idx = i as i64 - 1;
+        // Bar of beat `idx`: bars start at downbeats, numbered from the first one.
+        let downs_before = self.beats[..=idx as usize].iter().filter(|b| b.number == 1).count() as i64;
+        let bar = if idx >= first_down { downs_before } else { 0 };
+        Some((bar, b.number))
+    }
+
+    /// Nearest beat time to `time_ms` (for quantised cue placement).
+    pub fn snap_to_beat(&self, time_ms: f64) -> f64 {
+        self.beats
+            .iter()
+            .map(|b| f64::from(b.time_ms))
+            .min_by(|a, b| (a - time_ms).abs().total_cmp(&(b - time_ms).abs()))
+            .unwrap_or(time_ms)
+    }
+}
+
+/// One part of the beat grid at a steady tempo: the beat at `start_ms` has bar position
+/// `number`, and beats follow every `60 / bpm` seconds until the next section.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct GridSection {
+    pub start_ms: f64,
+    pub bpm: f32,
+    pub number: u16,
+}
+
+impl GridSection {
+    pub fn period_ms(&self) -> f64 {
+        60_000.0 / f64::from(round_bpm(self.bpm))
+    }
+
+    /// Bar position (1–4) of beat `i` of this section.
+    pub fn number_of(&self, i: i64) -> u16 {
+        ((i64::from(self.number) - 1 + i).rem_euclid(4) + 1) as u16
+    }
+
+    /// Index (relative to the start) and time of the section's beat nearest to `t`.
+    fn nearest_beat(&self, t: f64, backwards: bool) -> (i64, f64) {
+        let mut j = ((t - self.start_ms) / self.period_ms()).round() as i64;
+        if !backwards {
+            j = j.max(0);
+        }
+        (j, self.start_ms + j as f64 * self.period_ms())
+    }
+}
+
+fn round_bpm(bpm: f32) -> f32 {
+    (bpm.clamp(40.0, 300.0) * 100.0).round() / 100.0
+}
+
+/// Index of the section playing at `t`.
+pub fn section_at(secs: &[GridSection], t: f64) -> usize {
+    secs.iter().rposition(|s| s.start_ms <= t + 1.0).unwrap_or(0)
+}
+
+/// The section starting at the beat nearest to `t`, split off from the one playing there if
+/// no section starts within half a beat of it. Returns its index.
+pub fn section_from(secs: &mut Vec<GridSection>, t: f64) -> usize {
+    let k = section_at(secs, t);
+    let s = secs[k];
+    let half = s.period_ms() * 0.5;
+    if let Some(i) = secs.iter().position(|x| (x.start_ms - t).abs() < half) {
+        return i;
+    }
+    let (j, at) = s.nearest_beat(t, k == 0);
+    if (at - s.start_ms).abs() < 1.0 {
+        return k;
+    }
+    secs.insert(k + 1, GridSection { start_ms: at, bpm: s.bpm, number: s.number_of(j) });
+    k + 1
+}
+
+/// Move section `k` and everything after it by `delta_ms`.
+pub fn shift_sections(secs: &mut [GridSection], k: usize, delta_ms: f64) {
+    for s in &mut secs[k..] {
+        s.start_ms += delta_ms;
+    }
+}
+
+/// Put a downbeat exactly at `t`: section `k` and the ones after it move so its nearest beat
+/// lands on `t`, and that beat becomes beat 1.
+pub fn set_downbeat(secs: &mut [GridSection], k: usize, t: f64) {
+    let (j, at) = secs[k].nearest_beat(t, k == 0);
+    shift_sections(secs, k, t - at);
+    secs[k].number = ((-j).rem_euclid(4) + 1) as u16;
+}
+
+/// Change the tempo of section `k`. The first section turns around its beat nearest to `t`
+/// (so the part under the playhead stays in place); later sections keep their start.
+pub fn set_section_bpm(secs: &mut [GridSection], k: usize, t: f64, bpm: f32) {
+    let s = secs[k];
+    let (j, pivot) = if k == 0 { s.nearest_beat(t, true) } else { (0, s.start_ms) };
+    let bpm = round_bpm(bpm);
+    secs[k].bpm = bpm;
+    secs[k].start_ms = pivot - j as f64 * secs[k].period_ms();
+}
+
+/// Remove every section that starts after the one playing at `t`.
+pub fn remove_sections_after(secs: &mut Vec<GridSection>, t: f64) {
+    let k = section_at(secs, t);
+    secs.truncate(k + 1);
+}
+
+/// Per onset-frame measurements.
+#[derive(Default, Clone, Copy)]
+pub(crate) struct Frame {
+    peak: f32,
+    sq: f32,
+    low: f32,
+    mid: f32,
+    high: f32,
+    n: u32,
+}
+
+struct OnePole {
+    a: f32,
+    y: f32,
+}
+impl OnePole {
+    fn lowpass(cutoff: f32, sr: f32) -> Self {
+        OnePole { a: 1.0 - (-2.0 * std::f32::consts::PI * cutoff / sr).exp(), y: 0.0 }
+    }
+    fn run(&mut self, x: f32) -> f32 {
+        self.y += self.a * (x - self.y);
+        self.y
+    }
+}
+
+struct Accumulator {
+    sr: u32,
+    pos: u64,
+    frames: Vec<Frame>,
+    lp_low: OnePole,
+    lp_mid: OnePole,
+    decim: u32,
+    decim_acc: f32,
+    key_signal: Vec<f32>,
+    nov: Option<crate::beat::Novelty>,
+}
+
+impl Accumulator {
+    fn new(sr: u32) -> Self {
+        Accumulator {
+            sr,
+            pos: 0,
+            frames: Vec::new(),
+            lp_low: OnePole::lowpass(150.0, sr as f32),
+            lp_mid: OnePole::lowpass(2500.0, sr as f32),
+            decim: (sr as f32 / KEY_RATE).round().max(1.0) as u32,
+            decim_acc: 0.0,
+            key_signal: Vec::new(),
+            nov: Some(crate::beat::Novelty::new(sr)),
+        }
+    }
+
+    fn push(&mut self, x: f32) {
+        let idx = (self.pos * u64::from(ONSET_FPS) / u64::from(self.sr)) as usize;
+        if idx >= self.frames.len() {
+            self.frames.resize(idx + 1, Frame::default());
+        }
+        let low = self.lp_low.run(x);
+        let lm = self.lp_mid.run(x);
+        let mid = lm - low;
+        let high = x - lm;
+        let f = &mut self.frames[idx];
+        f.peak = f.peak.max(x.abs());
+        f.sq += x * x;
+        f.low += low * low;
+        f.mid += mid * mid;
+        f.high += high * high;
+        f.n += 1;
+        self.decim_acc += x;
+        if let Some(n) = &mut self.nov {
+            n.push(x);
+        }
+        self.pos += 1;
+        if self.pos % u64::from(self.decim) == 0 {
+            self.key_signal.push(self.decim_acc / self.decim as f32);
+            self.decim_acc = 0.0;
+        }
+    }
+}
+
+/// Samples of silence before the decoded audio on rekordbox's timeline (see [`decode_file`]).
+fn lead_samples(path: &Path, delay: Option<u32>) -> usize {
+    match path.extension().is_some_and(|e| e.eq_ignore_ascii_case("mp3")) {
+        true => delay.unwrap_or(0) as usize + lame_info_frame(path).unwrap_or(0),
+        false => 0,
+    }
+}
+
+/// How much later a file's audio runs on the current timeline than on the trimmed timeline
+/// rekordcraft used before (s): the shift for analyses made then.
+pub fn timeline_lead_s(path: &Path) -> f64 {
+    let probe = || -> Option<f64> {
+        let mss = MediaSourceStream::new(Box::new(File::open(path).ok()?), Default::default());
+        let mut hint = Hint::new();
+        hint.with_extension(path.extension()?.to_str()?);
+        let format = symphonia::default::get_probe().probe(&hint, mss, FormatOptions::default(), MetadataOptions::default()).ok()?;
+        let track = format.default_track(TrackType::Audio)?;
+        let rate = track.codec_params.as_ref()?.audio()?.sample_rate?;
+        Some(lead_samples(path, track.delay) as f64 / f64::from(rate))
+    };
+    probe().unwrap_or(0.0)
+}
+
+/// Samples in the first MP3 frame when it is an info frame (`Xing`/`Info`) written by LAME
+/// itself; rekordbox plays such a frame as silence. Other encoders' info frames (ffmpeg's
+/// `Lavc`, `Lame` spelt so) it skips.
+fn lame_info_frame(path: &Path) -> Option<usize> {
+    use std::io::Read;
+    let mut head = vec![0u8; 64 * 1024];
+    let mut f = File::open(path).ok()?;
+    let n = f.read(&mut head).ok()?;
+    head.truncate(n);
+    let mut i = 0usize;
+    if head.starts_with(b"ID3") && head.len() >= 10 {
+        let size = head[6..10].iter().fold(0usize, |a, b| (a << 7) | usize::from(b & 0x7f));
+        i = 10 + size + if head[5] & 0x10 != 0 { 10 } else { 0 };
+        if i + 4 > head.len() {
+            // A large tag (cover art): read the frame after it.
+            let mut f = File::open(path).ok()?;
+            std::io::Seek::seek(&mut f, std::io::SeekFrom::Start(i as u64)).ok()?;
+            head = vec![0u8; 4096];
+            let n = f.read(&mut head).ok()?;
+            head.truncate(n);
+            i = 0;
+        }
+    }
+    let start = (i..head.len().saturating_sub(4)).take(4096).find(|&j| head[j] == 0xff && head[j + 1] & 0xe0 == 0xe0)?;
+    let frame = &head[start..(start + 400).min(head.len())];
+    let tag = frame.windows(4).position(|w| w == b"Xing" || w == b"Info")?;
+    // The encoder string follows the optional fields the flags announce.
+    let flags = u32::from_be_bytes(frame.get(tag + 4..tag + 8)?.try_into().ok()?);
+    let off = tag + 8 + [(1, 4), (2, 4), (4, 100), (8, 4)].iter().filter(|(b, _)| flags & b != 0).map(|(_, n)| n).sum::<usize>();
+    let enc = frame.get(off..off + 4)?;
+    // MPEG-1 frames hold 1152 samples, MPEG-2/2.5 576.
+    let samples = if frame[1] & 0x18 == 0x18 { 1152 } else { 576 };
+    (enc == b"LAME").then_some(samples)
+}
+
+/// Decode a file, calling `sink(interleaved, channels, sample_rate)` for every block.
+/// Returns the bits per sample reported by the codec.
+pub fn decode_file(path: &Path, mut sink: impl FnMut(&[f32], usize, u32)) -> Result<u16> {
+    let file = File::open(path).with_context(|| format!("open {}", path.display()))?;
+    let mss = MediaSourceStream::new(Box::new(file), Default::default());
+    let mut hint = Hint::new();
+    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+        hint.with_extension(ext);
+    }
+    let mut format = symphonia::default::get_probe()
+        .probe(&hint, mss, FormatOptions::default(), MetadataOptions::default())
+        .map_err(|e| anyhow!("unsupported audio format: {e}"))?;
+    let track = format
+        .default_track(TrackType::Audio)
+        .ok_or_else(|| anyhow!("no audio track"))?;
+    let params = track
+        .codec_params
+        .as_ref()
+        .and_then(|p| p.audio())
+        .ok_or_else(|| anyhow!("no audio codec parameters"))?
+        .clone();
+    let track_id = track.id;
+    // rekordbox (and the players) never trim an MP3's encoder delay, and they play a LAME
+    // info frame as a frame of silence. Grids and cues are only portable on their timeline,
+    // so put back what the demuxer trimmed and add that frame.
+    let mut lead = lead_samples(path, track.delay);
+    let mut decoder = symphonia::default::get_codecs()
+        .make_audio_decoder(&params, &AudioDecoderOptions::default())
+        .map_err(|e| anyhow!("no decoder: {e}"))?;
+    let bit_depth = params.bits_per_sample.unwrap_or(16) as u16;
+    let mut buf: Vec<f32> = Vec::new();
+    let mut any = false;
+    loop {
+        let packet = match format.next_packet() {
+            Ok(Some(p)) => p,
+            Ok(None) => break,
+            Err(SymError::IoError(_)) => break,
+            Err(e) => return Err(anyhow!("read error: {e}")),
+        };
+        if packet.track_id != track_id {
+            continue;
+        }
+        let audio = match decoder.decode(&packet) {
+            Ok(a) => a,
+            Err(SymError::DecodeError(_)) => continue,
+            Err(e) => return Err(anyhow!("decode error: {e}")),
+        };
+        let channels = audio.spec().channels().count().max(1);
+        let rate = audio.spec().rate();
+        if lead > 0 {
+            sink(&vec![0.0; lead * channels], channels, rate);
+            lead = 0;
+        }
+        buf.resize(audio.samples_interleaved(), 0.0);
+        audio.copy_to_slice_interleaved(&mut buf);
+        sink(&buf, channels, rate);
+        any = true;
+    }
+    if !any {
+        return Err(anyhow!("no audio decoded"));
+    }
+    Ok(bit_depth)
+}
+
+/// Whether analysis detects the key (rekordbox's "Key" analysis setting).
+pub static ANALYZE_KEY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Decode a file and analyse it. `known_bpm` (e.g. from tags) skips tempo detection.
+pub fn analyze_file(path: &Path, known_bpm: Option<f32>) -> Result<Analysis> {
+    let mut acc: Option<Accumulator> = None;
+    let mut sample_rate = 44_100;
+    let bit_depth = decode_file(path, |buf, channels, rate| {
+        sample_rate = rate;
+        let acc = acc.get_or_insert_with(|| Accumulator::new(rate));
+        for frame in buf.chunks_exact(channels) {
+            acc.push(frame.iter().sum::<f32>() / channels as f32);
+        }
+    })?;
+    let acc = acc.ok_or_else(|| anyhow!("no audio decoded"))?;
+    let duration_s = acc.pos as f64 / f64::from(sample_rate);
+    let mut a = build(&acc, duration_s, known_bpm);
+    if ANALYZE_KEY.load(std::sync::atomic::Ordering::Relaxed) {
+        a.key = crate::key::detect_key(&acc.key_signal, sample_rate as f32 / acc.decim as f32);
+    }
+    a.sample_rate = sample_rate;
+    a.bit_depth = bit_depth;
+    a.phrases = crate::phrase::detect(&a);
+    Ok(a)
+}
+
+/// Waveform columns at 150/s, each made of SUB onset frames.
+fn columns(frames: &[Frame]) -> Vec<Frame> {
+    frames.chunks(SUB as usize).map(merge).collect()
+}
+
+/// Compute only the 3-band waveforms of a file into an existing analysis (keeps grid edits).
+pub fn fill_three_band(path: &Path, a: &mut Analysis) -> Result<()> {
+    let mut acc: Option<Accumulator> = None;
+    decode_file(path, |buf, channels, rate| {
+        let acc = acc.get_or_insert_with(|| Accumulator { nov: None, ..Accumulator::new(rate) });
+        for frame in buf.chunks_exact(channels) {
+            acc.push(frame.iter().sum::<f32>() / channels as f32);
+        }
+    })?;
+    let acc = acc.ok_or_else(|| anyhow!("no audio decoded"))?;
+    let (detail, preview) = three_band_waveforms(&columns(&acc.frames));
+    a.three_band = detail;
+    a.three_band_preview = preview;
+    a.phrases = crate::phrase::detect(a);
+    Ok(())
+}
+
+fn build(acc: &Accumulator, duration_s: f64, known_bpm: Option<f32>) -> Analysis {
+    let cols = columns(&acc.frames);
+
+    let norm = percentile(cols.iter().map(|c| c.peak), 0.995).max(1e-6);
+    let detail: Vec<u8> = cols.iter().map(|c| mono_byte(c, norm, 31.0)).collect();
+    let color_detail: Vec<u16> = cols.iter().map(|c| color_word(c, norm)).collect();
+    let preview = bucketed(&cols, 400, |c| mono_byte(c, norm, 31.0));
+    let tiny_preview = bucketed(&cols, 100, |c| (((c.peak / norm).min(1.0) * 15.0).round() as u8) & 0x0f);
+    let color_preview = (0..1200).flat_map(|i| color_preview_column(&cols, i, 1200, norm)).collect();
+    let (three_band, three_band_preview) = three_band_waveforms(&cols);
+
+    let nov = acc.nov.as_ref().expect("novelty");
+    let bpm = match known_bpm.filter(|b| (40.0..=300.0).contains(b)) {
+        Some(b) => b,
+        None => crate::beat::tempo(nov).unwrap_or(120.0),
+    };
+    let beats = crate::beat::grid(nov, bpm, duration_s);
+
+    Analysis {
+        duration_s,
+        sample_rate: 0,
+        bit_depth: 0,
+        bpm,
+        beats,
+        preview,
+        tiny_preview,
+        detail,
+        color_detail,
+        color_preview,
+        key: None,
+        three_band,
+        three_band_preview,
+        phrases: None,
+        timeline: TIMELINE,
+    }
+}
+
+/// RMS of the low, mid and high bands of a column.
+fn band_rms(c: &Frame) -> [f32; 3] {
+    let n = c.n.max(1) as f32;
+    [(c.low / n).sqrt(), (c.mid / n).sqrt(), (c.high / n).sqrt()]
+}
+
+/// 3-band waveforms for the `.2EX` file.
+///
+/// Detail: all bands share one scale, so a quiet high band stays small next to the bass
+/// (as in the player). Preview: 1200 bucket means, each band scaled on its own.
+fn three_band_waveforms(cols: &[Frame]) -> (Vec<u8>, Vec<u8>) {
+    let rms: Vec<[f32; 3]> = cols.iter().map(band_rms).collect();
+    let norm = percentile(rms.iter().map(|b| b[0].max(b[1]).max(b[2])), 0.995).max(1e-6);
+    // Mid and high are lifted a little: their RMS is lower than the bass for the same loudness.
+    let gain = [1.4f32, 1.3, 2.0];
+    let detail: Vec<u8> = rms
+        .iter()
+        .flat_map(|b| (0..3).map(move |k| ((b[k] * gain[k] / norm).min(1.0) * 120.0).round() as u8))
+        .collect();
+
+    let n = rms.len();
+    let mut means = vec![[0f32; 3]; 1200];
+    for (i, m) in means.iter_mut().enumerate() {
+        let r = bucket_range(n, 1200, i);
+        let len = r.len().max(1) as f32;
+        for b in &rms[r] {
+            for k in 0..3 {
+                m[k] += b[k] / len;
+            }
+        }
+    }
+    let mut preview = vec![0u8; 1200 * 3];
+    for k in 0..3 {
+        let top = percentile(means.iter().map(|m| m[k]), 0.98).max(1e-6);
+        for (i, m) in means.iter().enumerate() {
+            preview[i * 3 + k] = ((m[k] / top).min(1.6) * 40.0).round() as u8;
+        }
+    }
+    (detail, preview)
+}
+
+fn percentile(values: impl Iterator<Item = f32>, p: f32) -> f32 {
+    let mut v: Vec<f32> = values.collect();
+    if v.is_empty() {
+        return 0.0;
+    }
+    v.sort_by(|a, b| a.total_cmp(b));
+    v[((v.len() - 1) as f32 * p) as usize]
+}
+
+fn whiteness(c: &Frame) -> u8 {
+    let total = c.low + c.mid + c.high;
+    if total <= 0.0 {
+        return 0;
+    }
+    let brightness = (c.mid + 2.0 * c.high) / total;
+    (brightness * 7.0).round().clamp(1.0, 7.0) as u8
+}
+
+fn mono_byte(c: &Frame, norm: f32, max: f32) -> u8 {
+    let h = ((c.peak / norm).min(1.0) * max).round() as u8;
+    h | (whiteness(c) << 5)
+}
+
+fn color_word(c: &Frame, norm: f32) -> u16 {
+    let h = ((c.peak / norm).min(1.0) * 31.0).round() as u16;
+    let (l, m, hi) = (c.low.sqrt(), c.mid.sqrt(), c.high.sqrt() * 1.5);
+    let top = l.max(m).max(hi).max(1e-9);
+    let q = |x: f32| ((x / top) * 7.0).round() as u16;
+    (q(l) << 13) | (q(m) << 10) | (q(hi) << 7) | (h << 2)
+}
+
+fn bucket_range(len: usize, n: usize, i: usize) -> std::ops::Range<usize> {
+    let start = i * len / n;
+    let end = ((i + 1) * len / n).max(start + 1).min(len.max(1));
+    start.min(len)..end.min(len)
+}
+
+fn merge(cols: &[Frame]) -> Frame {
+    let mut f = Frame::default();
+    for c in cols {
+        f.peak = f.peak.max(c.peak);
+        f.sq += c.sq;
+        f.low += c.low;
+        f.mid += c.mid;
+        f.high += c.high;
+        f.n += c.n;
+    }
+    f
+}
+
+fn bucketed(cols: &[Frame], n: usize, f: impl Fn(&Frame) -> u8) -> Vec<u8> {
+    (0..n).map(|i| f(&merge(&cols[bucket_range(cols.len(), n, i)]))).collect()
+}
+
+fn color_preview_column(cols: &[Frame], i: usize, n: usize, norm: f32) -> [u8; 6] {
+    let c = merge(&cols[bucket_range(cols.len(), n, i)]);
+    let count = c.n.max(1) as f32;
+    let scale = |x: f32| (((x / count).sqrt() / norm) * 255.0).round().clamp(0.0, 255.0) as u8;
+    let peak = ((c.peak / norm).min(1.0) * 255.0).round() as u8;
+    [scale(c.sq), peak, scale(c.low + c.mid), scale(c.low), scale(c.mid), scale(c.high)]
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    /// A 4-on-the-floor click track at a known tempo.
+    pub(crate) fn click_track(bpm: f32, seconds: f32, sr: u32) -> Vec<f32> {
+        let n = (seconds * sr as f32) as usize;
+        let period = (60.0 / bpm * sr as f32) as f64;
+        let offset = 0.25 * sr as f64;
+        let mut v = vec![0.0f32; n];
+        let mut k = 0.0;
+        loop {
+            let start = (offset + k * period) as usize;
+            if start >= n {
+                break;
+            }
+            for i in 0..(sr as usize / 20).min(n - start) {
+                let t = i as f32 / sr as f32;
+                v[start + i] += (2.0 * std::f32::consts::PI * 60.0 * t).sin() * (-t * 40.0).exp();
+            }
+            k += 1.0;
+        }
+        // Some hi-hat noise in between so the waveform is not trivial.
+        let mut seed = 1u32;
+        for (i, x) in v.iter_mut().enumerate() {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+            if i % (period as usize) > period as usize / 2 {
+                *x += ((seed >> 16) as f32 / 32768.0 - 1.0) * 0.05;
+            }
+        }
+        v
+    }
+
+    pub(crate) fn analyze_samples(samples: &[f32], sr: u32, known_bpm: Option<f32>) -> Analysis {
+        let mut acc = Accumulator::new(sr);
+        for x in samples {
+            acc.push(*x);
+        }
+        let mut a = build(&acc, samples.len() as f64 / f64::from(sr), known_bpm);
+        a.sample_rate = sr;
+        a.bit_depth = 16;
+        a
+    }
+
+    pub(crate) fn synthetic_analysis() -> Analysis {
+        analyze_samples(&click_track(128.0, 20.0, 44_100), 44_100, None)
+    }
+
+    #[test]
+    fn detects_tempo_of_click_track() {
+        for bpm in [90.0, 96.0, 124.0, 128.0, 140.0, 174.0] {
+            let a = analyze_samples(&click_track(bpm, 60.0, 44_100), 44_100, None);
+            assert!((a.bpm - bpm).abs() < 0.3, "expected {bpm}, got {}", a.bpm);
+            // The grid is calibrated on real kicks (to rekordbox's grids); a bare click's
+            // attack is sharper, so allow a little more.
+            let first = a.beats[0].time_ms;
+            assert!((first as i32 - 250).abs() < 25, "{bpm} ({}): first beat at {first} ms", a.bpm);
+        }
+    }
+
+    #[test]
+    fn finds_the_bar() {
+        // A chord change every bar (four beats), starting on the third beat of the grid.
+        let (sr, bpm) = (44_100u32, 128.0f32);
+        let beat = (60.0 / bpm * sr as f32) as usize;
+        let mut v = click_track(bpm, 60.0, sr);
+        let start = (0.25 * sr as f32) as usize + 2 * beat;
+        for (i, x) in v.iter_mut().enumerate().skip(start) {
+            let bar = (i - start) / (4 * beat);
+            let hz = [220.0, 293.66, 246.94, 329.63][bar % 4];
+            *x += 0.3 * (std::f32::consts::TAU * hz * i as f32 / sr as f32).sin();
+        }
+        let a = analyze_samples(&v, sr, None);
+        let one = a.beats.iter().find(|b| b.number == 1).unwrap();
+        let expect = 250.0 + 2.0 * 60_000.0 / bpm;
+        let k = ((f64::from(one.time_ms) - f64::from(expect)) / f64::from(60_000.0 / bpm)).round() as i64;
+        assert_eq!(k.rem_euclid(4), 0, "bar starts at {} ms", one.time_ms);
+    }
+
+    #[test]
+    fn grid_editing() {
+        let mut a = synthetic_analysis();
+        a.regrid(1000.0, 120.0);
+        assert_eq!(a.bpm, 120.0);
+        let anchor = a.beats.iter().find(|b| b.time_ms == 1000).unwrap();
+        assert_eq!(anchor.number, 1);
+        assert_eq!(a.beats[0].time_ms, 0);
+        assert_eq!(a.beats[0].number, 3);
+        a.shift_grid(10.0);
+        assert_eq!(a.grid_anchor_ms(), 1010.0);
+        a.set_downbeat_at(1490.0);
+        assert_eq!(a.beats.iter().find(|b| b.time_ms == 1510).unwrap().number, 1);
+        assert_eq!(a.snap_to_beat(1700.0), 1510.0);
+    }
+
+    #[test]
+    fn grid_sections() {
+        let mut a = synthetic_analysis();
+        a.regrid(500.0, 120.0);
+        assert_eq!(a.sections(), vec![GridSection { start_ms: 0.0, bpm: 120.0, number: 4 }]);
+        // A new section from 10 s at 125 BPM; beats before it are untouched.
+        a.edit_sections(|s| {
+            let k = section_from(s, 10_010.0);
+            set_section_bpm(s, k, 10_010.0, 125.0);
+        });
+        let secs = a.sections();
+        assert_eq!(secs.len(), 2);
+        assert_eq!(secs[1].start_ms, 10_000.0);
+        assert_eq!(secs[1].bpm, 125.0);
+        assert!(a.beats.iter().any(|b| b.time_ms == 9_500 && b.tempo == 12_000));
+        assert!(a.beats.iter().any(|b| b.time_ms == 10_480 && b.tempo == 12_500));
+        assert_eq!(a.bpm, 120.0);
+        assert_eq!(a.bpm_at(12_000.0), 125.0);
+        // Shifting the second section alone survives a round trip through the beats.
+        a.edit_sections(|s| {
+            let k = section_from(s, 10_000.0);
+            shift_sections(s, k, 7.0);
+        });
+        assert_eq!(a.sections()[1].start_ms, 10_007.0);
+        assert!(a.beats.iter().any(|b| b.time_ms == 9_500));
+        // Downbeat exactly at the playhead.
+        a.edit_sections(|s| {
+            let k = section_at(s, 3_210.0);
+            set_downbeat(s, k, 3_210.0);
+        });
+        assert_eq!(a.beats.iter().find(|b| b.time_ms == 3_210).unwrap().number, 1);
+        assert_eq!(a.bar_beat_at(3_300.0).map(|x| x.1), Some(1));
+        // Removing later sections continues the first one to the end.
+        a.edit_sections(|s| remove_sections_after(s, 1_000.0));
+        assert_eq!(a.sections().len(), 1);
+    }
+
+    #[test]
+    fn waveform_sizes() {
+        let a = synthetic_analysis();
+        assert_eq!(a.preview.len(), 400);
+        assert_eq!(a.tiny_preview.len(), 100);
+        assert_eq!(a.color_preview.len(), 1200 * 6);
+        assert_eq!(a.detail.len(), 20 * 150);
+        assert_eq!(a.color_detail.len(), a.detail.len());
+    }
+}

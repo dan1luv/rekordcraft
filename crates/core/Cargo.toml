@@ -1,0 +1,23 @@
+[package]
+name = "rekordcraft-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow = "1.0.105"
+chrono = "0.4.45"
+dirs = "7.0.0"
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
+lofty = "0.25.5"
+quick-xml = "0.42.0"
+rustfft = "6.4.1"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+rusqlite = { version = "0.37", features = ["bundled-sqlcipher-vendored-openssl"] }
+symphonia = { version = "0.6.1", features = ["all"] }
+tempfile = "3.27.0"
+
+[dev-dependencies]
+binrw = "0.14"
+rekordcrate = "0.3.0"

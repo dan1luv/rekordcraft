@@ -1,0 +1,120 @@
+//! Background work: analysis on a worker pool, export on its own thread.
+
+use eframe::egui;
+use rekordcraft_core::analysis::{analyze_file, Analysis};
+use rekordcraft_core::export::{export_to_device, ExportReport, ExportRequest};
+use rekordcraft_core::library::Library;
+use std::path::PathBuf;
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+
+pub enum Msg {
+    Analyzed(u32, Result<Analysis, String>),
+    ExportDone(Result<ExportReport, String>),
+    /// 3-band waveforms (detail, preview) computed for an existing analysis.
+    ThreeBand(u32, Result<(Vec<u8>, Vec<u8>), String>),
+}
+
+#[derive(Clone, Default)]
+pub struct Progress {
+    pub done: usize,
+    pub total: usize,
+    pub text: String,
+}
+
+impl Progress {
+    pub fn fraction(&self) -> f32 {
+        if self.total == 0 {
+            0.0
+        } else {
+            self.done as f32 / self.total as f32
+        }
+    }
+}
+
+pub struct Jobs {
+    ctx: egui::Context,
+    tx: Sender<Msg>,
+    rx: Receiver<Msg>,
+    progress: Arc<Mutex<Option<Progress>>>,
+    running: Arc<Mutex<usize>>,
+}
+
+impl Jobs {
+    pub fn new(ctx: egui::Context) -> Self {
+        let (tx, rx) = channel();
+        Jobs { ctx, tx, rx, progress: Arc::default(), running: Arc::default() }
+    }
+
+    pub fn busy(&self) -> bool {
+        *self.running.lock().unwrap() > 0
+    }
+
+    pub fn progress(&self) -> Option<Progress> {
+        self.progress.lock().unwrap().clone()
+    }
+
+    pub fn poll(&self) -> Vec<Msg> {
+        self.rx.try_iter().collect()
+    }
+
+    pub fn analyze(&self, work: Vec<(u32, PathBuf, Option<f32>)>) {
+        let total = work.len();
+        let queue = Arc::new(Mutex::new(work));
+        let done = Arc::new(Mutex::new(0usize));
+        *self.progress.lock().unwrap() = Some(Progress { done: 0, total, text: "Analyzing".into() });
+        let workers = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 8).min(total);
+        *self.running.lock().unwrap() += workers;
+        for _ in 0..workers {
+            let (queue, done, tx, ctx) = (queue.clone(), done.clone(), self.tx.clone(), self.ctx.clone());
+            let (progress, running) = (self.progress.clone(), self.running.clone());
+            std::thread::spawn(move || {
+                loop {
+                    let Some((id, path, bpm)) = queue.lock().unwrap().pop() else { break };
+                    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    let r = analyze_file(&path, bpm).map_err(|e| format!("{e:#}"));
+                    let _ = tx.send(Msg::Analyzed(id, r));
+                    let mut d = done.lock().unwrap();
+                    *d += 1;
+                    *progress.lock().unwrap() = Some(Progress { done: *d, total, text: format!("Analyzing {name}") });
+                    ctx.request_repaint();
+                }
+                let mut r = running.lock().unwrap();
+                *r -= 1;
+                if *r == 0 {
+                    *progress.lock().unwrap() = None;
+                }
+                ctx.request_repaint();
+            });
+        }
+    }
+
+    /// Compute 3-band waveforms for a track whose analysis predates them.
+    pub fn three_band(&self, id: u32, path: PathBuf) {
+        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        std::thread::spawn(move || {
+            let mut a = Analysis::default();
+            let r = rekordcraft_core::analysis::fill_three_band(&path, &mut a)
+                .map(|_| (a.three_band, a.three_band_preview))
+                .map_err(|e| format!("{e:#}"));
+            let _ = tx.send(Msg::ThreeBand(id, r));
+            ctx.request_repaint();
+        });
+    }
+
+    pub fn export(&self, lib: Library, device: PathBuf, req: ExportRequest) {
+        *self.running.lock().unwrap() += 1;
+        let (tx, ctx, progress, running) = (self.tx.clone(), self.ctx.clone(), self.progress.clone(), self.running.clone());
+        std::thread::spawn(move || {
+            let r = export_to_device(&lib, &device, &req, |done, total, text| {
+                *progress.lock().unwrap() = Some(Progress { done, total, text: format!("Exporting {text}") });
+                ctx.request_repaint();
+            })
+            .map_err(|e| format!("{e:#}"));
+            let _ = tx.send(Msg::ExportDone(r));
+            *running.lock().unwrap() -= 1;
+            *progress.lock().unwrap() = None;
+            ctx.request_repaint();
+        });
+    }
+}

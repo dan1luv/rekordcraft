@@ -1,0 +1,865 @@
+//! Export to a USB device: copy audio, write ANLZ files and `export.pdb`.
+//!
+//! The device keeps a manifest (`PIONEER/rekordcraft.json`) so that later exports add to what is
+//! already on the stick instead of replacing it, like rekordbox does.
+
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+
+use crate::analysis::{analyze_file, Analysis};
+use crate::anlz::{anlz_dir, build_2ex, build_dat, build_ext};
+use crate::library::{Library, Track};
+use crate::pdb::{BankNode, BankPoint, Database, ExtDatabase, PlaylistNode, TagCategoryRow, TrackRow};
+
+const MANIFEST: &str = "PIONEER/rekordcraft.json";
+/// The manifest's name before the project was renamed; drives exported then still carry it.
+pub const OLD_MANIFEST: &str = "PIONEER/rekordrs.json";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeviceTrack {
+    /// Path on the device, `/Contents/...`.
+    pub device_path: String,
+    pub source: PathBuf,
+    pub meta: Track,
+    pub bpm: f32,
+    pub analyze_path: String,
+    /// Small cover on the device (`/PIONEER/Artwork/00001/a….jpg`).
+    #[serde(default)]
+    pub artwork: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DevicePlaylist {
+    /// Enclosing folders, outermost first.
+    #[serde(default)]
+    pub folder: Vec<String>,
+    pub name: String,
+    /// Device paths, in order.
+    pub tracks: Vec<String>,
+}
+
+/// A Hot Cue Bank List on a device: each slot is a cue on a track (by device path).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeviceBank {
+    pub name: String,
+    pub entries: Vec<DeviceBankEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeviceBankEntry {
+    pub track: String,
+    pub time_ms: u32,
+    #[serde(default)]
+    pub loop_end_ms: Option<u32>,
+}
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+pub struct DeviceManifest {
+    pub tracks: Vec<DeviceTrack>,
+    pub playlists: Vec<DevicePlaylist>,
+    /// My Tag categories at the time of the last export.
+    #[serde(default)]
+    pub my_tags: Vec<crate::library::TagCategory>,
+    /// History recorded by the players, kept across exports (device paths in play order).
+    #[serde(default)]
+    pub history: Vec<DeviceHistory>,
+    #[serde(default)]
+    pub hot_cue_banks: Vec<DeviceBank>,
+    /// Key notation of the last export (see `ExportRequest::camelot_keys`).
+    #[serde(default)]
+    pub camelot_keys: bool,
+}
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+pub struct DeviceHistory {
+    pub name: String,
+    pub tracks: Vec<String>,
+}
+
+impl DeviceManifest {
+    pub fn load(device_root: &Path) -> DeviceManifest {
+        std::fs::read(device_root.join(MANIFEST))
+            .or_else(|_| std::fs::read(device_root.join(OLD_MANIFEST)))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default()
+    }
+}
+
+/// What to put on the device.
+#[derive(Debug, Clone, Default)]
+pub struct ExportRequest {
+    pub track_ids: Vec<u32>,
+    pub playlist_ids: Vec<u32>,
+    /// Hot Cue Bank Lists, with the tracks their slots use.
+    pub bank_ids: Vec<u32>,
+    /// Key names on the drive in Camelot notation (`8A`), as rekordbox does when its key
+    /// display is set to alphanumeric; otherwise classic (`Am`). Players show the name as is.
+    pub camelot_keys: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ExportReport {
+    pub exported: usize,
+    pub copied: usize,
+    pub device_tracks: usize,
+    pub errors: Vec<String>,
+    /// What reading the drive back found.
+    pub check: DeviceCheck,
+}
+
+/// The result of reading a drive back and comparing it with what was exported.
+#[derive(Debug, Clone, Default)]
+pub struct DeviceCheck {
+    pub tracks: usize,
+    pub playlists: usize,
+    pub banks: usize,
+    pub problems: Vec<String>,
+}
+
+impl DeviceCheck {
+    pub fn ok(&self) -> bool {
+        self.problems.is_empty()
+    }
+}
+
+/// Characters FAT32/exFAT do not allow in names.
+fn sanitize(s: &str, fallback: &str) -> String {
+    let cleaned: String = s
+        .chars()
+        .map(|c| if "\\/:*?\"<>|".contains(c) || c.is_control() { '_' } else { c })
+        .collect();
+    let cleaned = cleaned.trim().trim_end_matches('.').trim().to_string();
+    if cleaned.is_empty() {
+        fallback.to_string()
+    } else {
+        cleaned.chars().take(100).collect()
+    }
+}
+
+/// rekordbox keeps every name on the device to 48 characters: folders are cut, files lose
+/// the end of their name before the extension.
+const NAME_MAX: usize = 48;
+
+fn cut(s: &str, max: usize) -> String {
+    s.chars().take(max).collect()
+}
+
+fn device_path_for(t: &Track) -> String {
+    let artist = cut(&sanitize(&t.artist, "UnknownArtist"), NAME_MAX);
+    let album = cut(&sanitize(&t.album, "UnknownAlbum"), NAME_MAX);
+    let file = sanitize(&t.path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default(), "track");
+    let file = match file.rfind('.').filter(|&i| i > 0) {
+        Some(i) => {
+            let ext = &file[i..];
+            format!("{}{ext}", cut(&file[..i], NAME_MAX.saturating_sub(ext.chars().count())))
+        }
+        None => cut(&file, NAME_MAX),
+    };
+    format!("/Contents/{artist}/{album}/{file}")
+}
+
+fn on_device(root: &Path, device_path: &str) -> PathBuf {
+    root.join(device_path.trim_start_matches('/'))
+}
+
+pub fn export_to_device(
+    lib: &Library,
+    device_root: &Path,
+    req: &ExportRequest,
+    mut progress: impl FnMut(usize, usize, &str),
+) -> Result<ExportReport> {
+    let mut manifest = DeviceManifest::load(device_root);
+    manifest.my_tags = lib.my_tags.clone();
+    manifest.camelot_keys = req.camelot_keys;
+    let mut report = ExportReport::default();
+
+    // Folders stand for every playlist inside them.
+    let playlist_ids: Vec<u32> = req.playlist_ids.iter().flat_map(|id| lib.playlists_under(*id)).collect();
+    // Everything to export: selected tracks plus the tracks of selected playlists.
+    let mut ids: Vec<u32> = req.track_ids.clone();
+    for pid in &playlist_ids {
+        if let Some(p) = lib.playlists.iter().find(|p| p.id == *pid) {
+            ids.extend(&p.track_ids);
+        }
+    }
+    let banks: Vec<&crate::library::HotCueBank> = lib.hot_cue_banks.iter().filter(|b| req.bank_ids.contains(&b.id)).collect();
+    for b in &banks {
+        ids.extend(b.entries.iter().map(|e| e.track_id));
+    }
+    let mut seen = std::collections::HashSet::new();
+    ids.retain(|id| seen.insert(*id));
+
+    let mut source_to_device: HashMap<PathBuf, String> = manifest
+        .tracks
+        .iter()
+        .map(|t| (t.source.clone(), t.device_path.clone()))
+        .collect();
+
+    let total = ids.len();
+    for (i, id) in ids.iter().enumerate() {
+        let Some(track) = lib.track(*id) else { continue };
+        progress(i, total, &track.display_title());
+        match export_track(lib, device_root, track, &mut manifest, &mut source_to_device) {
+            Ok(copied) => {
+                report.exported += 1;
+                if copied {
+                    report.copied += 1;
+                }
+            }
+            Err(e) => report.errors.push(format!("{}: {e:#}", track.path.display())),
+        }
+    }
+
+    for pid in &playlist_ids {
+        let Some(p) = lib.playlists.iter().find(|p| p.id == *pid) else { continue };
+        let folder = lib.folder_path(*pid);
+        let tracks: Vec<String> = p
+            .track_ids
+            .iter()
+            .filter_map(|id| lib.track(*id))
+            .filter_map(|t| source_to_device.get(&t.path).cloned())
+            .collect();
+        manifest.playlists.retain(|x| !(x.name == p.name && x.folder == folder));
+        manifest.playlists.push(DevicePlaylist { folder, name: p.name.clone(), tracks });
+    }
+
+    for b in banks {
+        let entries = b
+            .entries
+            .iter()
+            .filter_map(|e| {
+                let t = lib.track(e.track_id)?;
+                Some(DeviceBankEntry { track: source_to_device.get(&t.path)?.clone(), time_ms: e.time_ms, loop_end_ms: e.loop_end_ms })
+            })
+            .collect();
+        manifest.hot_cue_banks.retain(|x| x.name != b.name);
+        manifest.hot_cue_banks.push(DeviceBank { name: b.name.clone(), entries });
+    }
+
+    progress(total, total, "Writing export.pdb");
+    write_device(device_root, &mut manifest)?;
+    report.device_tracks = manifest.tracks.len();
+    progress(total, total, "Checking the drive");
+    report.check = check_device(device_root, &manifest);
+    Ok(report)
+}
+
+/// History the players recorded in the device's current `export.pdb`.
+fn history_on_device(device_root: &Path) -> Option<Vec<DeviceHistory>> {
+    let bytes = std::fs::read(device_root.join("PIONEER/rekordbox/export.pdb")).ok()?;
+    Some(
+        crate::pdb::read_history(&bytes)
+            .into_iter()
+            .map(|(name, tracks)| DeviceHistory { name, tracks })
+            .collect(),
+    )
+}
+
+/// History playlists on a device, with each entry mapped back to the source file it was
+/// exported from (entries whose source is unknown are dropped).
+pub fn device_history(device_root: &Path) -> Vec<(String, Vec<PathBuf>)> {
+    let manifest = DeviceManifest::load(device_root);
+    let source: HashMap<&str, &PathBuf> = manifest.tracks.iter().map(|t| (t.device_path.as_str(), &t.source)).collect();
+    history_on_device(device_root)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|h| (h.name, h.tracks.iter().filter_map(|p| source.get(p.as_str()).map(|s| (*s).clone())).collect()))
+        .collect()
+}
+
+/// Write `export.pdb`, `exportExt.pdb` and the manifest for a device. History the players
+/// added to the old `export.pdb` is carried over.
+/// Player settings files rekordbox puts on every drive (as rekordbox 7.3 writes them with
+/// its default preferences). Written only when the drive has none, so settings saved from
+/// rekordbox or a player stay.
+const SETTINGS_FILES: [(&str, &[u8]); 4] = [
+    ("DEVSETTING.DAT", include_bytes!("../assets/pioneer/DEVSETTING.DAT")),
+    ("DJMMYSETTING.DAT", include_bytes!("../assets/pioneer/DJMMYSETTING.DAT")),
+    ("MYSETTING.DAT", include_bytes!("../assets/pioneer/MYSETTING.DAT")),
+    ("MYSETTING2.DAT", include_bytes!("../assets/pioneer/MYSETTING2.DAT")),
+];
+
+fn write_settings_files(device_root: &Path) -> Result<()> {
+    let dir = device_root.join("PIONEER");
+    std::fs::create_dir_all(&dir)?;
+    for (name, bytes) in SETTINGS_FILES {
+        let p = dir.join(name);
+        if !p.exists() {
+            std::fs::write(p, bytes)?;
+        }
+    }
+    Ok(())
+}
+
+fn write_device(device_root: &Path, manifest: &mut DeviceManifest) -> Result<()> {
+    write_settings_files(device_root)?;
+    if let Some(h) = history_on_device(device_root) {
+        manifest.history = h;
+    }
+    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+    let db = build_database(manifest, &today);
+    let ext = build_ext_database(manifest);
+    let pdb_dir = device_root.join("PIONEER/rekordbox");
+    std::fs::create_dir_all(&pdb_dir)?;
+    write_atomic(&pdb_dir.join("export.pdb"), &db.to_bytes())?;
+    write_atomic(&pdb_dir.join("exportExt.pdb"), &ext.to_bytes())?;
+    // Newer players (CDJ-3000X, XDJ-AZ, OPUS-QUAD…) read this library instead of export.pdb.
+    let library = crate::onelib::build(&db, &ext)?;
+    crate::onelib::write(&pdb_dir.join("exportLibrary.db"), &library)?;
+    crate::onelib::write(&pdb_dir.join("exportSyncCore.db"), &library)?;
+    write_atomic(&device_root.join(MANIFEST), &serde_json::to_vec_pretty(manifest)?)?;
+    let _ = std::fs::remove_file(device_root.join(OLD_MANIFEST));
+    remove_apple_double(&device_root.join("Contents"));
+    remove_apple_double(&device_root.join("PIONEER"));
+    Ok(())
+}
+
+/// Delete the `._name` files macOS leaves next to files on exFAT/FAT drives to hold their
+/// extended attributes (e.g. `com.apple.provenance`). rekordbox's drives have none, and players
+/// browsing by folder list them as tracks that cannot be played.
+fn remove_apple_double(dir: &Path) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let Ok(ft) = e.file_type() else { continue };
+        if ft.is_dir() {
+            remove_apple_double(&e.path());
+        } else if ft.is_file() && e.file_name().to_string_lossy().starts_with("._") {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
+/// Remove tracks (by device path) and playlists (by folder + name) from a device, deleting the
+/// audio and analysis files of removed tracks.
+pub fn remove_from_device(
+    device_root: &Path,
+    tracks: &std::collections::HashSet<String>,
+    playlists: &[(Vec<String>, String)],
+) -> Result<DeviceManifest> {
+    let mut manifest = DeviceManifest::load(device_root);
+    manifest.playlists.retain(|p| !playlists.iter().any(|(f, n)| *f == p.folder && *n == p.name));
+    for p in &mut manifest.playlists {
+        p.tracks.retain(|t| !tracks.contains(t));
+    }
+    let (gone, kept): (Vec<DeviceTrack>, Vec<DeviceTrack>) =
+        manifest.tracks.drain(..).partition(|t| tracks.contains(&t.device_path));
+    manifest.tracks = kept;
+    for t in gone {
+        let _ = std::fs::remove_file(on_device(device_root, &t.device_path));
+        let _ = std::fs::remove_dir_all(device_root.join(anlz_dir(&t.device_path)));
+        // Remove now-empty album/artist folders.
+        let mut dir = on_device(device_root, &t.device_path);
+        while dir.pop() && dir.starts_with(device_root.join("Contents")) && dir != device_root.join("Contents") {
+            if std::fs::remove_dir(&dir).is_err() {
+                break;
+            }
+        }
+    }
+    write_device(device_root, &mut manifest)?;
+    Ok(manifest)
+}
+
+/// Unmount a device (macOS).
+pub fn eject_device(device_root: &Path) -> Result<()> {
+    let out = std::process::Command::new("diskutil").arg("eject").arg(device_root).output()?;
+    if !out.status.success() {
+        anyhow::bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
+    }
+    Ok(())
+}
+
+fn fnv(bytes: &[u8]) -> u32 {
+    bytes.iter().fold(0x811c_9dc5u32, |h, b| (h ^ u32::from(*b)).wrapping_mul(0x0100_0193))
+}
+
+/// Copy a track's cover to the device: `a{hash}.jpg` (80 px) and `a{hash}_m.jpg` (240 px).
+fn export_artwork(lib: &Library, root: &Path, track: &Track) -> Option<String> {
+    if !track.has_artwork {
+        return None;
+    }
+    let big = std::fs::read(lib.artwork_path(track.id)).ok()?;
+    let name = format!("a{:08x}", fnv(&big));
+    let rel = format!("PIONEER/Artwork/00001/{name}.jpg");
+    let dir = root.join("PIONEER/Artwork/00001");
+    std::fs::create_dir_all(&dir).ok()?;
+    if !root.join(&rel).exists() {
+        let small = crate::artwork::thumbnail_jpeg(&big, 80).ok()?;
+        std::fs::write(root.join(&rel), small).ok()?;
+        std::fs::write(dir.join(format!("{name}_m.jpg")), &big).ok()?;
+    }
+    Some(format!("/{rel}"))
+}
+
+fn export_track(
+    lib: &Library,
+    root: &Path,
+    track: &Track,
+    manifest: &mut DeviceManifest,
+    source_to_device: &mut HashMap<PathBuf, String>,
+) -> Result<bool> {
+    let analysis: Analysis = match lib.load_analysis(track.id) {
+        Some(mut a) => {
+            // Analyses made before 3-band support: add the 3-band waveforms only.
+            if a.three_band.is_empty() {
+                crate::analysis::fill_three_band(&track.path, &mut a)?;
+                lib.store_analysis(track.id, &a)?;
+            } else if a.phrases.is_none() {
+                // Analyses made before phrase analysis.
+                a.phrases = crate::phrase::detect(&a);
+                lib.store_analysis(track.id, &a)?;
+            }
+            a
+        }
+        None => {
+            let a = analyze_file(&track.path, (track.bpm > 0.0).then_some(track.bpm))?;
+            lib.store_analysis(track.id, &a)?;
+            a
+        }
+    };
+
+    // A track already on the drive keeps its place, unless an older export named it past
+    // rekordbox's 48-character limit: then it moves to the name rekordbox would give it.
+    let previous = source_to_device.get(&track.path).cloned();
+    let device_path = match &previous {
+        Some(p) if p.split('/').all(|c| c.chars().count() <= NAME_MAX) => p.clone(),
+        _ => {
+            let taken: std::collections::HashSet<&str> = manifest
+                .tracks
+                .iter()
+                .map(|t| t.device_path.as_str())
+                .filter(|p| Some(*p) != previous.as_deref())
+                .collect();
+            let base = device_path_for(track);
+            let mut candidate = base.clone();
+            let mut n = 2;
+            while taken.contains(candidate.as_str()) {
+                let (stem, ext) = match base.rsplit_once('.') {
+                    Some((s, e)) => (s.to_string(), format!(".{e}")),
+                    None => (base.clone(), String::new()),
+                };
+                candidate = format!("{stem} ({n}){ext}");
+                n += 1;
+            }
+            candidate
+        }
+    };
+
+    let dest = on_device(root, &device_path);
+    if let Some(old) = previous.as_deref().filter(|o| *o != device_path) {
+        move_on_device(root, old, &device_path)?;
+        for p in &mut manifest.playlists {
+            for t in &mut p.tracks {
+                if t == old {
+                    *t = device_path.clone();
+                }
+            }
+        }
+        for b in &mut manifest.hot_cue_banks {
+            for e in &mut b.entries {
+                if e.track == old {
+                    e.track = device_path.clone();
+                }
+            }
+        }
+        manifest.tracks.retain(|t| t.device_path != old);
+    }
+    let src_len = std::fs::metadata(&track.path)
+        .with_context(|| format!("source file missing: {}", track.path.display()))?
+        .len();
+    let copied = if std::fs::metadata(&dest).map(|m| m.len()).ok() != Some(src_len) {
+        std::fs::create_dir_all(dest.parent().unwrap())?;
+        std::fs::copy(&track.path, &dest).context("copy audio")?;
+        true
+    } else {
+        false
+    };
+
+    let dir = anlz_dir(&device_path);
+    let anlz = root.join(&dir);
+    std::fs::create_dir_all(&anlz)?;
+    let mp3 = crate::mp3::total_samples(&track.path);
+    let device_analysis = conform_to_length(&analysis, mp3.map(|m| (m.samples, m.rate)));
+    let vbr_total = mp3.map_or(0, |m| m.vbr_samples.min(u64::from(u32::MAX)) as u32);
+    std::fs::write(anlz.join("ANLZ0000.DAT"), build_dat(&device_path, &device_analysis, &track.cues, vbr_total))?;
+    std::fs::write(anlz.join("ANLZ0000.EXT"), build_ext(&device_path, &device_analysis, &track.cues))?;
+    std::fs::write(anlz.join("ANLZ0000.2EX"), build_2ex(&device_path, &device_analysis))?;
+
+    let mut meta = track.clone();
+    meta.duration_s = analysis.duration_s as f32;
+    // rekordbox measures an MP3 by its frames (see `mp3`), and stores whole seconds.
+    if let Some(m) = mp3.filter(|m| m.rate > 0) {
+        meta.duration_s = (m.samples as f64 / f64::from(m.rate)) as f32;
+    }
+    if analysis.sample_rate > 0 {
+        meta.sample_rate = analysis.sample_rate;
+    }
+    let artwork = export_artwork(lib, root, track);
+    let entry = DeviceTrack {
+        artwork,
+        device_path: device_path.clone(),
+        source: track.path.clone(),
+        meta,
+        bpm: analysis.bpm,
+        analyze_path: format!("/{dir}/ANLZ0000.DAT"),
+    };
+    match manifest.tracks.iter_mut().find(|t| t.device_path == device_path) {
+        Some(existing) => *existing = entry,
+        None => manifest.tracks.push(entry),
+    }
+    source_to_device.insert(track.path.clone(), device_path);
+    Ok(copied)
+}
+
+/// Move a track's audio on the drive to a new device path, dropping its old analysis folder
+/// and any album/artist folders left empty.
+fn move_on_device(root: &Path, old: &str, new: &str) -> Result<()> {
+    let from = on_device(root, old);
+    let to = on_device(root, new);
+    if from.exists() {
+        std::fs::create_dir_all(to.parent().unwrap())?;
+        std::fs::rename(&from, &to).with_context(|| format!("move {old} to {new}"))?;
+    }
+    let _ = std::fs::remove_dir_all(root.join(anlz_dir(old)));
+    let mut dir = from;
+    while dir.pop() && dir.starts_with(root.join("Contents")) && dir != root.join("Contents") {
+        if std::fs::remove_dir(&dir).is_err() {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// The analysis as rekordbox writes it to a device: waveforms exactly as long as the track
+/// (one column per 1/150 s, rounded up, of the length rekordbox measures), and no beats whose
+/// bar would run past the end.
+pub fn conform_to_length(a: &Analysis, mp3: Option<(u64, u32)>) -> Analysis {
+    let mut a = a.clone();
+    let (samples, rate) = match mp3 {
+        Some(x) => x,
+        None if a.sample_rate > 0 => ((a.duration_s * f64::from(a.sample_rate)).round() as u64, a.sample_rate),
+        None => return a,
+    };
+    let cols = (samples * 150).div_ceil(u64::from(rate)) as usize;
+    if !a.detail.is_empty() {
+        a.detail.resize(cols, 0);
+    }
+    if !a.color_detail.is_empty() {
+        a.color_detail.resize(cols, 0);
+    }
+    if !a.three_band.is_empty() {
+        a.three_band.resize(cols * 3, 0);
+    }
+    let end_ms = samples * 1000 / u64::from(rate);
+    while a.beats.len() >= 2 {
+        let n = a.beats.len();
+        let interval = u64::from(a.beats[n - 1].time_ms.saturating_sub(a.beats[n - 2].time_ms));
+        if u64::from(a.beats[n - 1].time_ms) + interval > end_ms {
+            a.beats.pop();
+        } else {
+            break;
+        }
+    }
+    a
+}
+
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+/// Interns names into 1-based ids.
+#[derive(Default)]
+struct Names {
+    ids: HashMap<String, u32>,
+    rows: BTreeMap<u32, String>,
+}
+impl Names {
+    fn id(&mut self, name: &str) -> u32 {
+        let name = name.trim();
+        if name.is_empty() {
+            return 0;
+        }
+        if let Some(id) = self.ids.get(name) {
+            return *id;
+        }
+        let id = self.ids.len() as u32 + 1;
+        self.ids.insert(name.to_string(), id);
+        self.rows.insert(id, name.to_string());
+        id
+    }
+}
+
+pub fn build_database(manifest: &DeviceManifest, today: &str) -> Database {
+    let mut artists = Names::default();
+    let mut genres = Names::default();
+    let mut labels = Names::default();
+    let mut keys = Names::default();
+    let mut album_ids: HashMap<(String, u32), u32> = HashMap::new();
+    let mut albums: BTreeMap<u32, (String, u32)> = BTreeMap::new();
+    let mut by_path: HashMap<&str, u32> = HashMap::new();
+    let mut artwork = Names::default();
+    let mut tracks = Vec::new();
+
+    for (i, dt) in manifest.tracks.iter().enumerate() {
+        let id = i as u32 + 1;
+        let m = &dt.meta;
+        by_path.insert(&dt.device_path, id);
+        let artist_id = artists.id(&m.artist);
+        // Like rekordbox: an album's artist is the Album Artist tag, or none.
+        let album_artist = artists.id(&m.album_artist);
+        let album_id = if m.album.trim().is_empty() {
+            0
+        } else {
+            let next = album_ids.len() as u32 + 1;
+            let aid = *album_ids.entry((m.album.trim().to_string(), album_artist)).or_insert(next);
+            albums.entry(aid).or_insert((m.album.trim().to_string(), album_artist));
+            aid
+        };
+        let filename = dt.device_path.rsplit('/').next().unwrap_or_default().to_string();
+        tracks.push(TrackRow {
+            id,
+            title: m.display_title(),
+            artist_id,
+            composer_id: artists.id(&m.composer),
+            original_artist_id: artists.id(&m.original_artist),
+            remixer_id: artists.id(&m.remixer),
+            album_id,
+            genre_id: genres.id(&m.genre),
+            label_id: labels.id(&m.label),
+            key_id: keys.id(&if m.key.is_empty() {
+                String::new()
+            } else if manifest.camelot_keys {
+                crate::key::camelot(&m.key)
+            } else {
+                crate::key::classic(&m.key)
+            }),
+            artwork_id: dt.artwork.as_deref().map(|p| artwork.id(p)).unwrap_or(0),
+            color_id: m.color,
+            rating: m.rating,
+            sample_rate: if m.sample_rate == 0 { 44_100 } else { m.sample_rate },
+            sample_depth: if m.bit_depth == 0 { 16 } else { m.bit_depth },
+            bitrate: m.bitrate,
+            file_size: m.file_size.min(u64::from(u32::MAX)) as u32,
+            duration_s: m.duration_s.floor().clamp(0.0, 65535.0) as u16,
+            tempo: (dt.bpm * 100.0).round() as u32,
+            track_number: m.track_number,
+            disc_number: m.disc_number,
+            year: m.year,
+            play_count: 0,
+            file_type: m.file_type_code(),
+            isrc: m.isrc.clone(),
+            comment: m.comment.clone(),
+            mix_name: String::new(),
+            date_added: m.date_added.clone(),
+            release_date: String::new(),
+            analyze_path: dt.analyze_path.clone(),
+            analyze_date: today.to_string(),
+            filename,
+            file_path: dt.device_path.clone(),
+        });
+    }
+
+    // Folders first (one node per distinct folder path), then playlists inside them.
+    let mut playlists: Vec<PlaylistNode> = Vec::new();
+    let mut folder_ids: HashMap<Vec<String>, u32> = HashMap::new();
+    let mut sort: HashMap<u32, u32> = HashMap::new();
+    let mut next_id = 1u32;
+    let mut node = |playlists: &mut Vec<PlaylistNode>, parent: u32, name: &str, is_folder: bool, track_ids: Vec<u32>| {
+        let order = sort.entry(parent).or_insert(0);
+        let id = next_id;
+        next_id += 1;
+        playlists.push(PlaylistNode { id, parent_id: parent, sort_order: *order, is_folder, name: name.to_string(), track_ids });
+        *order += 1;
+        id
+    };
+    for p in &manifest.playlists {
+        let mut parent = 0;
+        for depth in 1..=p.folder.len() {
+            let path = p.folder[..depth].to_vec();
+            parent = match folder_ids.get(&path) {
+                Some(id) => *id,
+                None => {
+                    let id = node(&mut playlists, parent, &path[depth - 1], true, Vec::new());
+                    folder_ids.insert(path, id);
+                    id
+                }
+            };
+        }
+        let ids = p.tracks.iter().filter_map(|d| by_path.get(d.as_str()).copied()).collect();
+        node(&mut playlists, parent, &p.name, false, ids);
+    }
+
+    // Hot Cue Bank Lists: one point per slot; slots whose track is gone are dropped.
+    let mut bank_points = Vec::new();
+    let mut hot_cue_banks = Vec::new();
+    for (i, b) in manifest.hot_cue_banks.iter().enumerate() {
+        let mut entries = Vec::new();
+        for e in &b.entries {
+            let Some(track_id) = by_path.get(e.track.as_str()).copied() else { continue };
+            let id = bank_points.len() as u32 + 1;
+            bank_points.push(BankPoint { id, track_id, in_ms: e.time_ms, out_ms: e.loop_end_ms });
+            entries.push((track_id, id));
+        }
+        hot_cue_banks.push(BankNode { id: i as u32 + 1, sort_order: i as u32, name: b.name.clone(), entries });
+    }
+
+    let history = manifest
+        .history
+        .iter()
+        .enumerate()
+        .map(|(i, h)| (i as u32 + 1, h.name.clone(), h.tracks.iter().filter_map(|d| by_path.get(d.as_str()).copied()).collect()))
+        .collect();
+
+    Database {
+        history,
+        tracks,
+        artists: artists.rows,
+        albums,
+        genres: genres.rows,
+        labels: labels.rows,
+        keys: keys.rows,
+        artwork: artwork.rows,
+        playlists,
+        today: today.to_string(),
+        hot_cue_banks,
+        bank_points,
+    }
+}
+
+/// Read a drive's `export.pdb` back and compare it with its manifest: every track listed with
+/// its audio and analysis files present, every playlist and bank list with the same tracks in
+/// the same order.
+pub fn check_device(device_root: &Path, manifest: &DeviceManifest) -> DeviceCheck {
+    let mut c = DeviceCheck::default();
+    let pdb_dir = device_root.join("PIONEER/rekordbox");
+    let bytes = match std::fs::read(pdb_dir.join("export.pdb")) {
+        Ok(b) => b,
+        Err(e) => {
+            c.problems.push(format!("export.pdb cannot be read: {e}"));
+            return c;
+        }
+    };
+    if !pdb_dir.join("exportExt.pdb").exists() {
+        c.problems.push("exportExt.pdb is missing".into());
+    }
+    let dev = crate::pdb::read_contents(&bytes);
+    c.tracks = dev.tracks.len();
+    c.playlists = dev.playlists.iter().filter(|p| !p.2).count();
+    c.banks = dev.banks.len();
+    let mut more = 0;
+    let mut problem = |c: &mut DeviceCheck, s: String| {
+        if c.problems.len() < 20 {
+            c.problems.push(s);
+        } else {
+            more += 1;
+        }
+    };
+
+    if dev.tracks.len() != manifest.tracks.len() {
+        problem(&mut c, format!("{} tracks in export.pdb, {} expected", dev.tracks.len(), manifest.tracks.len()));
+    }
+    let on_db: std::collections::HashSet<&str> = dev.tracks.values().map(|s| s.as_str()).collect();
+    for t in &manifest.tracks {
+        let name = t.meta.display_title();
+        if !on_db.contains(t.device_path.as_str()) {
+            problem(&mut c, format!("{name}: not in export.pdb"));
+            continue;
+        }
+        match std::fs::metadata(on_device(device_root, &t.device_path)) {
+            Err(_) => problem(&mut c, format!("{name}: audio file missing on the drive")),
+            Ok(m) => {
+                if let Ok(src) = std::fs::metadata(&t.source) {
+                    if src.len() != m.len() {
+                        problem(&mut c, format!("{name}: audio file on the drive is {} bytes, the source is {}", m.len(), src.len()));
+                    }
+                }
+            }
+        }
+        let anlz = device_root.join(anlz_dir(&t.device_path));
+        for f in ["ANLZ0000.DAT", "ANLZ0000.EXT"] {
+            if !anlz.join(f).exists() {
+                problem(&mut c, format!("{name}: {f} missing"));
+            }
+        }
+    }
+
+    let path_of = |id: &u32| dev.tracks.get(id).cloned().unwrap_or_default();
+    for p in &manifest.playlists {
+        let found = dev.playlists.iter().find(|d| !d.2 && d.3 == p.name && dev.folder_path(d.1) == p.folder);
+        match found {
+            None => problem(&mut c, format!("Playlist {}: not in export.pdb", p.name)),
+            Some(d) => {
+                let paths: Vec<String> = d.4.iter().map(path_of).collect();
+                if paths != p.tracks {
+                    problem(&mut c, format!("Playlist {}: {} tracks on the drive, {} expected", p.name, paths.len(), p.tracks.len()));
+                }
+            }
+        }
+    }
+    for b in &manifest.hot_cue_banks {
+        match dev.banks.iter().find(|d| d.0 == b.name) {
+            None => problem(&mut c, format!("Hot Cue Bank List {}: not in export.pdb", b.name)),
+            Some(d) => {
+                let want: Vec<(String, u32, Option<u32>)> =
+                    b.entries.iter().filter(|e| on_db.contains(e.track.as_str())).map(|e| (e.track.clone(), e.time_ms, e.loop_end_ms)).collect();
+                let got: Vec<(String, u32, Option<u32>)> = d.1.iter().map(|(t, i, o)| (path_of(t), *i, *o)).collect();
+                if want != got {
+                    problem(&mut c, format!("Hot Cue Bank List {}: slots differ from what was exported", b.name));
+                }
+            }
+        }
+    }
+    if more > 0 {
+        c.problems.push(format!("… and {more} more"));
+    }
+    c
+}
+
+/// Offset added to library tag ids on export so they never collide with category ids.
+const TAG_ID_BASE: u32 = 0x100;
+
+/// `exportExt.pdb`: My Tag categories, tags and which tracks carry them. Track ids follow the
+/// same numbering as [`build_database`].
+pub fn build_ext_database(manifest: &DeviceManifest) -> ExtDatabase {
+    let categories = manifest
+        .my_tags
+        .iter()
+        .map(|c| TagCategoryRow {
+            id: c.id,
+            name: c.name.clone(),
+            tags: c.tags.iter().map(|t| (t.id + TAG_ID_BASE, t.name.clone())).collect(),
+        })
+        .collect();
+    let known: std::collections::HashSet<u32> = manifest.my_tags.iter().flat_map(|c| &c.tags).map(|t| t.id).collect();
+    let track_tags = manifest
+        .tracks
+        .iter()
+        .enumerate()
+        .flat_map(|(i, t)| {
+            let known = &known;
+            t.meta.tags.iter().filter(move |g| known.contains(g)).map(move |g| (i as u32 + 1, g + TAG_ID_BASE))
+        })
+        .collect();
+    ExtDatabase { categories, track_tags }
+}
+
+/// Mounted removable volumes (macOS: everything under `/Volumes` except the system disk).
+pub fn list_devices() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Ok(rd) = std::fs::read_dir("/Volumes") {
+        for e in rd.flatten() {
+            let p = e.path();
+            let is_root_link = std::fs::canonicalize(&p).map(|c| c == Path::new("/")).unwrap_or(false);
+            if p.is_dir() && !is_root_link {
+                out.push(p);
+            }
+        }
+    }
+    out.sort();
+    out
+}

@@ -1,0 +1,1304 @@
+//! Left tree: Collection, the playlist/folder tree and connected devices.
+
+use eframe::egui::{self, RichText, Sense};
+use rekordcraft_core::export::ExportRequest;
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+use crate::{theme, App, Category, Confirm, DevNode, DragNode, DragTracks, View};
+
+struct Node {
+    id: u32,
+    depth: usize,
+    name: String,
+    is_folder: bool,
+    /// An intelligent playlist: its tracks come from its conditions.
+    smart: bool,
+    count: usize,
+    open: bool,
+}
+
+enum Action {
+    Select(View),
+    Toggle(u32),
+    NewNode { parent: u32, folder: bool },
+    /// A new intelligent playlist under a folder (0 = root), with its conditions open.
+    NewSmart(u32),
+    EditSmart(u32),
+    StartRename(u32),
+    CommitRename,
+    CancelRename,
+    Delete(u32),
+    Export(u32),
+    AddTracks(u32, Vec<u32>),
+    Move(u32, u32),
+    Eject(PathBuf),
+    /// Show a node of a drive's tree.
+    DeviceNode(PathBuf, DevNode),
+    /// Export tracks, or a playlist (or folder), to a drive.
+    ExportTo(PathBuf, Vec<u32>, Option<u32>),
+    ReloadDevice(PathBuf),
+    ImportDevicePlaylist(PathBuf, usize),
+    ImportDeviceHistory(PathBuf, Vec<usize>),
+    RemoveDevicePlaylist(PathBuf, Vec<String>, String),
+    HistoryToPlaylist(u32),
+    DeleteHistory(u32),
+    /// A new hot cue bank list, filled with the hot cues of these tracks.
+    NewBank(Vec<u32>),
+    DeleteBank(u32),
+    /// Hot cues of tracks into a bank list.
+    AddToBank(u32, Vec<u32>),
+    ExportBankTo(PathBuf, u32),
+    ExportCollection(PathBuf),
+    /// Read a drive back and compare it with what was exported.
+    CheckDevice(PathBuf),
+}
+
+/// Width of the strip of section buttons on the left.
+const STRIP_W: f32 = 31.0;
+/// The toolbar row along the top of the sidebar.
+const TOOLBAR_H: f32 = 23.0;
+/// Distance between the section buttons.
+const STRIP_PITCH: f32 = 20.75;
+/// A section's title row ("Collection").
+const TITLE_H: f32 = 17.0;
+const PANEL_BG: egui::Color32 = egui::Color32::from_gray(0x1e);
+const TITLE_BG: egui::Color32 = egui::Color32::from_gray(0x10);
+
+/// The sections of the strip, top to bottom, as in rekordbox.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub enum Section {
+    Collection,
+    #[default]
+    Playlists,
+    Related,
+    Suggestion,
+    AppleMusic,
+    Streaming,
+    RekordboxXml,
+    Explorer,
+    Devices,
+    CloudLibrary,
+    CloudSync,
+    Histories,
+    Recordings,
+}
+
+impl Section {
+    const ALL: [Section; 13] = [
+        Section::Collection,
+        Section::Playlists,
+        Section::Related,
+        Section::Suggestion,
+        Section::AppleMusic,
+        Section::Streaming,
+        Section::RekordboxXml,
+        Section::Explorer,
+        Section::Devices,
+        Section::CloudLibrary,
+        Section::CloudSync,
+        Section::Histories,
+        Section::Recordings,
+    ];
+
+    fn title(self) -> &'static str {
+        match self {
+            Section::Collection => "Collection",
+            Section::Playlists => "Playlists",
+            Section::Related => "Related Tracks",
+            Section::Suggestion => "Track Suggestion",
+            Section::AppleMusic => "Apple Music",
+            Section::Streaming => "Streaming",
+            Section::RekordboxXml => "rekordbox xml",
+            Section::Explorer => "Explorer",
+            Section::Devices => "Devices",
+            Section::CloudLibrary => "Cloud Library",
+            Section::CloudSync => "Cloud Sync",
+            Section::Histories => "Histories",
+            Section::Recordings => "Recordings",
+        }
+    }
+
+    /// Drawn darkened with a padlock, as rekordbox shows sections the plan lacks.
+    fn locked(self) -> bool {
+        matches!(self, Section::CloudLibrary | Section::CloudSync)
+    }
+}
+
+/// A row of a section: an optional padlock (rekordbox's fixed nodes) or ▸/▾, the label grey
+/// when locked, blue when selected.
+fn section_item(ui: &mut egui::Ui, lock: bool, open: Option<bool>, label: &str, selected: bool, dim: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 18.0), Sense::click());
+    let p = ui.painter();
+    if selected {
+        p.rect_filled(rect, 0.0, theme::ROW_SELECTED);
+    } else if resp.hovered() {
+        p.rect_filled(rect, 0.0, egui::Color32::from_gray(0x2a));
+    }
+    if lock {
+        draw_lock(p, egui::pos2(rect.left() + 8.0, rect.center().y), egui::Color32::from_gray(0x9a));
+    }
+    if let Some(open) = open {
+        p.text(egui::pos2(rect.left() + 9.0, rect.center().y), egui::Align2::CENTER_CENTER, if open { "▼" } else { "▶" }, egui::FontId::proportional(7.0), egui::Color32::from_gray(0xc0));
+    }
+    let c = if dim && !selected { egui::Color32::from_gray(0xa8) } else { egui::Color32::WHITE };
+    p.text(egui::pos2(rect.left() + 19.0, rect.center().y), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(14.3), c);
+    resp
+}
+
+fn empty_note(ui: &mut egui::Ui, text: &str) {
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        ui.add_space(8.0);
+        ui.label(RichText::new(text).color(theme::DIM).size(12.0));
+    });
+}
+
+/// A small padlock centred on `c`.
+fn draw_lock(p: &egui::Painter, c: egui::Pos2, col: egui::Color32) {
+    p.rect_filled(egui::Rect::from_center_size(c + egui::vec2(0.0, 1.5), egui::vec2(8.0, 6.5)), 1.0, col);
+    p.circle_stroke(c + egui::vec2(0.0, -2.0), 2.6, egui::Stroke::new(1.3, col));
+}
+
+/// The icon of a section button, drawn in the 19 pt box centred on `c`.
+fn draw_section_icon(p: &egui::Painter, c: egui::Pos2, s: Section, col: egui::Color32) {
+    let st = egui::Stroke::new(1.3, col);
+    let r = |x0: f32, y0: f32, x1: f32, y1: f32| egui::Rect::from_min_max(c + egui::vec2(x0, y0), c + egui::vec2(x1, y1));
+    match s {
+        Section::Collection => {
+            // A bookmark.
+            p.add(egui::Shape::convex_polygon(vec![c + egui::vec2(-4.5, -6.0), c + egui::vec2(4.5, -6.0), c + egui::vec2(4.5, 6.5), c + egui::vec2(0.0, 2.5), c + egui::vec2(-4.5, 6.5)], col, egui::Stroke::NONE));
+        }
+        Section::Playlists => {
+            // A table: frame, header line and rows.
+            p.rect_stroke(r(-6.0, -6.0, 6.0, 6.0), 0.0, st, egui::StrokeKind::Inside);
+            for y in [-2.0f32, 1.0, 4.0] {
+                p.line_segment([c + egui::vec2(-4.0, y), c + egui::vec2(-2.5, y)], st);
+                p.line_segment([c + egui::vec2(-1.0, y), c + egui::vec2(4.0, y)], st);
+            }
+        }
+        Section::Related => {
+            // Two dots joined by a line.
+            p.line_segment([c + egui::vec2(-4.0, 4.0), c + egui::vec2(4.0, -4.0)], egui::Stroke::new(1.8, col));
+            p.circle_filled(c + egui::vec2(-4.0, 4.0), 2.6, col);
+            p.circle_filled(c + egui::vec2(4.0, -4.0), 2.6, col);
+        }
+        Section::Suggestion => {
+            // A folder with a spark.
+            p.rect_stroke(r(-6.5, -4.0, 6.5, 6.0), 1.0, st, egui::StrokeKind::Inside);
+            p.rect_filled(r(-6.5, -6.0, -1.5, -3.5), 0.5, col);
+            for a in [0.0f32, 1.05, 2.1] {
+                let d = egui::vec2(a.cos(), a.sin()) * 3.5;
+                p.line_segment([c + egui::vec2(0.0, 1.0) - d, c + egui::vec2(0.0, 1.0) + d], egui::Stroke::new(1.0, col));
+            }
+        }
+        Section::AppleMusic => {
+            // A red tile with a note.
+            p.rect_filled(r(-7.5, -7.5, 7.5, 7.5), 2.5, egui::Color32::from_rgb(0xf0, 0x40, 0x55));
+            p.circle_filled(c + egui::vec2(-2.5, 3.5), 2.0, egui::Color32::WHITE);
+            p.circle_filled(c + egui::vec2(3.0, 2.5), 2.0, egui::Color32::WHITE);
+            p.line_segment([c + egui::vec2(-0.8, 3.5), c + egui::vec2(-0.8, -4.5)], egui::Stroke::new(1.3, egui::Color32::WHITE));
+            p.line_segment([c + egui::vec2(4.7, 2.5), c + egui::vec2(4.7, -5.5)], egui::Stroke::new(1.3, egui::Color32::WHITE));
+            p.line_segment([c + egui::vec2(-0.8, -4.5), c + egui::vec2(4.7, -5.5)], egui::Stroke::new(1.6, egui::Color32::WHITE));
+        }
+        Section::Streaming => {
+            // A green disc with three arcs.
+            p.circle_filled(c, 7.0, egui::Color32::from_rgb(0x1e, 0xb8, 0x55));
+            for (k, y) in [-2.5f32, 0.5, 3.2].into_iter().enumerate() {
+                let w = 4.5 - k as f32;
+                let pts: Vec<egui::Pos2> = (0..=6).map(|i| c + egui::vec2(-w + 2.0 * w * i as f32 / 6.0, y - 1.2 * (1.0 - ((i as f32 / 3.0) - 1.0).powi(2)))).collect();
+                p.add(egui::Shape::line(pts, egui::Stroke::new(1.3, egui::Color32::BLACK)));
+            }
+        }
+        Section::RekordboxXml => {
+            // ‹ › inside a square.
+            p.rect_stroke(r(-6.0, -6.0, 6.0, 6.0), 1.0, st, egui::StrokeKind::Inside);
+            p.line_segment([c + egui::vec2(-1.0, -3.0), c + egui::vec2(-3.5, 0.0)], st);
+            p.line_segment([c + egui::vec2(-3.5, 0.0), c + egui::vec2(-1.0, 3.0)], st);
+            p.line_segment([c + egui::vec2(1.0, -3.0), c + egui::vec2(3.5, 0.0)], st);
+            p.line_segment([c + egui::vec2(3.5, 0.0), c + egui::vec2(1.0, 3.0)], st);
+        }
+        Section::Explorer => {
+            // A laptop.
+            p.rect_stroke(r(-5.5, -5.0, 5.5, 2.5), 0.5, st, egui::StrokeKind::Inside);
+            p.line_segment([c + egui::vec2(-7.0, 5.0), c + egui::vec2(7.0, 5.0)], egui::Stroke::new(1.6, col));
+        }
+        Section::Devices => {
+            // A USB stick.
+            p.rect_stroke(r(-4.0, -1.0, 4.0, 7.0), 0.5, st, egui::StrokeKind::Inside);
+            p.rect_stroke(r(-2.5, -6.5, 2.5, -1.0), 0.0, st, egui::StrokeKind::Inside);
+            p.rect_filled(r(-1.5, -5.0, -0.5, -3.5), 0.0, col);
+            p.rect_filled(r(0.5, -5.0, 1.5, -3.5), 0.0, col);
+        }
+        Section::CloudLibrary | Section::CloudSync => {
+            // A cloud.
+            p.circle_filled(c + egui::vec2(-3.0, 1.0), 3.5, col);
+            p.circle_filled(c + egui::vec2(1.0, -1.5), 4.5, col);
+            p.circle_filled(c + egui::vec2(4.5, 1.5), 3.0, col);
+            p.rect_filled(r(-3.0, 1.0, 4.5, 4.5), 0.0, col);
+        }
+        Section::Histories => {
+            // A clock with a turning arrow.
+            let pts: Vec<egui::Pos2> = (0..=16).map(|i| {
+                let t = -2.6 + 5.2 * i as f32 / 16.0 + std::f32::consts::FRAC_PI_2;
+                c + egui::vec2(t.cos(), t.sin()) * 6.0
+            }).collect();
+            p.add(egui::Shape::line(pts, st));
+            p.add(egui::Shape::convex_polygon(vec![c + egui::vec2(-7.5, -2.0), c + egui::vec2(-3.0, -2.5), c + egui::vec2(-6.0, 1.5)], col, egui::Stroke::NONE));
+            p.line_segment([c, c + egui::vec2(0.0, -3.5)], st);
+            p.line_segment([c, c + egui::vec2(2.5, 1.5)], st);
+        }
+        Section::Recordings => {
+            // A ring with a dot: record.
+            p.circle_stroke(c, 6.5, egui::Stroke::new(1.5, col));
+            p.circle_filled(c, 4.0, col);
+        }
+    }
+}
+
+/// A full-width row of the Collection tree: indent, an optional ▸/▾ arrow, the label, and a
+/// blue bar when selected (rekordbox's tree look).
+fn tree_row(ui: &mut egui::Ui, depth: usize, open: Option<bool>, label: &str, selected: bool) -> egui::Response {
+    tree_row_ex(ui, depth, open, label, None, selected, Sense::click())
+}
+
+/// A tree row with an optional track count, right-aligned in its own column as in rekordbox.
+fn tree_row_ex(ui: &mut egui::Ui, depth: usize, open: Option<bool>, label: &str, count: Option<usize>, selected: bool, sense: Sense) -> egui::Response {
+    let h = 19.0;
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), h), sense);
+    let p = ui.painter();
+    if selected {
+        p.rect_filled(rect, 0.0, theme::ROW_SELECTED);
+    } else if resp.hovered() {
+        p.rect_filled(rect, 0.0, egui::Color32::from_gray(0x2a));
+    }
+    let mut x = rect.left() + 12.0 + depth as f32 * 14.0;
+    if let Some(open) = open {
+        p.text(egui::pos2(x - 11.0, rect.center().y), egui::Align2::LEFT_CENTER, if open { "▼" } else { "▶" }, egui::FontId::proportional(8.5), theme::TEXT);
+    }
+    x += 2.0;
+    let count_w = if count.is_some() { 44.0 } else { 0.0 };
+    let clip = egui::Rect::from_min_max(rect.min, egui::pos2(rect.right() - count_w, rect.bottom()));
+    p.with_clip_rect(clip).text(egui::pos2(x, rect.center().y), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(14.3), theme::TEXT);
+    if let Some(n) = count {
+        p.text(egui::pos2(rect.right() - 10.0, rect.center().y), egui::Align2::RIGHT_CENTER, n.to_string(), egui::FontId::proportional(14.3), theme::TEXT);
+    }
+    resp
+}
+
+/// A top-level folder row of the tree (Playlists, Histories, Explorer, Devices) that opens
+/// and closes; its state is kept between runs.
+fn section_row(ui: &mut egui::Ui, key: &str, label: &str) -> (bool, egui::Response) {
+    let id = egui::Id::unique(("section-open", key));
+    let open = ui.ctx().data_mut(|d| *d.get_persisted_mut_or(id, true));
+    let r = tree_row_ex(ui, 0, Some(open), label, None, false, Sense::click());
+    if r.clicked() {
+        ui.ctx().data_mut(|d| d.insert_persisted(id, !open));
+    }
+    (open, r)
+}
+
+/// A small drive: a rounded body with a light at the front.
+fn draw_drive(p: &egui::Painter, c: egui::Pos2, col: egui::Color32) {
+    let body = egui::Rect::from_center_size(c, egui::vec2(9.0, 12.0));
+    p.rect_stroke(body, 1.5, egui::Stroke::new(1.2, col), egui::StrokeKind::Inside);
+    p.rect_filled(egui::Rect::from_center_size(c + egui::vec2(0.0, -6.5), egui::vec2(5.0, 2.5)), 0.0, col);
+    p.circle_filled(c + egui::vec2(0.0, 3.0), 1.2, col);
+}
+
+/// Tracks or a playlist dropped on a drive's row are exported there.
+fn drop_export(ui: &egui::Ui, r: &egui::Response, d: &std::path::Path, actions: &mut Vec<Action>) {
+    if r.dnd_hover_payload::<DragTracks>().is_some() || r.dnd_hover_payload::<DragNode>().is_some() {
+        ui.painter().rect_stroke(r.rect, 0.0, egui::Stroke::new(1.0, theme::ACCENT), egui::StrokeKind::Inside);
+    }
+    if let Some(t) = r.dnd_release_payload::<DragTracks>() {
+        actions.push(Action::ExportTo(d.to_path_buf(), t.0.clone(), None));
+    }
+    if let Some(n) = r.dnd_release_payload::<DragNode>() {
+        actions.push(Action::ExportTo(d.to_path_buf(), vec![], Some(n.0)));
+    }
+}
+
+fn open_id(id: u32) -> egui::Id {
+    egui::Id::unique(("folder-open", id))
+}
+
+impl App {
+    /// Values under a Collection browsing node, with their track counts, sorted (newest first
+    /// for dates).
+    fn category_values(&self, cat: Category) -> Vec<(String, usize)> {
+        let mut m: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+        for t in &self.lib.tracks {
+            *m.entry(cat.value(t)).or_default() += 1;
+        }
+        let mut v: Vec<(String, usize)> = m.into_iter().collect();
+        if cat == Category::DateAdded {
+            v.reverse();
+        } else {
+            v.sort_by(|a, b| (a.0.is_empty(), a.0.to_lowercase()).cmp(&(b.0.is_empty(), b.0.to_lowercase())));
+        }
+        v
+    }
+
+    fn flatten(&self, ctx: &egui::Context, parent: u32, depth: usize, out: &mut Vec<Node>) {
+        let mut kids = self.lib.children(parent);
+        // Folders first, then playlists, each in creation order (rekordbox keeps manual order;
+        // this keeps it stable and predictable).
+        kids.sort_by_key(|p| !p.is_folder);
+        for p in kids {
+            let open = ctx.data_mut(|d| *d.get_persisted_mut_or(open_id(p.id), true));
+            let count = if p.is_folder { self.lib.children(p.id).len() } else { p.track_ids.len() };
+            out.push(Node { id: p.id, depth, name: p.name.clone(), is_folder: p.is_folder, smart: p.smart.is_some(), count, open });
+            if p.is_folder && open {
+                self.flatten(ctx, p.id, depth + 1, out);
+            }
+        }
+    }
+
+    pub fn sidebar(&mut self, ui: &mut egui::Ui) {
+        let mut actions = Vec::new();
+        // rekordbox's layout: a toolbar row along the top, the strip of section buttons on the
+        // left, and the chosen section beside it.
+        let full = ui.available_rect_before_wrap();
+        ui.painter().rect_filled(full, 0.0, PANEL_BG);
+        // The sub browser's tree has no toolbar.
+        let bar_h = if self.in_sub { 4.0 } else { TOOLBAR_H };
+        let toolbar = egui::Rect::from_min_max(full.min, egui::pos2(full.right(), full.top() + bar_h));
+        let strip = egui::Rect::from_min_max(egui::pos2(full.left(), toolbar.bottom()), egui::pos2(full.left() + STRIP_W, full.bottom()));
+        let panel = egui::Rect::from_min_max(egui::pos2(strip.right() + 8.0, toolbar.bottom()), full.right_bottom());
+        if !self.in_sub {
+            self.sidebar_toolbar(ui, toolbar);
+        }
+        self.strip_buttons(ui, strip);
+        ui.advance_cursor_after_rect(full);
+
+        let mut section = self.prefs.sidebar_section;
+        if self.prefs.settings.hidden_sections.contains(&section) {
+            section = Section::Playlists;
+        }
+        let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(panel).layout(egui::Layout::top_down(egui::Align::Min)));
+        let ui = &mut ui;
+        ui.spacing_mut().item_spacing.y = 0.0;
+        if section == Section::Playlists {
+            self.playlists_section(ui, &mut actions);
+        } else {
+            // Every other section opens with its name in a dark title row.
+            let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), TITLE_H), Sense::hover());
+            ui.painter().rect_filled(r, 0.0, TITLE_BG);
+            ui.painter().text(egui::pos2(r.left() + 5.0, r.center().y), egui::Align2::LEFT_CENTER, section.title(), egui::FontId::proportional(13.5), egui::Color32::WHITE);
+            ui.add_space(1.0);
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                match section {
+                    Section::Collection => self.collection_section(ui, &mut actions),
+                    Section::Histories => self.histories_section(ui, &mut actions),
+                    Section::Explorer => self.explorer_section(ui, &mut actions),
+                    Section::Devices => self.devices_section(ui, &mut actions),
+                    Section::Related => {
+                        let on = self.prefs.related_panel;
+                        if tree_row_ex(ui, 0, None, "Related Tracks panel", None, on, Sense::click()).on_hover_text("Tracks that mix with the loaded one, at the right of the list").clicked() {
+                            self.prefs.related_panel = !on;
+                            self.save_prefs();
+                        }
+                    }
+                    Section::RekordboxXml => {
+                        if tree_row_ex(ui, 0, None, "Import collection xml…", None, false, Sense::click())
+                            .on_hover_text("In rekordbox choose File → Export Collection in xml format, then pick that file.")
+                            .clicked()
+                        {
+                            if let Some(f) = rfd::FileDialog::new().add_filter("rekordbox xml", &["xml"]).pick_file() {
+                                self.import_rekordbox(&f);
+                            }
+                        }
+                        let folder = self.lib.playlists.iter().find(|p| p.parent == 0 && p.is_folder && p.name == rekordcraft_core::rbxml::IMPORT_FOLDER).map(|p| p.id);
+                        if let Some(id) = folder {
+                            let sel = self.view == View::Playlist(id);
+                            if tree_row_ex(ui, 0, None, &format!("{} (imported)", rekordcraft_core::rbxml::IMPORT_FOLDER), None, sel, Sense::click()).clicked() {
+                                actions.push(Action::Select(View::Playlist(id)));
+                            }
+                        }
+                    }
+                    _ => {
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            ui.add_space(8.0);
+                            ui.label(RichText::new("Not available in rekordcraft").color(theme::DIM).size(12.5));
+                        });
+                    }
+                }
+            });
+        }
+
+        for a in actions {
+            self.sidebar_action(ui.ctx(), a);
+        }
+    }
+
+    /// The toolbar row over the sidebar: › hides the panel, then the panel toggles and the
+    /// panels menu, as rekordbox lays them out.
+    fn sidebar_toolbar(&mut self, ui: &mut egui::Ui, row: egui::Rect) {
+        let cy = row.center().y;
+        let x0 = row.left();
+        let hover_col = |r: &egui::Response| if r.hovered() { egui::Color32::WHITE } else { egui::Color32::from_gray(0x9a) };
+        // ›: hide or show the panel (only the strip stays).
+        let r = egui::Rect::from_center_size(egui::pos2(x0 + 15.0, cy), egui::vec2(16.0, 18.0));
+        let resp = ui.interact(r, ui.scope_id().with("tb-collapse"), Sense::click());
+        let c = hover_col(&resp);
+        let st = egui::Stroke::new(1.6, c);
+        let (dx, flip) = if self.prefs.tree_collapsed { (0.0, -1.0) } else { (0.0, 1.0) };
+        ui.painter().line_segment([egui::pos2(x0 + 13.0 + dx, cy - 4.5), egui::pos2(x0 + 13.0 + 4.0 * flip + dx, cy)], st);
+        ui.painter().line_segment([egui::pos2(x0 + 13.0 + 4.0 * flip + dx, cy), egui::pos2(x0 + 13.0 + dx, cy + 4.5)], st);
+        if resp.on_hover_text(if self.prefs.tree_collapsed { "Show the panel" } else { "Hide the panel" }).clicked() {
+            self.prefs.tree_collapsed = !self.prefs.tree_collapsed;
+            self.save_prefs();
+        }
+        if self.prefs.tree_collapsed {
+            return;
+        }
+        let p = ui.painter().clone();
+        let gray = |on: bool, r: &egui::Response| if on { egui::Color32::WHITE } else if r.hovered() { egui::Color32::from_gray(0xc0) } else { egui::Color32::from_gray(0x8a) };
+        // ▭: show or hide the sub browser (a second tree and list under the first).
+        let r = egui::Rect::from_center_size(egui::pos2(x0 + 58.5, cy), egui::vec2(15.0, 12.0));
+        let resp = ui.interact(r.expand(2.0), ui.scope_id().with("tb-sub"), Sense::click()).on_hover_text("Show/hide the sub browser");
+        let on = self.prefs.sub_browser;
+        let c = gray(on, &resp);
+        p.rect_stroke(r, 1.0, egui::Stroke::new(1.2, c), egui::StrokeKind::Inside);
+        p.rect_filled(egui::Rect::from_min_max(r.min, egui::pos2(r.right(), r.top() + 3.5)), 0.0, c);
+        if on {
+            p.rect_filled(egui::Rect::from_min_max(egui::pos2(r.left(), r.center().y + 1.0), r.right_bottom()), 0.0, c);
+        }
+        if resp.clicked() {
+            self.prefs.sub_browser = !on;
+            self.save_prefs();
+        }
+        // TAG, REQ and the three palette banks pick what the bar over the list shows.
+        let small = |x: f32, w: f32| egui::Rect::from_min_size(egui::pos2(x0 + x, cy - 4.5), egui::vec2(w, 9.5));
+        let src = self.prefs.palette_src;
+        let mut pick: Option<u8> = None;
+        for (k, label, tip) in [(0u8, "TAG", "Tag List"), (1, "REQ", "Request Catalog")] {
+            let r = small(77.0 + k as f32 * 27.0, 22.0);
+            let resp = ui.interact(r.expand(2.0), ui.scope_id().with(("tb-src", k)), Sense::click());
+            let tip = if k == 0 { format!("{tip} ({}/100)", self.prefs.tag_list.len()) } else { tip.to_string() };
+            let resp = resp.on_hover_text(tip);
+            let on = src == k;
+            let c = gray(on, &resp);
+            p.rect_stroke(r, 0.0, egui::Stroke::new(1.0, c), egui::StrokeKind::Inside);
+            p.text(r.center(), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(8.0), c);
+            if resp.clicked() {
+                pick = Some(k);
+            }
+            if k == 0 {
+                if let Some(d) = resp.dnd_release_payload::<DragTracks>() {
+                    for id in d.0.iter() {
+                        if !self.prefs.tag_list.contains(id) && self.prefs.tag_list.len() < 100 {
+                            self.prefs.tag_list.push(*id);
+                        }
+                    }
+                    self.save_prefs();
+                }
+            }
+        }
+        for k in 0..3u8 {
+            let r = small(131.0 + k as f32 * 27.0, 22.0);
+            let resp = ui.interact(r.expand(2.0), ui.scope_id().with(("tb-bank", k)), Sense::click()).on_hover_text(format!("Select Palette Bank {}", k + 1));
+            let on = src == 2 + k;
+            p.rect_filled(r, 0.0, if on { egui::Color32::from_gray(0xa0) } else { egui::Color32::BLACK });
+            p.rect_stroke(r, 0.0, egui::Stroke::new(1.0, gray(on, &resp)), egui::StrokeKind::Inside);
+            if resp.clicked() {
+                pick = Some(2 + k);
+            }
+        }
+        if let Some(k) = pick {
+            self.prefs.palette_src = k;
+            self.prefs.show_palette = true;
+            self.save_prefs();
+        }
+        // ☰ ⌄: open the bar to show the Tag List's or the palette playlists' tracks.
+        let r = egui::Rect::from_min_size(egui::pos2(x0 + 211.0, cy - 8.0), egui::vec2(32.0, 16.0));
+        let resp = ui.interact(r, ui.scope_id().with("tb-palette"), Sense::click()).on_hover_text("Show/Hide playlists in Tag List/Palette");
+        let on = self.prefs.palette_open && self.prefs.show_palette;
+        let c = if on { egui::Color32::from_rgb(0x2a, 0x8c, 0xff) } else { hover_col(&resp) };
+        for k in 0..3 {
+            let y = cy - 4.0 + k as f32 * 4.0;
+            p.rect_filled(egui::Rect::from_min_size(egui::pos2(x0 + 212.0, y - 0.8), egui::vec2(2.0, 1.8)), 0.0, c);
+            p.rect_filled(egui::Rect::from_min_size(egui::pos2(x0 + 216.0, y - 0.8), egui::vec2(10.0, 1.8)), 0.0, c);
+        }
+        let o = egui::pos2(x0 + 236.0, cy);
+        let d = if on { -1.0 } else { 1.0 };
+        p.line_segment([o + egui::vec2(-4.0, -2.0 * d), o + egui::vec2(0.0, 2.0 * d)], egui::Stroke::new(1.3, c));
+        p.line_segment([o + egui::vec2(0.0, 2.0 * d), o + egui::vec2(4.0, -2.0 * d)], egui::Stroke::new(1.3, c));
+        if resp.clicked() {
+            self.prefs.palette_open = !on;
+            self.prefs.show_palette = true;
+            self.save_prefs();
+        }
+    }
+
+    /// The strip of section buttons: a boxed icon each, the current one lit blue with a blue
+    /// mark at the edge; sections rekordcraft lacks are drawn locked. The mobile and sync
+    /// icons sit at the bottom.
+    fn strip_buttons(&mut self, ui: &mut egui::Ui, strip: egui::Rect) {
+        let cx = strip.left() + 16.5;
+        let hidden = self.prefs.settings.hidden_sections.clone();
+        for (k, s) in Section::ALL.into_iter().filter(|s| !hidden.contains(s)).enumerate() {
+            let c = egui::pos2(cx, strip.top() + 13.5 + k as f32 * STRIP_PITCH);
+            let r = egui::Rect::from_center_size(c, egui::vec2(19.0, 19.0));
+            let locked = s.locked();
+            let resp = ui.interact(r.expand(1.0), ui.scope_id().with(("strip", k)), if locked { Sense::hover() } else { Sense::click() });
+            let on = self.prefs.sidebar_section == s && !self.prefs.tree_collapsed;
+            let p = ui.painter();
+            if locked {
+                p.rect_filled(r, 2.0, egui::Color32::from_gray(0x0c));
+            } else {
+                p.rect_filled(r, 2.0, if on { egui::Color32::from_rgb(0x2c, 0x47, 0x66) } else { egui::Color32::from_gray(0x0c) });
+                let border = if on || resp.hovered() { egui::Color32::WHITE } else { egui::Color32::from_gray(0x6a) };
+                p.rect_stroke(r, 2.0, egui::Stroke::new(1.0, border), egui::StrokeKind::Inside);
+            }
+            if on {
+                p.rect_filled(egui::Rect::from_min_max(egui::pos2(strip.left() + 1.0, r.top() - 1.0), egui::pos2(strip.left() + 2.5, r.bottom() + 1.0)), 0.0, egui::Color32::from_rgb(0x40, 0x6f, 0xdb));
+            }
+            draw_section_icon(p, c, s, if locked { egui::Color32::from_gray(0x50) } else { egui::Color32::WHITE });
+            if locked {
+                draw_lock(p, c + egui::vec2(-1.0, 1.0), egui::Color32::from_gray(0x80));
+            }
+            let resp = resp.on_hover_text(if locked { format!("{}: not available in rekordcraft", s.title()) } else { s.title().to_string() });
+            if resp.clicked() {
+                self.prefs.sidebar_section = s;
+                self.prefs.tree_collapsed = false;
+                self.save_prefs();
+            }
+        }
+        // Bottom: mobile devices over Wi-Fi and the sync manager (not available here).
+        for (k, tip) in ["Mobile devices: not available in rekordcraft", "Sync Manager: not available in rekordcraft"].into_iter().enumerate() {
+            let c = egui::pos2(cx + 1.0, strip.bottom() - 63.0 + k as f32 * 35.0);
+            let r = egui::Rect::from_center_size(c, egui::vec2(20.0, 20.0));
+            ui.interact(r, ui.scope_id().with(("strip-bottom", k)), Sense::hover()).on_hover_text(tip);
+            let p = ui.painter();
+            let col = egui::Color32::from_gray(0xd8);
+            if k == 0 {
+                // A phone with Wi-Fi arcs.
+                p.rect_stroke(egui::Rect::from_min_size(c + egui::vec2(2.0, -8.0), egui::vec2(7.0, 15.0)), 1.0, egui::Stroke::new(1.3, col), egui::StrokeKind::Inside);
+                for (rad, a) in [(3.0f32, 1.0f32), (6.0, 1.0), (9.0, 1.0)] {
+                    let o = c + egui::vec2(-2.0, 5.0);
+                    let pts: Vec<egui::Pos2> = (0..=8).map(|i| {
+                        let t = std::f32::consts::PI * (1.25 + 0.5 * i as f32 / 8.0);
+                        o + egui::vec2(t.cos(), t.sin()) * rad * a
+                    }).collect();
+                    p.add(egui::Shape::line(pts, egui::Stroke::new(1.4, col)));
+                }
+            } else {
+                // Two arrows round a circle.
+                let pts = |a0: f32, a1: f32| -> Vec<egui::Pos2> { (0..=12).map(|i| { let t = a0 + (a1 - a0) * i as f32 / 12.0; c + egui::vec2(t.cos(), t.sin()) * 6.5 }).collect() };
+                p.add(egui::Shape::line(pts(3.6, 5.9), egui::Stroke::new(1.8, col)));
+                p.add(egui::Shape::line(pts(0.5, 2.8), egui::Stroke::new(1.8, col)));
+                p.add(egui::Shape::convex_polygon(vec![c + egui::vec2(7.5, -5.5), c + egui::vec2(9.5, 0.5), c + egui::vec2(3.5, -0.5)], col, egui::Stroke::NONE));
+                p.add(egui::Shape::convex_polygon(vec![c + egui::vec2(-7.5, 5.5), c + egui::vec2(-9.5, -0.5), c + egui::vec2(-3.5, 0.5)], col, egui::Stroke::NONE));
+            }
+        }
+    }
+
+    /// The left panel while the tree is hidden: the toolbar's › and the strip.
+    pub fn sidebar_strip_only(&mut self, ui: &mut egui::Ui) {
+        let full = ui.available_rect_before_wrap();
+        ui.painter().rect_filled(full, 0.0, PANEL_BG);
+        let toolbar = egui::Rect::from_min_max(full.min, egui::pos2(full.right(), full.top() + TOOLBAR_H));
+        let strip = egui::Rect::from_min_max(egui::pos2(full.left(), toolbar.bottom()), full.right_bottom());
+        self.sidebar_toolbar(ui, toolbar);
+        self.strip_buttons(ui, strip);
+        ui.advance_cursor_after_rect(full);
+    }
+
+    /// Collection: All, then Date Added, Genre, Artist and Album (locked, as rekordbox marks
+    /// them); each opens to its values.
+    fn collection_section(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        if section_item(ui, false, None, "All", self.view == View::Collection, false).clicked() {
+            actions.push(Action::Select(View::Collection));
+        }
+        for cat in Category::ALL {
+            let open_key = egui::Id::unique(("cat-open", cat.name()));
+            let open = ui.ctx().data_mut(|d| *d.get_persisted_mut_or(open_key, false));
+            let selected = self.view == View::Category(cat, None);
+            let r = section_item(ui, false, Some(open), cat.name(), selected, false);
+            if r.clicked() {
+                ui.ctx().data_mut(|d| d.insert_persisted(open_key, !open || !selected));
+                actions.push(Action::Select(View::Category(cat, None)));
+            }
+            if open {
+                for (v, n) in self.category_values(cat) {
+                    let label = if v.is_empty() { "(none)".to_string() } else { v.clone() };
+                    let sel = self.view == View::Category(cat, Some(v.clone()));
+                    let r = tree_row_ex(ui, 2, None, &label, Some(n), sel, Sense::click());
+                    if r.clicked() {
+                        actions.push(Action::Select(View::Category(cat, Some(v))));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Playlists: the Tree View / Column View tabs, All Tracks and the playlist tree.
+    fn playlists_section(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        ui.add_space(4.0);
+        let (row, _) = ui.allocate_exact_size(egui::vec2(ui.available_width() - 4.0, 20.0), Sense::hover());
+        // The playlist search button, left of the tabs: a page with a magnifier (Preferences ›
+        // Layout › Playlist search filter hides it).
+        let show_search = self.prefs.settings.playlist_search;
+        if !show_search && self.prefs.tree_search {
+            self.prefs.tree_search = false;
+        }
+        let sr = egui::Rect::from_center_size(egui::pos2(row.left() + 9.0, row.center().y), egui::vec2(14.0, 15.0));
+        let resp = ui.interact(sr.expand(2.0), ui.scope_id().with("pl-search"), if show_search { Sense::click() } else { Sense::hover() });
+        let resp = if show_search { resp.on_hover_text("Displays the playlist search filter") } else { resp };
+        let on = self.prefs.tree_search;
+        let c = if on { egui::Color32::from_rgb(0x2a, 0x8c, 0xff) } else if resp.hovered() { egui::Color32::WHITE } else { egui::Color32::from_gray(0xb0) };
+        if show_search {
+            ui.painter().rect_stroke(sr, 1.0, egui::Stroke::new(1.2, c), egui::StrokeKind::Inside);
+            let lens = sr.center() + egui::vec2(0.5, 0.5);
+            ui.painter().circle_stroke(lens, 3.0, egui::Stroke::new(1.2, c));
+            ui.painter().line_segment([lens + egui::vec2(2.2, 2.2), lens + egui::vec2(4.5, 4.5)], egui::Stroke::new(1.5, c));
+        }
+        if show_search && resp.clicked() {
+            self.prefs.tree_search = !on;
+            if on {
+                ui.ctx().data_mut(|d| d.remove::<String>(egui::Id::unique("tree-query")));
+            }
+            self.save_prefs();
+        }
+        let tabs = egui::Rect::from_min_max(egui::pos2(row.left() + if show_search { 20.0 } else { 0.0 }, row.top()), row.right_bottom());
+        let half = tabs.width() / 2.0;
+        for (k, name) in ["Tree View", "Column View"].into_iter().enumerate() {
+            let r = egui::Rect::from_min_size(egui::pos2(tabs.left() + k as f32 * half, tabs.top()), egui::vec2(half, tabs.height()));
+            let resp = ui.interact(r, ui.scope_id().with(("tree-tab", k)), Sense::click());
+            let on = self.prefs.column_view == (k == 1);
+            let fill = if on { egui::Color32::from_rgb(0x40, 0x6f, 0xdb) } else { egui::Color32::from_gray(0x45) };
+            ui.painter().rect_filled(r, 0.0, fill);
+            let color = if on { egui::Color32::WHITE } else { egui::Color32::from_gray(0xb0) };
+            ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, name, egui::FontId::proportional(12.0), color);
+            if resp.clicked() && !on {
+                self.prefs.column_view = k == 1;
+                self.save_prefs();
+            }
+        }
+        ui.add_space(4.0);
+        // The playlist search field (the toolbar's search button): lists matching playlists flat.
+        let qid = egui::Id::unique("tree-query");
+        let mut query = ui.ctx().data_mut(|d| d.get_temp::<String>(qid)).unwrap_or_default();
+        if self.prefs.tree_search {
+            let edit = egui::TextEdit::singleline(&mut query)
+                .hint_text("Search playlists")
+                .desired_width(ui.available_width() - 4.0)
+                .background_color(egui::Color32::BLACK);
+            if ui.add(edit).changed() {
+                ui.ctx().data_mut(|d| d.insert_temp(qid, query.clone()));
+            }
+            ui.add_space(4.0);
+        }
+        let query = query.trim().to_lowercase();
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 1.0;
+            if self.prefs.settings.all_tracks_in_playlists {
+                let all = tree_row_ex(ui, 0, None, "♪ All Tracks", Some(self.lib.tracks.len()), self.view == View::Collection, Sense::click());
+                if all.clicked() {
+                    actions.push(Action::Select(View::Collection));
+                }
+            }
+            if self.prefs.column_view {
+                for cat in Category::ALL {
+                    let open_key = egui::Id::unique(("cat-open", cat.name()));
+                    let open = ui.ctx().data_mut(|d| *d.get_persisted_mut_or(open_key, false));
+                    let selected = self.view == View::Category(cat, None);
+                    let r = tree_row(ui, 1, Some(open), cat.name(), selected);
+                    if r.clicked() {
+                        ui.ctx().data_mut(|d| d.insert_persisted(open_key, !open || !selected));
+                        actions.push(Action::Select(View::Category(cat, None)));
+                    }
+                    if open {
+                        for (v, n) in self.category_values(cat) {
+                            let label = if v.is_empty() { "(none)".to_string() } else { v.clone() };
+                            let sel = self.view == View::Category(cat, Some(v.clone()));
+                            if tree_row_ex(ui, 2, None, &label, Some(n), sel, Sense::click()).clicked() {
+                                actions.push(Action::Select(View::Category(cat, Some(v))));
+                            }
+                        }
+                    }
+                }
+                return;
+            }
+            let (pl_open, header) = section_row(ui, "playlists", "Playlists");
+            // ⊕ at the right of the row: a new playlist or folder at the top level.
+            let plus = egui::Rect::from_min_size(egui::pos2(header.rect.right() - 22.0, header.rect.top()), egui::vec2(18.0, header.rect.height()));
+            let mut plus_ui = ui.new_child(egui::UiBuilder::new().max_rect(plus));
+            let b = egui::Button::new(RichText::new("⊕").size(13.0).color(theme::TEXT)).frame(false);
+            egui::containers::menu::MenuButton::from_button(b).ui(&mut plus_ui, |ui| {
+                if ui.button("New Playlist").clicked() {
+                    actions.push(Action::NewNode { parent: 0, folder: false });
+                    ui.close();
+                }
+                if ui.button("New Intelligent Playlist").clicked() {
+                    actions.push(Action::NewSmart(0));
+                    ui.close();
+                }
+                if ui.button("New Folder").clicked() {
+                    actions.push(Action::NewNode { parent: 0, folder: true });
+                    ui.close();
+                }
+            });
+            // Dropping a node on the header moves it to the root.
+            if let Some(p) = header.dnd_release_payload::<DragNode>() {
+                actions.push(Action::Move(p.0, 0));
+            }
+            if header.dnd_hover_payload::<DragNode>().is_some() {
+                ui.painter().rect_stroke(header.rect, 0.0, egui::Stroke::new(1.0, theme::ACCENT), egui::StrokeKind::Inside);
+            }
+            let mut nodes = Vec::new();
+            if !query.is_empty() {
+                for p in self.lib.playlists.iter().filter(|p| !p.is_folder && p.name.to_lowercase().contains(&query)) {
+                    nodes.push(Node { id: p.id, depth: 0, name: p.name.clone(), is_folder: false, smart: p.smart.is_some(), count: p.track_ids.len(), open: false });
+                }
+                if nodes.is_empty() {
+                    empty_note(ui, "No playlists match");
+                }
+            } else if pl_open {
+                self.flatten(ui.ctx(), 0, 0, &mut nodes);
+            }
+            for node in &nodes {
+                self.node_row(ui, node, actions);
+            }
+            if query.is_empty() && self.prefs.settings.hot_cue_bank_lists {
+                self.banks_section(ui, actions);
+            }
+        });
+    }
+
+    /// Hot Cue Bank Lists, under the playlists: ⊕ makes one; dropping tracks on one adds
+    /// their hot cues.
+    fn banks_section(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        ui.add_space(6.0);
+        let (open, header) = section_row(ui, "banks", "Hot Cue Bank Lists");
+        let plus = egui::Rect::from_min_size(egui::pos2(header.rect.right() - 22.0, header.rect.top()), egui::vec2(18.0, header.rect.height()));
+        let mut plus_ui = ui.new_child(egui::UiBuilder::new().max_rect(plus));
+        let b = egui::Button::new(RichText::new("⊕").size(13.0).color(theme::TEXT)).frame(false);
+        if plus_ui.add(b).on_hover_text("New Hot Cue Bank List").clicked() {
+            actions.push(Action::NewBank(vec![]));
+        }
+        if header.dnd_hover_payload::<DragTracks>().is_some() {
+            ui.painter().rect_stroke(header.rect, 0.0, egui::Stroke::new(1.0, theme::ACCENT), egui::StrokeKind::Inside);
+        }
+        if let Some(t) = header.dnd_release_payload::<DragTracks>() {
+            actions.push(Action::NewBank(t.0.clone()));
+        }
+        if !open {
+            return;
+        }
+        let banks: Vec<(u32, String, usize)> = self.lib.hot_cue_banks.iter().map(|b| (b.id, b.name.clone(), b.entries.len())).collect();
+        if banks.is_empty() {
+            empty_note(ui, "Drop tracks on the title to collect their hot cues");
+        }
+        let busy = self.jobs.busy();
+        for (id, name, n) in banks {
+            let r = tree_row_ex(ui, 1, None, &format!("▦ {name}"), Some(n), self.view == View::Bank(id), Sense::click());
+            if r.clicked() {
+                actions.push(Action::Select(View::Bank(id)));
+            }
+            if r.dnd_hover_payload::<DragTracks>().is_some() {
+                ui.painter().rect_stroke(r.rect, 0.0, egui::Stroke::new(1.0, theme::ACCENT), egui::StrokeKind::Inside);
+            }
+            if let Some(t) = r.dnd_release_payload::<DragTracks>() {
+                actions.push(Action::AddToBank(id, t.0.clone()));
+            }
+            r.context_menu(|ui| {
+                for d in &self.devices {
+                    let label = format!("Export to {}", crate::device::device_name(d));
+                    if ui.add_enabled(!busy && n > 0, egui::Button::new(label)).clicked() {
+                        actions.push(Action::ExportBankTo(d.clone(), id));
+                        ui.close();
+                    }
+                }
+                if !self.devices.is_empty() {
+                    ui.separator();
+                }
+                if ui.button("Delete").clicked() {
+                    actions.push(Action::DeleteBank(id));
+                    ui.close();
+                }
+            });
+        }
+    }
+
+    fn histories_section(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        let mut hist: Vec<(u32, String, String, usize)> = self.lib.history.iter().map(|h| (h.id, h.name.clone(), h.date.clone(), h.track_ids.len())).collect();
+        hist.sort_by(|a, b| b.2.cmp(&a.2).then(b.0.cmp(&a.0)));
+        if hist.is_empty() {
+            empty_note(ui, "Tracks played for a few seconds are kept here by day");
+        }
+        for (hid, name, _, n) in hist {
+            let r = tree_row_ex(ui, 0, None, &name, Some(n), self.view == View::History(hid), Sense::click());
+            if r.clicked() {
+                actions.push(Action::Select(View::History(hid)));
+            }
+            r.context_menu(|ui| {
+                if ui.button("Save as Playlist").clicked() {
+                    actions.push(Action::HistoryToPlaylist(hid));
+                    ui.close();
+                }
+                if ui.button("Delete…").clicked() {
+                    actions.push(Action::DeleteHistory(hid));
+                    ui.close();
+                }
+            });
+        }
+    }
+
+    fn explorer_section(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        for (dir, n) in self.track_folders() {
+            let name = dir.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| dir.display().to_string());
+            let sel = self.view == View::Folder(dir.clone());
+            let r = tree_row_ex(ui, 0, None, &format!("📁 {name}"), Some(n), sel, Sense::click());
+            if r.clicked() {
+                actions.push(Action::Select(View::Folder(dir.clone())));
+            }
+            r.on_hover_text(format!("{}\n{n} tracks", dir.display()));
+        }
+    }
+
+    /// Devices, as rekordbox: each drive opens into All Tracks, its Playlists (with their
+    /// folders) and the Histories its players recorded. Drop tracks or playlists on the drive,
+    /// its All Tracks or its Playlists to export them there.
+    fn devices_section(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        if self.devices.is_empty() {
+            empty_note(ui, "Connect a USB drive or SD card");
+        }
+        let busy = self.jobs.busy();
+        for d in self.devices.clone() {
+            let name = crate::device::device_name(&d);
+            let (tracks, playlists, history, banks, space) = {
+                let dev = self.device_cache(&d);
+                let pl: Vec<(Vec<String>, String, usize)> = dev.manifest.playlists.iter().map(|p| (p.folder.clone(), p.name.clone(), p.tracks.len())).collect();
+                let hi: Vec<(String, usize)> = dev.history.iter().map(|h| (h.0.clone(), h.1.len())).collect();
+                let bk: Vec<(String, usize)> = dev.manifest.hot_cue_banks.iter().map(|b| (b.name.clone(), b.entries.len())).collect();
+                (dev.manifest.tracks.len(), pl, hi, bk, dev.space)
+            };
+            let node = self.devices_cache.get(&d).map(|c| c.node).unwrap_or_default();
+            let here = self.view == View::Device(d.clone());
+            let open_key = egui::Id::unique(("dev-open", &d));
+            let open = ui.ctx().data_mut(|x| *x.get_persisted_mut_or(open_key, true));
+
+            // The drive's row: ▼ drive icon, name, then ⊖ to eject on the right.
+            let r = tree_row_ex(ui, 0, Some(open), &format!("     {name}"), None, false, Sense::click());
+            draw_drive(ui.painter(), egui::pos2(r.rect.left() + 21.0, r.rect.center().y), theme::TEXT);
+            let ej = egui::Rect::from_center_size(egui::pos2(r.rect.right() - 13.0, r.rect.center().y), egui::vec2(14.0, 14.0));
+            let ej_resp = ui.interact(ej, ui.scope_id().with(("eject", &d)), Sense::click());
+            let c = if ej_resp.hovered() { egui::Color32::WHITE } else { egui::Color32::from_gray(0xa0) };
+            ui.painter().circle_filled(ej.center(), 6.0, c);
+            ui.painter().rect_filled(egui::Rect::from_center_size(ej.center(), egui::vec2(7.0, 1.6)), 0.0, PANEL_BG);
+            let tip = match space {
+                Some((total, free)) => format!("Eject {name} ({} free of {})", crate::device::gb(free), crate::device::gb(total)),
+                None => format!("Eject {name}"),
+            };
+            if ej_resp.on_hover_text(tip).clicked() && !busy {
+                actions.push(Action::Eject(d.clone()));
+            } else if r.clicked() {
+                ui.ctx().data_mut(|x| x.insert_persisted(open_key, !open));
+            }
+            drop_export(ui, &r, &d, actions);
+            r.context_menu(|ui| {
+                if ui.add_enabled(!busy, egui::Button::new("Export Collection to Device")).clicked() {
+                    actions.push(Action::ExportCollection(d.clone()));
+                    ui.close();
+                }
+                if ui.button("Show in Finder").clicked() {
+                    let _ = std::process::Command::new("open").arg(&d).spawn();
+                    ui.close();
+                }
+                if ui.button("Reload").clicked() {
+                    actions.push(Action::ReloadDevice(d.clone()));
+                    ui.close();
+                }
+                if ui.add_enabled(!busy, egui::Button::new("Check Drive")).on_hover_text("Read the drive back and compare it with what was exported").clicked() {
+                    actions.push(Action::CheckDevice(d.clone()));
+                    ui.close();
+                }
+                ui.separator();
+                if ui.add_enabled(!busy, egui::Button::new("Eject")).clicked() {
+                    actions.push(Action::Eject(d.clone()));
+                    ui.close();
+                }
+            });
+            if !open {
+                continue;
+            }
+
+            let r = tree_row_ex(ui, 1, None, "♪ All Tracks", Some(tracks), here && node == DevNode::All, Sense::click());
+            if r.clicked() {
+                actions.push(Action::DeviceNode(d.clone(), DevNode::All));
+            }
+            drop_export(ui, &r, &d, actions);
+
+            let pk = egui::Id::unique(("dev-pl-open", &d));
+            let p_open = ui.ctx().data_mut(|x| *x.get_persisted_mut_or(pk, true));
+            let r = tree_row_ex(ui, 1, Some(p_open), "📁 Playlists", None, false, Sense::click());
+            if r.clicked() {
+                ui.ctx().data_mut(|x| x.insert_persisted(pk, !p_open));
+            }
+            drop_export(ui, &r, &d, actions);
+            if p_open {
+                if playlists.is_empty() {
+                    let r = tree_row_ex(ui, 2, None, "(none — drop playlists here)", None, false, Sense::hover());
+                    drop_export(ui, &r, &d, actions);
+                }
+                self.device_folder(ui, &d, &playlists, &[], 2, here.then_some(node), actions);
+            }
+
+            let hk = egui::Id::unique(("dev-hist-open", &d));
+            let h_open = ui.ctx().data_mut(|x| *x.get_persisted_mut_or(hk, false));
+            let r = tree_row_ex(ui, 1, Some(h_open), "📁 Histories", Some(history.len()), false, Sense::click());
+            if r.clicked() {
+                ui.ctx().data_mut(|x| x.insert_persisted(hk, !h_open));
+            }
+            r.context_menu(|ui| {
+                if ui.add_enabled(!history.is_empty(), egui::Button::new("Import All to History")).clicked() {
+                    actions.push(Action::ImportDeviceHistory(d.clone(), (0..history.len()).collect()));
+                    ui.close();
+                }
+            });
+            if h_open {
+                if history.is_empty() {
+                    tree_row_ex(ui, 2, None, "(players have not recorded any)", None, false, Sense::hover());
+                }
+                for (i, (hname, n)) in history.iter().enumerate() {
+                    let r = tree_row_ex(ui, 2, None, &format!("🕘 {hname}"), Some(*n), here && node == DevNode::History(i), Sense::click());
+                    if r.clicked() {
+                        actions.push(Action::DeviceNode(d.clone(), DevNode::History(i)));
+                    }
+                    r.context_menu(|ui| {
+                        if ui.button("Import to History").clicked() {
+                            actions.push(Action::ImportDeviceHistory(d.clone(), vec![i]));
+                            ui.close();
+                        }
+                    });
+                }
+            }
+            if !self.prefs.settings.hot_cue_bank_lists {
+                continue;
+            }
+            let bk = egui::Id::unique(("dev-bank-open", &d));
+            let b_open = ui.ctx().data_mut(|x| *x.get_persisted_mut_or(bk, false));
+            let r = tree_row_ex(ui, 1, Some(b_open), "📁 Hot Cue Bank Lists", Some(banks.len()), false, Sense::click());
+            if r.clicked() {
+                ui.ctx().data_mut(|x| x.insert_persisted(bk, !b_open));
+            }
+            if b_open {
+                if banks.is_empty() {
+                    tree_row_ex(ui, 2, None, "(none exported)", None, false, Sense::hover());
+                }
+                for (i, (bname, n)) in banks.iter().enumerate() {
+                    let r = tree_row_ex(ui, 2, None, &format!("▦ {bname}"), Some(*n), here && node == DevNode::Bank(i), Sense::click());
+                    if r.clicked() {
+                        actions.push(Action::DeviceNode(d.clone(), DevNode::Bank(i)));
+                    }
+                }
+            }
+        }
+    }
+
+    /// One level of a drive's playlist folders: subfolders first, then its playlists.
+    #[allow(clippy::too_many_arguments)]
+    fn device_folder(
+        &mut self,
+        ui: &mut egui::Ui,
+        d: &std::path::Path,
+        playlists: &[(Vec<String>, String, usize)],
+        prefix: &[String],
+        depth: usize,
+        node: Option<DevNode>,
+        actions: &mut Vec<Action>,
+    ) {
+        let mut subs: Vec<&String> = Vec::new();
+        for (f, _, _) in playlists {
+            if f.len() > prefix.len() && f.starts_with(prefix) && !subs.contains(&&f[prefix.len()]) {
+                subs.push(&f[prefix.len()]);
+            }
+        }
+        for sub in subs {
+            let mut path = prefix.to_vec();
+            path.push(sub.clone());
+            let key = egui::Id::unique(("dev-folder", d, &path));
+            let open = ui.ctx().data_mut(|x| *x.get_persisted_mut_or(key, true));
+            let r = tree_row_ex(ui, depth, Some(open), &format!("📁 {sub}"), None, false, Sense::click());
+            if r.clicked() {
+                ui.ctx().data_mut(|x| x.insert_persisted(key, !open));
+            }
+            if open {
+                self.device_folder(ui, d, playlists, &path, depth + 1, node, actions);
+            }
+        }
+        for (i, (f, name, n)) in playlists.iter().enumerate() {
+            if f.as_slice() != prefix {
+                continue;
+            }
+            let r = tree_row_ex(ui, depth, None, &format!("☰ {name}"), Some(*n), node == Some(DevNode::Playlist(i)), Sense::click());
+            if r.clicked() {
+                actions.push(Action::DeviceNode(d.to_path_buf(), DevNode::Playlist(i)));
+            }
+            r.context_menu(|ui| {
+                if ui.button("Import to Playlists").clicked() {
+                    actions.push(Action::ImportDevicePlaylist(d.to_path_buf(), i));
+                    ui.close();
+                }
+                ui.separator();
+                if ui.add_enabled(!self.jobs.busy(), egui::Button::new("Remove Playlist from Device…")).clicked() {
+                    actions.push(Action::RemoveDevicePlaylist(d.to_path_buf(), f.clone(), name.clone()));
+                    ui.close();
+                }
+            });
+        }
+    }
+
+    /// Folders that hold collection tracks, with their counts, sorted by path.
+    pub(crate) fn track_folders(&self) -> Vec<(PathBuf, usize)> {
+        let mut m: std::collections::BTreeMap<PathBuf, usize> = std::collections::BTreeMap::new();
+        for t in &self.lib.tracks {
+            if let Some(p) = t.path.parent() {
+                *m.entry(p.to_path_buf()).or_default() += 1;
+            }
+        }
+        m.into_iter().collect()
+    }
+
+    fn node_row(&mut self, ui: &mut egui::Ui, node: &Node, actions: &mut Vec<Action>) {
+        {
+            if let Some((_, text)) = self.renaming.as_mut().filter(|(rid, _)| *rid == node.id) {
+                ui.horizontal(|ui| {
+                    ui.add_space(26.0 + node.depth as f32 * 14.0);
+                    let r = ui.add(egui::TextEdit::singleline(text).desired_width(ui.available_width() - 8.0));
+                    if self.rename_needs_focus {
+                        r.request_focus();
+                        self.rename_needs_focus = false;
+                    }
+                    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        actions.push(Action::CancelRename);
+                    } else if r.lost_focus() {
+                        actions.push(Action::CommitRename);
+                    }
+                });
+                return;
+            }
+
+            let icon = if node.is_folder {
+                "📁"
+            } else if node.smart {
+                "⚙"
+            } else {
+                "☰"
+            };
+            let selected = self.view == View::Playlist(node.id);
+            let open = node.is_folder.then_some(node.open);
+            let resp = tree_row_ex(ui, node.depth + 1, open, &format!("{icon}  {}", node.name), self.prefs.settings.tree_counts.then_some(node.count), selected, Sense::click_and_drag())
+                .on_hover_text(if node.is_folder { format!("{} items", node.count) } else { format!("{} tracks", node.count) });
+            // The arrow of a folder opens and closes it.
+            let arrow_x = resp.rect.left() + 12.0 + (node.depth + 1) as f32 * 14.0;
+            if node.is_folder && resp.clicked() && resp.interact_pointer_pos().is_some_and(|p| p.x < arrow_x) {
+                actions.push(Action::Toggle(node.id));
+                return;
+            }
+
+            if resp.clicked() {
+                actions.push(Action::Select(View::Playlist(node.id)));
+            }
+            if resp.double_clicked() {
+                actions.push(Action::StartRename(node.id));
+            }
+            if resp.drag_started() {
+                resp.dnd_set_drag_payload(DragNode(node.id));
+            }
+            // Drop targets: tracks onto playlists, nodes onto folders.
+            // An intelligent playlist takes no tracks by hand: its conditions pick them.
+            let takes_tracks = !node.is_folder && !node.smart;
+            let hovering = (takes_tracks && resp.dnd_hover_payload::<DragTracks>().is_some())
+                || (node.is_folder && resp.dnd_hover_payload::<DragNode>().is_some_and(|p| p.0 != node.id));
+            if hovering {
+                ui.painter().rect_stroke(resp.rect, 2.0, egui::Stroke::new(1.5, theme::ACCENT), egui::StrokeKind::Inside);
+            }
+            if takes_tracks {
+                if let Some(p) = resp.dnd_release_payload::<DragTracks>() {
+                    actions.push(Action::AddTracks(node.id, p.0.clone()));
+                }
+            } else if let Some(p) = resp.dnd_release_payload::<DragNode>() {
+                if p.0 != node.id {
+                    actions.push(Action::Move(p.0, node.id));
+                }
+            }
+
+            resp.context_menu(|ui| {
+                if node.is_folder {
+                    if ui.button("New Playlist").clicked() {
+                        actions.push(Action::NewNode { parent: node.id, folder: false });
+                        ui.close();
+                    }
+                    if ui.button("New Intelligent Playlist").clicked() {
+                        actions.push(Action::NewSmart(node.id));
+                        ui.close();
+                    }
+                    if ui.button("New Folder").clicked() {
+                        actions.push(Action::NewNode { parent: node.id, folder: true });
+                        ui.close();
+                    }
+                    ui.separator();
+                }
+                if node.smart {
+                    if ui.button("Edit Intelligent Playlist").clicked() {
+                        actions.push(Action::EditSmart(node.id));
+                        ui.close();
+                    }
+                    ui.separator();
+                }
+                if ui.button("Rename").clicked() {
+                    actions.push(Action::StartRename(node.id));
+                    ui.close();
+                }
+                let dev = self.target_device.as_ref().and_then(|d| d.file_name()).map(|s| s.to_string_lossy().into_owned());
+                if ui
+                    .add_enabled(dev.is_some() && !self.jobs.busy(), egui::Button::new(format!("Export to {}", dev.unwrap_or_else(|| "device".into()))))
+                    .clicked()
+                {
+                    actions.push(Action::Export(node.id));
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button("Delete…").clicked() {
+                    actions.push(Action::Delete(node.id));
+                    ui.close();
+                }
+            });
+        }
+    }
+
+    fn sidebar_action(&mut self, ctx: &egui::Context, a: Action) {
+        match a {
+            Action::Select(v) => {
+                self.renaming = None;
+                self.set_view(v);
+            }
+            Action::Toggle(id) => ctx.data_mut(|d| {
+                let v = d.get_persisted_mut_or(open_id(id), true);
+                *v = !*v;
+            }),
+            Action::NewNode { parent, folder } => {
+                let name = if folder { "New Folder" } else { "New Playlist" };
+                let id = self.lib.create_node(name, parent, folder);
+                if parent != 0 {
+                    ctx.data_mut(|d| d.insert_persisted(open_id(parent), true));
+                }
+                self.renaming = Some((id, name.into()));
+                self.rename_needs_focus = true;
+                if !folder {
+                    self.set_view(View::Playlist(id));
+                }
+                self.save();
+            }
+            Action::NewSmart(parent) => {
+                let id = self.lib.create_smart("New Intelligent Playlist", parent, rekordcraft_core::smart::Rules::default());
+                if parent != 0 {
+                    ctx.data_mut(|d| d.insert_persisted(open_id(parent), true));
+                }
+                self.renaming = None;
+                self.set_view(View::Playlist(id));
+                self.open_smart_editor(id, true);
+                self.save();
+            }
+            Action::EditSmart(id) => {
+                self.renaming = None;
+                self.set_view(View::Playlist(id));
+                self.open_smart_editor(id, false);
+            }
+            Action::StartRename(id) => {
+                let name = self.lib.playlists.iter().find(|p| p.id == id).map(|p| p.name.clone()).unwrap_or_default();
+                self.renaming = Some((id, name));
+                self.rename_needs_focus = true;
+            }
+            Action::CommitRename => {
+                if let Some((id, name)) = self.renaming.take() {
+                    let name = name.trim().to_string();
+                    if let (Some(p), false) = (self.lib.playlist_mut(id), name.is_empty()) {
+                        p.name = name;
+                    }
+                    self.save();
+                }
+            }
+            Action::CancelRename => self.renaming = None,
+            Action::Delete(id) => self.confirm = Some(Confirm::DeleteNode(id)),
+            Action::Export(id) => self.export(ExportRequest { track_ids: vec![], playlist_ids: vec![id], ..Default::default() }),
+            Action::AddTracks(pid, ids) => {
+                if let Some(p) = self.lib.playlist_mut(pid) {
+                    let n = ids.len();
+                    p.track_ids.extend(ids);
+                    self.status = format!("Added {n} track(s) to {}", p.name);
+                }
+                self.save();
+            }
+            Action::Move(id, parent) => {
+                if self.lib.move_node(id, parent) {
+                    if parent != 0 {
+                        ctx.data_mut(|d| d.insert_persisted(open_id(parent), true));
+                    }
+                    self.save();
+                } else {
+                    self.status = "A folder cannot be moved inside itself".into();
+                }
+            }
+            Action::HistoryToPlaylist(hid) => {
+                if let Some(h) = self.lib.history.iter().find(|h| h.id == hid).cloned() {
+                    let id = self.lib.create_node(&h.name, 0, false);
+                    if let Some(p) = self.lib.playlist_mut(id) {
+                        p.track_ids = h.track_ids;
+                    }
+                    self.set_view(View::Playlist(id));
+                    self.save();
+                }
+            }
+            Action::DeleteHistory(hid) => self.confirm = Some(Confirm::DeleteHistory(hid)),
+            Action::Eject(d) => self.eject_device(&d),
+            Action::DeviceNode(d, node) => {
+                self.renaming = None;
+                self.device_cache(&d).node = node;
+                self.device_selection.clear();
+                if self.view != View::Device(d.clone()) {
+                    self.set_view(View::Device(d));
+                }
+            }
+            Action::ExportTo(d, tracks, playlist) => {
+                let req = rekordcraft_core::export::ExportRequest { track_ids: tracks, playlist_ids: playlist.into_iter().collect(), ..Default::default() };
+                self.export_to(d, req);
+            }
+            Action::ReloadDevice(d) => {
+                self.devices_cache.remove(&d);
+            }
+            Action::NewBank(ids) => {
+                self.new_bank(&ids);
+            }
+            Action::DeleteBank(id) => self.delete_bank(id),
+            Action::AddToBank(id, ids) => self.add_hot_cues_to_bank(id, &ids),
+            Action::ExportBankTo(d, id) => self.export_to(d, ExportRequest { bank_ids: vec![id], ..Default::default() }),
+            Action::ExportCollection(d) => {
+                let req = self.collection_export();
+                self.export_to(d, req);
+            }
+            Action::CheckDevice(d) => {
+                let manifest = rekordcraft_core::export::DeviceManifest::load(&d);
+                let c = rekordcraft_core::export::check_device(&d, &manifest);
+                let name = crate::device::device_name(&d);
+                self.status = if c.ok() {
+                    format!("{name} checked: {} tracks, {} playlists, {} bank lists, all in place ✓", c.tracks, c.playlists, c.banks)
+                } else {
+                    format!("{name}: {} problem(s): {}", c.problems.len(), c.problems.join("; "))
+                };
+            }
+            Action::ImportDevicePlaylist(d, i) => self.import_device_playlist(&d, i),
+            Action::ImportDeviceHistory(d, which) => self.import_device_history(&d, &which),
+            Action::RemoveDevicePlaylist(d, folder, name) => {
+                self.confirm = Some(Confirm::RemoveFromDevice { root: d, tracks: vec![], playlists: vec![(folder, name)] });
+            }
+        }
+    }
+}

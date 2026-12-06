@@ -1,0 +1,1380 @@
+//! rekordcraft: a desktop app for preparing USB drives for Pioneer DJ players (export mode).
+
+mod audio;
+mod bank_ui;
+mod browser;
+mod deck;
+mod device;
+mod filters;
+mod preferences;
+mod jobs;
+mod sidebar;
+mod smart_ui;
+mod theme;
+mod thumbs;
+mod wave;
+mod waveform;
+
+use eframe::egui;
+use rekordcraft_core::analysis::Analysis;
+use rekordcraft_core::export::{list_devices, DeviceManifest, ExportRequest};
+use rekordcraft_core::library::Library;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeSet, HashMap};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use jobs::{Jobs, Msg};
+
+fn main() -> eframe::Result {
+    // Before anything else may create the data folder: moves a library kept under the old name.
+    let _ = Library::default_root();
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("rekordcraft — Export")
+            .with_inner_size([1440.0, 900.0])
+            .with_maximized(true)
+            .with_min_inner_size([1000.0, 640.0])
+            .with_drag_and_drop(true),
+        ..Default::default()
+    };
+    eframe::run_native("rekordcraft", options, Box::new(|cc| Ok(Box::new(App::new(cc)))))
+}
+
+#[derive(Clone, PartialEq)]
+pub enum View {
+    Collection,
+    /// A browsing node of the Collection tree (Genre, Artist …), or one of its values.
+    Category(Category, Option<String>),
+    Playlist(u32),
+    History(u32),
+    Device(PathBuf),
+    /// Explorer: collection tracks inside a folder on disk.
+    Folder(PathBuf),
+    /// rekordbox's Tag List: a scratch list of up to 100 tracks (the TAG button).
+    TagList,
+    /// A Hot Cue Bank List.
+    Bank(u32),
+}
+
+/// The fixed browsing nodes under Collection, as in rekordbox's tree.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Category {
+    DateAdded,
+    Genre,
+    Artist,
+    Album,
+}
+
+impl Category {
+    pub const ALL: [Category; 4] = [Category::DateAdded, Category::Genre, Category::Artist, Category::Album];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Category::DateAdded => "Date Added",
+            Category::Genre => "Genre",
+            Category::Artist => "Artist",
+            Category::Album => "Album",
+        }
+    }
+
+    /// The track's value under this node; dates group by month.
+    pub fn value(self, t: &rekordcraft_core::library::Track) -> String {
+        let v = match self {
+            Category::DateAdded => t.date_added.get(..7).unwrap_or(&t.date_added),
+            Category::Genre => &t.genre,
+            Category::Artist => &t.artist,
+            Category::Album => &t.album,
+        };
+        v.trim().to_string()
+    }
+}
+
+/// UI preferences persisted next to the library.
+#[derive(Serialize, Deserialize)]
+#[serde(default)]
+pub struct Prefs {
+    pub columns: Vec<browser::Col>,
+    pub camelot: bool,
+    /// Draw waveforms in 3-band colours instead of RGB.
+    pub three_band: bool,
+    /// Show the My Tag panel above the track list.
+    pub my_tag_panel: bool,
+    /// Layout revision, to bring old column sets up to date once (0 in files written before).
+    #[serde(default)]
+    pub layout: u32,
+    /// The four playlist tabs above the track list (rekordbox's playlist palette).
+    #[serde(default)]
+    pub palette: Vec<Option<u32>>,
+    /// Which of the three palette banks (four tabs each) the palette shows.
+    #[serde(default)]
+    pub palette_bank: u8,
+    /// The Tag List's tracks, in order (at most 100, as rekordbox).
+    #[serde(default)]
+    pub tag_list: Vec<u32>,
+    /// The playlist search field over the tree.
+    #[serde(default)]
+    pub tree_search: bool,
+    /// What the bar over the list shows, picked in the sidebar toolbar: 0 Tag List,
+    /// 1 Request Catalog, 2–4 palette banks 1–3.
+    #[serde(default = "bank_one")]
+    pub palette_src: u8,
+    /// The bar is opened to show its tracks (the toolbar's ☰ button).
+    #[serde(default)]
+    pub palette_open: bool,
+    /// The second browser under the first (the toolbar's ▭ button).
+    #[serde(default)]
+    pub sub_browser: bool,
+    /// Layout menu toggles: the deck, the playlist palette, the tree, the Related Tracks panel.
+    #[serde(default = "yes")]
+    pub show_deck: bool,
+    #[serde(default = "yes")]
+    pub show_palette: bool,
+    #[serde(default)]
+    pub tree_collapsed: bool,
+    #[serde(default)]
+    pub related_panel: bool,
+    /// The artwork list (taller rows with a large cover) instead of the track list.
+    #[serde(default)]
+    pub artwork_view: bool,
+    /// The Category Filter (Genre / Artist / Album) above the list.
+    #[serde(default)]
+    pub category_filter: bool,
+    /// The Track Filter (BPM, key, rating, colour, My Tag) above the list.
+    #[serde(default)]
+    pub track_filter: bool,
+    /// Traffic Light: whose track the Key column lights green against (0 = the master
+    /// player, 1 = player A, 2 = player B).
+    #[serde(default = "player_a")]
+    pub traffic: u8,
+    /// The tree's Column View tab: browse by Date Added, Genre, Artist, Album.
+    #[serde(default)]
+    pub column_view: bool,
+    /// The master volume knob, 0–1 (0.8 is 0 dB).
+    #[serde(default = "master_default")]
+    pub master: f32,
+    /// Which fields the search box looks in.
+    #[serde(default)]
+    pub search_fields: browser::SearchFields,
+    /// The sidebar section chosen in its strip (Collection, Playlists, Histories…).
+    #[serde(default)]
+    pub sidebar_section: sidebar::Section,
+    /// The player layout menu: 1 PLAYER, 2 PLAYER, SIMPLE PLAYER or FULL BROWSER.
+    #[serde(default)]
+    pub player_layout: deck::PlayerLayout,
+    /// The Preferences window's settings (rekordbox's categories).
+    #[serde(default)]
+    pub settings: Settings,
+}
+
+/// What the Preferences window sets, grouped as rekordbox groups it.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    // View › Display Type
+    pub tooltips: bool,
+    /// The track list's text size and whether it is bold.
+    pub list_font: f32,
+    pub list_bold: bool,
+    /// Extra space between the list's rows (0–8 px).
+    pub line_spacing: f32,
+    // View › Layout
+    /// Sidebar sections switched off in "Media Browser".
+    pub hidden_sections: Vec<sidebar::Section>,
+    pub hot_cue_bank_lists: bool,
+    pub playlist_search: bool,
+    pub all_tracks_in_playlists: bool,
+    pub tree_counts: bool,
+    // Audio
+    pub output_device: Option<String>,
+    /// Buffer size in frames (0: the device's default).
+    pub buffer: u32,
+    pub click_sound: u8,
+    pub click_level: u8,
+    // Analysis
+    pub bpm_lo: u16,
+    pub bpm_hi: u16,
+    pub analyze_key: bool,
+    pub auto_analyze: bool,
+    // DJ System › Device
+    pub remove_playlist_tracks: bool,
+    pub auto_import_history: bool,
+    // Advanced
+    pub rekordbox_xml: Option<PathBuf>,
+    pub color_names: Vec<String>,
+    pub tag_list_remove_on_load: bool,
+    pub tag_list_clear_on_exit: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            tooltips: true,
+            list_font: 14.5,
+            list_bold: false,
+            line_spacing: 0.0,
+            hidden_sections: Vec::new(),
+            hot_cue_bank_lists: true,
+            playlist_search: true,
+            all_tracks_in_playlists: true,
+            tree_counts: true,
+            output_device: None,
+            buffer: 0,
+            click_sound: 0,
+            click_level: 1,
+            bpm_lo: 70,
+            bpm_hi: 180,
+            analyze_key: true,
+            auto_analyze: true,
+            remove_playlist_tracks: true,
+            auto_import_history: false,
+            rekordbox_xml: None,
+            color_names: ["Pink", "Red", "Orange", "Yellow", "Green", "Aqua", "Blue", "Purple"].iter().map(|s| s.to_string()).collect(),
+            tag_list_remove_on_load: false,
+            tag_list_clear_on_exit: false,
+        }
+    }
+}
+
+impl Settings {
+    /// Hand the settings that live outside the UI to the audio and analysis code.
+    pub fn apply(&self, ctx: &egui::Context) {
+        use std::sync::atomic::Ordering::Relaxed;
+        audio::CLICK_SOUND.store(self.click_sound, Relaxed);
+        audio::CLICK_LEVEL.store(self.click_level, Relaxed);
+        if let Ok(mut d) = audio::OUTPUT_DEVICE.lock() {
+            *d = self.output_device.clone();
+        }
+        audio::BUFFER_FRAMES.store(self.buffer, Relaxed);
+        rekordcraft_core::beat::set_bpm_range(f32::from(self.bpm_lo), f32::from(self.bpm_hi));
+        rekordcraft_core::analysis::ANALYZE_KEY.store(self.analyze_key, Relaxed);
+        let tooltips = self.tooltips;
+        ctx.global_style_mut(|s| s.interaction.tooltip_delay = if tooltips { 0.5 } else { f32::INFINITY });
+    }
+
+    pub fn color_name(&self, i: usize) -> String {
+        self.color_names.get(i).filter(|s| !s.is_empty()).cloned().unwrap_or_else(|| browser::COLOR_NAMES[i].to_string())
+    }
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn player_a() -> u8 {
+    1
+}
+
+fn master_default() -> f32 {
+    MASTER_UNITY
+}
+
+/// The knob position that leaves the level unchanged; the top fifth adds up to +6 dB.
+pub const MASTER_UNITY: f32 = 0.8;
+
+/// Gain in dB for a master knob position: silent at 0, −48 dB just above, 0 dB at
+/// [`MASTER_UNITY`], +6 dB at the end.
+pub fn master_db(k: f32) -> f32 {
+    if k >= MASTER_UNITY {
+        (k - MASTER_UNITY) / (1.0 - MASTER_UNITY) * 6.0
+    } else {
+        (k - MASTER_UNITY) / MASTER_UNITY * 48.0
+    }
+}
+
+pub fn master_gain(k: f32) -> f32 {
+    if k <= 0.005 {
+        0.0
+    } else {
+        10f32.powf(master_db(k) / 20.0)
+    }
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Prefs {
+            columns: browser::Col::default_set(),
+            camelot: false,
+            three_band: false,
+            my_tag_panel: false,
+            layout: 1,
+            palette: vec![None; 12],
+            palette_bank: 0,
+            tag_list: Vec::new(),
+            tree_search: false,
+            palette_src: 2,
+            palette_open: false,
+            sub_browser: false,
+            show_deck: true,
+            show_palette: true,
+            tree_collapsed: false,
+            related_panel: false,
+            artwork_view: false,
+            category_filter: false,
+            track_filter: false,
+            traffic: 1,
+            column_view: false,
+            master: MASTER_UNITY,
+            search_fields: browser::SearchFields::default(),
+            player_layout: deck::PlayerLayout::One,
+            settings: Settings::default(),
+            sidebar_section: sidebar::Section::Playlists,
+        }
+    }
+}
+
+/// Drag-and-drop payloads.
+#[derive(Clone)]
+pub struct DragTracks(pub Vec<u32>);
+#[derive(Clone)]
+pub struct DragNode(pub u32);
+
+pub struct DeviceCache {
+    pub root: PathBuf,
+    pub manifest: DeviceManifest,
+    pub space: Option<(u64, u64)>,
+    pub has_db: bool,
+    /// History playlists the players recorded on the drive, mapped to source files.
+    pub history: Vec<(String, Vec<PathBuf>)>,
+    /// The node of the drive's tree being browsed.
+    pub node: DevNode,
+}
+
+/// A node under a drive in the Devices tree, as in rekordbox.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum DevNode {
+    #[default]
+    All,
+    /// Index into the manifest's playlists.
+    Playlist(usize),
+    /// Index into the history the players recorded.
+    History(usize),
+    /// Index into the manifest's hot cue bank lists.
+    Bank(usize),
+}
+
+fn bank_one() -> u8 {
+    2
+}
+
+/// What the sub browser keeps apart from the main one.
+pub struct SubBrowser {
+    view: View,
+    selection: BTreeSet<u32>,
+    anchor: Option<u32>,
+    search: String,
+    sort: (browser::Col, bool),
+    section: sidebar::Section,
+    device_selection: BTreeSet<String>,
+}
+
+impl Default for SubBrowser {
+    fn default() -> Self {
+        SubBrowser {
+            view: View::Collection,
+            selection: BTreeSet::new(),
+            anchor: None,
+            search: String::new(),
+            sort: (browser::Col::Index, true),
+            section: sidebar::Section::Playlists,
+            device_selection: BTreeSet::new(),
+        }
+    }
+}
+
+pub struct App {
+    ctx: egui::Context,
+    lib: Library,
+    view: View,
+    selection: BTreeSet<u32>,
+    anchor: Option<u32>,
+    search: String,
+    sort: (browser::Col, bool),
+    jobs: Jobs,
+    devices: Vec<PathBuf>,
+    target_device: Option<PathBuf>,
+    /// What is on each connected drive, loaded when first shown.
+    devices_cache: HashMap<PathBuf, DeviceCache>,
+    device_selection: BTreeSet<String>,
+    waveform_cache: HashMap<u32, Arc<Analysis>>,
+    artwork: HashMap<u32, Option<egui::TextureHandle>>,
+    pub thumbs: thumbs::Thumbs,
+    renaming: Option<(u32, String)>,
+    rename_needs_focus: bool,
+    editing: Option<browser::TrackEdit>,
+    confirm: Option<Confirm>,
+    status: String,
+    player: audio::Player,
+    /// Listening from the browser's Preview column, apart from the deck.
+    preview: audio::Player,
+    /// Where to start the preview once its track is decoded (0–1 of the track).
+    preview_start: Option<browser::PreviewAt>,
+    /// The deck in use (double-click and Space go to it); in 2 PLAYER the other one is kept in
+    /// `other_deck` / `other_player` and swapped in while it is drawn.
+    deck: deck::Deck,
+    other_deck: deck::Deck,
+    other_player: audio::Player,
+    /// Which deck number (1 or 2) is in `deck`.
+    active_no: u8,
+    /// 2 PLAYER crossfader: 0 = A, 1 = B.
+    xfader: f32,
+    prefs: Prefs,
+    last_device_scan: f64,
+    /// My Tag filter: tracks must carry all of these.
+    tag_filter: BTreeSet<u32>,
+    /// My Tag panel clicks filter instead of tagging.
+    tag_filter_mode: bool,
+    /// The track filter of the list's funnel button.
+    filter: filters::TrackFilter,
+    /// The Category Filter's choices.
+    category: filters::CategoryFilter,
+    /// Inline rename in the My Tag panel: (is category, id, text).
+    tag_renaming: Option<(bool, u32, String)>,
+    /// The sub browser's own view, selection and so on, swapped in while it is drawn.
+    sub: SubBrowser,
+    /// Drawing the sub browser now.
+    in_sub: bool,
+    /// The keyboard goes to the sub browser (it was clicked last).
+    sub_focus: bool,
+    /// Where the sub browser was drawn last frame, and the main sidebar's width.
+    sub_rect: Option<egui::Rect>,
+    sidebar_w: f32,
+    /// The Preferences window: open, its category and tab, and its search field.
+    prefs_open: bool,
+    /// Ctrl+F: put the cursor in the search field on the next frame.
+    focus_search: bool,
+    /// Master level to go back to when Mute is pressed again.
+    unmute_to: Option<f32>,
+    prefs_cat: usize,
+    prefs_tab: usize,
+    prefs_query: String,
+    /// The conditions panel of an intelligent playlist, while it is open.
+    smart_edit: Option<smart_ui::SmartEdit>,
+    /// Messages shown in the top bar, with their times (the ⓘ log).
+    log: Vec<(String, String)>,
+    /// Master level, decaying between audio callbacks.
+    meter: [f32; 2],
+}
+
+pub enum Confirm {
+    RemoveFromCollection(Vec<u32>),
+    DeleteNode(u32),
+    DeleteHistory(u32),
+    RemoveFromDevice { root: PathBuf, tracks: Vec<String>, playlists: Vec<(Vec<String>, String)> },
+}
+
+impl App {
+    fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        theme::apply(&cc.egui_ctx);
+        let root = Library::default_root();
+        let (lib, status) = match Library::open(&root) {
+            Ok(l) => {
+                let n = l.tracks.len();
+                (l, format!("{n} tracks in collection"))
+            }
+            Err(e) => (Library::default(), format!("Could not open library: {e:#}")),
+        };
+        let mut prefs: Prefs = std::fs::read(root.join("ui.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        if !prefs.show_deck {
+            // The old "Player" checkbox is now the FULL BROWSER layout.
+            prefs.show_deck = true;
+            prefs.player_layout = deck::PlayerLayout::FullBrowser;
+        }
+        if prefs.layout < 1 {
+            // The rekordbox-like list: Preview and Artwork columns, rekordbox's column order.
+            prefs.columns = browser::Col::default_set();
+            prefs.layout = 1;
+        }
+        if prefs.settings.tag_list_clear_on_exit {
+            // "Delete all tracks from Tag List when exiting": done at the next start.
+            prefs.tag_list.clear();
+        }
+        prefs.settings.apply(&cc.egui_ctx);
+        let devices = list_devices();
+        let cli_paths: Vec<PathBuf> = std::env::args().skip(1).map(PathBuf::from).filter(|p| p.exists()).collect();
+        let mut app = App {
+            ctx: cc.egui_ctx.clone(),
+            lib,
+            view: View::Collection,
+            selection: BTreeSet::new(),
+            anchor: None,
+            search: String::new(),
+            sort: (browser::Col::Index, true),
+            jobs: Jobs::new(cc.egui_ctx.clone()),
+            target_device: devices.first().cloned(),
+            devices,
+            devices_cache: HashMap::new(),
+            device_selection: BTreeSet::new(),
+            waveform_cache: HashMap::new(),
+            artwork: HashMap::new(),
+            thumbs: thumbs::Thumbs::new(root.clone(), cc.egui_ctx.clone()),
+            renaming: None,
+            rename_needs_focus: false,
+            editing: None,
+            confirm: None,
+            status,
+            player: audio::Player::new(),
+            preview: audio::Player::preview(),
+            preview_start: None,
+            deck: deck::Deck::default(),
+            other_deck: deck::Deck::default(),
+            other_player: audio::Player::new(),
+            active_no: 1,
+            xfader: 0.5,
+            prefs,
+            last_device_scan: 0.0,
+            tag_filter: BTreeSet::new(),
+            tag_filter_mode: false,
+            filter: filters::TrackFilter::default(),
+            category: filters::CategoryFilter::default(),
+            tag_renaming: None,
+            sub: SubBrowser::default(),
+            in_sub: false,
+            sub_focus: false,
+            sub_rect: None,
+            sidebar_w: 305.0,
+            prefs_open: false,
+            focus_search: false,
+            unmute_to: None,
+            prefs_cat: 0,
+            prefs_tab: 0,
+            prefs_query: String::new(),
+            smart_edit: None,
+            log: Vec::new(),
+            meter: [0.0; 2],
+        };
+        app.player.set_master(master_gain(app.prefs.master));
+        app.preview.set_master(master_gain(app.prefs.master));
+        app.other_player.set_master(master_gain(app.prefs.master));
+        // Tracks analysed before key detection existed: take keys from cached analysis.
+        let ids: Vec<u32> = app.lib.tracks.iter().filter(|t| t.key.is_empty() && t.analyzed).map(|t| t.id).collect();
+        for id in ids {
+            if let Some(k) = app.lib.load_analysis(id).and_then(|a| a.key) {
+                if let Some(t) = app.lib.track_mut(id) {
+                    t.key = k;
+                }
+            }
+        }
+        app.lib.refresh_smart();
+        app.import(cli_paths);
+        app
+    }
+
+    fn save(&mut self) {
+        // Intelligent playlists follow every change to the collection.
+        self.lib.refresh_smart();
+        if let Err(e) = self.lib.save() {
+            self.status = format!("Could not save library: {e:#}");
+        }
+    }
+
+    fn save_prefs(&self) {
+        if let Ok(b) = serde_json::to_vec_pretty(&self.prefs) {
+            let _ = std::fs::write(Library::default_root().join("ui.json"), b);
+        }
+    }
+
+    fn import(&mut self, paths: Vec<PathBuf>) {
+        // A dropped rekordbox collection XML imports the collection.
+        let (xml, paths): (Vec<PathBuf>, Vec<PathBuf>) =
+            paths.into_iter().partition(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("xml")));
+        for f in &xml {
+            self.import_rekordbox(f);
+        }
+        if paths.is_empty() {
+            return;
+        }
+        let added = self.lib.import_paths(&paths);
+        if let View::Playlist(pid) = self.view {
+            if let Some(p) = self.lib.playlist_mut(pid) {
+                if !p.is_folder {
+                    p.track_ids.extend(&added);
+                }
+            }
+        }
+        self.status = format!("Imported {} tracks", added.len());
+        self.save();
+        if self.prefs.settings.auto_analyze {
+            self.analyze(added);
+        }
+    }
+
+    /// Bring in a rekordbox collection XML: tracks, grids, cues and the playlist tree.
+    fn import_rekordbox(&mut self, file: &std::path::Path) {
+        let rb = match rekordcraft_core::rbxml::read(file) {
+            Ok(rb) => rb,
+            Err(e) => {
+                self.status = format!("Could not import {}: {e:#}", file.display());
+                return;
+            }
+        };
+        let r = self.lib.import_rekordbox(&rb);
+        for id in &r.updated {
+            self.waveform_cache.remove(id);
+        }
+        let mut msg = format!(
+            "rekordbox import: {} new tracks, {} updated, {} playlists in the \"{}\" folder",
+            r.added.len(),
+            r.updated.len(),
+            r.playlists,
+            rekordcraft_core::rbxml::IMPORT_FOLDER
+        );
+        if !r.missing.is_empty() {
+            msg.push_str(&format!("; {} files not found (e.g. {})", r.missing.len(), r.missing[0].display()));
+        }
+        self.status = msg;
+        self.save();
+        self.analyze(r.added);
+    }
+
+    fn analyze(&mut self, ids: Vec<u32>) {
+        let work: Vec<(u32, PathBuf, Option<f32>)> = ids
+            .iter()
+            .filter_map(|id| self.lib.track(*id))
+            .map(|t| (t.id, t.path.clone(), (t.bpm > 0.0 && !t.analyzed).then_some(t.bpm)))
+            .collect();
+        if !work.is_empty() {
+            self.jobs.analyze(work);
+        }
+    }
+
+    /// Export to a given drive (a drop on it in the Devices tree).
+    fn export_to(&mut self, device: PathBuf, req: ExportRequest) {
+        self.target_device = Some(device);
+        self.export(req);
+    }
+
+    /// The whole collection with its playlists' tracks and every hot cue bank list.
+    pub(crate) fn collection_export(&self) -> ExportRequest {
+        ExportRequest {
+            track_ids: self.lib.tracks.iter().map(|t| t.id).collect(),
+            bank_ids: self.lib.hot_cue_banks.iter().map(|b| b.id).collect(),
+            ..Default::default()
+        }
+    }
+
+    fn export(&mut self, mut req: ExportRequest) {
+        req.camelot_keys = self.prefs.camelot;
+        let Some(device) = self.target_device.clone() else {
+            self.status = "Select a device first".into();
+            return;
+        };
+        if self.jobs.busy() {
+            self.status = "Wait for the current job to finish".into();
+            return;
+        }
+        self.jobs.export(self.lib.clone(), device, req);
+    }
+
+    fn handle_messages(&mut self) {
+        let mut dirty = false;
+        for msg in self.jobs.poll() {
+            match msg {
+                Msg::Analyzed(id, Ok(mut a)) => {
+                    // A locked grid, or one from rekordbox, survives re-analysis.
+                    if self.lib.track(id).is_some_and(|t| t.grid_locked || t.rekordbox_grid) {
+                        if let Some(old) = self.lib.load_analysis(id).filter(|o| !o.beats.is_empty()) {
+                            a.set_sections(&old.sections());
+                        }
+                    }
+                    // A beat grid imported from rekordbox replaces the detected one.
+                    if let Some(t) = self.lib.track_mut(id).filter(|t| !t.imported_grid.is_empty()) {
+                        a.set_sections(&std::mem::take(&mut t.imported_grid));
+                        t.rekordbox_grid = true;
+                    }
+                    if let Err(e) = self.lib.store_analysis(id, &a) {
+                        self.status = format!("Could not store analysis: {e:#}");
+                    }
+                    self.lib.apply_analysis(id, &a);
+                    if let (Some(t), Some(k)) = (self.lib.track_mut(id), a.key.clone()) {
+                        if t.key.is_empty() {
+                            t.key = k;
+                        }
+                    }
+                    self.thumbs.update(id, &a);
+                    self.waveform_cache.insert(id, Arc::new(a));
+                    dirty = true;
+                }
+                Msg::Analyzed(id, Err(e)) => {
+                    let name = self.lib.track(id).map(|t| t.display_title()).unwrap_or_default();
+                    self.status = format!("Analysis failed for {name}: {e}");
+                }
+                Msg::ExportDone(Ok(r)) => {
+                    let c = &r.check;
+                    self.status = if !r.errors.is_empty() {
+                        format!("Export finished with {} errors: {}", r.errors.len(), r.errors.join("; "))
+                    } else if !c.ok() {
+                        format!("Export written, but the check of the drive found {} problem(s): {}", c.problems.len(), c.problems.join("; "))
+                    } else {
+                        format!(
+                            "Export finished: {} tracks ({} copied). Drive checked: {} tracks, {} playlists, {} bank lists ✓. Eject the drive before unplugging.",
+                            r.exported, r.copied, c.tracks, c.playlists, c.banks
+                        )
+                    };
+                    self.devices_cache.clear();
+                    let root = Library::default_root();
+                    for t in &mut self.lib.tracks {
+                        if !t.analyzed {
+                            if let Some(a) = Library::load_analysis_at(&root, t.id) {
+                                t.bpm = a.bpm;
+                                t.duration_s = a.duration_s as f32;
+                                if t.key.is_empty() {
+                                    t.key = a.key.unwrap_or_default();
+                                }
+                                t.analyzed = true;
+                                dirty = true;
+                            }
+                        }
+                    }
+                }
+                Msg::ExportDone(Err(e)) => self.status = format!("Export failed: {e}"),
+                Msg::ThreeBand(id, Ok((detail, preview))) => {
+                    if let Some(mut a) = self.lib.load_analysis(id) {
+                        a.three_band = detail;
+                        a.three_band_preview = preview;
+                        let _ = self.lib.store_analysis(id, &a);
+                        self.waveform_cache.insert(id, Arc::new(a));
+                    }
+                }
+                Msg::ThreeBand(_, Err(e)) => self.status = format!("3-band waveform failed: {e}"),
+            }
+        }
+        if dirty {
+            self.save();
+        }
+    }
+
+    pub fn analysis_for(&mut self, id: u32) -> Option<Arc<Analysis>> {
+        if let Some(a) = self.waveform_cache.get(&id) {
+            return Some(a.clone());
+        }
+        let mut a = self.lib.load_analysis(id)?;
+        // Analyses made before phrase analysis get their phrases now.
+        if a.phrases.is_none() && !a.three_band.is_empty() {
+            a.phrases = rekordcraft_core::phrase::detect(&a);
+            if a.phrases.is_some() {
+                let _ = self.lib.store_analysis(id, &a);
+            }
+        }
+        let a = Arc::new(a);
+        if self.waveform_cache.len() > 64 {
+            let keep = self.deck.track_id;
+            self.waveform_cache.retain(|k, _| Some(*k) == keep);
+        }
+        self.waveform_cache.insert(id, a.clone());
+        Some(a)
+    }
+
+    pub fn artwork_texture(&mut self, ctx: &egui::Context, id: u32) -> Option<egui::TextureHandle> {
+        if let Some(t) = self.artwork.get(&id) {
+            return t.clone();
+        }
+        let tex = self
+            .lib
+            .track(id)
+            .filter(|t| t.has_artwork)
+            .and_then(|_| std::fs::read(self.lib.artwork_path(id)).ok())
+            .and_then(|b| image::load_from_memory(&b).ok())
+            .map(|img| {
+                let rgba = img.to_rgba8();
+                let size = [rgba.width() as usize, rgba.height() as usize];
+                let ci = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
+                ctx.load_texture(format!("art{id}"), ci, egui::TextureOptions::LINEAR)
+            });
+        self.artwork.insert(id, tex.clone());
+        tex
+    }
+
+    pub fn key_display(&self, key: &str) -> String {
+        if key.is_empty() {
+            String::new()
+        } else if self.prefs.camelot {
+            rekordcraft_core::key::camelot(key)
+        } else {
+            rekordcraft_core::key::classic(key)
+        }
+    }
+
+    /// Swap the sub browser's state with the main one's (before and after drawing it).
+    fn swap_sub(&mut self) {
+        std::mem::swap(&mut self.view, &mut self.sub.view);
+        std::mem::swap(&mut self.selection, &mut self.sub.selection);
+        std::mem::swap(&mut self.anchor, &mut self.sub.anchor);
+        std::mem::swap(&mut self.search, &mut self.sub.search);
+        std::mem::swap(&mut self.sort, &mut self.sub.sort);
+        std::mem::swap(&mut self.prefs.sidebar_section, &mut self.sub.section);
+        std::mem::swap(&mut self.device_selection, &mut self.sub.device_selection);
+    }
+
+    /// rekordbox's sub browser: a second tree and track list under the first.
+    fn sub_browser(&mut self, ui: &mut egui::Ui) {
+        let full = ui.available_rect_before_wrap();
+        self.sub_rect = Some(full);
+        ui.painter().line_segment([full.left_top(), full.right_top()], egui::Stroke::new(2.0, egui::Color32::BLACK));
+        self.swap_sub();
+        self.in_sub = true;
+        let side = egui::Rect::from_min_max(full.min + egui::vec2(0.0, 2.0), egui::pos2(full.left() + self.sidebar_w, full.bottom()));
+        let list = egui::Rect::from_min_max(egui::pos2(side.right() + 4.0, side.top()), full.right_bottom());
+        let mut s = ui.new_child(egui::UiBuilder::new().id_salt("sub-side").max_rect(side).layout(egui::Layout::top_down(egui::Align::Min)));
+        s.set_clip_rect(side);
+        self.sidebar(&mut s);
+        let mut l = ui.new_child(egui::UiBuilder::new().id_salt("sub-list").max_rect(list).layout(egui::Layout::top_down(egui::Align::Min)));
+        l.set_clip_rect(list);
+        match self.view.clone() {
+            View::Device(d) => self.device_view(&mut l, d),
+            View::Bank(b) => self.bank_view(&mut l, b),
+            _ => self.browser(&mut l),
+        }
+        self.in_sub = false;
+        self.swap_sub();
+        ui.advance_cursor_after_rect(full);
+    }
+
+    /// Keyboard shortcuts go to the browser clicked last.
+    pub(crate) fn has_keys(&self) -> bool {
+        self.in_sub == (self.sub_focus && self.prefs.sub_browser)
+    }
+
+    fn set_view(&mut self, v: View) {
+        if self.view != v {
+            self.selection.clear();
+            self.anchor = None;
+            self.device_selection.clear();
+        }
+        self.view = v;
+    }
+
+    fn rescan_devices(&mut self) {
+        let devices = list_devices();
+        if devices == self.devices {
+            return;
+        }
+        let new: Vec<PathBuf> = devices.iter().filter(|d| !self.devices.contains(d)).cloned().collect();
+        self.devices = devices;
+        // Preferences › DJ System › Device: bring in the players' history when a drive arrives.
+        if self.prefs.settings.auto_import_history {
+            for d in &new {
+                let n = self.device_cache(d).history.len();
+                if n > 0 {
+                    self.import_device_history(d, &(0..n).collect::<Vec<_>>());
+                }
+            }
+        }
+        let present = self.devices.clone();
+        self.devices_cache.retain(|d, _| present.contains(d));
+        if self.target_device.as_ref().is_none_or(|d| !self.devices.contains(d)) {
+            self.target_device = self.devices.first().cloned();
+        }
+        if let View::Device(d) = &self.view {
+            if !self.devices.contains(d) {
+                self.set_view(View::Collection);
+            }
+        }
+    }
+
+    /// The slim bar at the top, as in rekordbox: the mode menu (import, analysis) on the left,
+    /// progress and messages in the middle, export, settings and the clock on the right.
+    fn top_bar(&mut self, ui: &mut egui::Ui) {
+        ui.spacing_mut().button_padding = egui::vec2(6.0, 1.0);
+        ui.horizontal(|ui| {
+            ui.set_height(21.0);
+            let unanalyzed: Vec<u32> = self.lib.tracks.iter().filter(|t| !t.analyzed).map(|t| t.id).collect();
+            // "EXPORT" in bold, the chevron in the regular face (the bold one lacks it).
+            let mut job = egui::text::LayoutJob::default();
+            job.append("EXPORT", 0.0, egui::TextFormat { font_id: theme::bold(10.5), color: theme::TEXT, ..Default::default() });
+            job.append("▾", 28.0, egui::TextFormat { font_id: egui::FontId::proportional(13.0), color: theme::TEXT, ..Default::default() });
+            let mode = egui::Button::new(job).frame(false);
+            egui::containers::menu::MenuButton::from_button(mode).ui(ui, |ui| {
+                ui.set_min_width(220.0);
+                if ui.button("Import tracks…").clicked() {
+                    let picked = rfd::FileDialog::new()
+                        .add_filter("Audio", &rekordcraft_core::library::AUDIO_EXTENSIONS)
+                        .pick_files();
+                    self.import(picked.unwrap_or_default());
+                }
+                if ui.button("Import folder…").clicked() {
+                    if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                        self.import(vec![dir]);
+                    }
+                }
+                if ui
+                    .button("Import rekordbox xml…")
+                    .on_hover_text("In rekordbox choose File → Export Collection in xml format, then pick that file. Tracks, beat grids, cues, ratings, colours and playlists come over.")
+                    .clicked()
+                {
+                    if let Some(f) = rfd::FileDialog::new().add_filter("rekordbox xml", &["xml"]).pick_file() {
+                        self.import_rekordbox(&f);
+                    }
+                }
+                ui.separator();
+                if ui
+                    .add_enabled(!unanalyzed.is_empty() && !self.jobs.busy(), egui::Button::new(format!("Analyze tracks ({})", unanalyzed.len())))
+                    .clicked()
+                {
+                    self.analyze(unanalyzed.clone());
+                }
+                let all = self.lib.tracks.len();
+                if ui
+                    .add_enabled(all > 0 && !self.jobs.busy(), egui::Button::new(format!("Re-analyze all tracks ({all})")))
+                    .on_hover_text("New BPM, grid, key and waveforms. Grids from rekordbox and locked grids are kept.")
+                    .clicked()
+                {
+                    let ids = self.lib.tracks.iter().map(|t| t.id).collect();
+                    self.analyze(ids);
+                }
+            });
+            ui.add_space(14.0);
+            self.layout_menu(ui);
+            ui.add_space(14.0);
+            if let Some(p) = self.jobs.progress() {
+                ui.add(egui::ProgressBar::new(p.fraction()).desired_width(180.0).desired_height(12.0).text(egui::RichText::new(p.text.clone()).size(10.0)));
+            }
+            ui.add(egui::Label::new(egui::RichText::new(&self.status).size(11.0).color(theme::DIM)).truncate());
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(egui::RichText::new(chrono::Local::now().format("%H:%M").to_string()).font(theme::bold(11.0)).color(theme::TEXT));
+                ui.add_space(10.0);
+                cpu_graph(ui, self.player.cpu_load().max(self.preview.cpu_load()).max(self.other_player.cpu_load()));
+                ui.add_space(10.0);
+                self.level_meter(ui);
+                ui.add_space(6.0);
+                self.master_knob(ui);
+                ui.add_space(10.0);
+                let gear = egui::Button::new(egui::RichText::new("⚙").size(15.0).color(theme::TEXT)).frame(false);
+                if ui.add(gear).on_hover_text("Preferences").clicked() {
+                    self.open_preferences();
+                }
+                ui.add_space(10.0);
+                let info = egui::Button::new(egui::RichText::new("ⓘ").size(14.0).color(theme::TEXT)).frame(false);
+                egui::containers::menu::MenuButton::from_button(info).ui(ui, |ui| {
+                    ui.set_min_width(360.0);
+                    ui.label(egui::RichText::new("Messages").color(theme::DIM));
+                    egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
+                        if self.log.is_empty() {
+                            ui.label("No messages");
+                        }
+                        for (t, m) in self.log.iter().rev() {
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new(t).size(11.0).color(theme::DIM));
+                                ui.label(egui::RichText::new(m).size(11.0));
+                            });
+                        }
+                    });
+                });
+                ui.add_space(14.0);
+                let can_export = self.target_device.is_some() && !self.jobs.busy();
+                let (label, req) = match &self.view {
+                    View::Playlist(pid) => ("Export playlist", ExportRequest { track_ids: vec![], playlist_ids: vec![*pid], ..Default::default() }),
+                    _ if !self.selection.is_empty() => (
+                        "Export selected",
+                        ExportRequest { track_ids: self.selection.iter().copied().collect(), playlist_ids: vec![], ..Default::default() },
+                    ),
+                    _ => (
+                        "Export collection",
+                        self.collection_export(),
+                    ),
+                };
+                if ui.add_enabled(can_export, egui::Button::new(egui::RichText::new(label).size(11.0)).fill(theme::ACCENT_DARK)).clicked() {
+                    self.export(req);
+                }
+                let name = self
+                    .target_device
+                    .as_ref()
+                    .and_then(|p| p.file_name())
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "No device".into());
+                egui::ComboBox::from_id_salt("device").selected_text(egui::RichText::new(format!("🖴 {name}")).size(11.0)).show_ui(ui, |ui| {
+                    for d in self.devices.clone() {
+                        let n = d.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                        ui.selectable_value(&mut self.target_device, Some(d), n);
+                    }
+                });
+            });
+        });
+    }
+
+    /// rekordbox's layout menu: which parts of the window are shown.
+    fn layout_menu(&mut self, ui: &mut egui::Ui) {
+        let mut changed = false;
+        if let Some(l) = deck::player_layout_menu(ui, self.prefs.player_layout) {
+            self.set_player_layout(l);
+            changed = true;
+        }
+        let b = egui::Button::new(egui::RichText::new("☰").size(13.0).color(theme::TEXT)).frame(false);
+        egui::containers::menu::MenuButton::from_button(b).ui(ui, |ui| {
+            ui.set_min_width(200.0);
+            ui.label(egui::RichText::new("Panels").color(theme::DIM));
+            changed |= ui.checkbox(&mut self.prefs.show_palette, "Playlist palette").changed();
+            let mut tree = !self.prefs.tree_collapsed;
+            if ui.checkbox(&mut tree, "Tree view").changed() {
+                self.prefs.tree_collapsed = !tree;
+                changed = true;
+            }
+            changed |= ui.checkbox(&mut self.prefs.my_tag_panel, "My Tag").changed();
+            changed |= ui.checkbox(&mut self.prefs.related_panel, "Related Tracks").changed();
+            ui.separator();
+            changed |= ui.checkbox(&mut self.prefs.artwork_view, "Artwork list").changed();
+            changed |= ui.checkbox(&mut self.prefs.category_filter, "Category Filter").changed();
+            changed |= ui.checkbox(&mut self.prefs.track_filter, "Track Filter").changed();
+            changed |= ui.checkbox(&mut self.prefs.three_band, "3-band waveforms").changed();
+        })
+        .0
+        .on_hover_text("Panels");
+        if changed {
+            self.save_prefs();
+        }
+    }
+
+    /// rekordbox's master volume knob: a ring that fills clockwise in blue from seven o'clock
+    /// to five o'clock, with a white pointer. Drag up or down or scroll to turn it; double-click
+    /// returns it to 0 dB.
+    fn master_knob(&mut self, ui: &mut egui::Ui) {
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::click_and_drag());
+        let mut k = self.prefs.master;
+        if resp.dragged() {
+            k -= resp.drag_delta().y / 150.0;
+        }
+        if resp.hovered() {
+            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+            k += scroll / 600.0;
+        }
+        if resp.double_clicked() {
+            k = MASTER_UNITY;
+        }
+        let k = k.clamp(0.0, 1.0);
+        if (k - self.prefs.master).abs() > 1e-6 {
+            self.prefs.master = k;
+            self.player.set_master(master_gain(k));
+            self.preview.set_master(master_gain(k));
+            self.other_player.set_master(master_gain(k));
+        }
+        if resp.drag_stopped() || resp.double_clicked() || (resp.hovered() && ui.input(|i| i.smooth_scroll_delta.y != 0.0)) {
+            self.save_prefs();
+        }
+
+        let c = rect.center();
+        let r = 7.0;
+        let p = ui.painter();
+        // 300° of travel, from 7 o'clock (210° from 12) clockwise.
+        let start = std::f32::consts::PI * (2.0 / 3.0);
+        let sweep = std::f32::consts::PI * (5.0 / 3.0);
+        let arc = |from: f32, to: f32, color: egui::Color32| {
+            let n = 32;
+            let pts: Vec<egui::Pos2> = (0..=n)
+                .map(|i| {
+                    let a = from + (to - from) * i as f32 / n as f32;
+                    c + egui::vec2(a.cos(), a.sin()) * r
+                })
+                .collect();
+            p.add(egui::Shape::line(pts, egui::Stroke::new(2.5, color)));
+        };
+        arc(start, start + sweep, egui::Color32::from_gray(0x3c));
+        let end = start + sweep * k;
+        if k > 0.0 {
+            arc(start, end, egui::Color32::from_rgb(0x2e, 0x7c, 0xf6));
+        }
+        let tip = c + egui::vec2(end.cos(), end.sin()) * (r + 1.5);
+        let base = c + egui::vec2(end.cos(), end.sin()) * (r - 2.5);
+        p.line_segment([base, tip], egui::Stroke::new(2.0, egui::Color32::WHITE));
+        let db = master_db(k);
+        let text = if k <= 0.005 { "Master: muted".to_string() } else { format!("Master {db:+.1} dB") };
+        resp.on_hover_text(format!("{text}\nDrag or scroll to turn, double-click for 0 dB"));
+    }
+
+    /// The master level: two thin bars, green to red.
+    fn level_meter(&mut self, ui: &mut egui::Ui) {
+        let a = self.player.take_peak();
+        let b = self.preview.take_peak();
+        let c = self.other_player.take_peak();
+        for k in 0..2 {
+            let p = a[k].max(b[k]).max(c[k]).min(1.0);
+            self.meter[k] = if p > self.meter[k] { p } else { self.meter[k] * 0.85 };
+        }
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(120.0, 10.0), egui::Sense::hover());
+        let p = ui.painter();
+        for k in 0..2 {
+            let row = egui::Rect::from_min_size(rect.min + egui::vec2(0.0, 1.0 + k as f32 * 5.0), egui::vec2(rect.width(), 3.0));
+            p.rect_filled(row, 0.0, egui::Color32::from_gray(0x3a));
+            // Segments, as on a hardware meter, on a dB scale from -48 dB.
+            let db = 20.0 * self.meter[k].max(1e-6).log10();
+            let level = ((db + 48.0) / 48.0).clamp(0.0, 1.0);
+            let n = 30;
+            let seg_w = row.width() / n as f32;
+            for i in 0..n {
+                let f = (i as f32 + 1.0) / n as f32;
+                if f > level + 1e-3 {
+                    break;
+                }
+                let c = if f > 0.93 {
+                    egui::Color32::from_rgb(0xe0, 0x40, 0x30)
+                } else if f > 0.8 {
+                    egui::Color32::from_rgb(0xe0, 0xb0, 0x30)
+                } else {
+                    egui::Color32::from_rgb(0x40, 0xc0, 0x60)
+                };
+                let r = egui::Rect::from_min_size(egui::pos2(row.left() + i as f32 * seg_w, row.top()), egui::vec2(seg_w - 1.0, row.height()));
+                p.rect_filled(r, 0.0, c);
+            }
+        }
+        resp.on_hover_text("Master level");
+        if self.meter[0] > 1e-3 || self.meter[1] > 1e-3 {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+        }
+    }
+
+    /// The black bar at the bottom: the logo, and the list's track count, length and size.
+    fn status_bar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.set_height(22.0);
+            ui.label(egui::RichText::new("◉").size(16.0).color(theme::TEXT));
+            ui.label(egui::RichText::new("rekordcraft").font(theme::bold(17.0)).color(theme::TEXT));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if matches!(self.view, View::Device(_)) {
+                    return;
+                }
+                let rows = self.visible_tracks();
+                let (secs, bytes) = rows
+                    .iter()
+                    .filter_map(|id| self.lib.track(*id))
+                    .fold((0.0f32, 0u64), |(s, b), t| (s + t.duration_s, b + t.file_size));
+                let s = secs.round() as u64;
+                let text = format!(
+                    "{} tracks, {} hours {} minutes, {:.1} MB",
+                    rows.len(),
+                    s / 3600,
+                    (s % 3600) / 60,
+                    bytes as f64 / 1_000_000.0
+                );
+                ui.label(egui::RichText::new(text).size(11.0).color(theme::DIM));
+            });
+        });
+    }
+
+    /// Records status messages in the log as they change.
+    fn log_status(&mut self) {
+        if !self.status.is_empty() && self.log.last().is_none_or(|(_, m)| *m != self.status) {
+            self.log.push((chrono::Local::now().format("%H:%M:%S").to_string(), self.status.clone()));
+            if self.log.len() > 200 {
+                self.log.remove(0);
+            }
+        }
+    }
+
+    fn confirm_dialog(&mut self, ctx: &egui::Context) {
+        let Some(c) = &self.confirm else { return };
+        let text = match c {
+            Confirm::RemoveFromCollection(ids) => format!(
+                "Remove {} track(s) from the collection? Audio files stay on disk; cues and grid edits are lost.",
+                ids.len()
+            ),
+            Confirm::DeleteNode(id) => {
+                let name = self.lib.playlists.iter().find(|p| p.id == *id).map(|p| p.name.clone()).unwrap_or_default();
+                format!("Delete \"{name}\" and everything inside it? Tracks stay in the collection.")
+            }
+            Confirm::DeleteHistory(id) => {
+                let name = self.lib.history.iter().find(|h| h.id == *id).map(|h| h.name.clone()).unwrap_or_default();
+                format!("Delete the history \"{name}\"? Tracks stay in the collection.")
+            }
+            Confirm::RemoveFromDevice { tracks, playlists, .. } => format!(
+                "Remove {} track(s) and {} playlist(s) from the device? Their files on the drive are deleted{}.",
+                tracks.len(),
+                playlists.len(),
+                if self.prefs.settings.remove_playlist_tracks && !playlists.is_empty() { ", with the playlists' own tracks" } else { "" }
+            ),
+        };
+        let mut answer = None;
+        egui::Window::new("Confirm")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.label(text);
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Cancel").clicked() {
+                        answer = Some(false);
+                    }
+                    if ui.add(egui::Button::new("Remove").fill(egui::Color32::from_rgb(0x8a, 0x22, 0x22))).clicked() {
+                        answer = Some(true);
+                    }
+                });
+            });
+        match answer {
+            Some(true) => {
+                let c = self.confirm.take().unwrap();
+                self.apply_confirmed(c);
+            }
+            Some(false) => self.confirm = None,
+            None => {}
+        }
+    }
+
+    fn apply_confirmed(&mut self, c: Confirm) {
+        match c {
+            Confirm::RemoveFromCollection(ids) => {
+                let s: std::collections::HashSet<u32> = ids.into_iter().collect();
+                if self.deck.track_id.is_some_and(|id| s.contains(&id)) {
+                    self.player.unload();
+                    self.deck = deck::Deck::default();
+                }
+                if self.other_deck.track_id.is_some_and(|id| s.contains(&id)) {
+                    self.other_player.unload();
+                    self.other_deck = deck::Deck::default();
+                }
+                self.lib.remove_tracks(&s);
+                self.selection.clear();
+                self.save();
+            }
+            Confirm::DeleteNode(id) => {
+                self.lib.delete_node(id);
+                if matches!(self.view, View::Playlist(p) if self.lib.playlists.iter().all(|x| x.id != p)) {
+                    self.set_view(View::Collection);
+                }
+                self.save();
+            }
+            Confirm::DeleteHistory(id) => {
+                self.lib.history.retain(|h| h.id != id);
+                if self.view == View::History(id) {
+                    self.set_view(View::Collection);
+                }
+                self.save();
+            }
+            Confirm::RemoveFromDevice { root, mut tracks, playlists } => {
+                // Preferences › DJ System › Device: a removed playlist takes its tracks along,
+                // unless another playlist on the drive still holds them.
+                if self.prefs.settings.remove_playlist_tracks && !playlists.is_empty() {
+                    let m = &self.device_cache(&root).manifest;
+                    let (gone, kept): (Vec<_>, Vec<_>) = m.playlists.iter().partition(|p| playlists.iter().any(|(f, n)| *f == p.folder && *n == p.name));
+                    for p in gone {
+                        for t in &p.tracks {
+                            if !kept.iter().any(|k| k.tracks.contains(t)) && !tracks.contains(t) {
+                                tracks.push(t.clone());
+                            }
+                        }
+                    }
+                }
+                let set = tracks.into_iter().collect();
+                match rekordcraft_core::export::remove_from_device(&root, &set, &playlists) {
+                    Ok(m) => self.status = format!("Device now has {} tracks", m.tracks.len()),
+                    Err(e) => self.status = format!("Could not update device: {e:#}"),
+                }
+                self.devices_cache.remove(&root);
+                self.device_selection.clear();
+            }
+        }
+    }
+}
+
+/// rekordbox's audio CPU graph: a short bar that fills in blue (red near the limit).
+fn cpu_graph(ui: &mut egui::Ui, load: f32) {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(36.0, 10.0), egui::Sense::hover());
+    let bar = egui::Rect::from_center_size(rect.center(), egui::vec2(rect.width(), 3.0));
+    let p = ui.painter();
+    p.rect_filled(bar, 0.0, egui::Color32::from_gray(0x3a));
+    let color = if load > 0.7 { egui::Color32::from_rgb(0xe0, 0x40, 0x30) } else { egui::Color32::from_rgb(0x2e, 0x7c, 0xf6) };
+    let w = bar.width() * load.clamp(0.04, 1.0);
+    p.rect_filled(egui::Rect::from_min_size(bar.min, egui::vec2(w, bar.height())), 0.0, color);
+    resp.on_hover_text(format!("Audio CPU load {:.0} %", load * 100.0));
+}
+
+pub fn format_bpm(bpm: f32) -> String {
+    if bpm > 0.0 {
+        format!("{bpm:.2}")
+    } else {
+        "--".into()
+    }
+}
+
+pub fn format_time(s: f32) -> String {
+    let s = s.round() as u32;
+    format!("{}:{:02}", s / 60, s % 60)
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.handle_messages();
+        self.thumbs.poll();
+        self.poll_preview();
+        let ctx = ui.ctx().clone();
+
+        let now = ctx.input(|i| i.time);
+        if now - self.last_device_scan > 3.0 {
+            self.last_device_scan = now;
+            self.rescan_devices();
+        }
+
+        let dropped: Vec<PathBuf> = ctx.input(|i| {
+            i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect()
+        });
+        if !dropped.is_empty() {
+            self.import(dropped);
+        }
+        self.handle_shortcuts(&ctx);
+
+        self.log_status();
+        self.apply_gains();
+        egui::Panel::top("top").frame(theme::bar_frame()).show(ui, |ui| self.top_bar(ui));
+        if self.prefs.player_layout != deck::PlayerLayout::FullBrowser {
+            egui::Panel::top("deck").frame(theme::deck_frame()).show(ui, |ui| self.decks(ui));
+        }
+        egui::Panel::bottom("status").frame(theme::status_frame()).show(ui, |ui| self.status_bar(ui));
+        egui::Panel::right("panels").exact_size(26.0).resizable(false).frame(theme::side_frame()).show(ui, |ui| self.panel_strip(ui));
+        if self.prefs.related_panel {
+            egui::Panel::right("related")
+                .resizable(true)
+                .default_size(300.0)
+                .frame(theme::side_frame())
+                .show(ui, |ui| self.related_panel(ui));
+        }
+        if self.prefs.sub_browser {
+            if let Some(pos) = ui.input(|i| i.pointer.press_origin().filter(|_| i.pointer.any_pressed())) {
+                self.sub_focus = self.sub_rect.is_some_and(|r| r.contains(pos));
+            }
+            let h = (ui.available_height() * 0.45).max(160.0);
+            egui::Panel::bottom("sub_browser")
+                .resizable(true)
+                .default_size(h)
+                .frame(theme::central_frame())
+                .show(ui, |ui| self.sub_browser(ui));
+        } else {
+            self.sub_rect = None;
+            self.sub_focus = false;
+        }
+        if self.prefs.tree_collapsed {
+            egui::Panel::left("sidebar_strip")
+                .exact_size(34.0)
+                .resizable(false)
+                .frame(theme::side_frame())
+                .show(ui, |ui| self.sidebar_strip_only(ui));
+        } else {
+            egui::Panel::left("sidebar")
+                .resizable(true)
+                .default_size(305.0)
+                .frame(theme::side_frame())
+                .show(ui, |ui| {
+                    self.sidebar_w = ui.available_width();
+                    self.sidebar(ui)
+                });
+        }
+        egui::CentralPanel::default().frame(theme::central_frame()).show(ui, |ui| match self.view.clone() {
+            View::Device(d) => self.device_view(ui, d),
+            View::Bank(b) => self.bank_view(ui, b),
+            _ => self.browser(ui),
+        });
+
+        self.track_editor(&ctx);
+        self.confirm_dialog(&ctx);
+        self.preferences_window(&ctx);
+
+        if self.preview.is_playing() || self.other_player.is_playing() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(33));
+        } else if self.jobs.busy() || self.player.is_loading() || self.preview.is_loading() || self.other_player.is_loading() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(150));
+        } else {
+            ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        }
+    }
+}

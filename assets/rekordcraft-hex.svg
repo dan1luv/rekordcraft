@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <!-- Redrawn from egui/eframe's default app icon (eframe/data/icon.png, MIT/Apache-2.0),
+       as a starting point for rekordcraft's own icon. -->
+  <!-- The tile -->
+  <rect x="50" y="50" width="412" height="412" rx="46" fill="#000"/>
+  <!-- The hexagon: a polygon with a thick round-joined outline for soft corners -->
+  <polygon points="119,255 191,134 321,134 393,255 321,375 191,375"
+           fill="#fff" stroke="#fff" stroke-width="34" stroke-linejoin="round"/>
+  <!-- Four bars round the centre, each with its inner corner cut to a quarter circle -->
+  <g fill="#000">
+    <!-- top -->
+    <path d="M239,149 H270 Q276,149 276,155 V234 A43,43 0 0 1 233,191 V155 Q233,149 239,149 Z"/>
+    <!-- right -->
+    <path d="M276,234 H353 Q359,234 359,240 V270 Q359,276 353,276 H319 A43,43 0 0 1 276,234 Z"/>
+    <!-- bottom -->
+    <path d="M233,276 A43,43 0 0 1 276,319 V353 Q276,359 270,359 H239 Q233,359 233,353 Z"/>
+    <!-- left -->
+    <path d="M156,234 H190 A43,43 0 0 1 233,276 H156 Q150,276 150,270 V240 Q150,234 156,234 Z"/>
+  </g>
+</svg>

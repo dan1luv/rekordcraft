@@ -1,0 +1,652 @@
+//! The local collection: tracks, playlists and cached analysis.
+
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+use crate::analysis::Analysis;
+use crate::anlz::Cue;
+
+pub const AUDIO_EXTENSIONS: [&str; 7] = ["mp3", "m4a", "aac", "flac", "wav", "aif", "aiff"];
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Track {
+    pub id: u32,
+    pub path: PathBuf,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub album_artist: String,
+    pub genre: String,
+    pub label: String,
+    pub remixer: String,
+    pub composer: String,
+    pub original_artist: String,
+    pub key: String,
+    pub comment: String,
+    pub isrc: String,
+    pub year: u16,
+    pub track_number: u32,
+    pub disc_number: u16,
+    /// BPM from the analysis, or from the tags before analysis.
+    pub bpm: f32,
+    pub duration_s: f32,
+    pub sample_rate: u32,
+    pub bit_depth: u16,
+    pub bitrate: u32,
+    pub file_size: u64,
+    pub rating: u8,
+    /// 0 = none, 1..8 = Pink … Purple.
+    pub color: u8,
+    pub date_added: String,
+    pub analyzed: bool,
+    #[serde(default)]
+    pub cues: Vec<Cue>,
+    #[serde(default)]
+    pub has_artwork: bool,
+    /// My Tag ids.
+    #[serde(default)]
+    pub tags: Vec<u32>,
+    /// The beat grid is locked: no grid edits, and re-analysis keeps it.
+    #[serde(default)]
+    pub grid_locked: bool,
+    /// Beat grid brought in from rekordbox, waiting for the track's analysis to exist.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub imported_grid: Vec<crate::analysis::GridSection>,
+    /// The beat grid came from rekordbox: re-analysis keeps it.
+    #[serde(default)]
+    pub rekordbox_grid: bool,
+}
+
+impl Track {
+    pub fn file_type_code(&self) -> u16 {
+        match extension(&self.path).as_str() {
+            "mp3" => 1,
+            "m4a" | "aac" => 4,
+            "flac" => 5,
+            "wav" => 11,
+            "aif" | "aiff" => 12,
+            _ => 0,
+        }
+    }
+
+    pub fn display_title(&self) -> String {
+        if self.title.is_empty() {
+            self.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+        } else {
+            self.title.clone()
+        }
+    }
+}
+
+pub fn extension(p: &Path) -> String {
+    p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default()
+}
+
+pub fn is_audio(p: &Path) -> bool {
+    AUDIO_EXTENSIONS.contains(&extension(p).as_str())
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Playlist {
+    pub id: u32,
+    pub name: String,
+    pub track_ids: Vec<u32>,
+    /// Parent folder id, 0 = root.
+    #[serde(default)]
+    pub parent: u32,
+    #[serde(default)]
+    pub is_folder: bool,
+    /// An intelligent playlist: `track_ids` are the tracks matching these rules, recomputed
+    /// by [`Library::refresh_smart`] whenever the collection changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smart: Option<crate::smart::Rules>,
+}
+
+impl Playlist {
+    /// Tracks can be added, removed and reordered by hand: a plain playlist.
+    pub fn editable(&self) -> bool {
+        !self.is_folder && self.smart.is_none()
+    }
+}
+
+/// One slot of a Hot Cue Bank List: a hot cue (or loop) copied from a track. Players load
+/// the slots of a list onto their hot cue pads A–H.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BankEntry {
+    pub track_id: u32,
+    pub time_ms: u32,
+    /// Loop end, if the cue is a loop.
+    #[serde(default)]
+    pub loop_end_ms: Option<u32>,
+    #[serde(default)]
+    pub comment: String,
+}
+
+/// A Hot Cue Bank List: up to [`BANK_SLOTS`] hot cues from any tracks.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HotCueBank {
+    pub id: u32,
+    pub name: String,
+    pub entries: Vec<BankEntry>,
+}
+
+/// Slots in a Hot Cue Bank List: one per hot cue pad, A–H.
+pub const BANK_SLOTS: usize = 8;
+
+/// A history playlist: tracks in the order they were played.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HistoryList {
+    pub id: u32,
+    pub name: String,
+    /// `YYYY-MM-DD`.
+    pub date: String,
+    pub track_ids: Vec<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MyTag {
+    pub id: u32,
+    pub name: String,
+}
+
+/// A My Tag category ("column"). There are always four; they can be renamed.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TagCategory {
+    pub id: u32,
+    pub name: String,
+    pub tags: Vec<MyTag>,
+}
+
+/// Starting categories and tags, the same set a fresh rekordbox collection has.
+fn default_my_tags() -> Vec<TagCategory> {
+    let cats: [(&str, &[&str]); 4] = [
+        ("Genre", &["Acid House", "Deep House", "Techno", "Nu Disco", "Electro House", "Bass Music", "Trap"]),
+        ("Components", &["Synth", "Vocal", "Beat", "Sub Bass", "Percussion", "Piano", "Dark", "Upper"]),
+        ("Situation", &["Main Floor", "Second Floor", "Lounge", "Mid Night", "Morning", "Build up", "Peak Time", "Build down"]),
+        ("Untitled Column", &["My Comment"]),
+    ];
+    let mut next = 1;
+    cats.iter()
+        .enumerate()
+        .map(|(i, (name, tags))| TagCategory {
+            id: i as u32 + 1,
+            name: name.to_string(),
+            tags: tags
+                .iter()
+                .map(|t| {
+                    next += 1;
+                    MyTag { id: next - 1, name: t.to_string() }
+                })
+                .collect(),
+        })
+        .collect()
+}
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+pub struct Library {
+    pub tracks: Vec<Track>,
+    pub playlists: Vec<Playlist>,
+    /// Tracks played in the deck, and history imported from devices.
+    #[serde(default)]
+    pub history: Vec<HistoryList>,
+    /// The four My Tag categories with their tags.
+    #[serde(default)]
+    pub my_tags: Vec<TagCategory>,
+    /// Hot Cue Bank Lists.
+    #[serde(default)]
+    pub hot_cue_banks: Vec<HotCueBank>,
+    next_track_id: u32,
+    next_playlist_id: u32,
+    #[serde(skip)]
+    root: PathBuf,
+}
+
+impl Library {
+    /// Default location: `~/Library/Application Support/rekordcraft` on macOS.
+    /// A library left in the folder of the project's old name (`rekordrs`) is moved here.
+    pub fn default_root() -> PathBuf {
+        let data = dirs::data_dir().unwrap_or_else(|| PathBuf::from("."));
+        let root = data.join("rekordcraft");
+        let old = data.join("rekordrs");
+        if !root.exists() && old.is_dir() {
+            let _ = std::fs::rename(&old, &root);
+        }
+        root
+    }
+
+    pub fn open(root: &Path) -> Result<Library> {
+        std::fs::create_dir_all(root.join("analysis"))?;
+        let file = root.join("library.json");
+        let mut lib: Library = if file.exists() {
+            serde_json::from_slice(&std::fs::read(&file)?).context("library.json is corrupt")?
+        } else {
+            Library::default()
+        };
+        lib.root = root.to_path_buf();
+        if lib.my_tags.is_empty() {
+            lib.my_tags = default_my_tags();
+        }
+        Ok(lib)
+    }
+
+    pub fn save(&self) -> Result<()> {
+        let tmp = self.root.join("library.json.tmp");
+        std::fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
+        std::fs::rename(tmp, self.root.join("library.json"))?;
+        Ok(())
+    }
+
+    pub fn track(&self, id: u32) -> Option<&Track> {
+        self.tracks.iter().find(|t| t.id == id)
+    }
+
+    pub fn track_mut(&mut self, id: u32) -> Option<&mut Track> {
+        self.tracks.iter_mut().find(|t| t.id == id)
+    }
+
+    pub fn playlist_mut(&mut self, id: u32) -> Option<&mut Playlist> {
+        self.playlists.iter_mut().find(|p| p.id == id)
+    }
+
+    fn analysis_path(&self, id: u32) -> PathBuf {
+        self.root.join("analysis").join(format!("{id}.json"))
+    }
+
+    /// The stored analysis of a track, moved to the current timeline if it is older.
+    pub fn load_analysis(&self, id: u32) -> Option<Analysis> {
+        let mut a = Self::load_analysis_at(&self.root, id)?;
+        if a.timeline < crate::analysis::TIMELINE {
+            let lead = self.track(id).map_or(0.0, |t| crate::analysis::timeline_lead_s(&t.path));
+            a.move_to_timeline(lead);
+            let _ = self.store_analysis(id, &a);
+        }
+        Some(a)
+    }
+
+    pub fn load_analysis_at(root: &Path, id: u32) -> Option<Analysis> {
+        let bytes = std::fs::read(root.join("analysis").join(format!("{id}.json"))).ok()?;
+        serde_json::from_slice(&bytes).ok()
+    }
+
+    pub fn store_analysis(&self, id: u32, a: &Analysis) -> Result<()> {
+        std::fs::write(self.analysis_path(id), serde_json::to_vec(a)?)?;
+        Ok(())
+    }
+
+    /// Add files (and folders, recursively). Returns the ids of new tracks; files already in
+    /// the collection are skipped.
+    pub fn import_paths(&mut self, paths: &[PathBuf]) -> Vec<u32> {
+        let mut files = Vec::new();
+        for p in paths {
+            collect_audio(p, &mut files);
+        }
+        let known: HashSet<PathBuf> = self.tracks.iter().map(|t| t.path.clone()).collect();
+        let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+        let mut added = Vec::new();
+        for f in files {
+            let f = f.canonicalize().unwrap_or(f);
+            if known.contains(&f) {
+                continue;
+            }
+            self.next_track_id = self.next_track_id.max(self.tracks.iter().map(|t| t.id).max().unwrap_or(0)) + 1;
+            let mut t = read_tags(&f);
+            t.id = self.next_track_id;
+            t.date_added = today.clone();
+            added.push(t.id);
+            self.tracks.push(t);
+        }
+        for id in &added {
+            self.refresh_artwork(*id);
+        }
+        added
+    }
+
+    /// Add a track built elsewhere (an import); returns its new id.
+    pub fn add_track(&mut self, mut t: Track) -> u32 {
+        self.next_track_id = self.next_track_id.max(self.tracks.iter().map(|t| t.id).max().unwrap_or(0)) + 1;
+        t.id = self.next_track_id;
+        self.tracks.push(t);
+        self.next_track_id
+    }
+
+    /// Put a track's imported beat grid into its stored analysis, if both exist. Returns
+    /// whether the analysis changed.
+    pub fn apply_imported_grid(&mut self, id: u32) -> bool {
+        let Some(grid) = self.track(id).map(|t| t.imported_grid.clone()).filter(|g| !g.is_empty()) else { return false };
+        let Some(mut a) = self.load_analysis(id) else { return false };
+        a.set_sections(&grid);
+        if self.store_analysis(id, &a).is_err() {
+            return false;
+        }
+        if let Some(t) = self.track_mut(id) {
+            t.rekordbox_grid = true;
+            t.imported_grid.clear();
+            t.bpm = a.bpm;
+        }
+        true
+    }
+
+    pub fn remove_tracks(&mut self, ids: &HashSet<u32>) {
+        for b in &mut self.hot_cue_banks {
+            b.entries.retain(|e| !ids.contains(&e.track_id));
+        }
+        self.tracks.retain(|t| !ids.contains(&t.id));
+        for p in &mut self.playlists {
+            p.track_ids.retain(|t| !ids.contains(t));
+        }
+        for id in ids {
+            let _ = std::fs::remove_file(self.analysis_path(*id));
+            let _ = std::fs::remove_file(self.artwork_path(*id));
+        }
+    }
+
+    pub fn create_playlist(&mut self, name: &str) -> u32 {
+        self.create_node(name, 0, false)
+    }
+
+    /// Create a playlist or folder under `parent` (0 = root).
+    pub fn create_node(&mut self, name: &str, parent: u32, is_folder: bool) -> u32 {
+        self.next_playlist_id = self.next_playlist_id.max(self.playlists.iter().map(|p| p.id).max().unwrap_or(0)) + 1;
+        self.playlists.push(Playlist {
+            id: self.next_playlist_id,
+            name: name.to_string(),
+            track_ids: Vec::new(),
+            parent,
+            is_folder,
+            smart: None,
+        });
+        self.next_playlist_id
+    }
+
+    /// Create an intelligent playlist under `parent` (0 = root).
+    pub fn create_smart(&mut self, name: &str, parent: u32, rules: crate::smart::Rules) -> u32 {
+        let id = self.create_node(name, parent, false);
+        if let Some(p) = self.playlist_mut(id) {
+            p.smart = Some(rules);
+        }
+        self.refresh_smart();
+        id
+    }
+
+    // ---- Hot Cue Bank Lists -------------------------------------------------------------------
+
+    pub fn create_bank(&mut self, name: &str) -> u32 {
+        let id = self.hot_cue_banks.iter().map(|b| b.id).max().unwrap_or(0) + 1;
+        self.hot_cue_banks.push(HotCueBank { id, name: name.to_string(), entries: Vec::new() });
+        id
+    }
+
+    pub fn bank_mut(&mut self, id: u32) -> Option<&mut HotCueBank> {
+        self.hot_cue_banks.iter_mut().find(|b| b.id == id)
+    }
+
+    /// Put hot cues into a bank list, in its first free slots. Returns how many fit.
+    pub fn add_to_bank(&mut self, id: u32, entries: Vec<BankEntry>) -> usize {
+        let Some(b) = self.bank_mut(id) else { return 0 };
+        let room = BANK_SLOTS.saturating_sub(b.entries.len());
+        let n = entries.len().min(room);
+        b.entries.extend(entries.into_iter().take(n));
+        n
+    }
+
+    /// The hot cues (A, B, C…) of a track, as bank entries.
+    pub fn hot_cue_entries(&self, track_id: u32) -> Vec<BankEntry> {
+        let Some(t) = self.track(track_id) else { return Vec::new() };
+        let mut cues: Vec<&Cue> = t.cues.iter().filter(|c| c.hot_cue > 0).collect();
+        cues.sort_by_key(|c| c.hot_cue);
+        cues.into_iter()
+            .map(|c| BankEntry { track_id, time_ms: c.time_ms, loop_end_ms: c.loop_end_ms, comment: c.comment.clone() })
+            .collect()
+    }
+
+    /// Recompute the tracks of every intelligent playlist from its rules.
+    pub fn refresh_smart(&mut self) {
+        let fresh: Vec<(usize, Vec<u32>)> =
+            self.playlists.iter().enumerate().filter_map(|(i, p)| p.smart.as_ref().map(|r| (i, r.evaluate(self)))).collect();
+        for (i, ids) in fresh {
+            self.playlists[i].track_ids = ids;
+        }
+    }
+
+    /// Delete a playlist, or a folder with everything inside it.
+    pub fn delete_node(&mut self, id: u32) {
+        let mut doomed = vec![id];
+        let mut i = 0;
+        while i < doomed.len() {
+            let cur = doomed[i];
+            doomed.extend(self.playlists.iter().filter(|p| p.parent == cur).map(|p| p.id));
+            i += 1;
+        }
+        self.playlists.retain(|p| !doomed.contains(&p.id));
+    }
+
+    /// Children of a folder (0 = root), in stored order.
+    pub fn children(&self, parent: u32) -> Vec<&Playlist> {
+        self.playlists.iter().filter(|p| p.parent == parent).collect()
+    }
+
+    /// All playlists (not folders) inside `id`, recursively; `id` itself if it is a playlist.
+    pub fn playlists_under(&self, id: u32) -> Vec<u32> {
+        match self.playlists.iter().find(|p| p.id == id) {
+            Some(p) if !p.is_folder => vec![id],
+            Some(_) => self.children(id).iter().flat_map(|c| self.playlists_under(c.id)).collect(),
+            None => Vec::new(),
+        }
+    }
+
+    /// Names of the folders above `id`, outermost first.
+    pub fn folder_path(&self, id: u32) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut cur = self.playlists.iter().find(|p| p.id == id).map(|p| p.parent).unwrap_or(0);
+        while cur != 0 {
+            let Some(f) = self.playlists.iter().find(|p| p.id == cur) else { break };
+            out.push(f.name.clone());
+            cur = f.parent;
+        }
+        out.reverse();
+        out
+    }
+
+    /// Move a playlist/folder under another folder (0 = root). Refuses to create cycles.
+    pub fn move_node(&mut self, id: u32, new_parent: u32) -> bool {
+        let mut cur = new_parent;
+        while cur != 0 {
+            if cur == id {
+                return false;
+            }
+            cur = self.playlists.iter().find(|p| p.id == cur).map(|p| p.parent).unwrap_or(0);
+        }
+        if let Some(p) = self.playlist_mut(id) {
+            p.parent = new_parent;
+            return true;
+        }
+        false
+    }
+
+    pub fn artwork_path(&self, id: u32) -> PathBuf {
+        self.root.join("artwork").join(format!("{id}.jpg"))
+    }
+
+    /// Extract the embedded cover of a track into the artwork cache (240×240 JPEG).
+    pub fn refresh_artwork(&mut self, id: u32) {
+        let Some(path) = self.track(id).map(|t| t.path.clone()) else { return };
+        let dest = self.artwork_path(id);
+        let ok = extract_artwork(&path)
+            .and_then(|bytes| crate::artwork::thumbnail_jpeg(&bytes, 240).ok())
+            .and_then(|jpg| std::fs::create_dir_all(dest.parent()?).and_then(|_| std::fs::write(&dest, jpg)).ok())
+            .is_some();
+        if let Some(t) = self.track_mut(id) {
+            t.has_artwork = ok;
+        }
+    }
+
+    // ---- History ---------------------------------------------------------------------------
+
+    /// Append a played track to today's history (not twice in a row).
+    pub fn record_play(&mut self, track_id: u32) {
+        let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+        let name = format!("HISTORY {today}");
+        if let Some(h) = self.history.iter_mut().find(|h| h.name == name) {
+            if h.track_ids.last() != Some(&track_id) {
+                h.track_ids.push(track_id);
+            }
+            return;
+        }
+        let id = self.history.iter().map(|h| h.id).max().unwrap_or(0) + 1;
+        self.history.push(HistoryList { id, name, date: today, track_ids: vec![track_id] });
+    }
+
+    /// Add a history list (e.g. imported from a device). Returns its id.
+    pub fn add_history(&mut self, name: &str, date: &str, track_ids: Vec<u32>) -> u32 {
+        let id = self.history.iter().map(|h| h.id).max().unwrap_or(0) + 1;
+        self.history.push(HistoryList { id, name: name.to_string(), date: date.to_string(), track_ids });
+        id
+    }
+
+    /// Track id for an audio file already in the collection.
+    pub fn track_by_path(&self, path: &Path) -> Option<u32> {
+        self.tracks.iter().find(|t| t.path == path).map(|t| t.id)
+    }
+
+    // ---- My Tag ------------------------------------------------------------------------------
+
+    pub fn tag_name(&self, id: u32) -> Option<&str> {
+        self.my_tags.iter().flat_map(|c| &c.tags).find(|t| t.id == id).map(|t| t.name.as_str())
+    }
+
+    /// Create a tag in a category. Returns its id.
+    pub fn add_tag(&mut self, category: u32, name: &str) -> u32 {
+        let id = self.my_tags.iter().flat_map(|c| &c.tags).map(|t| t.id).max().unwrap_or(0) + 1;
+        if let Some(c) = self.my_tags.iter_mut().find(|c| c.id == category) {
+            c.tags.push(MyTag { id, name: name.to_string() });
+        }
+        id
+    }
+
+    pub fn rename_tag(&mut self, id: u32, name: &str) {
+        if let Some(t) = self.my_tags.iter_mut().flat_map(|c| c.tags.iter_mut()).find(|t| t.id == id) {
+            t.name = name.to_string();
+        }
+    }
+
+    /// Delete a tag and take it off every track.
+    pub fn delete_tag(&mut self, id: u32) {
+        for c in &mut self.my_tags {
+            c.tags.retain(|t| t.id != id);
+        }
+        for t in &mut self.tracks {
+            t.tags.retain(|x| *x != id);
+        }
+    }
+
+    /// Put `tag` on all `ids` (or take it off all of them when `on` is false).
+    pub fn set_tag(&mut self, ids: &[u32], tag: u32, on: bool) {
+        for t in self.tracks.iter_mut().filter(|t| ids.contains(&t.id)) {
+            let has = t.tags.contains(&tag);
+            if on && !has {
+                t.tags.push(tag);
+            } else if !on && has {
+                t.tags.retain(|x| *x != tag);
+            }
+        }
+    }
+
+    pub fn apply_analysis(&mut self, id: u32, a: &Analysis) {
+        if let Some(t) = self.track_mut(id) {
+            t.bpm = a.bpm;
+            t.duration_s = a.duration_s as f32;
+            if a.sample_rate > 0 {
+                t.sample_rate = a.sample_rate;
+            }
+            if t.bit_depth == 0 {
+                t.bit_depth = a.bit_depth;
+            }
+            t.analyzed = true;
+        }
+    }
+}
+
+fn collect_audio(p: &Path, out: &mut Vec<PathBuf>) {
+    if p.is_dir() {
+        let Ok(rd) = std::fs::read_dir(p) else { return };
+        let mut entries: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|e| e.path())).collect();
+        entries.sort();
+        for e in entries {
+            if e.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')) {
+                continue;
+            }
+            collect_audio(&e, out);
+        }
+    } else if is_audio(p) {
+        out.push(p.to_path_buf());
+    }
+}
+
+/// Raw bytes of the embedded cover picture (front cover preferred).
+pub fn extract_artwork(path: &Path) -> Option<Vec<u8>> {
+    use lofty::picture::PictureType;
+    use lofty::prelude::*;
+    let file = lofty::read_from_path(path).ok()?;
+    let mut best: Option<Vec<u8>> = None;
+    for tag in file.tags() {
+        for pic in tag.pictures() {
+            if pic.pic_type() == PictureType::CoverFront {
+                return Some(pic.data().to_vec());
+            }
+            if best.is_none() {
+                best = Some(pic.data().to_vec());
+            }
+        }
+    }
+    best
+}
+
+/// Read tags and stream properties. Never fails: missing data stays empty.
+pub fn read_tags(path: &Path) -> Track {
+    use lofty::prelude::*;
+    let mut t = Track {
+        path: path.to_path_buf(),
+        file_size: std::fs::metadata(path).map(|m| m.len()).unwrap_or(0),
+        ..Default::default()
+    };
+    let Ok(file) = lofty::read_from_path(path) else {
+        t.title = t.display_title();
+        return t;
+    };
+    let props = file.properties();
+    t.duration_s = props.duration().as_secs_f32();
+    t.sample_rate = props.sample_rate().unwrap_or(44_100);
+    t.bit_depth = props.bit_depth().map(u16::from).unwrap_or(16);
+    t.bitrate = props.audio_bitrate().or(props.overall_bitrate()).unwrap_or(0);
+
+    if let Some(tag) = file.primary_tag().or_else(|| file.first_tag()) {
+        let s = |k: ItemKey| tag.get_string(k).unwrap_or("").trim().to_string();
+        t.title = tag.title().map(|x| x.trim().to_string()).unwrap_or_default();
+        t.artist = tag.artist().map(|x| x.trim().to_string()).unwrap_or_default();
+        t.album = tag.album().map(|x| x.trim().to_string()).unwrap_or_default();
+        t.genre = tag.genre().map(|x| x.trim().to_string()).unwrap_or_default();
+        t.comment = tag.comment().map(|x| x.trim().to_string()).unwrap_or_default();
+        t.track_number = tag.track().unwrap_or(0);
+        t.disc_number = tag.disk().unwrap_or(0) as u16;
+        t.year = tag.date().map(|d| d.year).unwrap_or(0);
+        t.album_artist = s(ItemKey::AlbumArtist);
+        t.label = s(ItemKey::Label);
+        if t.label.is_empty() {
+            t.label = s(ItemKey::Publisher);
+        }
+        t.remixer = s(ItemKey::Remixer);
+        t.composer = s(ItemKey::Composer);
+        t.original_artist = s(ItemKey::OriginalArtist);
+        t.key = s(ItemKey::InitialKey);
+        t.isrc = s(ItemKey::Isrc);
+        let bpm = s(ItemKey::Bpm);
+        let bpm = if bpm.is_empty() { s(ItemKey::IntegerBpm) } else { bpm };
+        t.bpm = bpm.replace(',', ".").parse::<f32>().unwrap_or(0.0);
+    }
+    if t.title.is_empty() {
+        t.title = t.display_title();
+    }
+    t
+}

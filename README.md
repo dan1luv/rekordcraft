@@ -1,0 +1,161 @@
+# rekordcraft
+
+A desktop app in Rust for preparing USB drives for Pioneer DJ players (CDJ/XDJ), modelled on rekordbox's Export mode.
+
+## Run
+
+```sh
+scripts/bundle-macos.sh                     # builds target/rekordcraft.app
+open target/rekordcraft.app
+open target/rekordcraft.app --args ~/Music/set # import a folder on startup
+```
+
+To install it like any other app (Launchpad, Spotlight, the Dock), with its icon:
+
+```sh
+scripts/install-macos.sh                    # builds and copies it to /Applications; run again to update
+```
+
+The icon is drawn by `scripts/make-icon.py` (needs Pillow) into `assets/rekordcraft.icns`.
+
+Or, for development: `cargo run -p rekordcraft`.
+
+## What works (v0.8)
+
+- **Collection:**
+  - import files and folders (button, drag and drop, or command-line arguments);
+  - formats: mp3, m4a/aac, flac, wav and aiff;
+  - tags and embedded artwork are read with `lofty`;
+  - **rekordbox collection import** (the "⇩ rekordbox xml" button, or drop the file on the window): in rekordbox choose File → Export Collection in xml format. Tracks come over with their tags, key, rating, colour, hot cues, memory cues, loops and beat grid (tempo changes included), and the playlist tree goes into a `rekordbox` folder. Tracks already in rekordcraft (same file) take rekordbox's data; importing again replaces the folder. Files not found on this computer are counted and skipped.
+- **Analysis**, run in the background on all cores:
+  - duration, tempo and beat grid (`beat.rs`):
+    - tempo from the autocorrelation of a spectral-flux onset curve, summed over 1, 2, 4 and 8 beats so that ¾ and ⅔ tempos lose, in the DJ range 88–176 BPM, then refined to 0.01 BPM over the whole track and rounded to a whole BPM when that fits as well;
+    - beats on the attack: the comb is placed on the kick band and the whole spectrum, then on the sharpest broadband rise, and moved half a beat when the kick is stronger there (off-beat claps, hats or bass) or the track's first attack falls there;
+    - bar starts where the arrangement (band energies) and the harmony (pitch classes) change;
+    - measured on 120 tracks against rekordbox's own grids (`bench_grid` example): BPM right on 91 % (was 68 %), within 0.5 BPM on 97 %; beats within 15 ms of rekordbox's on 74 % of the tracks with the right tempo (was 19 %), bars right on 61 % (was 49 %);
+  - MP3s are decoded on rekordbox's timeline: the encoder delay is kept, and a LAME info frame plays as a frame of silence (rekordbox does this; ffmpeg-made files have no such frame). Grids and cues from rekordbox now line up with the audio, and exported grids line up on the players. Analyses made before move their waveforms on load; re-analyse a track (right click → Analyze Track) or all of them (EXPORT → Re-analyze all tracks) to get the new grid. Re-analysis keeps grids that came from rekordbox and locked grids;
+  - key, shown in Classic or Camelot notation: a bass and a treble chroma with drums and noise taken out (each semitone against its neighbours), scored with key weights fitted on 1192 tracks labelled by Mixed In Key. Same key as Mixed In Key on 77 % (was 26 %), same or a neighbouring Camelot key on 86 % (`bench_key` example). A key already in the tags is kept;
+  - waveforms in the player formats, including the 3-band waveforms (low, mid and high) used by CDJ-3000-class players.
+  - **phrase analysis**: the track is split on bar boundaries (4-bar steps, at least 8 bars per phrase) where the low, mid and high band energies change most. Parts are labelled Intro, Up, Down, Chorus, Outro, or Intro, Verse, Bridge, Chorus, Outro for tracks with little kick. Phrases follow grid edits, and analyses made before this are filled in when a track loads or is exported. The deck shows them as a strip under the overview and a named strip along the bottom of the detail waveform. Export writes them as `PSSI` in `ANLZ0000.EXT`, masked the way rekordbox masks it. The detection is our own, so phrase boundaries and labels can differ from rekordbox's.
+- **Interface** laid out like rekordbox's Export mode: black theme, deck on top, browser below. The window opens maximized; text is in the system sans (Arial), and the colours are taken from rekordbox (grey #1e1e1e panels, list rows alternating #0f0f0f and #202020, selection #314b66, key match #74fa4b, a black status bar with the list's track count, length and size):
+  - slim top bar: the EXPORT ▾ menu (import tracks, folder or rekordbox xml, analyze), progress and messages, the export device and button, ⚙ (key notation), the player layout menu (the current layout's picture ▾, as in rekordbox: 1 PLAYER, 2 PLAYER — rekordbox's layout: player A on top (title, times, key, BPM, BEAT SYNC / MASTER, overview, control row), one enlarged waveform with A above the centre line and B below it (shared zoom), player B at the bottom; CUE / PLAY of both and a vertical A–B crossfader on the left, each player's cue list (time, name, ×) with MEMORY / HOT CUE / INFO on the right. The control row has beat jump back / to the cue point / forward, MEMORY, AU / MA loops with the length, tempo − BPM + (drag the BPM for fine steps), pitch bend while held, MT, RST (own tempo) and Q. MASTER makes a player the tempo master (the first to play becomes it); BEAT SYNC follows the master's tempo and lines up the beat. Each player has its own audio; double-clicked tracks load into the last player used ("Load to Player A/B" in the row menu, or drop a track on a player); DUAL PLAYER shown locked as in Export mode; SIMPLE PLAYER — rekordbox's low row: PLAY, artwork, the title with the overview under it, remaining / elapsed time (tenths smaller), key and BPM on the title line, and the track's rating at the right (click a star to set it); FULL BROWSER — no deck. "PLAYER A ▾" above the list picks the Traffic Light source in every layout: MASTER DECK, PLAYER A (or B in 2 PLAYER); the Key column lights green the keys that mix with that player's track), the panels menu ☰ (playlist palette, tree, My Tag, Related Tracks, artwork list, Category Filter, Track Filter, 3-band waveforms), ⓘ (the log of messages with their times), the MASTER volume knob (blue ring like rekordbox: drag up/down or scroll to turn, double-click for 0 dB; 0 dB sits at 80 % of the travel, the top goes to +6 dB, fully down mutes; it drives both the deck and the preview player, is smoothed so it never clicks, and is saved in ui.json), a master level meter after the master gain, a small audio CPU load bar and a clock;
+  - left: an icon strip that jumps to Collection, Playlists, Histories, Explorer or Devices, hides or shows the tree («/»), and imports tracks (⊕); Tree View (All Tracks, Playlists, Histories, Explorer, Devices, with counts in a right-hand column) and Column View (Date Added by month, Genre, Artist and Album, each opening into its values); **Explorer**: the folders that hold collection tracks, each listing its tracks, with "Import N new file(s)" for audio files in it that are not in the collection yet;
+  - a dense track list (18 px rows, grey column headers, cover art filling its cell) that scrolls sideways when the columns are wider than the window.
+  - the four buttons left of the search box, as in rekordbox: **track list**; **artwork list** (taller rows: preview, a large cover, short info — title over artist, BPM and key — album, genre, rating, time, date added); **Category Filter** (Genre / Artist / Album columns above the list with "All (N …)"; a genre narrows the artists, an artist the albums); **Track Filter** (BPM list or the MASTER PLAYER's BPM with a ± 0–6 % range, KEY, RATING, COLOR and the four My Tag columns with AND / OR; a tick box switches each column off; RST clears all); the search box has ▾ to choose the fields it looks in and ⊗ to clear it; the button at the top of the right edge shows or hides the playlist palette;
+  - the first column shows CUE on tracks with cues; the Key cell lights green for keys that mix with the deck;
+  - the playlist palette: four tabs above the list; pick a tab's playlist with ⊟ (or drop a playlist from the tree on it), click to open it, drop tracks on it to add them;
+  - the funnel in the list's first column shows or hides the Track Filter and is blue while it is open; the same column marks the deck's track ▶ and the previewed one ♪;
+  - a panel strip on the right edge: My Tag panel, **Related Tracks** (⇄: tracks within ±6 % BPM, half or double counted, in a key that mixes with the deck's track, closest BPM first; double-click loads, drag adds to playlists) and Track Information.
+- **Deck** (top panel):
+  - left strip: previous / next track of the list, beat jump (1 beat to 32 bars), round CUE and PLAY;
+  - header: artwork, title, artist, remaining and elapsed time, key, BPM, and the overview below;
+  - CUE/LOOP row laid out as rekordbox's, each control at the same share of the width: hot cue pads A–H (dark boxes, set cues green with a black letter; hover a set pad and click its × to delete it), MEMORY ◀ ▶ ×, AU (auto beat loop) / MA (manual IN–OUT loop) and the loop length between ‹ ›, Q and the ☰ menu (RGB / 3Band). The open tab of CUE/LOOP | GRID is grey like its row, the other black. Hot cues are green everywhere (pads, waveforms, Preview column, cue list), as rekordbox shows them by default;
+  - right panel with MEMORY, HOT CUE and INFO tabs;
+  - playback;
+  - scrolling detail waveform and an overview you can click to seek; the RGB/3BAND button switches the colour scheme;
+  - high-resolution waveforms computed from the decoded audio when a track loads (600 frames per second, low / mid / high bands split at 200 Hz and 4 kHz): kicks show red with their jagged decay, mids green, highs blue; quiet parts stay low; columns are fixed in track time and joined into one mesh, so the waveform scrolls smoothly without flicker;
+  - the detail view shows about 4 seconds (RST returns to it), with a line on every beat and red lines with markers on each bar's first beat;
+  - the overview has a translucent peak outline and a bright body coloured by the bands;
+  - dragging the detail waveform works like a hand on a record: the waveform follows the mouse, and the sound is a smooth vinyl-style scrub that is silent when the hand stops; the wheel zooms;
+  - CUE behaves like on a CDJ:
+    - while playing, CUE returns to the cue point and stops;
+    - when paused at the cue point, the track plays while CUE is held and returns on release; pressing PLAY while CUE is held keeps it playing;
+    - when paused elsewhere, CUE sets a new cue point, on the beat when quantize is on;
+  - hot cues A–H (a hot cue set while a loop is active becomes a hot loop); pressing a hot cue while paused plays only while it is held;
+  - beat loops with ½, ×2 and EXIT;
+  - memory cues;
+  - quantize;
+  - GRID mode (the CUE/LOOP | GRID switch under the transport), laid out as rekordbox's GRID EDIT / PHRASE EDIT row with drawn icons, each control at the same share of the width:
+    - ▼1 puts beat 1 exactly at the playhead; the BPM field (drag or type); TAP;
+    - move the grid by 5 ms (Shift: 1 ms), or Shift+drag the waveform to move it by hand;
+    - wider/narrower beat interval (±0.01 BPM, Shift: ±0.1), ×2 and ×½;
+    - grid from here (lit yellow while set) for tracks whose tempo changes: edits then apply from that beat on, as a new tempo section (shown on the waveform with its BPM); the next button removes later sections;
+    - undo / redo, undo all, the metronome (blue while on) and the grid lock (also kept through re-analysis);
+    - PHRASE EDIT: CUT starts a new phrase at the bar under the playhead, the menu sets the kind of the phrase at the playhead (and holds the mood, High or Mid, and "Detect again"), CLEAR joins the phrase to the one before. Edits are stored with the analysis and exported as `PSSI`; a grid edit detects the phrases again;
+  - the deck can be hidden from the layout menu;
+  - Space plays and pauses.
+- **Browser:**
+  - rekordbox's default columns: Preview (colour waveform), Artwork, Title, Artist, BPM, Comments, Rating, Time, Key, Date Added;
+  - the Preview column plays the track: click or drag on its waveform to listen from that point (the deck pauses), the played part dims, and ■ at the bottom left stops it; starting the deck stops the preview;
+  - hot cues show on the Preview waveform as lettered tags (hot loops with a bar under their length); clicking a tag plays from that cue, and hovering shows its time and name;
+  - keys that mix with the loaded track are lit green;
+  - columns can be configured (right-click a header) and sorted;
+  - search with ⌘F;
+  - star ratings and colour labels;
+  - Track Information editor, which also edits several tracks at once;
+  - keyboard: arrows, Enter loads the deck, ⌘A selects all, Delete removes;
+  - drag tracks onto playlists, or reorder them inside a playlist.
+- **History:**
+  - a track goes into today's list (`HISTORY YYYY-MM-DD`) after 5 seconds of playback;
+  - a history list can be saved as a playlist or deleted;
+  - history that players recorded on the drive can be imported from the device view.
+- **My Tag:**
+  - default categories as in rekordbox (Genre, Components, Situation);
+  - the "🏷 My Tag" panel tags selected tracks or filters the list (AND or OR);
+  - tags can be created, renamed and deleted;
+  - My Tag column and a submenu in the row context menu;
+  - tags are exported to `exportExt.pdb`.
+- **Playlists:** folders, nested to any depth. Drag a playlist onto a folder or onto the PLAYLISTS header to move it; rename, delete and export from the right-click menu.
+- **USB export:**
+  - audio goes to `/Contents/Artist/Album/`;
+  - ANLZ `.DAT`/`.EXT`/`.2EX` files hold the beat grid, waveforms, hot cues, memory cues and loops (PCOB plus PCO2 with comments);
+  - `export.pdb` holds the playlist tree with folders, artwork (`PIONEER/Artwork`) and keys.
+  - `exportExt.pdb` holds My Tag;
+  - history recorded by players in `export.pdb` survives a re-export.
+  - Exporting again adds to the drive. The `PIONEER/rekordcraft.json` manifest makes this work.
+- **Device view:**
+  - shows the playlists and tracks on the drive and its free space;
+  - removes tracks or playlists from the drive;
+  - Eject;
+  - warns when the drive holds a rekordbox database that rekordcraft did not write.
+
+The library is stored in `~/Library/Application Support/rekordcraft/`. The project used to be called rekordrs: a library in `~/Library/Application Support/rekordrs/` is moved there on first start, and drives exported then (with `PIONEER/rekordrs.json`) are still recognised; the next export renames that file.
+
+## Verification
+
+`cargo test` checks:
+- that the generated tables (colours, browse menu, history) match a real rekordbox export byte for byte;
+- the ANLZ folder hash against rekordbox paths;
+- that `export.pdb` and ANLZ read back with an independent parser (`rekordcrate`), including multi-page tables, Cyrillic text and the masked `PSSI` phrases;
+- phrase detection on a synthetic Intro / Down / Chorus / Down / Chorus / Outro track;
+- tempo, first beat and bar start on synthetic tracks;
+- key detection on synthetic chords.
+
+To measure tempo and grid detection against rekordbox's own analysis of the same files (its `ANLZ0000.DAT` files under `~/Library/Pioneer/rekordbox/share`, matched to the rekordcraft library by file name):
+
+```sh
+cargo run --release -p rekordcraft-core --example bench_grid -- 120
+```
+
+and key detection against the keys in the library (from rekordbox or the tags):
+
+```sh
+cargo run --release -p rekordcraft-core --example bench_key -- 1200
+```
+
+To dump any `export.pdb`:
+
+```sh
+cargo run -p rekordcraft-core --example dump_pdb -- /Volumes/USB/PIONEER/rekordbox/export.pdb
+```
+
+## Not yet
+
+- **Not tested on a real CDJ/XDJ.** This is the next step.
+- The layout of the tag-to-track row in `exportExt.pdb` (table 4) is a guess: the reference export has no such rows. Tag categories and tags match it byte for byte.
+- Edits are not written back to the audio file tags.
+- No Sync Manager or link export.
+
+## Layout
+
+- `crates/core`:
+  - `pdb.rs`: export.pdb writer;
+  - `anlz.rs`: ANLZ writer;
+  - `analysis.rs`: decoding, waveforms, the analysis record;
+  - `beat.rs`: tempo, beat grid and bar detection;
+  - `library.rs`: the collection;
+  - `export.rs`: the export pipeline;
+  - `rbxml.rs`: rekordbox collection XML import;
+  - `phrase.rs`: phrase detection and the `PSSI` section.
+- `crates/app`: the egui interface.
+- `docs/re-notes`: notes on the formats, from studying rekordbox 7 and the public specification. No rekordbox code is copied; the format is reimplemented from these descriptions.

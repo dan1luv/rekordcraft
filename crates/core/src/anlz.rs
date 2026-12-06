@@ -1,0 +1,350 @@
+//! Writer for the `ANLZ0000.DAT` / `ANLZ0000.EXT` analysis files (big-endian tagged sections).
+//! Layout notes are in `docs/re-notes/anlz.md`.
+
+use crate::analysis::Analysis;
+
+/// Folder for a track's analysis files, relative to the device root, e.g.
+/// `PIONEER/USBANLZ/P016/0000875E`. `device_path` is the track's path on the device
+/// (`/Contents/...`).
+pub fn anlz_dir(device_path: &str) -> String {
+    let mut h: u32 = 0;
+    for c in device_path.encode_utf16() {
+        h = h.wrapping_mul(0x5bc9).wrapping_add(u32::from(c));
+        h = h.wrapping_mul(0x93b5).wrapping_add(u32::from(c));
+    }
+    h %= 200_003;
+    let a = (h & 1)
+        | ((h >> 1) & 2)
+        | ((h >> 4) & 4)
+        | ((h >> 4) & 8)
+        | ((h >> 5) & 0x10)
+        | ((h >> 8) & 0x20)
+        | ((h >> 10) & 0x40);
+    format!("PIONEER/USBANLZ/P{a:03X}/{h:08X}")
+}
+
+/// A cue point for the `PCOB` / `PCO2` sections.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Cue {
+    /// 0 = memory cue, 1.. = hot cue A, B, C…
+    pub hot_cue: u32,
+    pub time_ms: u32,
+    /// Loop end, if this is a loop.
+    pub loop_end_ms: Option<u32>,
+    #[serde(default)]
+    pub comment: String,
+}
+
+impl Cue {
+    pub fn point(hot_cue: u32, time_ms: u32) -> Cue {
+        Cue { hot_cue, time_ms, loop_end_ms: None, comment: String::new() }
+    }
+}
+
+struct Section {
+    tag: [u8; 4],
+    header: Vec<u8>,
+    body: Vec<u8>,
+}
+
+impl Section {
+    fn new(tag: &[u8; 4]) -> Self {
+        Section { tag: *tag, header: Vec::new(), body: Vec::new() }
+    }
+    fn h_u8(mut self, x: u8) -> Self {
+        self.header.push(x);
+        self
+    }
+    fn h_u16(mut self, x: u16) -> Self {
+        self.header.extend(x.to_be_bytes());
+        self
+    }
+    fn h_u32(mut self, x: u32) -> Self {
+        self.header.extend(x.to_be_bytes());
+        self
+    }
+    fn body(mut self, b: Vec<u8>) -> Self {
+        self.body = b;
+        self
+    }
+    fn write(&self, out: &mut Vec<u8>) {
+        let len_header = 12 + self.header.len();
+        let len_tag = len_header + self.body.len();
+        out.extend(self.tag);
+        out.extend((len_header as u32).to_be_bytes());
+        out.extend((len_tag as u32).to_be_bytes());
+        out.extend(&self.header);
+        out.extend(&self.body);
+    }
+}
+
+fn file(sections: &[Section]) -> Vec<u8> {
+    let mut body = Vec::new();
+    for s in sections {
+        s.write(&mut body);
+    }
+    let mut out = Vec::with_capacity(body.len() + 0x1c);
+    out.extend(b"PMAI");
+    out.extend(0x1cu32.to_be_bytes());
+    out.extend(((body.len() + 0x1c) as u32).to_be_bytes());
+    out.extend([0, 0, 0, 1, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0]);
+    out.extend(body);
+    out
+}
+
+/// `ANLZ0000.2EX`: the 3-band waveforms (CDJ-3000 and newer).
+///
+/// Layout measured on rekordbox's own files: `PPTH`, `PWV7` (detail, 3 bytes per 1/150 s:
+/// low, mid, high), `PWV6` (1200-column preview, same byte order), `PWVC` (three u16 band
+/// settings; 80/100/100 is what rekordbox writes for most tracks).
+pub fn build_2ex(device_path: &str, a: &Analysis) -> Vec<u8> {
+    let cols = (a.three_band.len() / 3) as u32;
+    let pwv7 = Section::new(b"PWV7").h_u32(3).h_u32(cols).h_u32(0x0096_0000).body(a.three_band.clone());
+    let pwv6 = Section::new(b"PWV6").h_u32(3).h_u32((a.three_band_preview.len() / 3) as u32).body(a.three_band_preview.clone());
+    let pwvc = Section::new(b"PWVC").h_u16(0).body([80u16, 100, 100].iter().flat_map(|x| x.to_be_bytes()).collect());
+    // Present, with these values, in every .2EX rekordbox 7.3 writes.
+    let pvdi = Section::new(b"PVDI").h_u32(0x400).h_u32(0x5622_0001).h_u32(0);
+    file(&[ppth(device_path), pwv7, pwv6, pwvc, pvdi])
+}
+
+fn ppth(device_path: &str) -> Section {
+    let mut b: Vec<u8> = device_path.encode_utf16().flat_map(|u| u.to_be_bytes()).collect();
+    b.extend([0, 0]);
+    Section::new(b"PPTH").h_u32(b.len() as u32).body(b)
+}
+
+fn pqtz(a: &Analysis) -> Section {
+    let mut b = Vec::with_capacity(a.beats.len() * 8);
+    for beat in &a.beats {
+        b.extend(beat.number.to_be_bytes());
+        b.extend(beat.tempo.to_be_bytes());
+        b.extend(beat.time_ms.to_be_bytes());
+    }
+    Section::new(b"PQTZ").h_u32(0).h_u32(0x0008_0000).h_u32(a.beats.len() as u32).body(b)
+}
+
+/// The cues of one list, in the order rekordbox writes them: hot cues from the last letter
+/// to the first, memory cues from the end of the track to its start.
+fn cue_list(kind: u32, cues: &[Cue], hot: std::ops::RangeInclusive<u32>) -> Vec<&Cue> {
+    let mut list: Vec<&Cue> =
+        cues.iter().filter(|c| if kind == 1 { hot.contains(&c.hot_cue) } else { c.hot_cue == 0 }).collect();
+    if kind == 1 {
+        list.sort_by(|a, b| b.hot_cue.cmp(&a.hot_cue));
+    } else {
+        list.sort_by(|a, b| b.time_ms.cmp(&a.time_ms));
+    }
+    list
+}
+
+/// `PCOB` of `PCPT` entries. Hot cues: `ANLZ0000.DAT` holds A–C (what older players show),
+/// `ANLZ0000.EXT` holds D–H. Memory cues are linked in file order; hot cues are not.
+fn pcob(kind: u32, cues: &[Cue], hot: std::ops::RangeInclusive<u32>) -> Section {
+    let list = cue_list(kind, cues, hot);
+    let mut body = Vec::new();
+    for (i, c) in list.iter().enumerate() {
+        let mut e = Vec::with_capacity(0x38);
+        e.extend(b"PCPT");
+        e.extend(0x1cu32.to_be_bytes());
+        e.extend(0x38u32.to_be_bytes());
+        e.extend(c.hot_cue.to_be_bytes());
+        e.extend(0u32.to_be_bytes()); // status
+        e.extend(0x0001_0000u32.to_be_bytes());
+        let (prev, next) = if kind == 1 {
+            (0xffff, 0xffff)
+        } else {
+            (if i == 0 { 0xffff } else { i as u16 - 1 }, if i + 1 == list.len() { 0xffff } else { i as u16 + 1 })
+        };
+        e.extend(prev.to_be_bytes());
+        e.extend(next.to_be_bytes());
+        e.push(if c.loop_end_ms.is_some() { 2 } else { 1 });
+        e.push(0);
+        e.extend(0x03e8u16.to_be_bytes());
+        e.extend(c.time_ms.to_be_bytes());
+        e.extend(c.loop_end_ms.unwrap_or(0xffff_ffff).to_be_bytes());
+        e.extend([0u8; 16]);
+        body.extend(e);
+    }
+    let last = if kind == 1 || list.is_empty() { 0xffff_ffff } else { list.len() as u32 - 1 };
+    Section::new(b"PCOB").h_u32(kind).h_u16(0).h_u16(list.len() as u16).h_u32(last).body(body)
+}
+
+/// Extended cue list (`PCO2` of `PCP2` entries): all hot cues A–H, or all memory cues, with
+/// comments and colours, for newer players.
+fn pco2(kind: u32, cues: &[Cue]) -> Section {
+    let list = cue_list(kind, cues, 1..=u32::MAX);
+    let mut body = Vec::new();
+    for c in &list {
+        let comment: Vec<u16> =
+            if c.comment.is_empty() { Vec::new() } else { c.comment.encode_utf16().chain(std::iter::once(0)).collect() };
+        let mut e = Vec::new();
+        e.extend(b"PCP2");
+        e.extend(0x10u32.to_be_bytes());
+        e.extend(0u32.to_be_bytes()); // len_entry, patched below
+        e.extend(c.hot_cue.to_be_bytes());
+        e.push(if c.loop_end_ms.is_some() { 2 } else { 1 });
+        e.push(0);
+        e.extend(0x03e8u16.to_be_bytes());
+        e.extend(c.time_ms.to_be_bytes());
+        e.extend(c.loop_end_ms.unwrap_or(0xffff_ffff).to_be_bytes());
+        e.extend([0u8, 1, 0, 0]); // colour id 0, then the 1 rekordbox always writes
+        e.extend(0u32.to_be_bytes());
+        e.extend(0u16.to_be_bytes()); // loop numerator
+        e.extend(0u16.to_be_bytes()); // loop denominator
+        e.extend(((comment.len() * 2) as u32).to_be_bytes());
+        for u in comment {
+            e.extend(u.to_be_bytes());
+        }
+        // Hot cues: colour index 0 and rekordbox's default hot cue colour; 40 bytes of zeros.
+        let mut tail = [0u8; 44];
+        if kind == 1 {
+            tail[1..4].copy_from_slice(&[0x1a, 0xff, 0x00]);
+        }
+        e.extend(tail);
+        let len = e.len() as u32;
+        e[8..12].copy_from_slice(&len.to_be_bytes());
+        body.extend(e);
+    }
+    Section::new(b"PCO2").h_u32(kind).h_u16(list.len() as u16).h_u16(0).body(body)
+}
+
+/// `ANLZ0000.DAT`: beat grid, blue waveform previews, cues.
+///
+/// `total_samples`: the length of an MP3 in samples, as rekordbox counts it (see
+/// [`crate::mp3::total_samples`]); rekordbox writes it in the last of the 401 `PVBR` slots and
+/// leaves the rest at zero. 0 for other formats.
+pub fn build_dat(device_path: &str, a: &Analysis, cues: &[Cue], total_samples: u32) -> Vec<u8> {
+    let mut vbr_body = vec![0u8; 0x654 - 0x10];
+    let n = vbr_body.len();
+    vbr_body[n - 4..].copy_from_slice(&total_samples.to_be_bytes());
+    let vbr = Section::new(b"PVBR").h_u32(0).body(vbr_body);
+    let pwav = Section::new(b"PWAV")
+        .h_u32(a.preview.len() as u32)
+        .h_u32(0x0001_0000)
+        .body(a.preview.clone());
+    let pwv2 = Section::new(b"PWV2")
+        .h_u32(a.tiny_preview.len() as u32)
+        .h_u32(0x0001_0000)
+        .body(a.tiny_preview.clone());
+    file(&[ppth(device_path), vbr, pqtz(a), pwav, pwv2, pcob(1, cues, 1..=3), pcob(0, cues, 0..=0)])
+}
+
+/// `ANLZ0000.EXT`: detailed and colour waveforms.
+pub fn build_ext(device_path: &str, a: &Analysis, cues: &[Cue]) -> Vec<u8> {
+    let pwv3 = Section::new(b"PWV3")
+        .h_u32(1)
+        .h_u32(a.detail.len() as u32)
+        .h_u32(0x0096_0000)
+        .body(a.detail.clone());
+    let pwv5_body: Vec<u8> = a.color_detail.iter().flat_map(|x| x.to_be_bytes()).collect();
+    let pwv5 = Section::new(b"PWV5")
+        .h_u32(2)
+        .h_u32(a.color_detail.len() as u32)
+        .h_u16(0x0096)
+        .h_u8(3)
+        .h_u8(5)
+        .body(pwv5_body);
+    let pwv4 = Section::new(b"PWV4")
+        .h_u32(6)
+        .h_u32((a.color_preview.len() / 6) as u32)
+        .h_u32(0)
+        .body(a.color_preview.clone());
+    let mut sections =
+        vec![ppth(device_path), pwv3, pcob(1, cues, 4..=u32::MAX), pcob(0, &[], 0..=0), pco2(1, cues), pco2(0, cues), pwv5, pwv4];
+    if let Some(p) = a.phrases.as_ref().filter(|p| !p.phrases.is_empty()) {
+        sections.push(pssi(p));
+    }
+    file(&sections)
+}
+
+/// `PSSI`: phrases. The first 0x14 bytes after the common header belong to the section
+/// header (`len_header = 0x20`), the 24-byte entries are the body.
+fn pssi(p: &crate::phrase::Phrases) -> Section {
+    let b = crate::phrase::pssi_payload(p);
+    Section { tag: *b"PSSI", header: b[..0x14].to_vec(), body: b[0x14..].to_vec() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn folder_hash_matches_rekordbox() {
+        assert_eq!(
+            anlz_dir("/Contents/Loopmasters/UnknownAlbum/Demo Track 1.mp3"),
+            "PIONEER/USBANLZ/P016/0000875E"
+        );
+        assert_eq!(
+            anlz_dir("/Contents/UnknownArtist/UnknownAlbum/NOISE.wav"),
+            "PIONEER/USBANLZ/P019/00020AA9"
+        );
+    }
+
+    /// Sections of a file: (tag, header bytes after the common 12, whole section).
+    fn sections(b: &[u8]) -> Vec<(String, Vec<u8>, Vec<u8>)> {
+        let be = |o: usize| u32::from_be_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]) as usize;
+        let mut out = Vec::new();
+        let mut o = be(4);
+        while o + 12 <= b.len() {
+            let (lh, lt) = (be(o + 4), be(o + 8));
+            out.push((String::from_utf8_lossy(&b[o..o + 4]).into_owned(), b[o + 12..o + lh].to_vec(), b[o..o + lt].to_vec()));
+            o += lt;
+        }
+        out
+    }
+
+    /// Layout as rekordbox 7.3 writes it (measured on its exports; rekordcrate 0.3 cannot
+    /// read those files, so it is no reference for them).
+    #[test]
+    fn layout_matches_rekordbox() {
+        let a = crate::analysis::tests::synthetic_analysis();
+        let mut cues: Vec<Cue> = (1..=8).map(|n| Cue::point(n, n * 1000)).collect();
+        cues.push(Cue { hot_cue: 0, time_ms: 500, loop_end_ms: None, comment: "Cue 1".into() });
+        cues.push(Cue::point(0, 9000));
+
+        let dat = sections(&build_dat("/Contents/a.mp3", &a, &cues, 1152 * 10));
+        let tags: Vec<&str> = dat.iter().map(|s| s.0.as_str()).collect();
+        assert_eq!(tags, ["PPTH", "PVBR", "PQTZ", "PWAV", "PWV2", "PCOB", "PCOB"]);
+        let pvbr = &dat[1].2;
+        assert_eq!(&pvbr[pvbr.len() - 4..], &(1152u32 * 10).to_be_bytes());
+        // Hot cues A–C only, C first, unlinked.
+        assert_eq!(dat[5].1, [0, 0, 0, 1, 0, 0, 0, 3, 0xff, 0xff, 0xff, 0xff]);
+        let hot: Vec<u8> = dat[5].2[24..].chunks(0x38).map(|e| e[15]).collect();
+        assert_eq!(hot, [3, 2, 1]);
+        assert_eq!(&dat[5].2[24 + 24..24 + 28], &[0xff; 4]);
+        // Memory cues: latest first, linked, header ends with count - 1.
+        assert_eq!(dat[6].1, [0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 1]);
+        let first = &dat[6].2[24..24 + 0x38];
+        assert_eq!(&first[24..28], &[0xff, 0xff, 0, 1]);
+        assert_eq!(&first[0x20..0x24], &9000u32.to_be_bytes());
+
+        let ext = sections(&build_ext("/Contents/a.mp3", &a, &cues));
+        let tags: Vec<&str> = ext.iter().map(|s| s.0.as_str()).collect();
+        assert_eq!(&tags[..8], ["PPTH", "PWV3", "PCOB", "PCOB", "PCO2", "PCO2", "PWV5", "PWV4"]);
+        // Hot cues D–H in the EXT's PCOB, H first.
+        let hot: Vec<u8> = ext[2].2[24..].chunks(0x38).map(|e| e[15]).collect();
+        assert_eq!(hot, [8, 7, 6, 5, 4]);
+        assert_eq!(ext[3].1, [0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff]);
+        // PCP2: 88 bytes without a comment, 100 with "Cue 1"; hot cues carry the default colour.
+        let pco2_hot = &ext[4].2;
+        assert_eq!(u32::from_be_bytes(pco2_hot[28..32].try_into().unwrap()), 88);
+        assert_eq!(&pco2_hot[20 + 16 + 12..20 + 16 + 16], &[0, 1, 0, 0]);
+        assert_eq!(&pco2_hot[20 + 88 - 44..20 + 88 - 40], &[0, 0x1a, 0xff, 0]);
+        let pco2_mem = &ext[5].2;
+        let lens: Vec<u32> = {
+            let mut v = Vec::new();
+            let mut o = 20;
+            while o < pco2_mem.len() {
+                let l = u32::from_be_bytes(pco2_mem[o + 8..o + 12].try_into().unwrap());
+                v.push(l);
+                o += l as usize;
+            }
+            v
+        };
+        assert_eq!(lens, [88, 100]);
+
+        let two = sections(&build_2ex("/Contents/a.mp3", &a));
+        let tags: Vec<&str> = two.iter().map(|s| s.0.as_str()).collect();
+        assert_eq!(tags, ["PPTH", "PWV7", "PWV6", "PWVC", "PVDI"]);
+        assert_eq!(two[4].2, [b"PVDI".as_slice(), &[0, 0, 0, 0x18, 0, 0, 0, 0x18, 0, 0, 4, 0, 0x56, 0x22, 0, 1, 0, 0, 0, 0]].concat());
+    }
+}

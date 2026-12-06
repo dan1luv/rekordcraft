@@ -1,0 +1,525 @@
+//! Import of a rekordbox collection from its XML export (File → Export Collection in xml
+//! format). The `DJ_PLAYLISTS` format is Pioneer's published one: a `COLLECTION` of `TRACK`s
+//! with `TEMPO` (beat grid) and `POSITION_MARK` (cues and loops) children, and a `PLAYLISTS`
+//! tree of `NODE`s.
+
+use anyhow::{bail, Context, Result};
+use quick_xml::events::{BytesStart, Event};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use crate::analysis::GridSection;
+use crate::anlz::Cue;
+use crate::library::{Library, Track};
+
+/// One track of the XML collection.
+#[derive(Debug, Default, Clone)]
+pub struct RbTrack {
+    pub id: String,
+    pub location: PathBuf,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub genre: String,
+    pub label: String,
+    pub remixer: String,
+    pub composer: String,
+    pub comment: String,
+    pub key: String,
+    pub year: u16,
+    pub track_number: u32,
+    pub disc_number: u16,
+    pub bpm: f32,
+    pub duration_s: f32,
+    /// 0–5 stars.
+    pub rating: u8,
+    /// 0 = none, 1..8 = Pink … Purple.
+    pub color: u8,
+    pub date_added: String,
+    pub grid: Vec<GridSection>,
+    pub cues: Vec<Cue>,
+}
+
+/// A playlist or folder of the XML playlist tree.
+#[derive(Debug, Default, Clone)]
+pub struct RbNode {
+    pub name: String,
+    pub folder: bool,
+    pub children: Vec<RbNode>,
+    /// Track references: `TrackID`s, or locations when the playlist is keyed by location.
+    pub keys: Vec<String>,
+    pub by_location: bool,
+}
+
+#[derive(Debug, Default)]
+pub struct RbCollection {
+    pub tracks: Vec<RbTrack>,
+    /// Children of the ROOT node.
+    pub playlists: Vec<RbNode>,
+}
+
+impl RbCollection {
+    pub fn playlist_count(&self) -> usize {
+        fn count(n: &[RbNode]) -> usize {
+            n.iter().map(|n| if n.folder { count(&n.children) } else { 1 }).sum()
+        }
+        count(&self.playlists)
+    }
+}
+
+pub fn read(path: &Path) -> Result<RbCollection> {
+    let bytes = std::fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
+    parse(&bytes)
+}
+
+pub fn parse(bytes: &[u8]) -> Result<RbCollection> {
+    let mut reader = quick_xml::Reader::from_reader(bytes);
+    reader.config_mut().trim_text(true);
+    let mut out = RbCollection::default();
+    let mut buf = Vec::new();
+    let mut seen_root = false;
+    let mut in_collection = false;
+    let mut track: Option<RbTrack> = None;
+    // Open playlist nodes, the ROOT node at the bottom.
+    let mut nodes: Vec<RbNode> = Vec::new();
+    loop {
+        let ev = reader.read_event_into(&mut buf).context("the XML is malformed")?;
+        let (e, empty) = match &ev {
+            Event::Start(e) => (Some(e.clone()), false),
+            Event::Empty(e) => (Some(e.clone()), true),
+            Event::End(e) => {
+                match e.name().0 {
+                    "COLLECTION" => in_collection = false,
+                    "TRACK" if in_collection => out.tracks.extend(track.take().map(finish_track)),
+                    "NODE" => close_node(&mut nodes, &mut out),
+                    _ => {}
+                }
+                buf.clear();
+                continue;
+            }
+            Event::Eof => break,
+            _ => {
+                buf.clear();
+                continue;
+            }
+        };
+        let e = e.unwrap();
+        let a = attrs(&e)?;
+        match e.name().0 {
+            "DJ_PLAYLISTS" => seen_root = true,
+            "COLLECTION" => in_collection = !empty,
+            "TRACK" if in_collection => {
+                let t = track_from(&a);
+                if empty {
+                    out.tracks.push(finish_track(t));
+                } else {
+                    track = Some(t);
+                }
+            }
+            "TEMPO" => {
+                if let Some(t) = track.as_mut() {
+                    let bpm = num(&a, "Bpm") as f32;
+                    if bpm > 0.0 {
+                        let beat = num(&a, "Battito") as u16;
+                        t.grid.push(GridSection { start_ms: num(&a, "Inizio") * 1000.0, bpm, number: beat.clamp(1, 4) });
+                    }
+                }
+            }
+            "POSITION_MARK" => {
+                if let Some(t) = track.as_mut() {
+                    t.cues.extend(cue_from(&a));
+                }
+            }
+            "NODE" => {
+                let node = RbNode {
+                    name: a.get("Name").cloned().unwrap_or_default(),
+                    folder: a.get("Type").map(String::as_str) == Some("0"),
+                    by_location: a.get("KeyType").map(String::as_str) == Some("1"),
+                    ..RbNode::default()
+                };
+                nodes.push(node);
+                if empty {
+                    close_node(&mut nodes, &mut out);
+                }
+            }
+            "TRACK" => {
+                // A playlist entry.
+                if let (Some(n), Some(k)) = (nodes.last_mut(), a.get("Key")) {
+                    n.keys.push(k.clone());
+                }
+            }
+            _ => {}
+        }
+        buf.clear();
+    }
+    if !seen_root {
+        bail!("this is not a rekordbox collection XML (no DJ_PLAYLISTS element)");
+    }
+    Ok(out)
+}
+
+/// Close the innermost open playlist node and attach it to its parent; the ROOT node's
+/// children become the collection's playlists.
+fn close_node(nodes: &mut Vec<RbNode>, out: &mut RbCollection) {
+    let Some(n) = nodes.pop() else { return };
+    match nodes.last_mut() {
+        Some(parent) => parent.children.push(n),
+        None => out.playlists = n.children,
+    }
+}
+
+fn attrs(e: &BytesStart) -> Result<HashMap<String, String>> {
+    let mut m = HashMap::new();
+    for a in e.attributes() {
+        let a = a.context("bad XML attribute")?;
+        let key = a.key.0.to_string();
+        let raw = a.value.to_string();
+        let value = quick_xml::escape::unescape(&raw).map(|v| v.into_owned()).unwrap_or(raw);
+        m.insert(key, value);
+    }
+    Ok(m)
+}
+
+fn num(a: &HashMap<String, String>, k: &str) -> f64 {
+    a.get(k).and_then(|v| v.trim().parse().ok()).unwrap_or(0.0)
+}
+
+fn text(a: &HashMap<String, String>, k: &str) -> String {
+    a.get(k).map(|v| v.trim().to_string()).unwrap_or_default()
+}
+
+fn track_from(a: &HashMap<String, String>) -> RbTrack {
+    RbTrack {
+        id: text(a, "TrackID"),
+        location: a.get("Location").map(|l| location_path(l)).unwrap_or_default(),
+        title: text(a, "Name"),
+        artist: text(a, "Artist"),
+        album: text(a, "Album"),
+        genre: text(a, "Genre"),
+        label: text(a, "Label"),
+        remixer: text(a, "Remixer"),
+        composer: text(a, "Composer"),
+        comment: text(a, "Comments"),
+        key: text(a, "Tonality"),
+        year: num(a, "Year") as u16,
+        track_number: num(a, "TrackNumber") as u32,
+        disc_number: num(a, "DiscNumber") as u16,
+        bpm: num(a, "AverageBpm") as f32,
+        duration_s: num(a, "TotalTime") as f32,
+        rating: rating(num(a, "Rating") as u32),
+        color: color(a.get("Colour").map(String::as_str).unwrap_or("")),
+        date_added: text(a, "DateAdded"),
+        grid: Vec::new(),
+        cues: Vec::new(),
+    }
+}
+
+fn finish_track(mut t: RbTrack) -> RbTrack {
+    t.grid.sort_by(|a, b| a.start_ms.total_cmp(&b.start_ms));
+    t.cues.sort_by_key(|c| (c.hot_cue, c.time_ms));
+    t
+}
+
+/// Hot cues (`Num` 0–7), memory cues (`Num` −1) and loops (`Type` 4 with an `End`).
+/// Fade-in/out markers and other types are skipped.
+fn cue_from(a: &HashMap<String, String>) -> Option<Cue> {
+    let kind = num(a, "Type") as i32;
+    if kind != 0 && kind != 4 {
+        return None;
+    }
+    let n = a.get("Num").and_then(|v| v.trim().parse::<i32>().ok()).unwrap_or(-1);
+    let start = num(a, "Start");
+    let end = a.get("End").and_then(|v| v.trim().parse::<f64>().ok());
+    Some(Cue {
+        hot_cue: if (0..8).contains(&n) { n as u32 + 1 } else { 0 },
+        time_ms: (start * 1000.0).round().max(0.0) as u32,
+        loop_end_ms: end.filter(|e| kind == 4 && *e > start).map(|e| (e * 1000.0).round() as u32),
+        comment: text(a, "Name"),
+    })
+}
+
+/// rekordbox stores ratings as 0, 51, 102, 153, 204, 255.
+fn rating(v: u32) -> u8 {
+    ((v + 25) / 51).min(5) as u8
+}
+
+/// The eight colour labels, by the RGB values rekordbox writes.
+fn color(hex: &str) -> u8 {
+    let v = u32::from_str_radix(hex.trim().trim_start_matches("0x").trim_start_matches("0X"), 16).unwrap_or(0);
+    match v {
+        0xFF007F => 1,
+        0xFF0000 => 2,
+        0xFFA500 => 3,
+        0xFFFF00 => 4,
+        0x00FF00 => 5,
+        0x25FDE9 => 6,
+        0x0000FF => 7,
+        0x660099 => 8,
+        _ => 0,
+    }
+}
+
+/// `file://localhost/Users/me/Music/a%20b.mp3` → `/Users/me/Music/a b.mp3`.
+fn location_path(loc: &str) -> PathBuf {
+    let rest = loc.strip_prefix("file://localhost").or_else(|| loc.strip_prefix("file://")).unwrap_or(loc);
+    let bytes = rest.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(b) = u8::from_str_radix(std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or(""), 16) {
+                out.push(b);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    let s = String::from_utf8_lossy(&out).into_owned();
+    // Windows paths come as `/C:/Music/…`.
+    let s = if s.len() > 2 && s.as_bytes()[0] == b'/' && s.as_bytes()[2] == b':' { s[1..].to_string() } else { s };
+    PathBuf::from(s)
+}
+
+/// What an import did.
+#[derive(Debug, Default)]
+pub struct ImportReport {
+    pub added: Vec<u32>,
+    pub updated: Vec<u32>,
+    /// XML tracks whose file is not on this computer.
+    pub missing: Vec<PathBuf>,
+    pub playlists: usize,
+}
+
+/// Name of the folder the imported playlist tree goes into; importing again replaces it.
+pub const IMPORT_FOLDER: &str = "rekordbox";
+
+impl Library {
+    /// Bring a rekordbox collection in: new tracks are added, tracks already here (same file)
+    /// take rekordbox's tags, rating, colour, cues and beat grid. The playlist tree goes into a
+    /// `rekordbox` folder. Beat grids wait in `Track::imported_grid` until the track's
+    /// analysis exists (see `take_imported_grid`).
+    pub fn import_rekordbox(&mut self, rb: &RbCollection) -> ImportReport {
+        let mut report = ImportReport::default();
+        let mut by_key: HashMap<String, u32> = HashMap::new();
+        for x in &rb.tracks {
+            let path = x.location.canonicalize().unwrap_or_else(|_| x.location.clone());
+            let id = match self.track_by_path(&path) {
+                Some(id) => {
+                    report.updated.push(id);
+                    id
+                }
+                None if path.is_file() => {
+                    let mut t = crate::library::read_tags(&path);
+                    t.path = path.clone();
+                    t.date_added = x.date_added.clone();
+                    let id = self.add_track(t);
+                    self.refresh_artwork(id);
+                    report.added.push(id);
+                    id
+                }
+                None => {
+                    report.missing.push(x.location.clone());
+                    continue;
+                }
+            };
+            if let Some(t) = self.track_mut(id) {
+                apply(t, x);
+            }
+            self.apply_imported_grid(id);
+            by_key.insert(x.id.clone(), id);
+            by_key.insert(x.location.to_string_lossy().into_owned(), id);
+        }
+        if let Some(old) = self.playlists.iter().find(|p| p.parent == 0 && p.is_folder && p.name == IMPORT_FOLDER).map(|p| p.id) {
+            self.delete_node(old);
+        }
+        if !rb.playlists.is_empty() {
+            let root = self.create_node(IMPORT_FOLDER, 0, true);
+            for n in &rb.playlists {
+                report.playlists += self.add_rb_node(n, root, &by_key);
+            }
+        }
+        report
+    }
+
+    fn add_rb_node(&mut self, n: &RbNode, parent: u32, by_key: &HashMap<String, u32>) -> usize {
+        let id = self.create_node(&n.name, parent, n.folder);
+        if n.folder {
+            return n.children.iter().map(|c| self.add_rb_node(c, id, by_key)).sum();
+        }
+        let ids: Vec<u32> = n
+            .keys
+            .iter()
+            .filter_map(|k| if n.by_location { by_key.get(&location_path(k).to_string_lossy().into_owned()) } else { by_key.get(k) })
+            .copied()
+            .collect();
+        if let Some(p) = self.playlist_mut(id) {
+            p.track_ids = ids;
+        }
+        1
+    }
+}
+
+/// rekordbox's data wins over what is here; empty XML fields keep ours.
+fn apply(t: &mut Track, x: &RbTrack) {
+    let set = |dst: &mut String, src: &str| {
+        if !src.is_empty() {
+            *dst = src.to_string();
+        }
+    };
+    set(&mut t.title, &x.title);
+    set(&mut t.artist, &x.artist);
+    set(&mut t.album, &x.album);
+    set(&mut t.genre, &x.genre);
+    set(&mut t.label, &x.label);
+    set(&mut t.remixer, &x.remixer);
+    set(&mut t.composer, &x.composer);
+    set(&mut t.comment, &x.comment);
+    if !x.key.is_empty() {
+        t.key = crate::key::classic(&x.key);
+    }
+    if x.year > 0 {
+        t.year = x.year;
+    }
+    if x.track_number > 0 {
+        t.track_number = x.track_number;
+    }
+    if x.disc_number > 0 {
+        t.disc_number = x.disc_number;
+    }
+    if x.bpm > 0.0 {
+        t.bpm = x.bpm;
+    }
+    if x.duration_s > 0.0 && t.duration_s <= 0.0 {
+        t.duration_s = x.duration_s;
+    }
+    t.rating = x.rating;
+    t.color = x.color;
+    if !x.cues.is_empty() {
+        t.cues = x.cues.clone();
+    }
+    if !x.grid.is_empty() {
+        t.imported_grid = x.grid.clone();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const XML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<DJ_PLAYLISTS Version="1.0.0">
+  <PRODUCT Name="rekordbox" Version="6.8.5" Company="AlphaTheta"/>
+  <COLLECTION Entries="2">
+    <TRACK TrackID="11" Name="Whisper &amp; Co" Artist="Locked Club" Tonality="8A" AverageBpm="125.00" TotalTime="294"
+           Rating="204" Colour="0x25FDE9" DateAdded="2024-03-01" Comments="peak"
+           Location="file://localhost/Users/me/Music/Locked%20Club%20-%20%D0%A2%D0%B5%D1%81%D1%82.mp3">
+      <TEMPO Inizio="0.120" Bpm="125.00" Metro="4/4" Battito="1"/>
+      <TEMPO Inizio="120.120" Bpm="126.00" Metro="4/4" Battito="3"/>
+      <POSITION_MARK Name="Drop" Type="0" Start="64.120" Num="0" Red="40" Green="226" Blue="20"/>
+      <POSITION_MARK Name="" Type="0" Start="0.120" Num="-1"/>
+      <POSITION_MARK Name="" Type="4" Start="32.120" End="39.800" Num="1"/>
+    </TRACK>
+    <TRACK TrackID="12" Name="Other" Location="file://localhost/C:/Music/b.mp3"/>
+  </COLLECTION>
+  <PLAYLISTS>
+    <NODE Type="0" Name="ROOT" Count="2">
+      <NODE Name="Sets" Type="0" Count="1">
+        <NODE Name="Friday" Type="1" KeyType="0" Entries="2">
+          <TRACK Key="12"/>
+          <TRACK Key="11"/>
+        </NODE>
+      </NODE>
+      <NODE Name="Empty" Type="1" KeyType="0" Entries="0"/>
+    </NODE>
+  </PLAYLISTS>
+</DJ_PLAYLISTS>"#;
+
+    #[test]
+    fn parses_collection() {
+        let c = parse(XML.as_bytes()).unwrap();
+        assert_eq!(c.tracks.len(), 2);
+        let t = &c.tracks[0];
+        assert_eq!(t.title, "Whisper & Co");
+        assert_eq!(t.location, PathBuf::from("/Users/me/Music/Locked Club - Тест.mp3"));
+        assert_eq!((t.rating, t.color, t.bpm), (4, 6, 125.0));
+        assert_eq!(t.grid.len(), 2);
+        assert_eq!(t.grid[1], GridSection { start_ms: 120_120.0, bpm: 126.0, number: 3 });
+        assert_eq!(t.cues.len(), 3);
+        assert_eq!((t.cues[0].hot_cue, t.cues[0].time_ms), (0, 120));
+        assert_eq!((t.cues[1].hot_cue, t.cues[1].comment.as_str()), (1, "Drop"));
+        assert_eq!((t.cues[2].hot_cue, t.cues[2].loop_end_ms), (2, Some(39_800)));
+        assert_eq!(c.tracks[1].location, PathBuf::from("C:/Music/b.mp3"));
+        assert_eq!(c.playlists.len(), 2);
+        assert!(c.playlists[0].folder);
+        assert_eq!(c.playlists[0].children[0].keys, ["12", "11"]);
+        assert_eq!(c.playlist_count(), 2);
+    }
+
+    #[test]
+    fn rejects_other_xml() {
+        assert!(parse(b"<MASTER_PLAYLIST/>").is_err());
+    }
+
+    /// A short silent 16-bit stereo WAV.
+    fn write_wav(path: &Path, seconds: u32) {
+        let rate = 44_100u32;
+        let data = vec![0u8; (rate * seconds * 4) as usize];
+        let mut b = Vec::new();
+        b.extend(b"RIFF");
+        b.extend((36 + data.len() as u32).to_le_bytes());
+        b.extend(b"WAVEfmt ");
+        b.extend(16u32.to_le_bytes());
+        b.extend(1u16.to_le_bytes());
+        b.extend(2u16.to_le_bytes());
+        b.extend(rate.to_le_bytes());
+        b.extend((rate * 4).to_le_bytes());
+        b.extend(4u16.to_le_bytes());
+        b.extend(16u16.to_le_bytes());
+        b.extend(b"data");
+        b.extend((data.len() as u32).to_le_bytes());
+        b.extend(data);
+        std::fs::write(path, b).unwrap();
+    }
+
+    #[test]
+    fn imports_into_library() {
+        let dir = tempfile::tempdir().unwrap();
+        let audio = dir.path().join("Locked Club - Тест.wav");
+        write_wav(&audio, 30);
+        let audio = audio.canonicalize().unwrap();
+        let loc = format!("file://localhost{}", audio.display()).replace(' ', "%20").replace("Тест", "%D0%A2%D0%B5%D1%81%D1%82");
+        let xml = XML.replace("file://localhost/Users/me/Music/Locked%20Club%20-%20%D0%A2%D0%B5%D1%81%D1%82.mp3", &loc);
+        let rb = parse(xml.as_bytes()).unwrap();
+        let mut lib = Library::open(&dir.path().join("lib")).unwrap();
+        let r = lib.import_rekordbox(&rb);
+        assert_eq!((r.added.len(), r.updated.len(), r.missing.len(), r.playlists), (1, 0, 1, 2));
+        let id = r.added[0];
+        let t = lib.track(id).unwrap();
+        assert_eq!((t.title.as_str(), t.key.as_str(), t.rating, t.date_added.as_str()), ("Whisper & Co", "Am", 4, "2024-03-01"));
+        assert_eq!(t.cues.len(), 3);
+        assert_eq!(t.imported_grid.len(), 2);
+        // Playlist tree under the "rekordbox" folder; the missing track is left out.
+        let root = lib.playlists.iter().find(|p| p.name == IMPORT_FOLDER).unwrap().id;
+        let sets = lib.children(root)[0].id;
+        let friday = lib.children(sets)[0];
+        assert_eq!((friday.name.as_str(), friday.track_ids.clone()), ("Friday", vec![id]));
+
+        // Once the analysis exists the grid goes into it.
+        let mut a = crate::analysis::Analysis { duration_s: 30.0, bpm: 120.0, ..Default::default() };
+        a.regrid(0.0, 120.0);
+        lib.store_analysis(id, &a).unwrap();
+        assert!(lib.apply_imported_grid(id));
+        let a = lib.load_analysis(id).unwrap();
+        assert_eq!(a.beats[0].time_ms, 120);
+        assert_eq!(a.beats[0].number, 1);
+        assert!((a.bpm - 125.0).abs() < 0.01);
+        assert!(lib.track(id).unwrap().imported_grid.is_empty());
+
+        // Importing again updates the same track and replaces the folder.
+        let r = lib.import_rekordbox(&rb);
+        assert_eq!((r.added.len(), r.updated.len()), (0, 1));
+        assert_eq!(lib.playlists.iter().filter(|p| p.name == IMPORT_FOLDER).count(), 1);
+    }
+}

@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- rekordcraft: three quarters of a record (grooves and label), the fourth quarter a solid block. -->
+  <defs>
+    <clipPath id="quarter"><path clip-rule="evenodd" d="M0,0 H1024 V1024 H0 Z M492.0,532.0 V0 H1024 V532.0 Z"/></clipPath>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="#000"/>
+  <g fill="#fff">
+    <g clip-path="url(#quarter)"><path fill-rule="evenodd" d="M202,512 a310,310 0 1,0 620,0 a310,310 0 1,0 -620,0 Z M272,512 a240,240 0 1,0 480,0 a240,240 0 1,0 -480,0 Z"/><path fill-rule="evenodd" d="M312,512 a200,200 0 1,0 400,0 a200,200 0 1,0 -400,0 Z M382,512 a130,130 0 1,0 260,0 a130,130 0 1,0 -260,0 Z"/><path fill-rule="evenodd" d="M422,512 a90,90 0 1,0 180,0 a90,90 0 1,0 -180,0 Z "/></g>
+    <rect x="532.0" y="202" width="290.0" height="290.0"/>
+  </g>
+</svg>

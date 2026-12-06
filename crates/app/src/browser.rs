@@ -1,0 +1,2231 @@
+//! Track browser: configurable columns, sorting, search, selection, drag to playlists,
+//! context menu and the track information editor.
+
+use eframe::egui::{self, RichText, Sense};
+use egui_extras::{Column, TableBuilder};
+use rekordcraft_core::export::ExportRequest;
+use rekordcraft_core::library::Track;
+use serde::{Deserialize, Serialize};
+use std::cmp::Ordering;
+
+use crate::{format_bpm, format_time, theme, App, Confirm, DragTracks, View};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum Col {
+    Index,
+    Color,
+    /// Small colour waveform, as rekordbox's Preview column.
+    Preview,
+    Artwork,
+    Title,
+    Artist,
+    Album,
+    Genre,
+    Label,
+    Remixer,
+    Bpm,
+    Key,
+    Time,
+    Rating,
+    Comment,
+    Year,
+    Bitrate,
+    FileType,
+    DateAdded,
+    MyTag,
+    /// The artwork list's "short info": title over artist, BPM and key (not in the column menu).
+    Info,
+}
+
+impl Col {
+    pub const ALL: [Col; 20] = [
+        Col::Index,
+        Col::Color,
+        Col::Preview,
+        Col::Artwork,
+        Col::Title,
+        Col::Artist,
+        Col::Album,
+        Col::Genre,
+        Col::Label,
+        Col::Remixer,
+        Col::Bpm,
+        Col::Comment,
+        Col::Rating,
+        Col::Time,
+        Col::Key,
+        Col::Year,
+        Col::Bitrate,
+        Col::FileType,
+        Col::DateAdded,
+        Col::MyTag,
+    ];
+
+    pub fn default_set() -> Vec<Col> {
+        vec![Col::Index, Col::Preview, Col::Artwork, Col::Title, Col::Artist, Col::Bpm, Col::Comment, Col::Rating, Col::Time, Col::Key, Col::DateAdded]
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Col::Index => "#",
+            Col::Color => "",
+            Col::Preview => "Preview",
+            Col::Artwork => "Artwork",
+            Col::Title => "Track Title",
+            Col::Artist => "Artist",
+            Col::Album => "Album",
+            Col::Genre => "Genre",
+            Col::Label => "Label",
+            Col::Remixer => "Remixer",
+            Col::Bpm => "BPM",
+            Col::Key => "Key",
+            Col::Time => "Time",
+            Col::Rating => "Rating",
+            Col::Comment => "Comments",
+            Col::Year => "Year",
+            Col::Bitrate => "Bitrate",
+            Col::FileType => "Type",
+            Col::DateAdded => "Date Added",
+            Col::MyTag => "My Tag",
+            Col::Info => "Short Info",
+        }
+    }
+
+    fn menu_name(self) -> &'static str {
+        match self {
+            Col::Color => "Color",
+            c => c.name(),
+        }
+    }
+
+    fn column(self) -> Column {
+        match self {
+            Col::Index => Column::exact(36.0),
+            Col::Color => Column::exact(10.0),
+            Col::Preview => Column::exact(150.0),
+            Col::Artwork => Column::initial(56.0).at_least(18.0),
+            Col::Title => Column::initial(260.0).at_least(80.0).clip(true),
+            Col::Artist | Col::Album => Column::initial(170.0).at_least(50.0).clip(true),
+            Col::Comment => Column::initial(180.0).at_least(50.0).clip(true),
+            Col::Genre | Col::Label | Col::Remixer => Column::initial(110.0).at_least(40.0).clip(true),
+            Col::Bpm => Column::initial(56.0).at_least(40.0),
+            Col::Key => Column::initial(46.0).at_least(30.0),
+            Col::Time => Column::initial(50.0).at_least(36.0),
+            Col::Rating => Column::exact(84.0),
+            Col::Year => Column::initial(44.0).at_least(30.0),
+            Col::Bitrate => Column::initial(64.0).at_least(40.0),
+            Col::FileType => Column::initial(46.0).at_least(30.0),
+            Col::DateAdded => Column::initial(88.0).at_least(50.0),
+            Col::MyTag => Column::initial(160.0).at_least(50.0).clip(true),
+            Col::Info => Column::initial(140.0).at_least(60.0).clip(true),
+        }
+    }
+
+    fn text(self, t: &Track, app: &App) -> String {
+        match self {
+            Col::Index | Col::Color | Col::Rating | Col::Preview | Col::Artwork | Col::Info => String::new(),
+            Col::Title => t.display_title(),
+            Col::Artist => t.artist.clone(),
+            Col::Album => t.album.clone(),
+            Col::Genre => t.genre.clone(),
+            Col::Label => t.label.clone(),
+            Col::Remixer => t.remixer.clone(),
+            Col::Bpm => format_bpm(t.bpm),
+            Col::Key => app.key_display(&t.key),
+            Col::Time => format_time(t.duration_s),
+            Col::Comment => t.comment.clone(),
+            Col::Year => if t.year > 0 { t.year.to_string() } else { String::new() },
+            Col::Bitrate => if t.bitrate > 0 { format!("{} kbps", t.bitrate) } else { String::new() },
+            Col::FileType => rekordcraft_core::library::extension(&t.path).to_uppercase(),
+            Col::DateAdded => t.date_added.clone(),
+            Col::MyTag => t.tags.iter().filter_map(|g| app.lib.tag_name(*g)).collect::<Vec<_>>().join(", "),
+        }
+    }
+
+    fn compare(self, a: &Track, b: &Track) -> Ordering {
+        let s = |x: &str, y: &str| x.to_lowercase().cmp(&y.to_lowercase());
+        match self {
+            Col::Index => Ordering::Equal,
+            Col::Color => a.color.cmp(&b.color),
+            Col::Preview => Ordering::Equal,
+            Col::Artwork => a.has_artwork.cmp(&b.has_artwork),
+            Col::Title => s(&a.display_title(), &b.display_title()),
+            Col::Artist => s(&a.artist, &b.artist),
+            Col::Album => s(&a.album, &b.album),
+            Col::Genre => s(&a.genre, &b.genre),
+            Col::Label => s(&a.label, &b.label),
+            Col::Remixer => s(&a.remixer, &b.remixer),
+            Col::Bpm => a.bpm.total_cmp(&b.bpm),
+            Col::Key => key_order(&a.key).cmp(&key_order(&b.key)),
+            Col::Time => a.duration_s.total_cmp(&b.duration_s),
+            Col::Rating => a.rating.cmp(&b.rating),
+            Col::Comment => s(&a.comment, &b.comment),
+            Col::Year => a.year.cmp(&b.year),
+            Col::Bitrate => a.bitrate.cmp(&b.bitrate),
+            Col::FileType => s(&rekordcraft_core::library::extension(&a.path), &rekordcraft_core::library::extension(&b.path)),
+            Col::DateAdded => a.date_added.cmp(&b.date_added),
+            Col::MyTag => a.tags.len().cmp(&b.tags.len()),
+            Col::Info => s(&a.display_title(), &b.display_title()),
+        }
+    }
+
+    fn right_aligned(self) -> bool {
+        matches!(self, Col::Index | Col::Bpm | Col::Time | Col::Year | Col::Bitrate)
+    }
+}
+
+/// Camelot number and letter (`8A` → (8, 'A')).
+fn camelot_num(key: &str) -> Option<(u8, char)> {
+    let c = rekordcraft_core::key::camelot(key);
+    let (n, l) = c.split_at(c.len().checked_sub(1)?);
+    Some((n.parse().ok()?, l.chars().next()?))
+}
+
+/// Keys that mix with the loaded track: the same number or a neighbour on the Camelot wheel,
+/// either letter (what rekordbox lights green in the Key column).
+fn keys_match(a: (u8, char), b: (u8, char)) -> bool {
+    let d = (i16::from(a.0) - i16::from(b.0)).rem_euclid(12);
+    d == 0 || d == 1 || d == 11
+}
+
+/// Height of a track row and of the header, as dense as rekordbox's list.
+const ROW_H: f32 = 16.0;
+/// Row height of the artwork list (rekordbox's second view button).
+const TALL_ROW_H: f32 = 40.0;
+
+/// The artwork list's columns, as rekordbox shows them.
+const ARTWORK_COLS: [Col; 9] = [Col::Index, Col::Preview, Col::Artwork, Col::Info, Col::Album, Col::Genre, Col::Rating, Col::Time, Col::DateAdded];
+
+/// rekordbox's grey column header with a separator on the right.
+/// The pictures of the four view buttons of the browser header.
+#[derive(Clone, Copy)]
+enum ViewIcon {
+    /// Track list: a table of lines.
+    List,
+    /// Artwork list: bullets with lines.
+    ArtList,
+    /// Category Filter: three columns.
+    Category,
+    /// Track Filter: a narrow bar beside a block.
+    Filter,
+}
+
+/// A view toggle of the browser header: a small square with a grey outline, blue when on.
+fn view_icon(ui: &mut egui::Ui, icon: ViewIcon, on: bool) -> egui::Response {
+    let (r, resp) = ui.allocate_exact_size(egui::vec2(19.0, 19.0), Sense::click());
+    let p = ui.painter();
+    let stroke = if on { egui::Color32::from_rgb(0x14, 0x73, 0xe9) } else if resp.hovered() { egui::Color32::from_gray(0x90) } else { egui::Color32::from_gray(0x64) };
+    p.rect_filled(r, 2.0, egui::Color32::from_gray(0x14));
+    p.rect_stroke(r, 2.0, egui::Stroke::new(1.0, stroke), egui::StrokeKind::Inside);
+    let w = egui::Color32::WHITE;
+    let c = r.center();
+    let rect = |x0: f32, y0: f32, x1: f32, y1: f32| egui::Rect::from_min_max(c + egui::vec2(x0, y0), c + egui::vec2(x1, y1));
+    match icon {
+        ViewIcon::List => {
+            p.rect_stroke(rect(-5.5, -5.5, 5.5, 5.5), 0.0, egui::Stroke::new(1.0, w), egui::StrokeKind::Inside);
+            for k in 0..4 {
+                let y = -3.0 + k as f32 * 2.2;
+                p.line_segment([c + egui::vec2(-3.5, y), c + egui::vec2(3.5, y)], egui::Stroke::new(1.0, w));
+            }
+        }
+        ViewIcon::ArtList => {
+            for k in 0..3 {
+                let y = -4.5 + k as f32 * 3.9;
+                p.rect_filled(rect(-5.0, y, -3.0, y + 2.2), 0.0, w);
+                p.rect_filled(rect(-2.0, y, 5.0, y + 2.2), 0.0, w);
+            }
+        }
+        ViewIcon::Category => {
+            p.rect_filled(rect(-6.0, -6.0, 6.0, 6.0), 0.0, w);
+            for x in [-2.6f32, 1.4] {
+                p.rect_filled(rect(x, -4.5, x + 1.2, 4.5), 0.0, egui::Color32::from_gray(0x14));
+            }
+        }
+        ViewIcon::Filter => {
+            p.rect_filled(rect(-6.0, -6.0, 6.0, 6.0), 0.0, w);
+            p.rect_filled(rect(-4.5, -4.5, -2.5, 4.5), 0.0, egui::Color32::from_gray(0x14));
+        }
+    }
+    resp
+}
+
+fn header_cell_bg(ui: &mut egui::Ui) {
+    let r = ui.max_rect().expand2(egui::vec2(4.0, 0.0));
+    ui.painter().rect_filled(r, 0.0, theme::HEADER);
+    ui.painter().line_segment([r.right_top(), r.right_bottom()], egui::Stroke::new(1.0, egui::Color32::from_gray(0x14)));
+}
+
+/// The Preview column: the track's colour waveform, mirrored around the middle.
+fn list_thumb(ui: &mut egui::Ui, t: &[u8]) {
+    let r = ui.max_rect().shrink2(egui::vec2(2.0, 3.0));
+    let n = t.len() / 4;
+    if n == 0 {
+        return;
+    }
+    let w = r.width() / n as f32;
+    let mid = r.center().y;
+    let p = ui.painter();
+    for (i, c) in t.chunks_exact(4).enumerate() {
+        let h = f32::from(c[0]) / 255.0 * r.height() / 2.0;
+        let x = r.left() + i as f32 * w;
+        p.rect_filled(egui::Rect::from_min_max(egui::pos2(x, mid - h), egui::pos2(x + w, mid + h)), 0.0, egui::Color32::from_rgb(c[1], c[2], c[3]));
+    }
+}
+
+/// Where the preview should play from.
+#[derive(Clone, Copy, Debug)]
+pub enum PreviewAt {
+    /// A point of the waveform, 0–1 of the track.
+    Fraction(f32),
+    /// A time in seconds (a hot cue).
+    Seconds(f64),
+}
+
+/// Listening controls over a Preview cell: a click or drag plays the track from that point
+/// (as in rekordbox), a hot cue marker plays from the cue, the ■ at the left stops it. `state`
+/// is (position 0–1, playing) when this row's track is in the preview player. Returns
+/// Some(Some(at)) to play, Some(None) to stop.
+fn preview_cell(ui: &mut egui::Ui, id: u32, state: Option<(f32, bool)>, cues: &[rekordcraft_core::anlz::Cue], duration_s: f32) -> Option<Option<PreviewAt>> {
+    let r = ui.max_rect().shrink2(egui::vec2(2.0, 1.0));
+    let resp = ui.interact(r, ui.scope_id().with(("preview", id)), Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let p = ui.painter();
+    // Bottom-left, below the hot cue tags.
+    let stop = egui::Rect::from_min_max(egui::pos2(r.left(), r.bottom() - 10.0), egui::pos2(r.left() + 12.0, r.bottom()));
+    if let Some((pos, _)) = state {
+        let x = r.left() + pos.clamp(0.0, 1.0) * r.width();
+        p.rect_filled(egui::Rect::from_min_max(r.left_top(), egui::pos2(x, r.bottom())), 0.0, egui::Color32::from_black_alpha(110));
+    }
+    // Hot cues: a lettered tag at the top and a thin line through the waveform; hot loops also
+    // get a bar along the bottom.
+    let mut markers: Vec<(egui::Rect, &rekordcraft_core::anlz::Cue)> = Vec::new();
+    if duration_s > 0.0 {
+        let x_of = |ms: u32| r.left() + (ms as f32 / 1000.0 / duration_s).clamp(0.0, 1.0) * r.width();
+        let mut hot: Vec<&rekordcraft_core::anlz::Cue> = cues.iter().filter(|c| c.hot_cue > 0).collect();
+        hot.sort_by_key(|c| c.hot_cue);
+        for c in hot {
+            let color = crate::waveform::hot_cue_color(c.hot_cue);
+            let x = x_of(c.time_ms);
+            if let Some(end) = c.loop_end_ms {
+                let bar = egui::Rect::from_min_max(egui::pos2(x, r.bottom() - 2.0), egui::pos2(x_of(end).max(x + 2.0), r.bottom()));
+                p.rect_filled(bar, 0.0, color);
+            }
+            p.line_segment([egui::pos2(x, r.top()), egui::pos2(x, r.bottom())], egui::Stroke::new(1.0, color));
+            let tag = egui::Rect::from_min_size(egui::pos2(x.min(r.right() - 9.0), r.top()), egui::vec2(9.0, 9.0));
+            p.rect_filled(tag, 1.0, color);
+            let letter = char::from(b'A' + (c.hot_cue - 1).min(25) as u8).to_string();
+            p.text(tag.center(), egui::Align2::CENTER_CENTER, letter, egui::FontId::proportional(8.0), egui::Color32::BLACK);
+            markers.push((tag.expand(2.0), c));
+        }
+    }
+    if let Some((pos, playing)) = state {
+        let x = r.left() + pos.clamp(0.0, 1.0) * r.width();
+        p.line_segment([egui::pos2(x, r.top()), egui::pos2(x, r.bottom())], egui::Stroke::new(1.5, egui::Color32::WHITE));
+        if playing && resp.hovered() {
+            p.rect_filled(stop, 1.0, egui::Color32::from_black_alpha(210));
+            p.rect_filled(egui::Rect::from_center_size(stop.center(), egui::vec2(6.0, 6.0)), 0.0, egui::Color32::WHITE);
+        }
+    }
+    let hovered = resp.hover_pos().and_then(|h| markers.iter().rev().find(|(m, _)| m.contains(h)).map(|(_, c)| *c));
+    let resp = match hovered {
+        Some(c) => {
+            let letter = char::from(b'A' + (c.hot_cue - 1).min(25) as u8);
+            let mut tip = format!("Hot cue {letter} · {}", format_cue_time(c.time_ms));
+            if !c.comment.is_empty() {
+                tip.push_str(&format!(" · {}", c.comment));
+            }
+            resp.on_hover_text(tip)
+        }
+        None => resp,
+    };
+    let at = resp.interact_pointer_pos()?;
+    if !(resp.clicked() || resp.drag_started() || resp.dragged()) {
+        return None;
+    }
+    if resp.clicked() || resp.drag_started() {
+        if let Some((_, c)) = markers.iter().rev().find(|(m, _)| m.contains(at)) {
+            return Some(Some(PreviewAt::Seconds(f64::from(c.time_ms) / 1000.0)));
+        }
+    }
+    if state.is_some_and(|s| s.1) && resp.clicked() && stop.contains(at) {
+        return Some(None);
+    }
+    Some(Some(PreviewAt::Fraction(((at.x - r.left()) / r.width()).clamp(0.0, 1.0))))
+}
+
+fn format_cue_time(ms: u32) -> String {
+    format!("{}:{:02}.{}", ms / 60_000, ms / 1000 % 60, ms / 100 % 10)
+}
+
+/// Keys sort in Camelot order (1A, 1B, 2A, …), unknown keys last.
+fn key_order(key: &str) -> (u8, u8, String) {
+    let c = rekordcraft_core::key::camelot(key);
+    let (n, l) = c.split_at(c.len().saturating_sub(1));
+    match n.parse::<u8>() {
+        Ok(n) => (n, if l == "A" { 0 } else { 1 }, String::new()),
+        Err(_) => (99, 0, key.to_string()),
+    }
+}
+
+/// Track information being edited in the Info window.
+pub struct TrackEdit {
+    ids: Vec<u32>,
+    title: String,
+    artist: String,
+    album: String,
+    genre: String,
+    label: String,
+    remixer: String,
+    composer: String,
+    key: String,
+    comment: String,
+    year: String,
+    rating: u8,
+    color: u8,
+    /// Field changed in multi-track mode (only those are applied).
+    touched: Vec<&'static str>,
+}
+
+/// Where a track list in the opened palette bar drops and removes tracks.
+#[derive(Clone, Copy)]
+enum MiniTarget {
+    TagList,
+    Playlist(u32),
+}
+
+enum RowAction {
+    Click { id: u32, cmd: bool, shift: bool },
+    Load(u32),
+    /// Load into deck 1 or 2 (2 PLAYER layout).
+    LoadTo(u8, u32),
+    Analyze,
+    AddTo(u32),
+    /// Hot cues of the selection into a bank list (None = a new one).
+    AddToBank(Option<u32>),
+    NewPlaylistWithSelection,
+    SetColor(u8),
+    SetRating(u32, u8),
+    /// Listen to a track from a point of its Preview waveform (0–1), or stop.
+    Preview(u32, Option<PreviewAt>),
+    SetRatingSelected(u8),
+    Tag(u32, bool),
+    /// Add the selection to the Tag List (true) or take it out.
+    TagList(bool),
+    Info,
+    Export,
+    Reveal,
+    RemoveFromPlaylist,
+    RemoveFromCollection,
+    Reorder { before: Option<u32>, ids: Vec<u32> },
+}
+
+impl App {
+    /// The preview player's track, position (0–1) and whether it plays.
+    fn preview_state(&self) -> Option<(u32, f32, bool)> {
+        let id = self.preview.track_id?;
+        let d = self.preview.duration_s();
+        let pos = match self.preview_start {
+            Some(PreviewAt::Fraction(f)) => f,
+            Some(PreviewAt::Seconds(s)) if self.lib.track(id).is_some_and(|t| t.duration_s > 0.0) => {
+                (s / f64::from(self.lib.track(id).unwrap().duration_s)) as f32
+            }
+            _ if d > 0.0 => (self.preview.position_s() / d) as f32,
+            _ => 0.0,
+        };
+        Some((id, pos, self.preview.is_playing() || self.preview_start.is_some()))
+    }
+
+    /// Play a track from a point of the Preview column (0–1), or stop the preview. The deck
+    /// pauses while previewing.
+    pub fn preview_track(&mut self, id: u32, at: Option<PreviewAt>) {
+        let Some(at) = at else {
+            self.preview.set_playing(false);
+            self.preview_start = None;
+            return;
+        };
+        self.player.set_playing(false);
+        self.other_player.set_playing(false);
+        if self.preview.track_id == Some(id) && self.preview.is_ready() {
+            self.preview.seek(self.preview_seconds(at));
+            self.preview.set_playing(true);
+            return;
+        }
+        let Some(path) = self.lib.track(id).map(|t| t.path.clone()) else { return };
+        self.preview.load(id, path, self.ctx.clone());
+        self.preview_start = Some(at);
+    }
+
+    fn preview_seconds(&self, at: PreviewAt) -> f64 {
+        match at {
+            PreviewAt::Fraction(f) => f64::from(f) * self.preview.duration_s(),
+            PreviewAt::Seconds(s) => s,
+        }
+    }
+
+    /// Start a decoded preview, and stop it when the deck starts playing.
+    pub fn poll_preview(&mut self) {
+        if let Some(e) = self.preview.poll() {
+            self.status = format!("Could not play the preview: {e}");
+            self.preview_start = None;
+        }
+        if let Some(at) = self.preview_start {
+            if self.preview.is_ready() {
+                self.preview_start = None;
+                self.preview.seek(self.preview_seconds(at));
+                self.preview.set_playing(true);
+            }
+        }
+        if (self.player.is_playing() || self.other_player.is_playing()) && self.preview.is_playing() {
+            self.preview.set_playing(false);
+        }
+    }
+}
+
+/// The fields the search box looks in (its ▾ menu).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SearchFields {
+    pub title: bool,
+    pub artist: bool,
+    pub album: bool,
+    pub genre: bool,
+    pub label: bool,
+    pub remixer: bool,
+    pub comment: bool,
+    pub key: bool,
+}
+
+impl Default for SearchFields {
+    fn default() -> Self {
+        SearchFields { title: true, artist: true, album: true, genre: true, label: true, remixer: true, comment: true, key: true }
+    }
+}
+
+impl SearchFields {
+    fn matches(&self, app: &App, t: &Track, q: &str) -> bool {
+        let fields = [
+            (self.title, t.display_title()),
+            (self.artist, t.artist.clone()),
+            (self.album, t.album.clone()),
+            (self.genre, t.genre.clone()),
+            (self.label, t.label.clone()),
+            (self.remixer, t.remixer.clone()),
+            (self.comment, t.comment.clone()),
+        ];
+        fields.iter().any(|(on, f)| *on && f.to_lowercase().contains(q))
+            || (self.key && !t.key.is_empty() && app.key_display(&t.key).to_lowercase() == q)
+    }
+
+    fn menu(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut changed = false;
+        ui.label(RichText::new("Search in").color(theme::DIM));
+        for (on, name) in [
+            (&mut self.title, "Title"),
+            (&mut self.artist, "Artist"),
+            (&mut self.album, "Album"),
+            (&mut self.genre, "Genre"),
+            (&mut self.label, "Label"),
+            (&mut self.remixer, "Remixer"),
+            (&mut self.comment, "Comments"),
+            (&mut self.key, "Key"),
+        ] {
+            changed |= ui.checkbox(on, name).changed();
+        }
+        ui.separator();
+        if ui.button("All fields").clicked() {
+            *self = SearchFields::default();
+            changed = true;
+        }
+        changed
+    }
+}
+
+pub const COLOR_NAMES: [&str; 8] = ["Pink", "Red", "Orange", "Yellow", "Green", "Aqua", "Blue", "Purple"];
+
+impl App {
+    /// Track ids shown for the current view, filtered and sorted.
+    /// Track ids of the current view (playlist, history, folder…) before any filter.
+    pub(crate) fn view_ids(&self) -> Vec<u32> {
+        match &self.view {
+            View::Playlist(pid) => self
+                .lib
+                .playlists
+                .iter()
+                .find(|p| p.id == *pid)
+                .map(|p| {
+                    if p.is_folder {
+                        let mut v = Vec::new();
+                        for sub in self.lib.playlists_under(p.id) {
+                            if let Some(s) = self.lib.playlists.iter().find(|x| x.id == sub) {
+                                for id in &s.track_ids {
+                                    if !v.contains(id) {
+                                        v.push(*id);
+                                    }
+                                }
+                            }
+                        }
+                        v
+                    } else if let Some(ed) = self.smart_edit.as_ref().filter(|e| e.pid == p.id) {
+                        // While its conditions are being edited the list shows what they pick.
+                        ed.rules.evaluate(&self.lib)
+                    } else {
+                        p.track_ids.clone()
+                    }
+                })
+                .unwrap_or_default(),
+            View::History(hid) => {
+                let mut seen = std::collections::HashSet::new();
+                self.lib
+                    .history
+                    .iter()
+                    .find(|h| h.id == *hid)
+                    .map(|h| h.track_ids.iter().copied().filter(|id| seen.insert(*id)).collect())
+                    .unwrap_or_default()
+            }
+            View::Category(c, Some(v)) => self.lib.tracks.iter().filter(|t| c.value(t) == *v).map(|t| t.id).collect(),
+            View::Folder(dir) => self.lib.tracks.iter().filter(|t| t.path.parent() == Some(dir.as_path())).map(|t| t.id).collect(),
+            View::TagList => self.prefs.tag_list.iter().copied().filter(|id| self.lib.track(*id).is_some()).collect(),
+            _ => self.lib.tracks.iter().map(|t| t.id).collect(),
+        }
+    }
+
+    /// Track ids shown for the current view: filtered (My Tag, Category and Track Filter,
+    /// search) and sorted.
+    pub(crate) fn visible_tracks(&self) -> Vec<u32> {
+        let ids = self.view_ids();
+        let q = self.search.trim().to_lowercase();
+        let tag_filter = &self.tag_filter;
+        let master_bpm = self.master_bpm();
+        let category = self.prefs.category_filter.then_some(&self.category);
+        let track_filter = self.prefs.track_filter.then_some(&self.filter);
+        let mut rows: Vec<&Track> = ids
+            .iter()
+            .filter_map(|id| self.lib.track(*id))
+            .filter(|t| tag_filter.iter().all(|g| t.tags.contains(g)))
+            .filter(|t| category.is_none_or(|c| c.keeps(t)))
+            .filter(|t| track_filter.is_none_or(|f| f.keeps(t, master_bpm)))
+            .filter(|t| q.is_empty() || self.prefs.search_fields.matches(self, t, &q))
+            .collect();
+        let (col, asc) = self.sort;
+        if col != Col::Index {
+            rows.sort_by(|a, b| col.compare(a, b));
+        }
+        if !asc {
+            rows.reverse();
+        }
+        // History keeps its play order unless another column is chosen.
+        if matches!(self.view, View::History(_)) && col == Col::Index && asc {
+            return rows.into_iter().map(|t| t.id).collect();
+        }
+        rows.into_iter().map(|t| t.id).collect()
+    }
+
+    /// The search box at the right of the browser header, as rekordbox draws it: a black field
+    /// with a magnifier, a ▾ that picks the fields, the hint, and ⊗ to clear.
+    fn search_box(&mut self, ui: &mut egui::Ui) {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(210.0, 20.0), Sense::hover());
+        ui.painter().rect_filled(rect, 2.0, egui::Color32::from_gray(0x0a));
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(egui::vec2(6.0, 0.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        let ui = &mut child;
+        ui.spacing_mut().item_spacing.x = 3.0;
+        ui.label(RichText::new("🔍").size(12.0).color(theme::DIM));
+        let opts = egui::Button::new(RichText::new("▾").size(10.0).color(theme::DIM)).frame(false);
+        let mut fields = self.prefs.search_fields;
+        let mut changed = false;
+        egui::containers::menu::MenuButton::from_button(opts).ui(ui, |ui| changed = fields.menu(ui));
+        if changed {
+            self.prefs.search_fields = fields;
+            self.save_prefs();
+        }
+        let clear_w = if self.search.is_empty() { 0.0 } else { 16.0 };
+        let r = ui.add(
+            egui::TextEdit::singleline(&mut self.search)
+                .hint_text(RichText::new("Search within this track list").color(egui::Color32::from_gray(0x70)))
+                .frame(egui::Frame::NONE)
+                .font(egui::FontId::proportional(11.5))
+                .desired_width(ui.available_width() - clear_w),
+        );
+        let ctrl_f = self.has_keys() && std::mem::take(&mut self.focus_search);
+        if ctrl_f || (self.has_keys() && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::F))) {
+            r.request_focus();
+        }
+        if !self.search.is_empty() && ui.add(egui::Button::new(RichText::new("⊗").size(12.0).color(theme::DIM)).frame(false)).on_hover_text("Clear").clicked() {
+            self.search.clear();
+        }
+    }
+
+    fn view_title(&self) -> String {
+        match &self.view {
+            View::Collection => "Collection".into(),
+            View::Category(c, None) => c.name().into(),
+            View::Category(_, Some(v)) if v.is_empty() => "(none)".into(),
+            View::Category(_, Some(v)) => v.clone(),
+            View::Playlist(pid) => self.lib.playlists.iter().find(|p| p.id == *pid).map(|p| p.name.clone()).unwrap_or_default(),
+            View::History(hid) => self.lib.history.iter().find(|h| h.id == *hid).map(|h| h.name.clone()).unwrap_or_default(),
+            View::Device(d) => d.display().to_string(),
+            View::Folder(d) => d.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| d.display().to_string()),
+            View::TagList => "Tag List".into(),
+            View::Bank(b) => self.lib.hot_cue_banks.iter().find(|x| x.id == *b).map(|x| x.name.clone()).unwrap_or_default(),
+        }
+    }
+
+    fn current_playlist(&self) -> Option<u32> {
+        match self.view {
+            View::Playlist(pid) => self.lib.playlists.iter().find(|p| p.id == pid && p.editable()).map(|p| p.id),
+            _ => None,
+        }
+    }
+
+    pub fn browser(&mut self, ui: &mut egui::Ui) {
+        let rows = self.visible_tracks();
+        let playlist = self.current_playlist();
+
+        if self.prefs.show_palette && !self.in_sub {
+            self.palette_area(ui);
+            ui.add_space(3.0);
+        }
+        // Header: view name, counts, search box.
+        ui.horizontal(|ui| {
+            ui.set_height(22.0);
+            ui.add_space(6.0);
+            ui.label(RichText::new(format!("{} ({} tracks)", self.view_title(), rows.len())).size(14.5).color(theme::TEXT));
+            if let Some(pid) = self.smart_view() {
+                if self.smart_edit.is_none() && !self.in_sub && ui.small_button("⚙ Edit conditions").clicked() {
+                    self.open_smart_editor(pid, false);
+                }
+            }
+            if let View::Folder(dir) = &self.view {
+                let new = new_files_in(dir, &self.lib);
+                if !new.is_empty() && ui.button(format!("Import {} new file(s)", new.len())).clicked() {
+                    self.import(new);
+                }
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // As rekordbox, from the right: the search box, the palette and artwork toggles,
+                // the list view, then PLAYER A.
+                ui.add_space(12.0);
+                self.search_box(ui);
+                ui.add_space(30.0);
+                if view_icon(ui, ViewIcon::Filter, self.prefs.track_filter).on_hover_text("Show/hide Track Filter").clicked() {
+                    self.prefs.track_filter = !self.prefs.track_filter;
+                    self.save_prefs();
+                }
+                ui.add_space(19.0);
+                if view_icon(ui, ViewIcon::Category, self.prefs.category_filter)
+                    .on_hover_text("Category Filter:\nSearch tracks by category (Genre/Artist/Album).")
+                    .clicked()
+                {
+                    self.prefs.category_filter = !self.prefs.category_filter;
+                    self.save_prefs();
+                }
+                ui.add_space(36.0);
+                if view_icon(ui, ViewIcon::ArtList, self.prefs.artwork_view).on_hover_text("Show the entire artwork").clicked() {
+                    self.prefs.artwork_view = true;
+                    self.save_prefs();
+                }
+                ui.add_space(18.0);
+                if view_icon(ui, ViewIcon::List, !self.prefs.artwork_view).on_hover_text("Track list").clicked() {
+                    self.prefs.artwork_view = false;
+                    self.save_prefs();
+                }
+                ui.add_space(20.0);
+                self.player_target(ui);
+            });
+        });
+        ui.add_space(4.0);
+        if !self.in_sub && self.smart_edit.as_ref().is_some_and(|e| self.view == View::Playlist(e.pid)) {
+            self.smart_panel(ui);
+            ui.add_space(4.0);
+        }
+        if self.prefs.my_tag_panel && !self.in_sub {
+            self.my_tag_panel(ui, &rows);
+            ui.add_space(4.0);
+        } else if !self.tag_filter.is_empty() {
+            ui.horizontal(|ui| {
+                let names: Vec<&str> = self.tag_filter.iter().filter_map(|g| self.lib.tag_name(*g)).collect();
+                ui.label(RichText::new(format!("Filtered by My Tag: {}", names.join(" + "))).color(theme::ACCENT));
+                if ui.small_button("✕ Clear").clicked() {
+                    self.tag_filter.clear();
+                }
+            });
+        }
+
+        // Category Filter and Track Filter, above the list.
+        if (self.prefs.category_filter || self.prefs.track_filter) && !self.in_sub {
+            let view_ids = self.view_ids();
+            if self.prefs.category_filter {
+                self.category_panel(ui, &view_ids);
+            }
+            if self.prefs.track_filter {
+                self.track_filter_panel(ui, &view_ids);
+            }
+            ui.add_space(2.0);
+        }
+
+        let mut actions: Vec<RowAction> = Vec::new();
+        self.keyboard(ui, &rows, playlist, &mut actions);
+
+        // The artwork list: taller rows with a large cover and the short info.
+        let tall = self.prefs.artwork_view;
+        let row_h = if tall { TALL_ROW_H } else { ROW_H + self.prefs.settings.line_spacing.round() };
+        let cols = if tall { ARTWORK_COLS.to_vec() } else { self.prefs.columns.clone() };
+        let mut toggle_col: Option<Col> = None;
+        // Header cells, for dragging a column to a new place as in rekordbox.
+        let mut header_rects: Vec<(Col, egui::Rect, egui::Id)> = Vec::new();
+        // Header cells only sense clicks, so egui calls a press that moved and came back up a
+        // click: remember where the press began, and sort only when the pointer stayed there.
+        let press_key = egui::Id::unique(("hdr-press", self.in_sub));
+        let (press_now, pointer_now) = ui.input(|i| (i.pointer.press_origin(), i.pointer.interact_pos()));
+        if let Some(o) = press_now {
+            ui.ctx().data_mut(|d| d.insert_temp(press_key, o));
+        }
+        let press_was: Option<egui::Pos2> = ui.ctx().data(|d| d.get_temp(press_key));
+        let pointer_moved = press_was.zip(pointer_now).is_some_and(|(a, b)| a.distance(b) > 6.0);
+        let mut sort_by: Option<Col> = None;
+        let deck_id = self.deck.track_id;
+        let can_reorder = playlist.is_some() && self.sort == (Col::Index, true) && self.search.is_empty();
+        // Traffic Light: keys that mix with the chosen player's track are lit green.
+        let deck_key = self.traffic_track().and_then(|t| camelot_num(&t.key));
+        let missing_art = std::cell::RefCell::new(Vec::<u32>::new());
+        let missing_thumb = std::cell::RefCell::new(Vec::<u32>::new());
+        let preview = self.preview_state();
+        let mut show_filter = self.prefs.track_filter;
+        let filter_on = self.prefs.track_filter && self.filter.active();
+        let this = &*self;
+        // The columns can be wider than the panel: scroll sideways, as in rekordbox.
+        // Even rows on near black; the table stripes the odd ones.
+        ui.painter().rect_filled(ui.available_rect_before_wrap(), 0.0, theme::ROW_EVEN);
+        egui::ScrollArea::horizontal().id_salt("tracks_h").auto_shrink([false, false]).show(ui, |ui| {
+            // The list's text: size and weight from Preferences › View.
+            let st = &this.prefs.settings;
+            let font = if st.list_bold { theme::bold(st.list_font) } else { egui::FontId::proportional(st.list_font) };
+            ui.style_mut().text_styles.insert(egui::TextStyle::Body, font);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            // The widths belong to an order of columns: a new order starts from the defaults.
+            let order_key: Vec<u8> = cols.iter().map(|c| *c as u8).collect();
+            let mut table = TableBuilder::new(ui)
+                .id_salt(("tracks", order_key))
+                .striped(true)
+                .resizable(true)
+                .sense(Sense::click_and_drag())
+                .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+                .min_scrolled_height(0.0);
+            // rekordbox's narrow first column: the filter funnel in the header, ▶ / ♪ on the
+            // tracks in the deck and the preview player.
+            table = table.column(Column::exact(30.0));
+            for c in &cols {
+                table = table.column(match c {
+                    Col::Artwork if tall => Column::exact(TALL_ROW_H),
+                    c => c.column(),
+                });
+            }
+            table = table.column(Column::remainder());
+            table
+                .header(ROW_H, |mut header| {
+                    header.col(|ui| {
+                        header_cell_bg(ui);
+                        filter_button(ui, &mut show_filter, filter_on);
+                    });
+                    for c in &cols {
+                        let (_, resp) = header.col(|ui| {
+                            header_cell_bg(ui);
+                            let mut text = c.name().to_string();
+                            if this.sort.0 == *c && *c != Col::Index {
+                                text.push_str(if this.sort.1 { " ▲" } else { " ▼" });
+                            }
+                            ui.label(RichText::new(text).color(theme::HEADER_TEXT).size(14.0));
+                        });
+                        if resp.clicked() && !pointer_moved {
+                            sort_by = Some(*c);
+                        }
+                        header_rects.push((*c, resp.rect, resp.id));
+                        if !tall {
+                            resp.context_menu(|ui| column_menu(ui, &cols, &mut toggle_col));
+                        }
+                    }
+                    let (_, resp) = header.col(header_cell_bg);
+                    if !tall {
+                        resp.context_menu(|ui| column_menu(ui, &cols, &mut toggle_col));
+                    }
+                })
+                .body(|body| {
+                    body.rows(row_h, rows.len(), |mut row| {
+                        let i = row.index();
+                        let id = rows[i];
+                        let Some(t) = this.lib.track(id) else { return };
+                        row.set_selected(this.selection.contains(&id));
+                        row.col(|ui| {
+                            let mark = if Some(id) == deck_id {
+                                Some(("▶", theme::ACCENT))
+                            } else if preview.is_some_and(|p| p.0 == id && p.2) {
+                                Some(("♪", theme::TEXT))
+                            } else {
+                                None
+                            };
+                            if let Some((m, c)) = mark {
+                                ui.label(RichText::new(m).color(c).size(10.0));
+                            } else if !t.cues.is_empty() {
+                                // Tracks with memory or hot cues, as rekordbox's CUE mark.
+                                ui.label(RichText::new("★CUE").color(egui::Color32::from_gray(0xa0)).size(8.5))
+                                    .on_hover_text(format!("{} cue(s)", t.cues.len()));
+                            }
+                        });
+                        for c in &cols {
+                            row.col(|ui| match c {
+                                Col::Index => {
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        if Some(id) == deck_id {
+                                            ui.label(RichText::new("▶").color(theme::ACCENT));
+                                        } else {
+                                            ui.label(RichText::new((i + 1).to_string()).color(theme::DIM).size(14.0));
+                                        }
+                                    });
+                                }
+                                Col::Color => {
+                                    let r = ui.max_rect();
+                                    let bar = egui::Rect::from_center_size(r.center(), egui::vec2(4.0, r.height() - 6.0));
+                                    ui.painter().rect_filled(bar, 1.0, theme::track_color(t.color));
+                                }
+                                Col::Preview => {
+                                    match this.thumbs.get(id) {
+                                        Some(th) => list_thumb(ui, &th),
+                                        None if t.analyzed => missing_thumb.borrow_mut().push(id),
+                                        None => {}
+                                    }
+                                    let here = preview.filter(|p| p.0 == id);
+                                    if let Some(a) = preview_cell(ui, id, here.map(|p| (p.1, p.2)), &t.cues, t.duration_s) {
+                                        actions.push(RowAction::Preview(id, a));
+                                    }
+                                }
+                                Col::Artwork => match this.artwork.get(&id) {
+                                    Some(Some(tex)) => {
+                                        // The cover fills the cell, cropped to its shape, as in rekordbox.
+                                        let r = ui.max_rect();
+                                        let aspect = r.width() / r.height().max(1.0);
+                                        let h = (1.0 / aspect).min(1.0);
+                                        let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.5 - h / 2.0), egui::pos2(1.0, 0.5 + h / 2.0));
+                                        ui.painter().image(tex.id(), r, uv, egui::Color32::WHITE);
+                                    }
+                                    Some(None) => {}
+                                    None if t.has_artwork => missing_art.borrow_mut().push(id),
+                                    None => {}
+                                },
+                                Col::Key if deck_key.is_some() && camelot_num(&t.key).is_some_and(|k| keys_match(k, deck_key.unwrap())) => {
+                                    let r = ui.max_rect();
+                                    ui.painter().rect_filled(r, 0.0, theme::KEY_MATCH);
+                                    ui.label(RichText::new(c.text(t, this)).color(egui::Color32::BLACK));
+                                }
+                                Col::Info => {
+                                    // Title, then artist, BPM and key on a second line.
+                                    let r = ui.max_rect().shrink2(egui::vec2(3.0, 2.0));
+                                    let p = ui.painter().with_clip_rect(r);
+                                    p.text(egui::pos2(r.left(), r.center().y - 1.0), egui::Align2::LEFT_BOTTOM, t.display_title(), egui::FontId::proportional(14.5), theme::TEXT);
+                                    let mut x = r.left();
+                                    let y = r.center().y + 1.0;
+                                    if !t.artist.is_empty() {
+                                        let g = p.layout_no_wrap(t.artist.clone(), egui::FontId::proportional(13.0), theme::TEXT);
+                                        let w = g.size().x.min(r.width() * 0.25);
+                                        p.with_clip_rect(egui::Rect::from_min_max(egui::pos2(x, r.top()), egui::pos2(x + w, r.bottom()))).galley(egui::pos2(x, y), g, theme::TEXT);
+                                        x += w + 6.0;
+                                    }
+                                    let rest = format!("{}  {}", format_bpm(t.bpm), this.key_display(&t.key));
+                                    p.text(egui::pos2(x, y), egui::Align2::LEFT_TOP, rest, egui::FontId::proportional(13.0), theme::TEXT);
+                                }
+                                Col::Rating => {
+                                    if let Some(n) = stars(ui, t.rating) {
+                                        actions.push(RowAction::SetRating(id, if n == t.rating { 0 } else { n }));
+                                    }
+                                }
+                                Col::Title if !t.analyzed => {
+                                    ui.label(c.text(t, this));
+                                    ui.label(RichText::new("•").color(theme::DIM)).on_hover_text("Not analyzed yet");
+                                }
+                                _ => {
+                                    let text = c.text(t, this);
+                                    if c.right_aligned() {
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            ui.label(text);
+                                        });
+                                    } else {
+                                        ui.label(text);
+                                    }
+                                }
+                            });
+                        }
+                        row.col(|_| {});
+                        let resp = row.response();
+                        if can_reorder && resp.dnd_hover_payload::<DragTracks>().is_some() {
+                            row.set_overline(true);
+                        }
+                        if let Some(p) = resp.dnd_release_payload::<DragTracks>() {
+                            if can_reorder {
+                                actions.push(RowAction::Reorder { before: Some(id), ids: p.0.clone() });
+                            }
+                        }
+                        if resp.drag_started() {
+                            let ids: Vec<u32> = if this.selection.contains(&id) {
+                                rows.iter().filter(|r| this.selection.contains(r)).copied().collect()
+                            } else {
+                                vec![id]
+                            };
+                            if !this.selection.contains(&id) {
+                                actions.push(RowAction::Click { id, cmd: false, shift: false });
+                            }
+                            resp.dnd_set_drag_payload(DragTracks(ids));
+                        }
+                        if resp.dragged() {
+                            let n = egui::DragAndDrop::payload::<DragTracks>(&resp.ctx).map(|p| p.0.len()).unwrap_or(1);
+                            let label = if n == 1 { t.display_title() } else { format!("{n} tracks") };
+                            egui::Tooltip::always_open(resp.ctx.clone(), resp.layer_id, resp.id.with("drag"), egui::PopupAnchor::Pointer)
+                                .show(|ui| ui.label(label));
+                        }
+                        if resp.double_clicked() {
+                            actions.push(RowAction::Load(id));
+                        } else if resp.clicked() {
+                            let m = resp.ctx.input(|i| i.modifiers);
+                            actions.push(RowAction::Click { id, cmd: m.command, shift: m.shift });
+                        } else if resp.secondary_clicked() && !this.selection.contains(&id) {
+                            actions.push(RowAction::Click { id, cmd: false, shift: false });
+                        }
+                        resp.context_menu(|ui| this.row_menu(ui, id, playlist, &mut actions));
+                    });
+                });
+        });
+
+        // Artwork and preview thumbnails of rows that were drawn without them: a few
+        // artworks per frame, thumbnails from the background loader.
+        if show_filter != self.prefs.track_filter {
+            self.prefs.track_filter = show_filter;
+            self.save_prefs();
+        }
+        let art = missing_art.into_inner();
+        for id in art.iter().take(16) {
+            let _ = self.artwork_texture(ui.ctx(), *id);
+        }
+        if !art.is_empty() {
+            ui.ctx().request_repaint();
+        }
+        self.thumbs.request(missing_thumb.into_inner());
+
+        // Drop below the last row appends to the end of the playlist.
+        if can_reorder {
+            let rest = ui.available_rect_before_wrap();
+            if rest.height() > 4.0 {
+                let resp = ui.interact(rest, ui.scope_id().with("tail-drop"), Sense::hover());
+                if let Some(p) = resp.dnd_release_payload::<DragTracks>() {
+                    actions.push(RowAction::Reorder { before: None, ids: p.0.clone() });
+                }
+            }
+        }
+
+        if !tall {
+            if self.drag_columns(ui, &header_rects) {
+                sort_by = None; // the release that ends a column drag is not a click on the header
+            }
+        }
+        if let Some(c) = toggle_col {
+            if let Some(pos) = self.prefs.columns.iter().position(|x| *x == c) {
+                self.prefs.columns.remove(pos);
+            } else {
+                // A column switched on goes at the end; the user's order is kept.
+                self.prefs.columns.push(c);
+            }
+            self.save_prefs();
+        }
+        if let Some(c) = sort_by {
+            self.sort = if self.sort.0 == c { (c, !self.sort.1) } else { (c, true) };
+        }
+        for a in actions {
+            self.apply_row_action(a, &rows, playlist);
+        }
+    }
+
+    /// Drag a column header sideways to move the column: a ghost of the header follows the
+    /// pointer and a blue line marks where it will go.
+    fn drag_columns(&mut self, ui: &egui::Ui, cells: &[(Col, egui::Rect, egui::Id)]) -> bool {
+        let rects: Vec<(Col, egui::Rect)> = cells.iter().map(|(c, r, _)| (*c, *r)).collect();
+        let rects = &rects[..];
+        let key = egui::Id::unique(("col-drag", self.in_sub));
+        let mut dragging: Option<Col> = ui.ctx().data(|d| d.get_temp(key));
+        let (pos, origin, decided, down, released) = ui.input(|i| {
+            (i.pointer.interact_pos(), i.pointer.press_origin(), i.pointer.is_decidedly_dragging(), i.pointer.primary_down(), i.pointer.primary_released())
+        });
+        // A press on a column separator resizes the column. egui is then dragging the table's
+        // resize handle: a strip a few points wide that runs the whole height of the table,
+        // unlike a header cell, so a drag of such a widget is never a column move.
+        let header_h = rects.first().map_or(0.0, |(_, r)| r.height());
+        let resizing = ui.ctx().dragged_id().and_then(|id| ui.ctx().read_response(id)).is_some_and(|r| {
+            r.rect.width() <= 2.0 * ui.style().interaction.resize_grab_radius_side + 2.0 && r.rect.height() > header_h * 1.5
+        });
+        if dragging.is_none() && decided && down && !resizing {
+            if let Some((c, _)) = origin.and_then(|o| rects.iter().find(|(_, r)| r.contains(o))) {
+                dragging = Some(*c);
+                ui.ctx().data_mut(|d| d.insert_temp(key, *c));
+            }
+        }
+        let dropped_key = egui::Id::unique(("col-dropped", self.in_sub));
+        let now = ui.input(|i| i.time);
+        let Some(col) = dragging else {
+            // The release that ends a drag can come back as a click on a header a frame later.
+            return ui.ctx().data(|d| d.get_temp::<f64>(dropped_key)).is_some_and(|t| now - t < 0.4);
+        };
+        let Some(pos) = pos else { return true };
+        // Where it would land: before the header under the pointer, or after it past its middle.
+        let target = rects.iter().enumerate().find(|(_, (_, r))| pos.x >= r.left() && pos.x < r.right()).map(|(k, (_, r))| if pos.x > r.center().x { k + 1 } else { k });
+        let target = target.unwrap_or(if rects.first().is_some_and(|(_, r)| pos.x < r.left()) { 0 } else { rects.len() });
+        let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("col-drag-ghost")));
+        if let Some((_, r)) = rects.iter().find(|(c, _)| *c == col) {
+            let ghost = egui::Rect::from_center_size(egui::pos2(pos.x, r.center().y), r.size());
+            painter.rect_filled(ghost, 0.0, egui::Color32::from_rgba_unmultiplied(0x2c, 0x47, 0x66, 200));
+            painter.text(ghost.left_center() + egui::vec2(6.0, 0.0), egui::Align2::LEFT_CENTER, col.name(), egui::FontId::proportional(14.0), egui::Color32::WHITE);
+            let x = if target < rects.len() { rects[target].1.left() } else { rects.last().map_or(r.right(), |(_, r)| r.right()) };
+            painter.line_segment([egui::pos2(x, r.top()), egui::pos2(x, r.bottom() + 6.0)], egui::Stroke::new(2.0, theme::ACCENT));
+        }
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        if released || !down {
+            ui.ctx().data_mut(|d| {
+                d.remove::<Col>(key);
+                d.insert_temp(dropped_key, now);
+            });
+            let cols = &mut self.prefs.columns;
+            if let Some(from) = cols.iter().position(|c| *c == col) {
+                let to = if target > from { target - 1 } else { target };
+                if to != from && to <= cols.len() - 1 {
+                    let c = cols.remove(from);
+                    cols.insert(to, c);
+                    self.save_prefs();
+                }
+            }
+        }
+        true
+    }
+
+    fn keyboard(&mut self, ui: &egui::Ui, rows: &[u32], playlist: Option<u32>, actions: &mut Vec<RowAction>) {
+        if ui.ctx().text_edit_focused() || self.editing.is_some() || self.confirm.is_some() || !self.has_keys() {
+            return;
+        }
+        let (all, del, up, down, enter, shift) = ui.input(|i| {
+            (
+                i.modifiers.command && i.key_pressed(egui::Key::A),
+                i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace),
+                i.key_pressed(egui::Key::ArrowUp),
+                i.key_pressed(egui::Key::ArrowDown),
+                i.key_pressed(egui::Key::Enter),
+                i.modifiers.shift,
+            )
+        });
+        if all {
+            self.selection = rows.iter().copied().collect();
+        }
+        if del && !self.selection.is_empty() && self.smart_view().is_none() {
+            actions.push(if playlist.is_some() { RowAction::RemoveFromPlaylist } else { RowAction::RemoveFromCollection });
+        }
+        if (up || down) && !rows.is_empty() {
+            let cur = self.anchor.and_then(|a| rows.iter().position(|r| *r == a));
+            let next = match (cur, up) {
+                (None, _) => 0,
+                (Some(p), true) => p.saturating_sub(1),
+                (Some(p), false) => (p + 1).min(rows.len() - 1),
+            };
+            actions.push(RowAction::Click { id: rows[next], cmd: false, shift });
+        }
+        if enter {
+            if let Some(a) = self.anchor {
+                actions.push(RowAction::Load(a));
+            }
+        }
+    }
+
+    fn row_menu(&self, ui: &mut egui::Ui, id: u32, playlist: Option<u32>, actions: &mut Vec<RowAction>) {
+        let n = self.selection.len().max(1);
+        if self.prefs.player_layout == crate::deck::PlayerLayout::Two {
+            for n in [1u8, 2] {
+                if ui.button(format!("Load to Player {}", crate::deck::deck_letter(n))).clicked() {
+                    actions.push(RowAction::LoadTo(n, id));
+                    ui.close();
+                }
+            }
+        } else if ui.button("Load to Deck").clicked() {
+            actions.push(RowAction::Load(id));
+            ui.close();
+        }
+        ui.separator();
+        if ui.button(format!("Analyze Track{}", if n > 1 { "s" } else { "" })).clicked() {
+            actions.push(RowAction::Analyze);
+            ui.close();
+        }
+        ui.menu_button("Add to Playlist", |ui| {
+            for p in self.lib.playlists.iter().filter(|p| p.editable()) {
+                let mut path = self.lib.folder_path(p.id);
+                path.push(p.name.clone());
+                if ui.button(path.join(" / ")).clicked() {
+                    actions.push(RowAction::AddTo(p.id));
+                    ui.close();
+                }
+            }
+            ui.separator();
+            if ui.button("New Playlist from Selection").clicked() {
+                actions.push(RowAction::NewPlaylistWithSelection);
+                ui.close();
+            }
+        });
+        if self.prefs.settings.hot_cue_bank_lists {
+            ui.menu_button("Add Hot Cues to Bank List", |ui| {
+                for b in &self.lib.hot_cue_banks {
+                    let label = format!("{} ({}/{})", b.name, b.entries.len(), rekordcraft_core::library::BANK_SLOTS);
+                    if ui.button(label).clicked() {
+                        actions.push(RowAction::AddToBank(Some(b.id)));
+                        ui.close();
+                    }
+                }
+                if !self.lib.hot_cue_banks.is_empty() {
+                    ui.separator();
+                }
+                if ui.button("New Bank List").clicked() {
+                    actions.push(RowAction::AddToBank(None));
+                    ui.close();
+                }
+            });
+        }
+        ui.menu_button("Color", |ui| {
+            for i in 0..COLOR_NAMES.len() {
+                let name = self.prefs.settings.color_name(i);
+                let c = theme::track_color(i as u8 + 1);
+                if ui.button(RichText::new(format!("■ {name}")).color(c)).clicked() {
+                    actions.push(RowAction::SetColor(i as u8 + 1));
+                    ui.close();
+                }
+            }
+            ui.separator();
+            if ui.button("No Color").clicked() {
+                actions.push(RowAction::SetColor(0));
+                ui.close();
+            }
+        });
+        ui.menu_button("Rating", |ui| {
+            for r in (0..=5u8).rev() {
+                let label = if r == 0 { "No rating".to_string() } else { "★".repeat(r as usize) };
+                if ui.button(label).clicked() {
+                    actions.push(RowAction::SetRatingSelected(r));
+                    ui.close();
+                }
+            }
+        });
+        ui.menu_button("My Tag", |ui| {
+            let sel: Vec<u32> = if self.selection.is_empty() { vec![id] } else { self.selection.iter().copied().collect() };
+            for c in &self.lib.my_tags {
+                ui.label(RichText::new(&c.name).color(theme::DIM).size(11.0));
+                for t in &c.tags {
+                    let have = sel.iter().filter(|i| self.lib.track(**i).is_some_and(|x| x.tags.contains(&t.id))).count();
+                    let mut on = have == sel.len();
+                    if ui.checkbox(&mut on, &t.name).clicked() {
+                        actions.push(RowAction::Tag(t.id, on));
+                    }
+                }
+            }
+        });
+        {
+            let sel: Vec<u32> = if self.selection.is_empty() { vec![id] } else { self.selection.iter().copied().collect() };
+            let all_in = sel.iter().all(|i| self.prefs.tag_list.contains(i));
+            let (label, add) = if all_in { ("Remove from Tag List", false) } else { ("Add To Tag List", true) };
+            if ui.button(label).clicked() {
+                actions.push(RowAction::TagList(add));
+                ui.close();
+            }
+        }
+        if ui.button("Track Information…").clicked() {
+            actions.push(RowAction::Info);
+            ui.close();
+        }
+        ui.separator();
+        let dev = self.target_device.as_ref().and_then(|d| d.file_name()).map(|s| s.to_string_lossy().into_owned());
+        if ui
+            .add_enabled(dev.is_some() && !self.jobs.busy(), egui::Button::new(format!("Export to {}", dev.unwrap_or_else(|| "device".into()))))
+            .clicked()
+        {
+            actions.push(RowAction::Export);
+            ui.close();
+        }
+        if ui.button("Show in Finder").clicked() {
+            actions.push(RowAction::Reveal);
+            ui.close();
+        }
+        ui.separator();
+        if playlist.is_some() && ui.button("Remove from Playlist").clicked() {
+            actions.push(RowAction::RemoveFromPlaylist);
+            ui.close();
+        }
+        if ui.button("Remove from Collection…").clicked() {
+            actions.push(RowAction::RemoveFromCollection);
+            ui.close();
+        }
+    }
+
+    fn selected_ids(&self, rows: &[u32]) -> Vec<u32> {
+        rows.iter().filter(|r| self.selection.contains(r)).copied().collect()
+    }
+
+    fn apply_row_action(&mut self, a: RowAction, rows: &[u32], playlist: Option<u32>) {
+        let sel = self.selected_ids(rows);
+        match a {
+            RowAction::Click { id, cmd, shift } => {
+                if shift {
+                    if let (Some(a), Some(b)) = (
+                        self.anchor.and_then(|a| rows.iter().position(|r| *r == a)),
+                        rows.iter().position(|r| *r == id),
+                    ) {
+                        if !cmd {
+                            self.selection.clear();
+                        }
+                        self.selection.extend(&rows[a.min(b)..=a.max(b)]);
+                        return;
+                    }
+                }
+                if cmd {
+                    if !self.selection.remove(&id) {
+                        self.selection.insert(id);
+                    }
+                } else {
+                    self.selection.clear();
+                    self.selection.insert(id);
+                }
+                self.anchor = Some(id);
+            }
+            RowAction::Load(id) => self.load_into_deck(id),
+            RowAction::LoadTo(n, id) => self.with_deck(n, |s| s.load_into_deck(id)),
+            RowAction::Analyze => self.analyze(sel),
+            RowAction::AddTo(pid) => {
+                if let Some(p) = self.lib.playlist_mut(pid) {
+                    p.track_ids.extend(sel.iter().copied());
+                    self.status = format!("Added {} track(s) to {}", sel.len(), p.name);
+                }
+                self.save();
+            }
+            RowAction::AddToBank(Some(b)) => self.add_hot_cues_to_bank(b, &sel),
+            RowAction::AddToBank(None) => {
+                self.new_bank(&sel);
+            }
+            RowAction::NewPlaylistWithSelection => {
+                let parent = match self.view {
+                    View::Playlist(p) => self.lib.playlists.iter().find(|x| x.id == p).map(|x| x.parent).unwrap_or(0),
+                    _ => 0,
+                };
+                let id = self.lib.create_node("New Playlist", parent, false);
+                if let Some(p) = self.lib.playlist_mut(id) {
+                    p.track_ids = sel;
+                }
+                self.renaming = Some((id, "New Playlist".into()));
+                self.rename_needs_focus = true;
+                self.save();
+            }
+            RowAction::SetColor(c) => {
+                for id in sel {
+                    if let Some(t) = self.lib.track_mut(id) {
+                        t.color = c;
+                    }
+                }
+                self.save();
+            }
+            RowAction::Preview(id, at) => self.preview_track(id, at),
+            RowAction::TagList(add) => {
+                let list = &mut self.prefs.tag_list;
+                if add {
+                    for id in sel {
+                        if !list.contains(&id) && list.len() < 100 {
+                            list.push(id);
+                        }
+                    }
+                } else {
+                    list.retain(|i| !sel.contains(i));
+                }
+                self.save_prefs();
+            }
+            RowAction::SetRating(id, r) => {
+                if let Some(t) = self.lib.track_mut(id) {
+                    t.rating = r;
+                }
+                self.save();
+            }
+            RowAction::SetRatingSelected(r) => {
+                for id in sel {
+                    if let Some(t) = self.lib.track_mut(id) {
+                        t.rating = r;
+                    }
+                }
+                self.save();
+            }
+            RowAction::Tag(tag, on) => {
+                self.lib.set_tag(&sel, tag, on);
+                self.save();
+            }
+            RowAction::Info => self.open_editor(sel),
+            RowAction::Export => self.export(ExportRequest { track_ids: sel, playlist_ids: vec![], ..Default::default() }),
+            RowAction::Reveal => {
+                if let Some(t) = sel.first().and_then(|id| self.lib.track(*id)) {
+                    let _ = std::process::Command::new("open").arg("-R").arg(&t.path).spawn();
+                }
+            }
+            RowAction::RemoveFromPlaylist => {
+                if let Some(p) = playlist.and_then(|pid| self.lib.playlist_mut(pid)) {
+                    p.track_ids.retain(|id| !sel.contains(id));
+                }
+                self.selection.clear();
+                self.save();
+            }
+            RowAction::RemoveFromCollection => {
+                if !sel.is_empty() {
+                    self.confirm = Some(Confirm::RemoveFromCollection(sel));
+                }
+            }
+            RowAction::Reorder { before, ids } => {
+                let Some(p) = playlist.and_then(|pid| self.lib.playlist_mut(pid)) else { return };
+                if before.is_some_and(|b| ids.contains(&b)) {
+                    return;
+                }
+                // Tracks already in the playlist move; tracks from elsewhere are inserted.
+                p.track_ids.retain(|id| !ids.contains(id));
+                let at = before.and_then(|b| p.track_ids.iter().position(|x| *x == b)).unwrap_or(p.track_ids.len());
+                for (k, id) in ids.iter().enumerate() {
+                    p.track_ids.insert(at + k, *id);
+                }
+                self.save();
+            }
+        }
+    }
+
+    fn open_editor(&mut self, ids: Vec<u32>) {
+        let Some(first) = ids.first().and_then(|id| self.lib.track(*id)) else { return };
+        let multi = ids.len() > 1;
+        let pick = |f: fn(&Track) -> String| if multi { String::new() } else { f(first) };
+        self.editing = Some(TrackEdit {
+            title: pick(|t| t.title.clone()),
+            artist: pick(|t| t.artist.clone()),
+            album: pick(|t| t.album.clone()),
+            genre: pick(|t| t.genre.clone()),
+            label: pick(|t| t.label.clone()),
+            remixer: pick(|t| t.remixer.clone()),
+            composer: pick(|t| t.composer.clone()),
+            key: pick(|t| t.key.clone()),
+            comment: pick(|t| t.comment.clone()),
+            year: pick(|t| if t.year > 0 { t.year.to_string() } else { String::new() }),
+            rating: if multi { 0 } else { first.rating },
+            color: if multi { 0 } else { first.color },
+            touched: Vec::new(),
+            ids,
+        });
+    }
+
+    pub fn track_editor(&mut self, ctx: &egui::Context) {
+        let Some(ed) = self.editing.as_mut() else { return };
+        let multi = ed.ids.len() > 1;
+        let first = ed.ids[0];
+        let mut open = true;
+        let mut apply = false;
+        let mut cancel = false;
+        let info = self.lib.track(first).map(|t| {
+            (
+                t.path.display().to_string(),
+                format!(
+                    "{} · {} Hz · {} bit · {} kbps · {:.1} MB",
+                    rekordcraft_core::library::extension(&t.path).to_uppercase(),
+                    t.sample_rate,
+                    t.bit_depth,
+                    t.bitrate,
+                    t.file_size as f64 / 1_048_576.0
+                ),
+            )
+        });
+        let title = if multi { format!("Track Information — {} tracks", ed.ids.len()) } else { "Track Information".to_string() };
+        egui::Window::new(title)
+            .id(egui::Id::unique("track-editor"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(460.0)
+            .show(ctx, |ui| {
+                egui::Grid::new("edit-grid").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
+                    let field = |ui: &mut egui::Ui, name: &'static str, v: &mut String, touched: &mut Vec<&'static str>| {
+                        ui.label(RichText::new(name).color(theme::DIM));
+                        let hint = if multi { "(keep)" } else { "" };
+                        if ui.add(egui::TextEdit::singleline(v).desired_width(320.0).hint_text(hint)).changed() && !touched.contains(&name) {
+                            touched.push(name);
+                        }
+                        ui.end_row();
+                    };
+                    let t = &mut ed.touched;
+                    field(ui, "Title", &mut ed.title, t);
+                    field(ui, "Artist", &mut ed.artist, t);
+                    field(ui, "Album", &mut ed.album, t);
+                    field(ui, "Genre", &mut ed.genre, t);
+                    field(ui, "Label", &mut ed.label, t);
+                    field(ui, "Remixer", &mut ed.remixer, t);
+                    field(ui, "Composer", &mut ed.composer, t);
+                    field(ui, "Key", &mut ed.key, t);
+                    field(ui, "Year", &mut ed.year, t);
+                    field(ui, "Comments", &mut ed.comment, t);
+                    ui.label(RichText::new("Rating").color(theme::DIM));
+                    if let Some(n) = stars(ui, ed.rating) {
+                        ed.rating = if n == ed.rating { 0 } else { n };
+                        if !ed.touched.contains(&"Rating") {
+                            ed.touched.push("Rating");
+                        }
+                    }
+                    ui.end_row();
+                    ui.label(RichText::new("Color").color(theme::DIM));
+                    ui.horizontal(|ui| {
+                        for c in 0..=8u8 {
+                            let (r, resp) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), Sense::click());
+                            let fill = if c == 0 { egui::Color32::from_gray(60) } else { theme::track_color(c) };
+                            ui.painter().rect_filled(r.shrink(2.0), 2.0, fill);
+                            if ed.color == c {
+                                ui.painter().rect_stroke(r, 2.0, egui::Stroke::new(1.5, egui::Color32::WHITE), egui::StrokeKind::Inside);
+                            }
+                            if resp.clicked() {
+                                ed.color = c;
+                                if !ed.touched.contains(&"Color") {
+                                    ed.touched.push("Color");
+                                }
+                            }
+                        }
+                    });
+                    ui.end_row();
+                });
+                if let (Some((path, fmt)), false) = (&info, multi) {
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(fmt).color(theme::DIM).size(11.0));
+                    ui.label(RichText::new(path).color(theme::DIM).size(11.0));
+                }
+                ui.add_space(8.0);
+                ui.label(RichText::new("Changes apply to the rekordcraft collection and the next export; audio file tags are not rewritten.").color(theme::DIM).size(11.0));
+                ui.horizontal(|ui| {
+                    if ui.button("Cancel").clicked() {
+                        cancel = true;
+                    }
+                    if ui.add(egui::Button::new("OK").fill(theme::ACCENT_DARK)).clicked() {
+                        apply = true;
+                    }
+                });
+            });
+        if apply {
+            let ed = self.editing.take().unwrap();
+            let set = |name: &str| !multi || ed.touched.contains(&name);
+            for id in &ed.ids {
+                let Some(t) = self.lib.track_mut(*id) else { continue };
+                if set("Title") {
+                    t.title = ed.title.trim().to_string();
+                }
+                if set("Artist") {
+                    t.artist = ed.artist.trim().to_string();
+                }
+                if set("Album") {
+                    t.album = ed.album.trim().to_string();
+                }
+                if set("Genre") {
+                    t.genre = ed.genre.trim().to_string();
+                }
+                if set("Label") {
+                    t.label = ed.label.trim().to_string();
+                }
+                if set("Remixer") {
+                    t.remixer = ed.remixer.trim().to_string();
+                }
+                if set("Composer") {
+                    t.composer = ed.composer.trim().to_string();
+                }
+                if set("Key") {
+                    t.key = if ed.key.trim().is_empty() { String::new() } else { rekordcraft_core::key::classic(ed.key.trim()) };
+                }
+                if set("Year") {
+                    t.year = ed.year.trim().parse().unwrap_or(0);
+                }
+                if set("Comments") {
+                    t.comment = ed.comment.trim().to_string();
+                }
+                if set("Rating") {
+                    t.rating = ed.rating;
+                }
+                if set("Color") {
+                    t.color = ed.color;
+                }
+            }
+            self.status = format!("Updated {} track(s)", ed.ids.len());
+            self.save();
+        } else if cancel || !open {
+            self.editing = None;
+        }
+    }
+}
+
+impl App {
+    /// The My Tag panel: one row per category. In tag mode a click puts the tag on the selected
+    /// tracks (or takes it off when they all have it); in filter mode it narrows the list.
+    fn my_tag_panel(&mut self, ui: &mut egui::Ui, rows: &[u32]) {
+        let sel: Vec<u32> = rows.iter().filter(|r| self.selection.contains(r)).copied().collect();
+        let mut toggle: Option<(u32, bool)> = None;
+        let mut filter_toggle: Option<u32> = None;
+        let mut add_in: Option<u32> = None;
+        let mut delete: Option<u32> = None;
+        let mut start_rename: Option<(bool, u32, String)> = None;
+        let mut commit_rename = false;
+        let mut cancel_rename = false;
+
+        egui::Frame::new().fill(egui::Color32::from_rgb(0x1a, 0x1c, 0x1f)).corner_radius(4).inner_margin(6).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut self.tag_filter_mode, false, "Tag tracks");
+                ui.selectable_value(&mut self.tag_filter_mode, true, "Filter");
+                if self.tag_filter_mode {
+                    ui.label(RichText::new("Click tags to show only tracks that have all of them").color(theme::DIM).size(11.0));
+                    if !self.tag_filter.is_empty() && ui.small_button("✕ Clear filter").clicked() {
+                        self.tag_filter.clear();
+                    }
+                } else if sel.is_empty() {
+                    ui.label(RichText::new("Select tracks, then click a tag to add or remove it").color(theme::DIM).size(11.0));
+                } else {
+                    ui.label(RichText::new(format!("{} selected", sel.len())).color(theme::DIM).size(11.0));
+                }
+            });
+            ui.add_space(2.0);
+            let cats = self.lib.my_tags.clone();
+            egui::Grid::new("my-tag-grid").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
+                for c in &cats {
+                    // Category name (double-click to rename).
+                    match &mut self.tag_renaming {
+                        Some((true, id, text)) if *id == c.id => {
+                            let r = ui.add(egui::TextEdit::singleline(text).desired_width(110.0));
+                            r.request_focus();
+                            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                                cancel_rename = true;
+                            } else if r.lost_focus() {
+                                commit_rename = true;
+                            }
+                        }
+                        _ => {
+                            let r = ui.add(egui::Label::new(RichText::new(&c.name).color(theme::DIM).strong()).sense(Sense::click()));
+                            if r.double_clicked() {
+                                start_rename = Some((true, c.id, c.name.clone()));
+                            }
+                            r.on_hover_text("Double-click to rename");
+                        }
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        for t in &c.tags {
+                            if let Some((false, id, text)) = &mut self.tag_renaming {
+                                if *id == t.id {
+                                    let r = ui.add(egui::TextEdit::singleline(text).desired_width(100.0));
+                                    r.request_focus();
+                                    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                                        cancel_rename = true;
+                                    } else if r.lost_focus() {
+                                        commit_rename = true;
+                                    }
+                                    continue;
+                                }
+                            }
+                            let have = sel.iter().filter(|id| self.lib.track(**id).is_some_and(|x| x.tags.contains(&t.id))).count();
+                            let filtered = self.tag_filter.contains(&t.id);
+                            let (fill, stroke, text) = if self.tag_filter_mode {
+                                if filtered {
+                                    (theme::ACCENT_DARK, theme::ACCENT, egui::Color32::WHITE)
+                                } else {
+                                    (egui::Color32::TRANSPARENT, egui::Color32::from_gray(70), egui::Color32::from_gray(200))
+                                }
+                            } else if !sel.is_empty() && have == sel.len() {
+                                (egui::Color32::from_rgb(0x2c, 0x6e, 0x3a), egui::Color32::from_rgb(0x50, 0xd0, 0x70), egui::Color32::WHITE)
+                            } else if have > 0 {
+                                (egui::Color32::TRANSPARENT, egui::Color32::from_rgb(0x50, 0xd0, 0x70), egui::Color32::from_gray(220))
+                            } else {
+                                (egui::Color32::TRANSPARENT, egui::Color32::from_gray(70), egui::Color32::from_gray(200))
+                            };
+                            let r = ui.add(
+                                egui::Button::new(RichText::new(&t.name).size(12.0).color(text))
+                                    .fill(fill)
+                                    .stroke(egui::Stroke::new(1.0, stroke))
+                                    .corner_radius(9),
+                            );
+                            if r.clicked() {
+                                if self.tag_filter_mode {
+                                    filter_toggle = Some(t.id);
+                                } else if !sel.is_empty() {
+                                    toggle = Some((t.id, have < sel.len()));
+                                }
+                            }
+                            if r.double_clicked() {
+                                start_rename = Some((false, t.id, t.name.clone()));
+                            }
+                            r.context_menu(|ui| {
+                                if ui.button("Rename").clicked() {
+                                    start_rename = Some((false, t.id, t.name.clone()));
+                                    ui.close();
+                                }
+                                if ui.button("Delete Tag").clicked() {
+                                    delete = Some(t.id);
+                                    ui.close();
+                                }
+                            });
+                        }
+                        if ui.small_button("＋").on_hover_text("New tag in this category").clicked() {
+                            add_in = Some(c.id);
+                        }
+                    });
+                    ui.end_row();
+                }
+            });
+        });
+
+        if let Some((tag, on)) = toggle {
+            self.lib.set_tag(&sel, tag, on);
+            self.save();
+        }
+        if let Some(t) = filter_toggle {
+            if !self.tag_filter.remove(&t) {
+                self.tag_filter.insert(t);
+            }
+        }
+        if let Some(c) = add_in {
+            let id = self.lib.add_tag(c, "New Tag");
+            self.tag_renaming = Some((false, id, "New Tag".into()));
+            self.save();
+        }
+        if let Some(id) = delete {
+            self.lib.delete_tag(id);
+            self.tag_filter.remove(&id);
+            self.save();
+        }
+        if let Some(r) = start_rename {
+            self.tag_renaming = Some(r);
+        }
+        if cancel_rename {
+            self.tag_renaming = None;
+        } else if commit_rename {
+            if let Some((is_cat, id, text)) = self.tag_renaming.take() {
+                let text = text.trim().to_string();
+                if !text.is_empty() {
+                    if is_cat {
+                        if let Some(c) = self.lib.my_tags.iter_mut().find(|c| c.id == id) {
+                            c.name = text;
+                        }
+                    } else {
+                        self.lib.rename_tag(id, &text);
+                    }
+                    self.save();
+                }
+            }
+        }
+    }
+}
+
+fn column_menu(ui: &mut egui::Ui, cols: &[Col], toggle: &mut Option<Col>) {
+    ui.label(RichText::new("Columns").color(theme::DIM));
+    for c in Col::ALL {
+        if c == Col::Title {
+            continue;
+        }
+        let mut on = cols.contains(&c);
+        if ui.checkbox(&mut on, c.menu_name()).changed() {
+            *toggle = Some(c);
+        }
+    }
+}
+
+/// Five clickable stars; returns the clicked star count.
+fn stars(ui: &mut egui::Ui, rating: u8) -> Option<u8> {
+    // Drawn as shapes sized to the cell, so all five always fit whatever the list font is.
+    let avail = ui.available_rect_before_wrap();
+    let gap = 2.0;
+    let size = ((avail.width() - 4.0 * gap) / 5.0).min(avail.height() - 4.0).clamp(6.0, 15.0);
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(5.0 * size + 4.0 * gap, avail.height()), Sense::click());
+    let hover = resp.hover_pos().map(|p| (((p.x - rect.left()) / (size + gap)).floor() as i32 + 1).clamp(1, 5) as u8);
+    let p = ui.painter();
+    for n in 1..=5u8 {
+        let c = egui::pos2(rect.left() + (n - 1) as f32 * (size + gap) + size / 2.0, rect.center().y);
+        let pts = star_points(c, size / 2.0);
+        if n <= rating {
+            // A star is not convex: fill it as five triangles around the middle.
+            let gold = egui::Color32::from_rgb(0xf2, 0xc9, 0x4c);
+            for k in 0..10 {
+                p.add(egui::Shape::convex_polygon(vec![c, pts[k], pts[(k + 1) % 10]], gold, egui::Stroke::NONE));
+            }
+        } else {
+            let grey = if hover.is_some_and(|h| n <= h) { egui::Color32::from_gray(150) } else { egui::Color32::from_gray(80) };
+            p.add(egui::Shape::closed_line(pts, egui::Stroke::new(1.0, grey)));
+        }
+    }
+    if resp.clicked() { hover } else { None }
+}
+
+/// The ten corners of a five-pointed star around `c`, the first pointing up.
+fn star_points(c: egui::Pos2, r: f32) -> Vec<egui::Pos2> {
+    (0..10)
+        .map(|k| {
+            let a = -std::f32::consts::FRAC_PI_2 + k as f32 * std::f32::consts::PI / 5.0;
+            let rad = if k % 2 == 0 { r } else { r * 0.42 };
+            c + egui::vec2(a.cos(), a.sin()) * rad
+        })
+        .collect()
+}
+
+/// The funnel in the first column header: shows or hides the Track Filter (blue while a
+/// filter is on).
+fn filter_button(ui: &mut egui::Ui, show: &mut bool, active: bool) {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), Sense::click());
+    let c = rect.center();
+    let color = if active || *show { theme::ACCENT } else if resp.hovered() { theme::TEXT } else { theme::DIM };
+    let top = vec![egui::pos2(c.x - 5.0, c.y - 4.0), egui::pos2(c.x + 5.0, c.y - 4.0), egui::pos2(c.x, c.y + 1.0)];
+    ui.painter().add(egui::Shape::convex_polygon(top, color, egui::Stroke::NONE));
+    ui.painter().rect_filled(egui::Rect::from_min_max(egui::pos2(c.x - 1.0, c.y), egui::pos2(c.x + 1.0, c.y + 5.0)), 0.0, color);
+    if resp.on_hover_text("Show/hide Track Filter").clicked() {
+        *show = !*show;
+    }
+}
+
+impl App {
+    /// rekordbox's playlist palette: four tabs above the list that hold playlists. Click a tab
+    /// to open its playlist; drop tracks on it to add them; pick its playlist with ⊟ or drop a
+    /// playlist from the tree onto it.
+    /// The bar over the list, as the sidebar toolbar sets it: the Tag List, the Request
+    /// Catalog or a bank of four palette playlists; ☰ opens it to show their tracks.
+    fn palette_area(&mut self, ui: &mut egui::Ui) {
+        let src = self.prefs.palette_src;
+        if src >= 2 {
+            self.palette_tabs(ui);
+        } else {
+            let (bar, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), Sense::click());
+            let p = ui.painter();
+            p.rect_filled(bar, 0.0, theme::BG);
+            let ic = egui::pos2(bar.left() + 10.0, bar.center().y);
+            // A list page with a tick (Tag List) or with a plus (Request Catalog).
+            p.rect_stroke(egui::Rect::from_center_size(ic, egui::vec2(9.0, 11.0)), 1.0, egui::Stroke::new(1.1, theme::DIM), egui::StrokeKind::Inside);
+            for k in 0..3 {
+                let y = ic.y - 2.5 + k as f32 * 2.5;
+                p.line_segment([egui::pos2(ic.x - 2.5, y), egui::pos2(ic.x + 2.5, y)], egui::Stroke::new(1.0, theme::DIM));
+            }
+            let (text, col) = if src == 0 {
+                (format!("Tag List  ({}/100)", self.prefs.tag_list.len()), theme::TEXT)
+            } else {
+                ("Request Catalog (0/200 Tracks added)".to_string(), theme::DIM)
+            };
+            p.text(egui::pos2(bar.left() + 22.0, bar.center().y), egui::Align2::LEFT_CENTER, text, egui::FontId::proportional(14.0), col);
+            if src == 0 {
+                if resp.on_hover_text("Open the Tag List").clicked() {
+                    self.set_view(View::TagList);
+                }
+            } else {
+                resp.on_hover_text("Request Catalog: a rekordbox online service, not available in rekordcraft");
+            }
+            if src == 0 {
+                let hover = egui::DragAndDrop::has_payload_of_type::<DragTracks>(ui.ctx()) && ui.rect_contains_pointer(bar);
+                if hover {
+                    ui.painter().rect_stroke(bar, 0.0, egui::Stroke::new(1.0, theme::ACCENT), egui::StrokeKind::Inside);
+                    if ui.input(|i| i.pointer.any_released()) {
+                        if let Some(d) = egui::DragAndDrop::take_payload::<DragTracks>(ui.ctx()) {
+                            self.add_to_tag_list(&d.0);
+                        }
+                    }
+                }
+            }
+        }
+        if !self.prefs.palette_open {
+            return;
+        }
+        ui.add_space(1.0);
+        let h = 128.0;
+        match src {
+            0 => {
+                let ids: Vec<u32> = self.prefs.tag_list.iter().copied().filter(|id| self.lib.track(*id).is_some()).collect();
+                let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), h), Sense::hover());
+                self.mini_list(ui, rect, "tag-list", &ids, MiniTarget::TagList, false);
+            }
+            1 => {
+                let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), h), Sense::hover());
+                ui.painter().rect_filled(rect, 0.0, egui::Color32::BLACK);
+                ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "Request Catalog is not available in rekordcraft", egui::FontId::proportional(12.0), theme::DIM);
+            }
+            _ => {
+                let bank = src.clamp(2, 4) as usize * 4 - 8;
+                let w = ((ui.available_width() - 3.0 * 4.0) / 4.0).max(60.0);
+                let (all, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), h), Sense::hover());
+                for k in 0..4 {
+                    let rect = egui::Rect::from_min_size(egui::pos2(all.left() + k as f32 * (w + 4.0), all.top()), egui::vec2(w, h));
+                    let pid = self.prefs.palette.get(bank + k).copied().flatten().filter(|id| self.lib.playlists.iter().any(|p| p.id == *id && !p.is_folder));
+                    let ids: Vec<u32> = pid.and_then(|id| self.lib.playlists.iter().find(|p| p.id == id)).map(|p| p.track_ids.clone()).unwrap_or_default();
+                    match pid {
+                        Some(id) => self.mini_list(ui, rect, &format!("palette-{k}"), &ids, MiniTarget::Playlist(id), true),
+                        None => {
+                            ui.painter().rect_filled(rect, 0.0, egui::Color32::BLACK);
+                            ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "blank list", egui::FontId::proportional(12.0), theme::DIM);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pub(crate) fn add_to_tag_list(&mut self, ids: &[u32]) {
+        for id in ids {
+            if !self.prefs.tag_list.contains(id) && self.prefs.tag_list.len() < 100 {
+                self.prefs.tag_list.push(*id);
+            }
+        }
+        self.save_prefs();
+    }
+
+    /// A small track list in the opened bar: artwork and title (palette columns) or a few
+    /// columns (Tag List). Double-click loads, drag takes the tracks, a drop adds tracks.
+    fn mini_list(&mut self, ui: &mut egui::Ui, rect: egui::Rect, salt: &str, ids: &[u32], target: MiniTarget, compact: bool) {
+        ui.painter().rect_filled(rect, 0.0, egui::Color32::BLACK);
+        let mut load: Option<u32> = None;
+        let mut remove: Option<u32> = None;
+        let mut child = ui.new_child(egui::UiBuilder::new().id_salt(salt).max_rect(rect).layout(egui::Layout::top_down(egui::Align::Min)));
+        child.set_clip_rect(rect.intersect(ui.clip_rect()));
+        let row_h = 16.0;
+        let cols: &[(&str, f32)] = &[("#", 30.0), ("Track Title", 260.0), ("Artist", 160.0), ("Album", 160.0), ("Genre", 110.0), ("BPM", 60.0), ("Key", 50.0), ("Time", 50.0)];
+        if !compact {
+            let (hr, _) = child.allocate_exact_size(egui::vec2(rect.width(), 16.0), Sense::hover());
+            child.painter().rect_filled(hr, 0.0, egui::Color32::from_gray(0x22));
+            let mut x = hr.left() + 4.0;
+            for (n, w) in cols {
+                child.painter().text(egui::pos2(x, hr.center().y), egui::Align2::LEFT_CENTER, *n, egui::FontId::proportional(11.5), theme::DIM);
+                x += w;
+            }
+        }
+        egui::ScrollArea::vertical().id_salt(salt).auto_shrink([false, false]).show_rows(&mut child, row_h, ids.len(), |ui, range| {
+            for i in range {
+                let id = ids[i];
+                let Some(t) = self.lib.track(id).cloned() else { continue };
+                let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), row_h), Sense::click_and_drag());
+                let selected = self.selection.contains(&id);
+                if selected {
+                    ui.painter().rect_filled(r, 0.0, theme::ROW_SELECTED);
+                } else if resp.hovered() {
+                    ui.painter().rect_filled(r, 0.0, egui::Color32::from_gray(0x2a));
+                }
+                let font = egui::FontId::proportional(12.5);
+                if compact {
+                    let art = egui::Rect::from_min_size(r.min, egui::vec2(row_h * 2.0, row_h));
+                    if let Some(tex) = self.artwork_texture(ui.ctx(), id) {
+                        let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.25), egui::pos2(1.0, 0.75));
+                        ui.painter().image(tex.id(), art, uv, egui::Color32::WHITE);
+                    }
+                    ui.painter().with_clip_rect(r.intersect(ui.clip_rect())).text(egui::pos2(art.right() + 6.0, r.center().y), egui::Align2::LEFT_CENTER, t.display_title(), font, theme::TEXT);
+                } else {
+                    let mut x = r.left() + 4.0;
+                    let vals = [
+                        (i + 1).to_string(),
+                        t.display_title(),
+                        t.artist.clone(),
+                        t.album.clone(),
+                        t.genre.clone(),
+                        crate::format_bpm(t.bpm),
+                        t.key.clone(),
+                        crate::format_time(t.duration_s),
+                    ];
+                    for ((_, w), v) in cols.iter().zip(vals) {
+                        let clip = egui::Rect::from_min_max(egui::pos2(x, r.top()), egui::pos2(x + w - 6.0, r.bottom())).intersect(ui.clip_rect());
+                        ui.painter().with_clip_rect(clip).text(egui::pos2(x, r.center().y), egui::Align2::LEFT_CENTER, v, font.clone(), theme::TEXT);
+                        x += w;
+                    }
+                }
+                if resp.clicked() {
+                    self.selection.clear();
+                    self.selection.insert(id);
+                }
+                if resp.double_clicked() {
+                    load = Some(id);
+                }
+                if resp.drag_started() {
+                    resp.dnd_set_drag_payload(DragTracks(vec![id]));
+                }
+                resp.context_menu(|ui| {
+                    if ui.button("Load to Deck").clicked() {
+                        load = Some(id);
+                        ui.close();
+                    }
+                    let label = match target {
+                        MiniTarget::TagList => "Remove from Tag List",
+                        MiniTarget::Playlist(_) => "Remove from Playlist",
+                    };
+                    if ui.button(label).clicked() {
+                        remove = Some(id);
+                        ui.close();
+                    }
+                });
+            }
+        });
+        // Drop tracks on the list to add them.
+        let hovering = egui::DragAndDrop::has_payload_of_type::<DragTracks>(ui.ctx()) && ui.rect_contains_pointer(rect);
+        if hovering {
+            ui.painter().rect_stroke(rect, 0.0, egui::Stroke::new(1.0, theme::ACCENT), egui::StrokeKind::Inside);
+            if ui.input(|i| i.pointer.any_released()) {
+                if let Some(d) = egui::DragAndDrop::take_payload::<DragTracks>(ui.ctx()) {
+                    match target {
+                        MiniTarget::TagList => self.add_to_tag_list(&d.0),
+                        MiniTarget::Playlist(pid) => {
+                            if let Some(p) = self.lib.playlist_mut(pid) {
+                                for id in d.0.iter() {
+                                    if !p.track_ids.contains(id) {
+                                        p.track_ids.push(*id);
+                                    }
+                                }
+                            }
+                            self.save();
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(id) = load {
+            self.load_into_deck(id);
+        }
+        if let Some(id) = remove {
+            match target {
+                MiniTarget::TagList => {
+                    self.prefs.tag_list.retain(|x| *x != id);
+                    self.save_prefs();
+                }
+                MiniTarget::Playlist(pid) => {
+                    if let Some(p) = self.lib.playlist_mut(pid) {
+                        p.track_ids.retain(|x| *x != id);
+                    }
+                    self.save();
+                }
+            }
+        }
+    }
+
+    fn palette_tabs(&mut self, ui: &mut egui::Ui) {
+        self.prefs.palette.resize(12, None);
+        let bank = self.prefs.palette_src.clamp(2, 4) as usize * 4 - 8;
+        let mut set: Option<(usize, Option<u32>)> = None;
+        let mut open: Option<u32> = None;
+        let mut add: Option<(u32, Vec<u32>)> = None;
+        let w = ((ui.available_width() - 3.0 * 4.0) / 4.0).max(60.0);
+        let mut lists: Vec<(u32, String)> = self
+            .lib
+            .playlists
+            .iter()
+            .filter(|p| !p.is_folder)
+            .map(|p| {
+                let mut path = self.lib.folder_path(p.id);
+                path.push(p.name.clone());
+                (p.id, path.join(" / "))
+            })
+            .collect();
+        lists.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            for k in 0..4 {
+                let pid = self.prefs.palette[bank + k].filter(|id| self.lib.playlists.iter().any(|p| p.id == *id));
+                let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 24.0), Sense::click());
+                let selected = pid.is_some_and(|id| self.view == View::Playlist(id));
+                let fill = if selected {
+                    theme::ROW_SELECTED
+                } else if resp.hovered() {
+                    egui::Color32::from_gray(0x2a)
+                } else {
+                    theme::BG
+                };
+                ui.painter().rect_filled(rect, 0.0, fill);
+                // Black seams between the tabs, as in rekordbox.
+                ui.painter().line_segment([rect.right_top() + egui::vec2(2.0, 0.0), rect.right_bottom() + egui::vec2(2.0, 0.0)], egui::Stroke::new(2.0, egui::Color32::BLACK));
+                let name = pid.and_then(|id| self.lib.playlists.iter().find(|p| p.id == id)).map(|p| p.name.clone());
+                ui.painter().rect_filled(egui::Rect::from_center_size(egui::pos2(rect.left() + 9.0, rect.center().y), egui::vec2(7.0, 8.0)), 1.0, theme::DIM);
+                ui.painter().text(
+                    egui::pos2(rect.left() + 18.0, rect.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    name.unwrap_or_default(),
+                    egui::FontId::proportional(14.0),
+                    theme::TEXT,
+                );
+                // ⊟: choose the tab's playlist.
+                let pick = egui::Rect::from_center_size(egui::pos2(rect.right() - 11.0, rect.center().y), egui::vec2(16.0, 16.0));
+                let mut pick_ui = ui.new_child(egui::UiBuilder::new().max_rect(pick));
+                let button = egui::Button::new(RichText::new("⊟").size(11.0).color(theme::DIM)).frame(false);
+                egui::containers::menu::MenuButton::from_button(button).ui(&mut pick_ui, |ui| {
+                    ui.set_min_width(200.0);
+                    egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                        for (id, label) in &lists {
+                            if ui.selectable_label(pid == Some(*id), label).clicked() {
+                                set = Some((k, Some(*id)));
+                                ui.close();
+                            }
+                        }
+                    });
+                    ui.separator();
+                    if ui.add_enabled(pid.is_some(), egui::Button::new("Clear tab")).clicked() {
+                        set = Some((k, None));
+                        ui.close();
+                    }
+                });
+                if resp.clicked() {
+                    if let Some(id) = pid {
+                        open = Some(id);
+                    }
+                }
+                if let Some(d) = resp.dnd_release_payload::<DragTracks>() {
+                    if let Some(id) = pid {
+                        add = Some((id, d.0.clone()));
+                    }
+                }
+                if let Some(d) = resp.dnd_release_payload::<crate::DragNode>() {
+                    if self.lib.playlists.iter().any(|p| p.id == d.0 && !p.is_folder) {
+                        set = Some((k, Some(d.0)));
+                    }
+                }
+                if resp.dnd_hover_payload::<DragTracks>().is_some() || resp.dnd_hover_payload::<crate::DragNode>().is_some() {
+                    ui.painter().rect_stroke(rect, 0.0, egui::Stroke::new(1.0, theme::ACCENT), egui::StrokeKind::Inside);
+                }
+            }
+        });
+        if let Some((k, v)) = set {
+            self.prefs.palette[bank + k] = v;
+            self.save_prefs();
+        }
+        if let Some(id) = open {
+            self.set_view(View::Playlist(id));
+        }
+        if let Some((pid, ids)) = add {
+            if let Some(p) = self.lib.playlist_mut(pid) {
+                let n = ids.len();
+                p.track_ids.extend(ids);
+                self.status = format!("Added {n} track(s) to {}", p.name);
+            }
+            self.save();
+        }
+    }
+
+    /// The narrow strip of panel buttons on the right edge, as in rekordbox: My Tag and
+    /// Track Information.
+    pub fn panel_strip(&mut self, ui: &mut egui::Ui) {
+        // At the top, level with the palette tabs: show or hide the playlist palette.
+        ui.add_space(4.0);
+        ui.vertical_centered(|ui| {
+            if view_icon(ui, ViewIcon::ArtList, self.prefs.show_palette).on_hover_text("Show/hide the playlist palette").clicked() {
+                self.prefs.show_palette = !self.prefs.show_palette;
+                self.save_prefs();
+            }
+        });
+        // The other icons sit in the middle of the edge, beside the list, as in rekordbox.
+        ui.add_space((ui.available_height() * 0.55).max(6.0));
+        ui.vertical_centered(|ui| {
+            let b = egui::Button::selectable(self.prefs.my_tag_panel, RichText::new("🏷").size(13.0)).min_size(egui::vec2(22.0, 22.0));
+            if ui.add(b).on_hover_text("My Tag").clicked() {
+                self.prefs.my_tag_panel = !self.prefs.my_tag_panel;
+                self.save_prefs();
+            }
+            let b = egui::Button::selectable(self.prefs.related_panel, RichText::new("⇄").size(13.0)).min_size(egui::vec2(22.0, 22.0));
+            if ui.add(b).on_hover_text("Related Tracks").clicked() {
+                self.prefs.related_panel = !self.prefs.related_panel;
+                self.save_prefs();
+            }
+            let has = !self.selection.is_empty();
+            let b = egui::Button::new(RichText::new("ℹ").size(13.0)).frame(false).min_size(egui::vec2(22.0, 22.0));
+            if ui.add_enabled(has, b).on_hover_text("Track Information").clicked() {
+                let ids: Vec<u32> = self.selection.iter().copied().collect();
+                self.open_editor(ids);
+            }
+        });
+    }
+
+    /// Tracks that mix with the deck's track: BPM within 6 % (or half/double) and a key next
+    /// to it on the Camelot wheel, closest BPM first.
+    fn related_tracks(&self) -> Vec<u32> {
+        let Some(base) = self.deck.track_id.and_then(|id| self.lib.track(id)) else { return Vec::new() };
+        let key = camelot_num(&base.key);
+        let mut v: Vec<(f32, u32)> = self
+            .lib
+            .tracks
+            .iter()
+            .filter(|t| t.id != base.id && t.bpm > 0.0 && base.bpm > 0.0)
+            .filter_map(|t| {
+                let d = [1.0f32, 0.5, 2.0].iter().map(|m| (t.bpm * m / base.bpm - 1.0).abs()).fold(f32::MAX, f32::min);
+                let key_ok = match (key, camelot_num(&t.key)) {
+                    (Some(a), Some(b)) => keys_match(a, b),
+                    _ => false,
+                };
+                (d <= 0.06 && key_ok).then_some((d, t.id))
+            })
+            .collect();
+        v.sort_by(|a, b| a.0.total_cmp(&b.0));
+        v.into_iter().take(200).map(|x| x.1).collect()
+    }
+
+    /// The Related Tracks panel at the right.
+    pub fn related_panel(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Related Tracks").size(12.5).strong().color(theme::TEXT));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.add(egui::Button::new(RichText::new("✕").color(theme::DIM)).frame(false)).clicked() {
+                    self.prefs.related_panel = false;
+                    self.save_prefs();
+                }
+            });
+        });
+        let base = self.deck.track_id.and_then(|id| self.lib.track(id)).map(|t| (t.display_title(), t.bpm, t.key.clone()));
+        let Some((title, bpm, key)) = base else {
+            ui.label(RichText::new("Load a track to the deck to see tracks that mix with it.").color(theme::DIM).size(11.0));
+            return;
+        };
+        ui.label(RichText::new(format!("{title} · {} BPM · {}", format_bpm(bpm), self.key_display(&key))).size(11.0).color(theme::DIM));
+        ui.label(RichText::new("BPM ±6 %, compatible key").size(10.0).color(theme::DIM));
+        ui.separator();
+        let ids = self.related_tracks();
+        let mut action = None;
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            if ids.is_empty() {
+                ui.label(RichText::new("No matching tracks").color(theme::DIM));
+            }
+            for id in &ids {
+                let Some(t) = self.lib.track(*id) else { continue };
+                let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 30.0), Sense::click_and_drag());
+                let selected = self.selection.contains(id);
+                let p = ui.painter();
+                if selected {
+                    p.rect_filled(rect, 0.0, theme::ROW_SELECTED);
+                } else if resp.hovered() {
+                    p.rect_filled(rect, 0.0, egui::Color32::from_gray(0x1e));
+                }
+                let right = format!("{}  {}", format_bpm(t.bpm), self.key_display(&t.key));
+                let rw = 80.0;
+                let clip = egui::Rect::from_min_max(rect.min, egui::pos2(rect.right() - rw, rect.bottom()));
+                let pc = p.with_clip_rect(clip);
+                pc.text(rect.left_top() + egui::vec2(6.0, 3.0), egui::Align2::LEFT_TOP, t.display_title(), egui::FontId::proportional(12.0), theme::TEXT);
+                pc.text(rect.left_top() + egui::vec2(6.0, 17.0), egui::Align2::LEFT_TOP, &t.artist, egui::FontId::proportional(10.5), theme::DIM);
+                p.text(egui::pos2(rect.right() - 6.0, rect.center().y), egui::Align2::RIGHT_CENTER, right, egui::FontId::proportional(11.0), theme::KEY_MATCH);
+                if resp.double_clicked() {
+                    action = Some(RowAction::Load(*id));
+                } else if resp.clicked() {
+                    action = Some(RowAction::Click { id: *id, cmd: false, shift: false });
+                }
+                if resp.drag_started() {
+                    resp.dnd_set_drag_payload(DragTracks(vec![*id]));
+                }
+            }
+        });
+        if let Some(a) = action {
+            match a {
+                RowAction::Load(id) => self.load_into_deck(id),
+                RowAction::Click { id, .. } => {
+                    self.selection.clear();
+                    self.selection.insert(id);
+                    self.anchor = Some(id);
+                }
+                _ => {}
+            }
+        }
+    }
+
+}
+
+/// Audio files in a folder that are not in the collection yet.
+fn new_files_in(dir: &std::path::Path, lib: &rekordcraft_core::library::Library) -> Vec<std::path::PathBuf> {
+    let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
+    rd.filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| {
+            p.extension()
+                .map(|e| e.to_string_lossy().to_lowercase())
+                .is_some_and(|e| rekordcraft_core::library::AUDIO_EXTENSIONS.contains(&e.as_str()))
+        })
+        .filter(|p| !lib.tracks.iter().any(|t| &t.path == p))
+        .collect()
+}

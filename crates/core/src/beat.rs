@@ -1,0 +1,466 @@
+//! Tempo and beat grid detection.
+//!
+//! 1. A spectral-flux novelty curve (log-magnitude rises, ~344 frames/s), as a broadband
+//!    curve and a kick-band curve (< 150 Hz).
+//! 2. Tempo: autocorrelation of the novelty, summed over one, two, four and eight beats so
+//!    that only a tempo whose beats, half bars and bars all repeat wins (this rejects the ¾
+//!    and ⅔ tempos a single lag allows), searched in the DJ range 88–176 BPM, then refined
+//!    to 0.01 BPM by comb-filtering the whole track.
+//! 3. Phase: the comb position (in quarter frames) with the most kick-band novelty.
+//! 4. Downbeat: arrangement changes (energy of the next bar against the last one) happen on
+//!    bar starts; the beat position (of four) where they add up most is beat 1.
+
+use crate::analysis::Beat;
+use rustfft::{num_complex::Complex, Fft, FftPlanner};
+use std::sync::Arc;
+
+const WIN: usize = 1024;
+/// Novelty frames per second (approximately; the hop is a whole number of samples).
+const TARGET_FPS: f64 = 344.0;
+/// Lowest and highest tempo reported.
+const MIN_BPM: f32 = 88.0;
+const MAX_BPM: f32 = 176.0;
+
+/// The BPM range a detected tempo is folded into (rekordbox's "BPM range" preference),
+/// in hundredths of a BPM.
+static RANGE_LO: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(7_000);
+static RANGE_HI: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(18_000);
+
+/// Set the range detected tempos are reported in (doubled or halved to fit).
+pub fn set_bpm_range(lo: f32, hi: f32) {
+    use std::sync::atomic::Ordering::Relaxed;
+    RANGE_LO.store((lo * 100.0) as u32, Relaxed);
+    RANGE_HI.store((hi * 100.0) as u32, Relaxed);
+}
+
+fn fold_into_range(mut bpm: f32) -> f32 {
+    use std::sync::atomic::Ordering::Relaxed;
+    let lo = RANGE_LO.load(Relaxed) as f32 / 100.0;
+    let hi = RANGE_HI.load(Relaxed) as f32 / 100.0;
+    while bpm < lo && bpm * 2.0 <= hi {
+        bpm *= 2.0;
+    }
+    while bpm > hi && bpm / 2.0 >= lo {
+        bpm /= 2.0;
+    }
+    bpm
+}
+
+/// Streaming spectral-flux novelty.
+pub struct Novelty {
+    sr: u32,
+    hop: usize,
+    ring: Vec<f32>,
+    pos: usize,
+    since: usize,
+    fft: Arc<dyn Fft<f32>>,
+    window: Vec<f32>,
+    buf: Vec<Complex<f32>>,
+    prev: Vec<f32>,
+    low_bins: std::ops::Range<usize>,
+    top_bin: usize,
+    /// Broadband flux per frame.
+    pub full: Vec<f32>,
+    /// Kick-band flux per frame.
+    pub low: Vec<f32>,
+    /// Per frame: log energy of the low, mid and high bands (for the downbeat).
+    pub bands: Vec<[f32; 3]>,
+    /// Per frame: pitch-class energy (80 Hz – 2 kHz), for harmony changes.
+    pub chroma: Vec<[f32; 12]>,
+    pitch: Vec<Option<usize>>,
+}
+
+impl Novelty {
+    pub fn new(sr: u32) -> Self {
+        let hop = (f64::from(sr) / TARGET_FPS).round().max(1.0) as usize;
+        let bin = |hz: f32| (hz * WIN as f32 / sr as f32).round() as usize;
+        Novelty {
+            sr,
+            hop,
+            ring: vec![0.0; WIN],
+            pos: 0,
+            since: 0,
+            fft: FftPlanner::new().plan_fft_forward(WIN),
+            window: (0..WIN).map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / WIN as f32).cos()).collect(),
+            buf: vec![Complex::default(); WIN],
+            prev: vec![0.0; WIN / 2],
+            low_bins: bin(30.0).max(1)..bin(150.0) + 1,
+            top_bin: bin(12_000.0).min(WIN / 2),
+            full: Vec::new(),
+            low: Vec::new(),
+            bands: Vec::new(),
+            chroma: Vec::new(),
+            pitch: (0..WIN / 2)
+                .map(|k| {
+                    let hz = k as f32 * sr as f32 / WIN as f32;
+                    (80.0..2000.0).contains(&hz).then(|| ((12.0 * (hz / 440.0).log2()).round() as i32 + 69).rem_euclid(12) as usize)
+                })
+                .collect(),
+        }
+    }
+
+    pub fn fps(&self) -> f64 {
+        f64::from(self.sr) / self.hop as f64
+    }
+
+    /// Time (s) of a novelty frame: the centre of its window.
+    pub fn time(&self, frame: f64) -> f64 {
+        ((frame + 1.0) * self.hop as f64 - WIN as f64 / 2.0) / f64::from(self.sr)
+    }
+
+    /// The novelty frame (rounded) whose window is centred at `t` seconds.
+    fn frame(&self, t: f64) -> usize {
+        ((t * f64::from(self.sr) + WIN as f64 / 2.0) / self.hop as f64 - 1.0).round().max(0.0) as usize
+    }
+
+    pub fn push(&mut self, x: f32) {
+        self.ring[self.pos] = x;
+        self.pos = (self.pos + 1) % WIN;
+        self.since += 1;
+        if self.since < self.hop {
+            return;
+        }
+        self.since = 0;
+        for i in 0..WIN {
+            self.buf[i] = Complex::new(self.ring[(self.pos + i) % WIN] * self.window[i], 0.0);
+        }
+        self.fft.process(&mut self.buf);
+        let (mut full, mut low) = (0.0f32, 0.0f32);
+        let mut e = [0.0f32; 3];
+        let mut chroma = [0.0f32; 12];
+        let (b1, b2) = (self.low_bins.end, (2500.0 * WIN as f32 / self.sr as f32) as usize);
+        for k in 1..self.top_bin {
+            let m = self.buf[k].norm();
+            let l = (1.0 + 1000.0 * m / WIN as f32).ln();
+            let d = (l - self.prev[k]).max(0.0);
+            self.prev[k] = l;
+            full += d;
+            if self.low_bins.contains(&k) {
+                low += d;
+            }
+            e[if k < b1 { 0 } else if k < b2 { 1 } else { 2 }] += m * m;
+            if let Some(pc) = self.pitch[k] {
+                chroma[pc] += m;
+            }
+        }
+        self.full.push(full / self.top_bin as f32);
+        self.low.push(low / self.low_bins.len() as f32);
+        self.bands.push(e.map(|v| (1e-9 + v).ln()));
+        self.chroma.push(chroma);
+    }
+}
+
+/// `x` minus its moving average over ±`w` frames, half-wave rectified.
+fn whiten(x: &[f32], w: usize) -> Vec<f32> {
+    let mut prefix = vec![0.0f64; x.len() + 1];
+    for (i, v) in x.iter().enumerate() {
+        prefix[i + 1] = prefix[i] + f64::from(*v);
+    }
+    (0..x.len())
+        .map(|i| {
+            let (a, b) = (i.saturating_sub(w), (i + w + 1).min(x.len()));
+            (x[i] - ((prefix[b] - prefix[a]) / (b - a) as f64) as f32).max(0.0)
+        })
+        .collect()
+}
+
+fn at(x: &[f32], t: f64) -> f32 {
+    let i = t.floor() as usize;
+    let f = (t - i as f64) as f32;
+    match (x.get(i), x.get(i + 1)) {
+        (Some(a), Some(b)) => a + (b - a) * f,
+        (Some(a), None) => *a,
+        _ => 0.0,
+    }
+}
+
+/// Autocorrelation of a zero-mean signal at a fractional lag.
+fn acf(x: &[f32], lag: f64) -> f64 {
+    let n = x.len() as f64 - lag - 1.0;
+    if n < 1.0 {
+        return 0.0;
+    }
+    let mut s = 0.0f64;
+    for (i, v) in x.iter().take(n as usize).enumerate() {
+        s += f64::from(*v) * f64::from(at(x, i as f64 + lag));
+    }
+    s / n
+}
+
+/// Sum of `x` on the comb `phase + k·period`, divided by the number of teeth.
+fn comb(x: &[f32], period: f64, phase: f64) -> f64 {
+    let (mut s, mut n) = (0.0f64, 0usize);
+    let mut t = phase;
+    while t < x.len() as f64 - 1.0 {
+        s += f64::from(at(x, t));
+        n += 1;
+        t += period;
+    }
+    s / n.max(1) as f64
+}
+
+/// Best comb phase (frames, in quarter-frame steps) and its score.
+fn best_phase(x: &[f32], period: f64) -> (f64, f64) {
+    let mut best = (0.0, f64::MIN);
+    let mut ph = 0.0;
+    while ph < period {
+        let s = comb(x, period, ph);
+        if s > best.1 {
+            best = (ph, s);
+        }
+        ph += 0.25;
+    }
+    best
+}
+
+pub(crate) fn tempo(nov: &Novelty) -> Option<f32> {
+    let fps = nov.fps();
+    if nov.full.len() < (fps * 8.0) as usize {
+        return None;
+    }
+    let w = (fps * 0.1) as usize;
+    let sig: Vec<f32> = whiten(&nov.full, w).iter().zip(whiten(&nov.low, w)).map(|(f, l)| f + 0.5 * l).collect();
+    let mean = sig.iter().sum::<f32>() / sig.len() as f32;
+    let z: Vec<f32> = sig.iter().map(|v| v - mean).collect();
+    // Coarse: summed autocorrelation at 1, 2, 4 and 8 beats.
+    let lag = |bpm: f32| 60.0 * fps / f64::from(bpm);
+    let score = |bpm: f32| [1.0, 2.0, 4.0, 8.0].iter().map(|m| acf(&z, m * lag(bpm))).sum::<f64>();
+    let mut best = (MIN_BPM, f64::MIN);
+    let mut bpm = MIN_BPM;
+    while bpm < MAX_BPM {
+        let s = score(bpm);
+        if s > best.1 {
+            best = (bpm, s);
+        }
+        bpm += 0.5;
+    }
+    // Fine: the comb over the whole track at 0.01 BPM.
+    let fine = |bpm: f32| best_phase(&sig, lag(bpm)).1;
+    let mut top = (best.0, f64::MIN);
+    let mut bpm = best.0 - 0.6;
+    while bpm <= best.0 + 0.6 {
+        let s = fine(bpm);
+        if s > top.1 {
+            top = (bpm, s);
+        }
+        bpm += 0.01;
+    }
+    let mut bpm = (top.0 * 100.0).round() / 100.0;
+    // Most dance music is at a whole tempo: take it when it fits about as well.
+    let whole = bpm.round();
+    if (bpm - whole).abs() < 0.15 && fine(whole) >= 0.985 * top.1 {
+        bpm = whole;
+    }
+    Some(fold_into_range(bpm))
+}
+
+/// The beat grid for a tempo: phase from the kick band, bar starts from arrangement changes.
+pub(crate) fn grid(nov: &Novelty, bpm: f32, duration_s: f64) -> Vec<Beat> {
+    let fps = nov.fps();
+    let period = 60.0 * fps / f64::from(bpm);
+    let w = (fps * 0.1) as usize;
+    let (full, low) = (whiten(&nov.full, w), whiten(&nov.low, w));
+    let sig: Vec<f32> = full.iter().zip(&low).map(|(f, l)| f + l).collect();
+    let (rough, _) = best_phase(&sig, period);
+    let mut phase = attack_near(&full, period, rough, 0.025 * fps);
+    // The comb can lock onto the off-beat (claps, hats, an off-beat bass).
+    let off = attack_near(&full, period, phase + period / 2.0, 0.02 * fps);
+    let c = offbeat_cues(nov, &full, &low, phase, off, period);
+    if OFFBEAT_WEIGHTS.iter().zip(c).map(|(w, v)| w * v).sum::<f64>() < 0.0 {
+        phase = off;
+    }
+    let period_s = 60.0 / f64::from(bpm);
+    let first = (nov.time(phase) + ATTACK_TO_BEAT).rem_euclid(period_s);
+    let count = ((duration_s - first) / period_s).ceil().max(0.0) as usize;
+    let one = downbeat(nov, first, period_s, count);
+    let tempo = (bpm * 100.0).round() as u16;
+    (0..count)
+        .map(|n| Beat { number: ((n + 4 - one) % 4 + 1) as u16, tempo, time_ms: ((first + n as f64 * period_s) * 1000.0).round() as u32 })
+        .collect()
+}
+
+/// Weights of [`offbeat_cues`], checked on rekordbox's grids. The first-attack cue is weak
+/// (it helps on 300 tracks, not on every sample), so it weighs little.
+const OFFBEAT_WEIGHTS: [f64; 3] = [2.0, 1.0, 0.4];
+
+/// Cues that `phase`, not `off` (half a beat away), is the beat; positive for `phase`:
+/// how much more the kick band and the whole spectrum rise there, and whether the track's
+/// first attack falls nearer to it.
+fn offbeat_cues(nov: &Novelty, full: &[f32], low: &[f32], phase: f64, off: f64, period: f64) -> [f64; 3] {
+    let fps = nov.fps();
+    let contrast = |x: &[f32]| {
+        let (a, b) = (peak_near(x, period, phase, 0.02 * fps), peak_near(x, period, off, 0.02 * fps));
+        (a - b) / (a + b + 1e-9)
+    };
+    // The music starts where the energy first comes near its typical level; its first
+    // attack is the strongest rise in the beat after that.
+    let total: Vec<f32> = nov.bands.iter().map(|b| b.iter().map(|v| v.exp()).sum::<f32>()).collect();
+    let mut sorted = total.clone();
+    sorted.sort_by(f32::total_cmp);
+    let typical = sorted.get(sorted.len() / 2).copied().unwrap_or(0.0);
+    let start = total.iter().position(|v| *v > 0.1 * typical).unwrap_or(0);
+    let end = (start + period as usize + 1).min(full.len());
+    let first = (start..end).max_by(|a, b| full[*a].total_cmp(&full[*b])).unwrap_or(start) as f64;
+    let d = (first - phase).rem_euclid(period) / period;
+    [contrast(low), contrast(full), (std::f64::consts::TAU * d).cos()]
+}
+
+/// Research helper: [`offbeat_cues`] with the beat at `beat_s` (true beat) against half a beat
+/// later.
+#[doc(hidden)]
+pub fn offbeat_cues_at(nov: &Novelty, beat_s: f64, bpm: f64) -> [f64; 3] {
+    let fps = nov.fps();
+    let period = 60.0 * fps / bpm;
+    let w = (fps * 0.1) as usize;
+    let (full, low) = (whiten(&nov.full, w), whiten(&nov.low, w));
+    let phase = attack_near(&full, period, nov.frame(beat_s) as f64, 0.02 * fps);
+    let off = attack_near(&full, period, phase + period / 2.0, 0.02 * fps);
+    offbeat_cues(nov, &full, &low, phase, off, period)
+}
+
+/// The best comb score within ±`reach` frames of `phase`.
+fn peak_near(x: &[f32], period: f64, phase: f64, reach: f64) -> f64 {
+    let mut best = f64::MIN;
+    let mut d = -reach;
+    while d <= reach {
+        best = best.max(comb(x, period, (phase + d).rem_euclid(period)));
+        d += 0.25;
+    }
+    best
+}
+
+/// The comb phase within ±`reach` frames of `phase` with the most broadband rise: the
+/// sharpest timing of an attack.
+fn attack_near(full: &[f32], period: f64, phase: f64, reach: f64) -> f64 {
+    let mut best = (phase, f64::MIN);
+    let mut d = -reach;
+    while d <= reach {
+        let s = comb(full, period, (phase + d).rem_euclid(period));
+        if s > best.1 {
+            best = (phase + d, s);
+        }
+        d += 0.25;
+    }
+    best.0
+}
+
+/// From the peak of the broadband rise to where rekordbox puts the beat (s), measured on
+/// rekordbox's own grids.
+const ATTACK_TO_BEAT: f64 = 0.004;
+
+/// Which of the first four beats starts a bar.
+fn downbeat(nov: &Novelty, first: f64, period_s: f64, count: usize) -> usize {
+    let s = downbeat_scores(nov, first, period_s, count);
+    let mut total = [0.0f64; 4];
+    for (f, w) in s.iter().zip(DOWNBEAT_WEIGHTS) {
+        let mean = f.iter().sum::<f64>() / 4.0;
+        let sd = (f.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / 4.0).sqrt().max(1e-12);
+        for r in 0..4 {
+            total[r] += w * (f[r] - mean) / sd;
+        }
+    }
+    (0..4).max_by(|a, b| total[*a].total_cmp(&total[*b])).unwrap_or(0)
+}
+
+/// Weights of the cues of [`downbeat_scores`], fitted on rekordbox's own grids (it finds
+/// the bar of 85% of 150 tracks there).
+const DOWNBEAT_WEIGHTS: [f64; 5] = [1.0, 0.5, 1.0, 1.0, 2.0];
+
+/// Per downbeat cue, a score for each of the four beat positions (beat index mod 4):
+/// band-energy change over one and two bars, harmony (pitch-class) change over half a
+/// bar, one bar and two bars. Arrangements and chords change on bar starts.
+#[doc(hidden)]
+pub fn downbeat_scores(nov: &Novelty, first: f64, period_s: f64, count: usize) -> Vec<[f64; 4]> {
+    let span = |n: usize| (nov.frame(first + n as f64 * period_s), nov.frame(first + (n + 1) as f64 * period_s).min(nov.bands.len()));
+    let mean_of = |n: usize, f: &dyn Fn(usize) -> Vec<f32>| -> Vec<f32> {
+        let (a, b) = span(n);
+        let mut m: Vec<f32> = Vec::new();
+        for i in a..b {
+            let v = f(i);
+            if m.is_empty() {
+                m = vec![0.0; v.len()];
+            }
+            for (x, y) in m.iter_mut().zip(v) {
+                *x += y;
+            }
+        }
+        let k = (b.saturating_sub(a)).max(1) as f32;
+        m.iter().map(|x| x / k).collect()
+    };
+    let bands: Vec<Vec<f32>> = (0..count).map(|n| mean_of(n, &|i| nov.bands[i].to_vec())).collect();
+    let chroma: Vec<Vec<f32>> = (0..count)
+        .map(|n| {
+            let c = mean_of(n, &|i| nov.chroma[i].to_vec());
+            let norm = c.iter().map(|x| x * x).sum::<f32>().sqrt().max(1e-9);
+            c.iter().map(|x| x / norm).collect()
+        })
+        .collect();
+    let change = |feat: &[Vec<f32>], beats: usize, i: usize| -> f64 {
+        if i < beats || i + beats > count || feat[i].is_empty() {
+            return 0.0;
+        }
+        let dim = feat[i].len();
+        (0..dim)
+            .map(|k| {
+                let after: f32 = (0..beats).map(|j| feat[i + j].get(k).copied().unwrap_or(0.0)).sum();
+                let before: f32 = (1..=beats).map(|j| feat[i - j].get(k).copied().unwrap_or(0.0)).sum();
+                f64::from((after - before).abs()) / beats as f64
+            })
+            .sum()
+    };
+    let mut out = vec![[0.0f64; 4]; 5];
+    for i in 0..count {
+        let r = i % 4;
+        out[0][r] += change(&bands, 4, i);
+        out[1][r] += change(&bands, 8, i);
+        out[2][r] += change(&chroma, 2, i);
+        out[3][r] += change(&chroma, 4, i);
+        out[4][r] += change(&chroma, 8, i);
+    }
+    out
+}
+
+/// Research helper: the kick-band and broadband novelty folded around given beat times,
+/// as (offset ms, low, full) rows from −`span` to +`span` ms.
+#[doc(hidden)]
+pub fn fold_novelty(path: &std::path::Path, beats_ms: &[f64], span: f64) -> anyhow::Result<Vec<(f64, f64, f64)>> {
+    let mut nov: Option<Novelty> = None;
+    crate::analysis::decode_file(path, |buf, ch, sr| {
+        let n = nov.get_or_insert_with(|| Novelty::new(sr));
+        for f in buf.chunks_exact(ch) {
+            n.push(f.iter().sum::<f32>() / ch as f32);
+        }
+    })?;
+    let nov = nov.ok_or_else(|| anyhow::anyhow!("no audio"))?;
+    let fps = nov.fps();
+    let w = (fps * 0.1) as usize;
+    let (low, full) = (whiten(&nov.low, w), whiten(&nov.full, w));
+    let steps = (span / 1000.0 * fps) as i64;
+    let mut rows = Vec::new();
+    for d in -steps..=steps {
+        let (mut l, mut f) = (0.0, 0.0);
+        for b in beats_ms {
+            let fr = nov.frame(b / 1000.0) as f64 + d as f64;
+            if fr >= 0.0 {
+                l += f64::from(at(&low, fr));
+                f += f64::from(at(&full, fr));
+            }
+        }
+        rows.push((d as f64 * 1000.0 / fps, l, f));
+    }
+    Ok(rows)
+}
+
+/// Research helper: decoded novelty for a file.
+#[doc(hidden)]
+pub fn novelty_of(path: &std::path::Path) -> anyhow::Result<Novelty> {
+    let mut nov: Option<Novelty> = None;
+    crate::analysis::decode_file(path, |buf, ch, sr| {
+        let n = nov.get_or_insert_with(|| Novelty::new(sr));
+        for f in buf.chunks_exact(ch) {
+            n.push(f.iter().sum::<f32>() / ch as f32);
+        }
+    })?;
+    nov.ok_or_else(|| anyhow::anyhow!("no audio"))
+}
+
