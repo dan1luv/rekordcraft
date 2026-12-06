@@ -262,13 +262,30 @@ pub(crate) fn grid(nov: &Novelty, bpm: f32, duration_s: f64) -> Vec<Beat> {
     let (full, low) = (whiten(&nov.full, w), whiten(&nov.low, w));
     let sig: Vec<f32> = full.iter().zip(&low).map(|(f, l)| f + l).collect();
     let (rough, _) = best_phase(&sig, period);
-    let mut phase = attack_near(&full, period, rough, 0.025 * fps);
+    // The comb of kick and broadband flux can sit between a click and a late kick: take the
+    // sharpest broadband attack near it, or one up to 60 ms away when the kick and broadband
+    // flux there are clearly stronger.
+    let near = attack_near(&full, period, rough, 0.025 * fps);
+    let wide = attack_near(&full, period, rough, 0.06 * fps);
+    let sharpness = |p: f64| comb(&sig, period, p.rem_euclid(period));
+    let mut phase = if sharpness(wide) > WIDE_ATTACK * sharpness(near) { wide } else { near };
     // The comb can lock onto the off-beat (claps, hats, an off-beat bass).
     let off = attack_near(&full, period, phase + period / 2.0, 0.02 * fps);
     let c = offbeat_cues(nov, &full, &low, phase, off, period);
     if OFFBEAT_WEIGHTS.iter().zip(c).map(|(w, v)| w * v).sum::<f64>() < 0.0 {
         phase = off;
     }
+    // It can also lock onto sixteenths (busy hats): try a quarter beat either way, and move
+    // only on a clear margin.
+    let mut best = (phase, -QUARTER_MARGIN);
+    for q in [phase + period / 4.0, phase - period / 4.0] {
+        let q = attack_near(&full, period, q, 0.02 * fps);
+        let s = OFFBEAT_WEIGHTS.iter().zip(offbeat_cues(nov, &full, &low, phase, q, period)).map(|(w, v)| w * v).sum::<f64>();
+        if s < best.1 {
+            best = (q, s);
+        }
+    }
+    phase = best.0;
     let period_s = 60.0 / f64::from(bpm);
     let first = (nov.time(phase) + ATTACK_TO_BEAT).rem_euclid(period_s);
     let count = ((duration_s - first) / period_s).ceil().max(0.0) as usize;
@@ -278,6 +295,13 @@ pub(crate) fn grid(nov: &Novelty, bpm: f32, duration_s: f64) -> Vec<Beat> {
         .map(|n| Beat { number: ((n + 4 - one) % 4 + 1) as u16, tempo, time_ms: ((first + n as f64 * period_s) * 1000.0).round() as u32 })
         .collect()
 }
+
+/// How much stronger an attack 25–60 ms from the comb's phase must be to be taken.
+const WIDE_ATTACK: f64 = 1.2;
+
+/// How much a quarter-beat shift must win by: on rekordbox's grids the true beat loses to a
+/// quarter beat away by more than this on 1.5% of tracks.
+const QUARTER_MARGIN: f64 = 0.15;
 
 /// Weights of [`offbeat_cues`], in its order: logistic regression on rekordbox's own grids
 /// of 1144 tracks. It tells the beat from the off-beat on 90% of tracks it was not fitted on
@@ -311,7 +335,8 @@ fn offbeat_cues(nov: &Novelty, full: &[f32], low: &[f32], phase: f64, off: f64, 
     let first_near = |x: &[f32]| {
         let end = (start + period as usize + 1).min(x.len());
         let first = (start..end).max_by(|a, b| x[*a].total_cmp(&x[*b])).unwrap_or(start) as f64;
-        (std::f64::consts::TAU * (first - phase).rem_euclid(period) / period).cos()
+        let near = |p: f64| (std::f64::consts::TAU * (first - p).rem_euclid(period) / period).cos();
+        (near(phase) - near(off)) / 2.0
     };
     let rise = |b: usize| -> Vec<f32> {
         (0..nov.bands.len()).map(|i| if i == 0 { 0.0 } else { (nov.bands[i][b] - nov.bands[i - 1][b]).max(0.0) }).collect()
@@ -349,16 +374,16 @@ fn offbeat_cues(nov: &Novelty, full: &[f32], low: &[f32], phase: f64, off: f64, 
     ]
 }
 
-/// Research helper: [`offbeat_cues`] with the beat at `beat_s` (true beat) against half a beat
+/// Research helper: [`offbeat_cues`] with the beat at `beat_s` (true beat) against `frac` of a beat
 /// later.
 #[doc(hidden)]
-pub fn offbeat_cues_at(nov: &Novelty, beat_s: f64, bpm: f64) -> [f64; OFFBEAT_CUES] {
+pub fn offbeat_cues_at(nov: &Novelty, beat_s: f64, bpm: f64, frac: f64) -> [f64; OFFBEAT_CUES] {
     let fps = nov.fps();
     let period = 60.0 * fps / bpm;
     let w = (fps * 0.1) as usize;
     let (full, low) = (whiten(&nov.full, w), whiten(&nov.low, w));
     let phase = attack_near(&full, period, nov.frame(beat_s) as f64, 0.02 * fps);
-    let off = attack_near(&full, period, phase + period / 2.0, 0.02 * fps);
+    let off = attack_near(&full, period, phase + frac * period, 0.02 * fps);
     offbeat_cues(nov, &full, &low, phase, off, period)
 }
 
