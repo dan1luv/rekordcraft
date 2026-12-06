@@ -279,36 +279,80 @@ pub(crate) fn grid(nov: &Novelty, bpm: f32, duration_s: f64) -> Vec<Beat> {
         .collect()
 }
 
-/// Weights of [`offbeat_cues`], checked on rekordbox's grids. The first-attack cue is weak
-/// (it helps on 300 tracks, not on every sample), so it weighs little.
-const OFFBEAT_WEIGHTS: [f64; 3] = [2.0, 1.0, 0.4];
+/// Weights of [`offbeat_cues`], in its order: logistic regression on rekordbox's own grids
+/// of 1144 tracks. It tells the beat from the off-beat on 90% of tracks it was not fitted on
+/// (5-fold cross-validation; 82% with the first three cues before). The mid-band rise (kick
+/// click and snare) is the strongest cue; a high-band rise (hats) points to the off-beat.
+const OFFBEAT_WEIGHTS: [f64; OFFBEAT_CUES] = [-0.277, 0.486, 0.112, 0.242, 1.0, -0.602, -0.213, 0.115, 0.194, 0.141, -0.023, 0.14];
 
-/// Cues that `phase`, not `off` (half a beat away), is the beat; positive for `phase`:
-/// how much more the kick band and the whole spectrum rise there, and whether the track's
-/// first attack falls nearer to it.
-fn offbeat_cues(nov: &Novelty, full: &[f32], low: &[f32], phase: f64, off: f64, period: f64) -> [f64; 3] {
+/// Cues that `phase`, not `off` (half a beat away), is the beat; positive for `phase`.
+/// Contrasts (a − b)/(a + b) between the two combs, unless noted:
+/// 0 kick-band flux, 1 broadband flux, 2 the track's first attack nearer to `phase` (cosine),
+/// 3–5 rise of the low, mid and high band energy, 6 two-beat alternation of the mid-band
+/// rise (kick and snare alternate on beats, hats repeat on off-beats), 7–8 kick-band and
+/// broadband flux in the loud half of the track only, 9–10 low and high band level in the
+/// quarter beat after (difference of log energy), 11 the first kick nearer to `phase`.
+pub const OFFBEAT_CUES: usize = 12;
+
+fn offbeat_cues(nov: &Novelty, full: &[f32], low: &[f32], phase: f64, off: f64, period: f64) -> [f64; OFFBEAT_CUES] {
     let fps = nov.fps();
+    let reach = 0.02 * fps;
     let contrast = |x: &[f32]| {
-        let (a, b) = (peak_near(x, period, phase, 0.02 * fps), peak_near(x, period, off, 0.02 * fps));
+        let (a, b) = (peak_near(x, period, phase, reach), peak_near(x, period, off, reach));
         (a - b) / (a + b + 1e-9)
     };
-    // The music starts where the energy first comes near its typical level; its first
-    // attack is the strongest rise in the beat after that.
     let total: Vec<f32> = nov.bands.iter().map(|b| b.iter().map(|v| v.exp()).sum::<f32>()).collect();
     let mut sorted = total.clone();
     sorted.sort_by(f32::total_cmp);
     let typical = sorted.get(sorted.len() / 2).copied().unwrap_or(0.0);
+    // The music starts where the energy first comes near its typical level; its first
+    // attack is the strongest rise in the beat after that.
     let start = total.iter().position(|v| *v > 0.1 * typical).unwrap_or(0);
-    let end = (start + period as usize + 1).min(full.len());
-    let first = (start..end).max_by(|a, b| full[*a].total_cmp(&full[*b])).unwrap_or(start) as f64;
-    let d = (first - phase).rem_euclid(period) / period;
-    [contrast(low), contrast(full), (std::f64::consts::TAU * d).cos()]
+    let first_near = |x: &[f32]| {
+        let end = (start + period as usize + 1).min(x.len());
+        let first = (start..end).max_by(|a, b| x[*a].total_cmp(&x[*b])).unwrap_or(start) as f64;
+        (std::f64::consts::TAU * (first - phase).rem_euclid(period) / period).cos()
+    };
+    let rise = |b: usize| -> Vec<f32> {
+        (0..nov.bands.len()).map(|i| if i == 0 { 0.0 } else { (nov.bands[i][b] - nov.bands[i - 1][b]).max(0.0) }).collect()
+    };
+    let mid = rise(1);
+    let alternation = |p: f64| {
+        let (a, b) = (peak_near(&mid, 2.0 * period, p, reach), peak_near(&mid, 2.0 * period, p + period, reach));
+        (a - b).abs() / (a + b + 1e-9)
+    };
+    let loud = |x: &[f32]| -> Vec<f32> { x.iter().zip(&total).map(|(v, t)| if *t >= typical { *v } else { 0.0 }).collect() };
+    let level = |b: usize, p: f64| {
+        let n = (period / 4.0).max(1.0) as usize;
+        let (mut s, mut k) = (0.0f64, 0usize);
+        let mut t = p.rem_euclid(period);
+        while (t as usize) + n < nov.bands.len() {
+            s += (0..n).map(|j| f64::from(nov.bands[t as usize + j][b])).sum::<f64>();
+            k += n;
+            t += period;
+        }
+        s / k.max(1) as f64
+    };
+    [
+        contrast(low),
+        contrast(full),
+        first_near(full),
+        contrast(&rise(0)),
+        contrast(&mid),
+        contrast(&rise(2)),
+        alternation(phase) - alternation(off),
+        contrast(&loud(low)),
+        contrast(&loud(full)),
+        level(0, phase) - level(0, off),
+        level(2, phase) - level(2, off),
+        first_near(low),
+    ]
 }
 
 /// Research helper: [`offbeat_cues`] with the beat at `beat_s` (true beat) against half a beat
 /// later.
 #[doc(hidden)]
-pub fn offbeat_cues_at(nov: &Novelty, beat_s: f64, bpm: f64) -> [f64; 3] {
+pub fn offbeat_cues_at(nov: &Novelty, beat_s: f64, bpm: f64) -> [f64; OFFBEAT_CUES] {
     let fps = nov.fps();
     let period = 60.0 * fps / bpm;
     let w = (fps * 0.1) as usize;

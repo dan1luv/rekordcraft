@@ -17,11 +17,12 @@ fn main() {
                 let Some((_, path, beats)) = picked.get(i) else { break };
                 let Ok(nov) = rekordcraft_core::beat::novelty_of(path) else { continue };
                 let c = rekordcraft_core::beat::offbeat_cues_at(&nov, f64::from(beats[0].time_ms) / 1000.0, f64::from(beats[0].tempo) / 100.0);
-                out.lock().unwrap().push(c);
+                out.lock().unwrap().push((c, path.file_name().unwrap().to_string_lossy().to_string()));
             });
         }
     });
-    for c in out.into_inner().unwrap() {
-        println!("{:.4} {:.4} {:.4}", c[0], c[1], c[2]);
+    for (c, name) in out.into_inner().unwrap() {
+        let v: Vec<String> = c.iter().map(|x| format!("{x:.5}")).collect();
+        println!("{} # {name}", v.join(" "));
     }
 }
