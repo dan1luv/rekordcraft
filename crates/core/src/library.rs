@@ -231,6 +231,11 @@ impl Library {
         Ok(lib)
     }
 
+    /// The folder the collection is stored in.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
     pub fn save(&self) -> Result<()> {
         let tmp = self.root.join("library.json.tmp");
         std::fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
@@ -568,7 +573,7 @@ impl Library {
     }
 }
 
-fn collect_audio(p: &Path, out: &mut Vec<PathBuf>) {
+pub(crate) fn collect_audio(p: &Path, out: &mut Vec<PathBuf>) {
     if p.is_dir() {
         let Ok(rd) = std::fs::read_dir(p) else { return };
         let mut entries: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|e| e.path())).collect();

@@ -582,7 +582,32 @@ impl App {
                 if let Some(f) = import {
                     self.import_rekordbox(&f);
                 }
-                card(ui, "Auto Relocate Search Folders", |ui| locked(ui, "Music, Movies, Desktop, specified folders"));
+                card(ui, "Auto Relocate Search Folders", |ui| {
+                    let folders = &mut self.prefs.settings.relocate_folders;
+                    let mut drop = None;
+                    for (i, f) in folders.iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.add_space(30.0);
+                            ui.label(RichText::new(f.display().to_string()).monospace().size(11.5));
+                            if ui.small_button("×").on_hover_text("Remove from the search folders").clicked() {
+                                drop = Some(i);
+                            }
+                        });
+                    }
+                    if let Some(i) = drop {
+                        folders.remove(i);
+                    }
+                    ui.horizontal(|ui| {
+                        ui.add_space(30.0);
+                        if ui.button("Add folder…").clicked() {
+                            if let Some(d) = rfd::FileDialog::new().pick_folder() {
+                                if !folders.contains(&d) {
+                                    folders.push(d);
+                                }
+                            }
+                        }
+                    });
+                });
             }
             1 => {
                 let s = &mut self.prefs.settings;
@@ -608,6 +633,9 @@ impl App {
                 card(ui, "Tag List", |ui| {
                     check(ui, &mut s.tag_list_remove_on_load, "Delete a track from Tag List when the track is loaded");
                     check(ui, &mut s.tag_list_clear_on_exit, "Delete all tracks from Tag List when exiting rekordcraft");
+                });
+                card(ui, "Tags", |ui| {
+                    check(ui, &mut s.write_tags, "Write Track Information edits to the audio files' tags");
                 });
                 card(ui, "Library protection", |ui| locked(ui, "Protect the library from editing"));
             }
@@ -668,6 +696,7 @@ impl App {
                 s.color_names = d.color_names;
                 s.tag_list_remove_on_load = false;
                 s.tag_list_clear_on_exit = false;
+                s.write_tags = true;
             }
             _ => {}
         }

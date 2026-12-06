@@ -253,3 +253,50 @@ fn many_rows_span_pages() {
     assert_eq!(count(&rows, PageType::Artists), 700);
     assert_eq!(count(&rows, PageType::PlaylistEntries), 700);
 }
+
+#[test]
+fn sync_follows_the_collection() {
+    use rekordcraft_core::export::{sync_device, sync_plan, DeviceManifest};
+    let tmp = tempfile::tempdir().unwrap();
+    let music = tmp.path().join("music");
+    std::fs::create_dir_all(&music).unwrap();
+    for (name, bpm) in [("A", 120.0), ("B", 124.0), ("C", 128.0), ("D", 132.0)] {
+        write_wav(&music.join(format!("{name}.wav")), 6.0, bpm);
+    }
+    let mut lib = Library::open(&tmp.path().join("lib")).unwrap();
+    let ids = lib.import_paths(&[music.clone()]);
+    let (a, b, c, d) = (ids[0], ids[1], ids[2], ids[3]);
+    let keep = lib.create_node("Keep", 0, false);
+    let gone = lib.create_node("Gone", 0, false);
+    lib.playlist_mut(keep).unwrap().track_ids = vec![a, b];
+    lib.playlist_mut(gone).unwrap().track_ids = vec![c];
+    let dev = tmp.path().join("usb");
+    std::fs::create_dir_all(&dev).unwrap();
+    // Both playlists and, on its own, track D.
+    let req = ExportRequest { track_ids: vec![d], playlist_ids: vec![keep, gone], ..Default::default() };
+    export_to_device(&lib, &dev, &req, |_, _, _| {}).unwrap();
+    assert_eq!(DeviceManifest::load(&dev).tracks.len(), 4);
+
+    // In the collection: B leaves "Keep", C joins it, "Gone" is deleted.
+    lib.playlist_mut(keep).unwrap().track_ids = vec![a, c];
+    lib.delete_node(gone);
+    let plan = sync_plan(&lib, &dev, &[]);
+    assert_eq!(plan.playlist_ids, vec![keep]);
+    assert_eq!(plan.remove_playlists, vec![(vec![], "Gone".to_string())]);
+    assert_eq!(plan.remove_tracks.len(), 1, "{:?}", plan.remove_tracks);
+    assert!(plan.remove_tracks[0].ends_with("/B.wav"));
+    assert_eq!(plan.new_tracks, 0);
+    let b_file = dev.join(plan.remove_tracks[0].trim_start_matches('/'));
+    assert!(b_file.is_file());
+    sync_device(&lib, &dev, &plan, false, |_, _, _| {}).unwrap();
+
+    let m = DeviceManifest::load(&dev);
+    let names: Vec<&str> = m.tracks.iter().map(|t| t.device_path.rsplit('/').next().unwrap()).collect();
+    assert_eq!(names.len(), 3, "{names:?}");
+    assert!(names.contains(&"D.wav"), "a loose track stays: {names:?}");
+    assert!(!b_file.exists());
+    assert_eq!(m.playlists.len(), 1);
+    assert_eq!(m.playlists[0].tracks.iter().map(|t| t.rsplit('/').next().unwrap()).collect::<Vec<_>>(), vec!["A.wav", "C.wav"]);
+    // Nothing left to do.
+    assert!(sync_plan(&lib, &dev, &[]).remove_tracks.is_empty());
+}

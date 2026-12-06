@@ -5,7 +5,7 @@
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::analysis::{analyze_file, Analysis};
@@ -169,9 +169,106 @@ pub fn export_to_device(
     lib: &Library,
     device_root: &Path,
     req: &ExportRequest,
-    mut progress: impl FnMut(usize, usize, &str),
+    progress: impl FnMut(usize, usize, &str),
+) -> Result<ExportReport> {
+    export_into(lib, device_root, DeviceManifest::load(device_root), req, progress)
+}
+
+/// What [`sync_device`] would do to a drive.
+#[derive(Debug, Clone, Default)]
+pub struct SyncPlan {
+    /// Collection playlists brought up to date on the drive (new tracks copied, order and
+    /// removals followed).
+    pub playlist_ids: Vec<u32>,
+    /// Playlists on the drive (folder, name) that are no longer in the collection.
+    pub remove_playlists: Vec<(Vec<String>, String)>,
+    /// Tracks on the drive (device paths) that no synced playlist, hot cue bank or loose
+    /// export still needs; their files are deleted.
+    pub remove_tracks: Vec<String>,
+    /// Tracks of the synced playlists not on the drive yet.
+    pub new_tracks: usize,
+}
+
+impl SyncPlan {
+    pub fn is_empty(&self) -> bool {
+        self.playlist_ids.is_empty() && self.remove_playlists.is_empty() && self.remove_tracks.is_empty()
+    }
+}
+
+/// Plan a sync of a drive with the collection: every playlist on the drive that is still in
+/// the collection (same folder path and name), plus `add` (playlists or folders), is brought
+/// up to date; playlists gone from the collection are removed, and so are the tracks only
+/// they needed. Tracks exported on their own (in no playlist on the drive) stay while they
+/// are in the collection.
+pub fn sync_plan(lib: &Library, device_root: &Path, add: &[u32]) -> SyncPlan {
+    let manifest = DeviceManifest::load(device_root);
+    let key = |id: u32| lib.playlists.iter().find(|p| p.id == id).map(|p| (lib.folder_path(id), p.name.clone()));
+    let lists: Vec<(u32, (Vec<String>, String))> =
+        lib.playlists.iter().filter(|p| !p.is_folder).filter_map(|p| Some((p.id, key(p.id)?))).collect();
+    let mut plan = SyncPlan::default();
+    for dp in &manifest.playlists {
+        match lists.iter().find(|(_, k)| k.0 == dp.folder && k.1 == dp.name) {
+            Some((id, _)) => plan.playlist_ids.push(*id),
+            None => plan.remove_playlists.push((dp.folder.clone(), dp.name.clone())),
+        }
+    }
+    for id in add.iter().flat_map(|id| lib.playlists_under(*id)) {
+        if lib.playlists.iter().any(|p| p.id == id && !p.is_folder) && !plan.playlist_ids.contains(&id) {
+            plan.playlist_ids.push(id);
+        }
+    }
+    let on_drive: HashMap<&Path, &str> = manifest.tracks.iter().map(|t| (t.source.as_path(), t.device_path.as_str())).collect();
+    let in_lists: HashSet<&str> = manifest.playlists.iter().flat_map(|p| p.tracks.iter().map(String::as_str)).collect();
+    let in_banks: HashSet<&str> = manifest.hot_cue_banks.iter().flat_map(|b| b.entries.iter().map(|e| e.track.as_str())).collect();
+    let in_collection: HashSet<&Path> = lib.tracks.iter().map(|t| t.path.as_path()).collect();
+    let mut keep: HashSet<&str> = HashSet::new();
+    let mut new: HashSet<&Path> = HashSet::new();
+    for id in &plan.playlist_ids {
+        let Some(p) = lib.playlists.iter().find(|p| p.id == *id) else { continue };
+        for t in p.track_ids.iter().filter_map(|t| lib.track(*t)) {
+            match on_drive.get(t.path.as_path()) {
+                Some(d) => {
+                    keep.insert(d);
+                }
+                None => {
+                    new.insert(&t.path);
+                }
+            }
+        }
+    }
+    for t in &manifest.tracks {
+        let loose = !in_lists.contains(t.device_path.as_str());
+        if in_banks.contains(t.device_path.as_str()) || (loose && in_collection.contains(t.source.as_path())) {
+            keep.insert(&t.device_path);
+        }
+    }
+    plan.remove_tracks = manifest.tracks.iter().filter(|t| !keep.contains(t.device_path.as_str())).map(|t| t.device_path.clone()).collect();
+    plan.new_tracks = new.len();
+    plan
+}
+
+/// Carry out a [`SyncPlan`]: remove what it removes, then export its playlists.
+pub fn sync_device(
+    lib: &Library,
+    device_root: &Path,
+    plan: &SyncPlan,
+    camelot_keys: bool,
+    progress: impl FnMut(usize, usize, &str),
 ) -> Result<ExportReport> {
     let mut manifest = DeviceManifest::load(device_root);
+    let gone: HashSet<String> = plan.remove_tracks.iter().cloned().collect();
+    remove_inner(device_root, &mut manifest, &gone, &plan.remove_playlists);
+    let req = ExportRequest { playlist_ids: plan.playlist_ids.clone(), camelot_keys, ..Default::default() };
+    export_into(lib, device_root, manifest, &req, progress)
+}
+
+fn export_into(
+    lib: &Library,
+    device_root: &Path,
+    mut manifest: DeviceManifest,
+    req: &ExportRequest,
+    mut progress: impl FnMut(usize, usize, &str),
+) -> Result<ExportReport> {
     manifest.my_tags = lib.my_tags.clone();
     manifest.camelot_keys = req.camelot_keys;
     let mut report = ExportReport::default();
@@ -340,6 +437,18 @@ pub fn remove_from_device(
     playlists: &[(Vec<String>, String)],
 ) -> Result<DeviceManifest> {
     let mut manifest = DeviceManifest::load(device_root);
+    remove_inner(device_root, &mut manifest, tracks, playlists);
+    write_device(device_root, &mut manifest)?;
+    Ok(manifest)
+}
+
+/// [`remove_from_device`] without writing the databases.
+fn remove_inner(
+    device_root: &Path,
+    manifest: &mut DeviceManifest,
+    tracks: &std::collections::HashSet<String>,
+    playlists: &[(Vec<String>, String)],
+) {
     manifest.playlists.retain(|p| !playlists.iter().any(|(f, n)| *f == p.folder && *n == p.name));
     for p in &mut manifest.playlists {
         p.tracks.retain(|t| !tracks.contains(t));
@@ -358,8 +467,6 @@ pub fn remove_from_device(
             }
         }
     }
-    write_device(device_root, &mut manifest)?;
-    Ok(manifest)
 }
 
 /// Unmount a device (macOS).

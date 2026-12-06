@@ -14,3 +14,5 @@ pub mod pdb;
 pub mod phrase;
 pub mod rbxml;
 pub mod smart;
+pub mod tags;
+pub mod tidy;

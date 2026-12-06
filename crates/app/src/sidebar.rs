@@ -19,7 +19,7 @@ struct Node {
     open: bool,
 }
 
-enum Action {
+pub(crate) enum Action {
     Select(View),
     Toggle(u32),
     NewNode { parent: u32, folder: bool },
@@ -1174,7 +1174,7 @@ impl App {
         }
     }
 
-    fn sidebar_action(&mut self, ctx: &egui::Context, a: Action) {
+    pub(crate) fn sidebar_action(&mut self, ctx: &egui::Context, a: Action) {
         match a {
             Action::Select(v) => {
                 self.renaming = None;

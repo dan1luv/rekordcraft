@@ -392,7 +392,7 @@ enum MiniTarget {
     Playlist(u32),
 }
 
-enum RowAction {
+pub(crate) enum RowAction {
     Click { id: u32, cmd: bool, shift: bool },
     Load(u32),
     /// Load into deck 1 or 2 (2 PLAYER layout).
@@ -413,6 +413,8 @@ enum RowAction {
     Info,
     Export,
     Reveal,
+    /// Point a track at another file.
+    Relocate(u32),
     RemoveFromPlaylist,
     RemoveFromCollection,
     Reorder { before: Option<u32>, ids: Vec<u32> },
@@ -584,6 +586,8 @@ impl App {
             View::Category(c, Some(v)) => self.lib.tracks.iter().filter(|t| c.value(t) == *v).map(|t| t.id).collect(),
             View::Folder(dir) => self.lib.tracks.iter().filter(|t| t.path.parent() == Some(dir.as_path())).map(|t| t.id).collect(),
             View::TagList => self.prefs.tag_list.iter().copied().filter(|id| self.lib.track(*id).is_some()).collect(),
+            View::Missing => self.lib.tracks.iter().filter(|t| self.missing.contains(&t.id)).map(|t| t.id).collect(),
+            View::Duplicates => self.dupes.iter().flatten().copied().filter(|id| self.lib.track(*id).is_some()).collect(),
             _ => self.lib.tracks.iter().map(|t| t.id).collect(),
         }
     }
@@ -612,8 +616,9 @@ impl App {
         if !asc {
             rows.reverse();
         }
-        // History keeps its play order unless another column is chosen.
-        if matches!(self.view, View::History(_)) && col == Col::Index && asc {
+        // History keeps its play order, and Duplicates its groups, unless another column is
+        // chosen.
+        if matches!(self.view, View::History(_) | View::Duplicates) && col == Col::Index && asc {
             return rows.into_iter().map(|t| t.id).collect();
         }
         rows.into_iter().map(|t| t.id).collect()
@@ -665,10 +670,12 @@ impl App {
             View::Folder(d) => d.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| d.display().to_string()),
             View::TagList => "Tag List".into(),
             View::Bank(b) => self.lib.hot_cue_banks.iter().find(|x| x.id == *b).map(|x| x.name.clone()).unwrap_or_default(),
+            View::Missing => "Missing files".into(),
+            View::Duplicates => "Duplicates".into(),
         }
     }
 
-    fn current_playlist(&self) -> Option<u32> {
+    pub(crate) fn current_playlist(&self) -> Option<u32> {
         match self.view {
             View::Playlist(pid) => self.lib.playlists.iter().find(|p| p.id == pid && p.editable()).map(|p| p.id),
             _ => None,
@@ -934,6 +941,10 @@ impl App {
                                     if let Some(n) = stars(ui, t.rating) {
                                         actions.push(RowAction::SetRating(id, if n == t.rating { 0 } else { n }));
                                     }
+                                }
+                                Col::Title if this.missing.contains(&id) => {
+                                    ui.label(RichText::new(format!("⚠ {}", c.text(t, this))).color(egui::Color32::from_rgb(0xe0, 0x60, 0x50)))
+                                        .on_hover_text(format!("File not found: {}\nRight-click → Relocate…, or EXPORT ▾ → Relocate missing files", t.path.display()));
                                 }
                                 Col::Title if !t.analyzed => {
                                     ui.label(c.text(t, this));
@@ -1249,6 +1260,10 @@ impl App {
             actions.push(RowAction::Reveal);
             ui.close();
         }
+        if ui.button(if self.missing.contains(&id) { "Relocate…" } else { "Relocate to another file…" }).clicked() {
+            actions.push(RowAction::Relocate(id));
+            ui.close();
+        }
         ui.separator();
         if playlist.is_some() && ui.button("Remove from Playlist").clicked() {
             actions.push(RowAction::RemoveFromPlaylist);
@@ -1264,7 +1279,7 @@ impl App {
         rows.iter().filter(|r| self.selection.contains(r)).copied().collect()
     }
 
-    fn apply_row_action(&mut self, a: RowAction, rows: &[u32], playlist: Option<u32>) {
+    pub(crate) fn apply_row_action(&mut self, a: RowAction, rows: &[u32], playlist: Option<u32>) {
         let sel = self.selected_ids(rows);
         match a {
             RowAction::Click { id, cmd, shift } => {
@@ -1362,6 +1377,24 @@ impl App {
             RowAction::Reveal => {
                 if let Some(t) = sel.first().and_then(|id| self.lib.track(*id)) {
                     let _ = std::process::Command::new("open").arg("-R").arg(&t.path).spawn();
+                }
+            }
+            RowAction::Relocate(id) => {
+                let start = self.lib.track(id).and_then(|t| t.path.parent().filter(|d| d.is_dir()).map(|d| d.to_path_buf()));
+                let mut dialog = rfd::FileDialog::new().add_filter("Audio", &rekordcraft_core::library::AUDIO_EXTENSIONS);
+                if let Some(d) = start {
+                    dialog = dialog.set_directory(d);
+                }
+                if let Some(f) = dialog.pick_file() {
+                    match self.lib.set_track_file(id, &f) {
+                        Ok(()) => {
+                            self.waveform_cache.remove(&id);
+                            self.refresh_missing();
+                            self.status = format!("Relocated to {}", f.display());
+                            self.save();
+                        }
+                        Err(e) => self.status = format!("Could not relocate: {e:#}"),
+                    }
                 }
             }
             RowAction::RemoveFromPlaylist => {
@@ -1495,7 +1528,16 @@ impl App {
                     ui.label(RichText::new(path).color(theme::DIM).size(11.0));
                 }
                 ui.add_space(8.0);
-                ui.label(RichText::new("Changes apply to the rekordcraft collection and the next export; audio file tags are not rewritten.").color(theme::DIM).size(11.0));
+                ui.checkbox(&mut self.prefs.settings.write_tags, RichText::new("Also write to the audio files' tags").size(11.5));
+                ui.label(
+                    RichText::new(if self.prefs.settings.write_tags {
+                        "Title, artist, album, genre, label, remixer, composer, key, year and comments go into the files; rating and colour stay in the collection."
+                    } else {
+                        "Changes apply to the rekordcraft collection and the next export; the files are not changed."
+                    })
+                    .color(theme::DIM)
+                    .size(11.0),
+                );
                 ui.horizontal(|ui| {
                     if ui.button("Cancel").clicked() {
                         cancel = true;
@@ -1506,10 +1548,14 @@ impl App {
                 });
             });
         if apply {
+            self.save_prefs();
             let ed = self.editing.take().unwrap();
             let set = |name: &str| !multi || ed.touched.contains(&name);
+            let mut failed = Vec::new();
+            let mut written = 0;
             for id in &ed.ids {
                 let Some(t) = self.lib.track_mut(*id) else { continue };
+                let before = t.clone();
                 if set("Title") {
                     t.title = ed.title.trim().to_string();
                 }
@@ -1546,8 +1592,39 @@ impl App {
                 if set("Color") {
                     t.color = ed.color;
                 }
+                if self.prefs.settings.write_tags {
+                    use rekordcraft_core::tags::Field;
+                    let changed: Vec<Field> = Field::ALL
+                        .into_iter()
+                        .filter(|f| match f {
+                            Field::Title => t.title != before.title,
+                            Field::Artist => t.artist != before.artist,
+                            Field::Album => t.album != before.album,
+                            Field::Genre => t.genre != before.genre,
+                            Field::Label => t.label != before.label,
+                            Field::Remixer => t.remixer != before.remixer,
+                            Field::Composer => t.composer != before.composer,
+                            Field::Key => t.key != before.key,
+                            Field::Year => t.year != before.year,
+                            Field::Comment => t.comment != before.comment,
+                        })
+                        .collect();
+                    if !changed.is_empty() {
+                        match rekordcraft_core::tags::write(t, &changed) {
+                            Ok(()) => {
+                                written += 1;
+                                t.file_size = std::fs::metadata(&t.path).map_or(t.file_size, |m| m.len());
+                            }
+                            Err(e) => failed.push(format!("{}: {e:#}", t.path.display())),
+                        }
+                    }
+                }
             }
-            self.status = format!("Updated {} track(s)", ed.ids.len());
+            self.status = match (written, failed.first()) {
+                (_, Some(e)) => format!("Updated {} track(s); could not write tags to {} file(s), e.g. {e}", ed.ids.len(), failed.len()),
+                (0, None) => format!("Updated {} track(s)", ed.ids.len()),
+                (n, None) => format!("Updated {} track(s), tags written to {n} file(s)", ed.ids.len()),
+            };
             self.save();
         } else if cancel || !open {
             self.editing = None;

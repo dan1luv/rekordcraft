@@ -8,6 +8,7 @@ mod device;
 mod filters;
 mod preferences;
 mod jobs;
+mod menubar;
 mod sidebar;
 mod smart_ui;
 mod theme;
@@ -44,6 +45,9 @@ fn main() -> eframe::Result {
     eframe::run_native("rekordcraft", options, Box::new(|cc| Ok(Box::new(App::new(cc)))))
 }
 
+/// How many backups of the collection are kept.
+pub(crate) const BACKUPS_KEPT: usize = 10;
+
 #[derive(Clone, PartialEq)]
 pub enum View {
     Collection,
@@ -58,6 +62,10 @@ pub enum View {
     TagList,
     /// A Hot Cue Bank List.
     Bank(u32),
+    /// Tracks whose audio file is not found.
+    Missing,
+    /// Groups of probable duplicates.
+    Duplicates,
 }
 
 /// The fixed browsing nodes under Collection, as in rekordbox's tree.
@@ -207,6 +215,10 @@ pub struct Settings {
     pub color_names: Vec<String>,
     pub tag_list_remove_on_load: bool,
     pub tag_list_clear_on_exit: bool,
+    /// Track Information edits also go into the audio files' tags.
+    pub write_tags: bool,
+    /// Folders searched for files that moved (Advanced › Auto Relocate Search Folders).
+    pub relocate_folders: Vec<PathBuf>,
 }
 
 impl Default for Settings {
@@ -235,6 +247,8 @@ impl Default for Settings {
             color_names: ["Pink", "Red", "Orange", "Yellow", "Green", "Aqua", "Blue", "Purple"].iter().map(|s| s.to_string()).collect(),
             tag_list_remove_on_load: false,
             tag_list_clear_on_exit: false,
+            write_tags: true,
+            relocate_folders: ["Music", "Desktop", "Downloads"].iter().filter_map(|d| dirs_home().map(|h| h.join(d))).collect(),
         }
     }
 }
@@ -258,6 +272,10 @@ impl Settings {
     pub fn color_name(&self, i: usize) -> String {
         self.color_names.get(i).filter(|s| !s.is_empty()).cloned().unwrap_or_else(|| browser::COLOR_NAMES[i].to_string())
     }
+}
+
+fn dirs_home() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(PathBuf::from)
 }
 
 fn yes() -> bool {
@@ -457,9 +475,20 @@ pub struct App {
     log: Vec<(String, String)>,
     /// Master level, decaying between audio callbacks.
     meter: [f32; 2],
+    /// Tracks whose file is not found, and when that was last checked.
+    pub missing: std::collections::HashSet<u32>,
+    missing_checked: f64,
+    /// The Duplicates view's groups, found when it is opened.
+    pub dupes: Vec<Vec<u32>>,
+    /// The macOS menu bar.
+    menubar: Option<menubar::MenuBar>,
 }
 
 pub enum Confirm {
+    /// Put a backup in place of the collection.
+    Restore(PathBuf),
+    /// Sync a drive with the collection's playlists.
+    Sync { root: PathBuf, plan: rekordcraft_core::export::SyncPlan },
     RemoveFromCollection(Vec<u32>),
     DeleteNode(u32),
     DeleteHistory(u32),
@@ -548,6 +577,10 @@ impl App {
             smart_edit: None,
             log: Vec::new(),
             meter: [0.0; 2],
+            missing: Default::default(),
+            missing_checked: 0.0,
+            dupes: Vec::new(),
+            menubar: menubar::MenuBar::install(&cc.egui_ctx),
         };
         app.player.set_master(master_gain(app.prefs.master));
         app.preview.set_master(master_gain(app.prefs.master));
@@ -562,8 +595,54 @@ impl App {
             }
         }
         app.lib.refresh_smart();
+        app.refresh_missing();
+        // A backup a day, made in the background from what is on disk.
+        let day = std::time::Duration::from_secs(24 * 3600);
+        if app.lib.root().join("library.json").is_file()
+            && rekordcraft_core::tidy::last_backup(app.lib.root()).is_none_or(|t| t.elapsed().unwrap_or_default() > day)
+        {
+            let root = app.lib.root().to_path_buf();
+            std::thread::spawn(move || {
+                let _ = rekordcraft_core::tidy::backup_at(&root, BACKUPS_KEPT);
+            });
+        }
         app.import(cli_paths);
         app
+    }
+
+    /// Check which tracks' files are gone.
+    pub(crate) fn refresh_missing(&mut self) {
+        self.missing = self.lib.missing().into_iter().collect();
+        if self.view == View::Duplicates {
+            self.dupes = self.lib.duplicates();
+        }
+    }
+
+    /// Search the relocate folders (or one picked folder) for missing files.
+    pub(crate) fn relocate(&mut self, dirs: Vec<PathBuf>) {
+        let found = self.lib.relocate(&dirs);
+        for id in &found {
+            self.waveform_cache.remove(id);
+        }
+        self.refresh_missing();
+        self.status = format!("Relocated {} track(s); {} still missing", found.len(), self.missing.len());
+        if !found.is_empty() {
+            self.save();
+        }
+    }
+
+    /// Plan a sync of the target drive and ask before carrying it out.
+    pub(crate) fn ask_sync(&mut self) {
+        let Some(root) = self.target_device.clone() else {
+            self.status = "Select a device first".into();
+            return;
+        };
+        let plan = rekordcraft_core::export::sync_plan(&self.lib, &root, &[]);
+        if plan.is_empty() {
+            self.status = "Nothing to sync: no rekordcraft playlists on this drive. Export playlists to it first.".into();
+            return;
+        }
+        self.confirm = Some(Confirm::Sync { root, plan });
     }
 
     fn save(&mut self) {
@@ -928,6 +1007,73 @@ impl App {
                     let ids = self.lib.tracks.iter().map(|t| t.id).collect();
                     self.analyze(ids);
                 }
+                ui.separator();
+                ui.label(egui::RichText::new("Library").size(10.5).color(theme::DIM));
+                let missing = self.missing.len();
+                if ui.add_enabled(missing > 0, egui::Button::new(format!("Missing files ({missing})"))).clicked() {
+                    self.set_view(View::Missing);
+                    ui.close();
+                }
+                let folders = self.prefs.settings.relocate_folders.clone();
+                if ui
+                    .add_enabled(missing > 0, egui::Button::new("Relocate missing files"))
+                    .on_hover_text(format!(
+                        "Look for the missing files by name (and size) in the search folders (Preferences › Advanced): {}",
+                        folders.iter().map(|f| f.display().to_string()).collect::<Vec<_>>().join(", ")
+                    ))
+                    .clicked()
+                {
+                    ui.close();
+                    self.relocate(folders);
+                }
+                if ui.add_enabled(missing > 0, egui::Button::new("Relocate from folder…")).clicked() {
+                    ui.close();
+                    if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                        self.relocate(vec![dir]);
+                    }
+                }
+                if ui.button("Find duplicates").on_hover_text("Tracks with the same artist and title and about the same length, or the same file size and length").clicked() {
+                    self.dupes = self.lib.duplicates();
+                    self.status = format!("{} group(s) of duplicates", self.dupes.len());
+                    self.set_view(View::Duplicates);
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button("Back up library").on_hover_text("Also done once a day when rekordcraft starts; the last 10 are kept").clicked() {
+                    ui.close();
+                    self.save();
+                    self.status = match self.lib.backup(BACKUPS_KEPT) {
+                        Ok(p) => format!("Backed up to {}", p.display()),
+                        Err(e) => format!("Backup failed: {e:#}"),
+                    };
+                }
+                let backups = self.lib.backups();
+                ui.add_enabled_ui(!backups.is_empty(), |ui| {
+                    ui.menu_button("Restore from backup", |ui| {
+                        for (p, n) in backups.iter().rev() {
+                            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                            if ui.button(format!("{name}  ·  {n} tracks")).clicked() {
+                                self.confirm = Some(Confirm::Restore(p.clone()));
+                                ui.close();
+                            }
+                        }
+                    });
+                });
+                if ui.button("Show backups in Finder").clicked() {
+                    let _ = std::fs::create_dir_all(self.lib.backup_dir());
+                    let _ = std::process::Command::new("open").arg(self.lib.backup_dir()).spawn();
+                    ui.close();
+                }
+                ui.separator();
+                let dev = self.target_device.as_ref().and_then(|d| d.file_name()).map(|s| s.to_string_lossy().into_owned());
+                if ui
+                    .add_enabled(dev.is_some() && !self.jobs.busy(), egui::Button::new(format!("Sync {} with playlists…", dev.unwrap_or_else(|| "device".into()))))
+                    .on_hover_text("Bring the playlists on the drive up to date with the collection: new tracks are copied, removed playlists and tracks no playlist needs are deleted from the drive. Asks first.")
+                    .clicked()
+                {
+                    ui.close();
+                    self.ask_sync();
+                }
             });
             ui.add_space(14.0);
             self.layout_menu(ui);
@@ -1169,6 +1315,32 @@ impl App {
     fn confirm_dialog(&mut self, ctx: &egui::Context) {
         let Some(c) = &self.confirm else { return };
         let text = match c {
+            Confirm::Restore(p) => format!(
+                "Replace the collection with the backup \"{}\"? The current collection is backed up first, so this can be undone by restoring that backup.",
+                p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+            ),
+            Confirm::Sync { root, plan } => {
+                let name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let mut t = format!(
+                    "Sync {name} with the collection: update {} playlist(s) and copy {} new track(s).",
+                    plan.playlist_ids.len(),
+                    plan.new_tracks
+                );
+                if !plan.remove_playlists.is_empty() {
+                    let names: Vec<&str> = plan.remove_playlists.iter().map(|(_, n)| n.as_str()).take(5).collect();
+                    t.push_str(&format!(
+                        "\nRemove {} playlist(s) no longer in the collection: {}{}.",
+                        plan.remove_playlists.len(),
+                        names.join(", "),
+                        if plan.remove_playlists.len() > 5 { " …" } else { "" }
+                    ));
+                }
+                if !plan.remove_tracks.is_empty() {
+                    t.push_str(&format!("\nDelete {} track file(s) from the drive that no playlist needs any more.", plan.remove_tracks.len()));
+                }
+                t.push_str("\nTracks exported on their own stay. Cues and grids are written again.");
+                t
+            }
             Confirm::RemoveFromCollection(ids) => format!(
                 "Remove {} track(s) from the collection? Audio files stay on disk; cues and grid edits are lost.",
                 ids.len()
@@ -1188,6 +1360,11 @@ impl App {
                 if self.prefs.settings.remove_playlist_tracks && !playlists.is_empty() { ", with the playlists' own tracks" } else { "" }
             ),
         };
+        let action = match c {
+            Confirm::Restore(_) => "Restore",
+            Confirm::Sync { .. } => "Sync",
+            _ => "Remove",
+        };
         let mut answer = None;
         egui::Window::new("Confirm")
             .collapsible(false)
@@ -1200,7 +1377,7 @@ impl App {
                     if ui.button("Cancel").clicked() {
                         answer = Some(false);
                     }
-                    if ui.add(egui::Button::new("Remove").fill(egui::Color32::from_rgb(0x8a, 0x22, 0x22))).clicked() {
+                    if ui.add(egui::Button::new(action).fill(egui::Color32::from_rgb(0x8a, 0x22, 0x22))).clicked() {
                         answer = Some(true);
                     }
                 });
@@ -1217,6 +1394,31 @@ impl App {
 
     fn apply_confirmed(&mut self, c: Confirm) {
         match c {
+            Confirm::Restore(path) => match self.lib.restore(&path, BACKUPS_KEPT) {
+                Ok(lib) => {
+                    self.player.unload();
+                    self.other_player.unload();
+                    self.deck = deck::Deck::default();
+                    self.other_deck = deck::Deck::default();
+                    self.lib = lib;
+                    self.lib.refresh_smart();
+                    self.waveform_cache.clear();
+                    self.artwork.clear();
+                    self.selection.clear();
+                    self.set_view(View::Collection);
+                    self.refresh_missing();
+                    self.status = format!("Restored the backup: {} tracks", self.lib.tracks.len());
+                }
+                Err(e) => self.status = format!("Could not restore: {e:#}"),
+            },
+            Confirm::Sync { root, plan } => {
+                if self.jobs.busy() {
+                    self.status = "Wait for the current job to finish".into();
+                } else {
+                    self.target_device = Some(root.clone());
+                    self.jobs.sync(self.lib.clone(), root, plan, self.prefs.camelot);
+                }
+            }
             Confirm::RemoveFromCollection(ids) => {
                 let s: std::collections::HashSet<u32> = ids.into_iter().collect();
                 if self.deck.track_id.is_some_and(|id| s.contains(&id)) {
@@ -1230,6 +1432,7 @@ impl App {
                 self.lib.remove_tracks(&s);
                 self.selection.clear();
                 self.save();
+                self.refresh_missing();
             }
             Confirm::DeleteNode(id) => {
                 self.lib.delete_node(id);
@@ -1308,6 +1511,10 @@ impl eframe::App for App {
             self.last_device_scan = now;
             self.rescan_devices();
         }
+        if now - self.missing_checked > 30.0 {
+            self.missing_checked = now;
+            self.missing = self.lib.missing().into_iter().collect();
+        }
 
         let dropped: Vec<PathBuf> = ctx.input(|i| {
             i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect()
@@ -1316,6 +1523,7 @@ impl eframe::App for App {
             self.import(dropped);
         }
         self.handle_shortcuts(&ctx);
+        self.menu_bar(&ctx);
 
         self.log_status();
         self.apply_gains();

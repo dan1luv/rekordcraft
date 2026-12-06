@@ -82,7 +82,7 @@ Or, for development: `cargo run -p rekordcraft`.
   - columns can be configured (right-click a header) and sorted;
   - search with ⌘F;
   - star ratings and colour labels;
-  - Track Information editor, which also edits several tracks at once;
+  - Track Information editor, which also edits several tracks at once. With "Also write to the audio files' tags" (on by default, also in Preferences › Advanced) the changed fields — title, artist, album, genre, label, remixer, composer, key, year, comments — go into the file's own tag (ID3, Vorbis comments or MP4). Everything else in the tag, such as cue data other DJ software keeps there, is left as it is;
   - keyboard: arrows, Enter loads the deck, ⌘A selects all, Delete removes;
   - drag tracks onto playlists, or reorder them inside a playlist.
 - **History:**
@@ -103,6 +103,12 @@ Or, for development: `cargo run -p rekordcraft`.
   - `exportExt.pdb` holds My Tag;
   - history recorded by players in `export.pdb` survives a re-export.
   - Exporting again adds to the drive. The `PIONEER/rekordcraft.json` manifest makes this work.
+- **macOS menu bar** laid out as rekordbox's: rekordcraft (About, Preferences… ⌘,, Hide, Quit), File (Import ▸, Manage Missing Tracks, Relocate, Display Duplicates, Library ▸ Backup / Restore, Analyze All Tracks, Sync Device), View (Full Screen, the player layouts, My Tag, Related Tracks and the sub browser, ticked when on), Track (Track Information, Analyze, Lock / Unlock Analysis, Reload Tag, Export, Remove, Show in Finder, Relocate, Auto Relocate — for the selected tracks), Playlist (Export, Create New Playlist / Intelligent Playlist / Folder, Delete) and Help (Keyboard Shortcuts, the project page).
+- **Library upkeep** (EXPORT ▾ → Library, or the File menu):
+  - **Missing files**: tracks whose file is gone show ⚠ in red; "Missing files (N)" lists them. "Relocate missing files" looks for them by file name (and size, when several files share the name) in the search folders of Preferences › Advanced › Auto Relocate Search Folders (Music, Desktop and Downloads at first); "Relocate from folder…" searches one folder; right-click → Relocate… points one track at a file by hand. Cues, grids and playlists stay with the track;
+  - **Find duplicates**: tracks with the same artist and title (case, punctuation and spacing ignored) and lengths within 2 s, or with the same file size and length, listed group by group;
+  - **Backups**: the collection (library.json, analyses with grid edits, artwork) is copied to `backups/<date time>` in the library folder once a day at start and on "Back up library"; the last 10 are kept. On APFS the copies are clones and take almost no space. "Restore from backup" puts one back after backing up the current collection;
+  - **Sync drive with playlists**: brings a drive exported by rekordcraft in line with the collection. Playlists on the drive that are still in the collection get their new tracks, order and removals; playlists deleted from the collection are removed; tracks no playlist or hot cue bank needs any more are deleted from the drive. Tracks exported on their own stay while they are in the collection. A summary is shown before anything changes.
 - **Device view:**
   - shows the playlists and tracks on the drive and its free space;
   - removes tracks or playlists from the drive;
@@ -143,7 +149,6 @@ cargo run -p rekordcraft-core --example dump_pdb -- /Volumes/USB/PIONEER/rekordb
 
 - **Not tested on a real CDJ/XDJ.** This is the next step.
 - The layout of the tag-to-track row in `exportExt.pdb` (table 4) is a guess: the reference export has no such rows. Tag categories and tags match it byte for byte.
-- Edits are not written back to the audio file tags.
 - No Sync Manager or link export.
 
 ## Layout

@@ -2,7 +2,7 @@
 
 use eframe::egui;
 use rekordcraft_core::analysis::{analyze_file, Analysis};
-use rekordcraft_core::export::{export_to_device, ExportReport, ExportRequest};
+use rekordcraft_core::export::{export_to_device, sync_device, ExportReport, ExportRequest, SyncPlan};
 use rekordcraft_core::library::Library;
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -108,6 +108,23 @@ impl Jobs {
         std::thread::spawn(move || {
             let r = export_to_device(&lib, &device, &req, |done, total, text| {
                 *progress.lock().unwrap() = Some(Progress { done, total, text: format!("Exporting {text}") });
+                ctx.request_repaint();
+            })
+            .map_err(|e| format!("{e:#}"));
+            let _ = tx.send(Msg::ExportDone(r));
+            *running.lock().unwrap() -= 1;
+            *progress.lock().unwrap() = None;
+            ctx.request_repaint();
+        });
+    }
+
+    /// Bring a drive in line with the collection's playlists (see `export::sync_plan`).
+    pub fn sync(&self, lib: Library, device: PathBuf, plan: SyncPlan, camelot_keys: bool) {
+        *self.running.lock().unwrap() += 1;
+        let (tx, ctx, progress, running) = (self.tx.clone(), self.ctx.clone(), self.progress.clone(), self.running.clone());
+        std::thread::spawn(move || {
+            let r = sync_device(&lib, &device, &plan, camelot_keys, |done, total, text| {
+                *progress.lock().unwrap() = Some(Progress { done, total, text: format!("Syncing {text}") });
                 ctx.request_repaint();
             })
             .map_err(|e| format!("{e:#}"));

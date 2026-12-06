@@ -1,0 +1,316 @@
+//! Keeping the collection in order: files that moved, duplicate tracks, and backups.
+
+use crate::library::{Library, Track};
+use anyhow::{Context, Result};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+impl Library {
+    /// Tracks whose audio file is not where the collection says.
+    pub fn missing(&self) -> Vec<u32> {
+        self.tracks.iter().filter(|t| !t.path.is_file()).map(|t| t.id).collect()
+    }
+
+    /// Look for the files of missing tracks under `dirs` (recursively) and point the tracks at
+    /// them. A file is taken when it has the track's file name and either its size, or is the
+    /// only file of that name found. Returns the ids of the tracks found.
+    pub fn relocate(&mut self, dirs: &[PathBuf]) -> Vec<u32> {
+        let missing: HashSet<u32> = self.missing().into_iter().collect();
+        if missing.is_empty() {
+            return Vec::new();
+        }
+        let mut files = Vec::new();
+        for d in dirs {
+            crate::library::collect_audio(d, &mut files);
+        }
+        let used: HashSet<PathBuf> = self.tracks.iter().filter(|t| !missing.contains(&t.id)).map(|t| t.path.clone()).collect();
+        let mut by_name: HashMap<String, Vec<(PathBuf, u64)>> = HashMap::new();
+        for f in files {
+            let f = f.canonicalize().unwrap_or(f);
+            if used.contains(&f) {
+                continue;
+            }
+            let Some(name) = f.file_name().map(|n| n.to_string_lossy().to_lowercase()) else { continue };
+            let size = std::fs::metadata(&f).map_or(0, |m| m.len());
+            let list = by_name.entry(name).or_default();
+            if !list.iter().any(|(p, _)| *p == f) {
+                list.push((f, size));
+            }
+        }
+        let mut found = Vec::new();
+        let mut taken: HashSet<PathBuf> = HashSet::new();
+        for t in self.tracks.iter_mut().filter(|t| missing.contains(&t.id)) {
+            let Some(name) = t.path.file_name().map(|n| n.to_string_lossy().to_lowercase()) else { continue };
+            let Some(cands) = by_name.get(&name) else { continue };
+            let free: Vec<&(PathBuf, u64)> = cands.iter().filter(|(p, _)| !taken.contains(p)).collect();
+            let same_size: Vec<&&(PathBuf, u64)> = free.iter().filter(|(_, s)| t.file_size > 0 && *s == t.file_size).collect();
+            let pick = match (same_size.as_slice(), free.as_slice()) {
+                ([one], _) => Some(one.0.clone()),
+                ([], [one]) => Some(one.0.clone()),
+                _ => None,
+            };
+            if let Some(p) = pick {
+                taken.insert(p.clone());
+                t.path = p;
+                found.push(t.id);
+            }
+        }
+        found
+    }
+
+    /// Point one track at another file (a manual relocate). Fails when another track already
+    /// uses that file.
+    pub fn set_track_file(&mut self, id: u32, file: &Path) -> Result<()> {
+        let file = file.canonicalize().unwrap_or_else(|_| file.to_path_buf());
+        if self.tracks.iter().any(|t| t.id != id && t.path == file) {
+            anyhow::bail!("{} is already in the collection", file.display());
+        }
+        let t = self.track_mut(id).context("no such track")?;
+        t.path = file;
+        Ok(())
+    }
+
+    /// Groups of tracks that are probably the same recording: the same artist and title
+    /// (ignoring case, punctuation and spacing) and length within two seconds, or the same
+    /// file size and length. Each group is in collection order; groups come in the order of
+    /// their first track.
+    pub fn duplicates(&self) -> Vec<Vec<u32>> {
+        let n = self.tracks.len();
+        let mut parent: Vec<usize> = (0..n).collect();
+        fn find(p: &mut [usize], mut i: usize) -> usize {
+            while p[i] != i {
+                p[i] = p[p[i]];
+                i = p[i];
+            }
+            i
+        }
+        let join = |p: &mut Vec<usize>, a: usize, b: usize| {
+            let (ra, rb) = (find(p, a), find(p, b));
+            if ra != rb {
+                p[ra.max(rb)] = ra.min(rb);
+            }
+        };
+        let mut by_name: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut by_size: HashMap<(u64, i64), Vec<usize>> = HashMap::new();
+        for (i, t) in self.tracks.iter().enumerate() {
+            let title = normalize(&t.title);
+            if !title.is_empty() {
+                by_name.entry(format!("{}\u{0}{title}", normalize(&t.artist))).or_default().push(i);
+            }
+            if t.file_size > 0 && t.duration_s > 0.0 {
+                by_size.entry((t.file_size, t.duration_s.round() as i64)).or_default().push(i);
+            }
+        }
+        for group in by_name.values() {
+            for (k, &a) in group.iter().enumerate() {
+                for &b in &group[k + 1..] {
+                    if same_length(&self.tracks[a], &self.tracks[b]) {
+                        join(&mut parent, a, b);
+                    }
+                }
+            }
+        }
+        for group in by_size.values() {
+            for w in group.windows(2) {
+                join(&mut parent, w[0], w[1]);
+            }
+        }
+        let mut groups: HashMap<usize, Vec<u32>> = HashMap::new();
+        for i in 0..n {
+            let r = find(&mut parent, i);
+            groups.entry(r).or_default().push(self.tracks[i].id);
+        }
+        let mut out: Vec<(usize, Vec<u32>)> = groups.into_iter().filter(|(_, g)| g.len() > 1).collect();
+        out.sort_by_key(|(r, _)| *r);
+        out.into_iter().map(|(_, g)| g).collect()
+    }
+
+    /// The folder backups are kept in.
+    pub fn backup_dir(&self) -> PathBuf {
+        self.root().join("backups")
+    }
+
+    /// Save, then back up the collection (see [`backup_at`]).
+    pub fn backup(&self, keep: usize) -> Result<PathBuf> {
+        self.save()?;
+        backup_at(self.root(), keep)
+    }
+
+    /// Backups, oldest first, with the number of tracks in each.
+    pub fn backups(&self) -> Vec<(PathBuf, usize)> {
+        backups_at(self.root())
+    }
+
+    /// Put a backup back in place of the current collection, after backing up the current one.
+    /// Returns the restored library.
+    pub fn restore(&self, backup: &Path, keep: usize) -> Result<Library> {
+        anyhow::ensure!(backup.join("library.json").is_file(), "{} is not a rekordcraft backup", backup.display());
+        // Read it first: a damaged backup must not replace a working collection.
+        let _: Library = serde_json::from_slice(&std::fs::read(backup.join("library.json"))?).context("the backup's library.json is damaged")?;
+        self.backup(keep + 1)?;
+        let root = self.root().to_path_buf();
+        for sub in BACKED_UP_DIRS {
+            let _ = std::fs::remove_dir_all(root.join(sub));
+            copy_dir(&backup.join(sub), &root.join(sub))?;
+        }
+        let tmp = root.join("library.json.restore");
+        std::fs::copy(backup.join("library.json"), &tmp)?;
+        std::fs::rename(&tmp, root.join("library.json"))?;
+        Library::open(&root)
+    }
+}
+
+/// Copy the collection stored at `root` (library.json, analyses with grid edits, artwork)
+/// into a new folder under `root/backups` named after the time, and keep the newest `keep`
+/// backups. On APFS the copies are clones and take no space until the files change.
+pub fn backup_at(root: &Path, keep: usize) -> Result<PathBuf> {
+    let dir = root.join("backups");
+    let mut stamp = chrono::Local::now().format("%Y-%m-%d %H-%M-%S").to_string();
+    if dir.join(&stamp).exists() {
+        stamp = chrono::Local::now().format("%Y-%m-%d %H-%M-%S%.3f").to_string();
+    }
+    let dest = dir.join(&stamp);
+    let tmp = dir.join(format!(".{stamp}"));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp)?;
+    std::fs::copy(root.join("library.json"), tmp.join("library.json")).context("copy library.json")?;
+    for sub in BACKED_UP_DIRS {
+        copy_dir(&root.join(sub), &tmp.join(sub))?;
+    }
+    std::fs::rename(&tmp, &dest)?;
+    let mut all: Vec<PathBuf> = backups_at(root).into_iter().map(|b| b.0).collect();
+    while all.len() > keep.max(1) {
+        let _ = std::fs::remove_dir_all(all.remove(0));
+    }
+    Ok(dest)
+}
+
+/// Backups of the collection at `root`, oldest first, with the number of tracks in each.
+pub fn backups_at(root: &Path) -> Vec<(PathBuf, usize)> {
+    let Ok(rd) = std::fs::read_dir(root.join("backups")) else { return Vec::new() };
+    let mut v: Vec<PathBuf> = rd
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.is_dir() && p.join("library.json").is_file() && !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')))
+        .collect();
+    v.sort();
+    v.into_iter()
+        .map(|p| {
+            let n = std::fs::read(p.join("library.json"))
+                .ok()
+                .and_then(|b| serde_json::from_slice::<Library>(&b).ok())
+                .map_or(0, |l| l.tracks.len());
+            (p, n)
+        })
+        .collect()
+}
+
+/// When the newest backup of the collection at `root` was made.
+pub fn last_backup(root: &Path) -> Option<std::time::SystemTime> {
+    backups_at(root).last().and_then(|(p, _)| std::fs::metadata(p).ok()?.modified().ok())
+}
+
+/// Folders of the library root that a backup holds.
+const BACKED_UP_DIRS: [&str; 2] = ["analysis", "artwork"];
+
+/// Copy a folder's files (one level, as the library keeps them). `std::fs::copy` clones on
+/// APFS.
+fn copy_dir(from: &Path, to: &Path) -> Result<()> {
+    std::fs::create_dir_all(to)?;
+    let Ok(rd) = std::fs::read_dir(from) else { return Ok(()) };
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.is_file() {
+            std::fs::copy(&p, to.join(e.file_name())).with_context(|| format!("copy {}", p.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// Lower case, letters and digits only, single spaces; "feat." parts and bracketed "original
+/// mix" are kept, since remixes and edits are different tracks.
+fn normalize(s: &str) -> String {
+    let mut out = String::new();
+    for c in s.to_lowercase().chars() {
+        if c.is_alphanumeric() {
+            out.push(c);
+        } else if !out.ends_with(' ') && !out.is_empty() {
+            out.push(' ');
+        }
+    }
+    out.trim_end().to_string()
+}
+
+fn same_length(a: &Track, b: &Track) -> bool {
+    a.duration_s <= 0.0 || b.duration_s <= 0.0 || (a.duration_s - b.duration_s).abs() <= 2.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn track(id: u32, artist: &str, title: &str, secs: f32, size: u64, path: &str) -> Track {
+        Track { id, artist: artist.into(), title: title.into(), duration_s: secs, file_size: size, path: path.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn finds_duplicates() {
+        let mut lib = Library::default();
+        lib.tracks = vec![
+            track(1, "Daft Punk", "One More Time", 320.0, 100, "/a/1.mp3"),
+            track(2, "daft punk", "One more time!", 321.5, 200, "/b/1.mp3"),
+            track(3, "Daft Punk", "One More Time (Remix)", 320.0, 300, "/c/1.mp3"),
+            track(4, "Daft Punk", "One More Time", 250.0, 400, "/d/1.mp3"),
+            track(5, "X", "Y", 200.0, 555, "/e/1.mp3"),
+            track(6, "", "1", 200.4, 555, "/f/1.mp3"),
+        ];
+        assert_eq!(lib.duplicates(), vec![vec![1, 2], vec![5, 6]]);
+    }
+
+    #[test]
+    fn relocates_by_name_and_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let new = dir.path().join("moved");
+        std::fs::create_dir_all(new.join("deep")).unwrap();
+        std::fs::write(new.join("deep/song.mp3"), vec![0u8; 10]).unwrap();
+        std::fs::write(new.join("other.mp3"), vec![0u8; 7]).unwrap();
+        // Two files named alike: the one with the track's size wins.
+        std::fs::write(new.join("twin.mp3"), vec![0u8; 3]).unwrap();
+        std::fs::create_dir_all(new.join("x")).unwrap();
+        std::fs::write(new.join("x/twin.mp3"), vec![0u8; 4]).unwrap();
+        let mut lib = Library::default();
+        lib.tracks = vec![
+            track(1, "", "", 0.0, 10, "/gone/song.mp3"),
+            track(2, "", "", 0.0, 4, "/gone/twin.mp3"),
+            track(3, "", "", 0.0, 1, "/gone/nowhere.mp3"),
+        ];
+        assert_eq!(lib.missing(), vec![1, 2, 3]);
+        let found = lib.relocate(&[new.clone()]);
+        assert_eq!(found, vec![1, 2]);
+        assert!(lib.track(1).unwrap().path.ends_with("deep/song.mp3"));
+        assert!(lib.track(2).unwrap().path.ends_with("x/twin.mp3"));
+        assert_eq!(lib.missing(), vec![3]);
+    }
+
+    #[test]
+    fn backup_and_restore() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut lib = Library::open(dir.path()).unwrap();
+        lib.tracks.push(track(1, "A", "B", 1.0, 1, "/x.mp3"));
+        std::fs::write(dir.path().join("analysis/1.json"), b"{}").unwrap();
+        let b = lib.backup(3).unwrap();
+        assert!(b.join("analysis/1.json").is_file());
+        lib.tracks.clear();
+        let _ = std::fs::remove_file(dir.path().join("analysis/1.json"));
+        lib.save().unwrap();
+        let back = lib.restore(&b, 3).unwrap();
+        assert_eq!(back.tracks.len(), 1);
+        assert!(dir.path().join("analysis/1.json").is_file());
+        // The state before the restore was backed up too.
+        assert_eq!(back.backups().iter().map(|(_, n)| *n).collect::<Vec<_>>(), vec![1, 0]);
+        for _ in 0..4 {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            back.backup(3).unwrap();
+        }
+        assert_eq!(back.backups().len(), 3);
+    }
+}
