@@ -149,6 +149,27 @@ fn rgb_of(word: u16) -> Color32 {
     Color32::from_rgb(ch(b[0]), ch(b[1]), ch(b[2]))
 }
 
+/// Mean colour of the colour waveform between two times (s), louder entries counting more.
+fn rgb_span(a: &Analysis, t0: f64, t1: f64) -> Color32 {
+    let fps = f64::from(WAVE_FPS);
+    let n = a.color_detail.len();
+    let i0 = ((t0 * fps).floor().max(0.0) as usize).min(n);
+    let i1 = ((t1 * fps).ceil().max(0.0) as usize).clamp(i0, n);
+    let (mut sum, mut wsum) = ([0f32; 3], 0f32);
+    for &word in &a.color_detail[i0..i1.max(i0 + 1).min(n)] {
+        let c = rgb_of(word);
+        let w = f32::from((word >> 2) & 31) + 1.0;
+        for (s, v) in sum.iter_mut().zip([c.r(), c.g(), c.b()]) {
+            *s += w * f32::from(v);
+        }
+        wsum += w;
+    }
+    if wsum == 0.0 {
+        return Color32::from_gray(60);
+    }
+    Color32::from_rgb((sum[0] / wsum) as u8, (sum[1] / wsum) as u8, (sum[2] / wsum) as u8)
+}
+
 /// Height on screen (share of the half height) of a 5-bit waveform height, as rekordbox draws it.
 fn drawn(h: u16) -> f32 {
     0.75 * (f32::from(h.min(31)) / 31.0).sqrt()
@@ -440,7 +461,9 @@ pub fn overview(
                 three_band_column(&p, x, 1.0, mid, half, b, dim);
                 continue;
             }
-            let mut c = overview_mix(color, rel_bands(wd, bands));
+            // RGB: the colour waveform's colours, as on the detail view (rekordbox's overview
+            // is red where the bass leads, green and blue in the breaks).
+            let mut c = if color == WaveColor::Rgb { rgb_span(a, t0, t0 + span) } else { overview_mix(color, rel_bands(wd, bands)) };
             let mut outline = c.gamma_multiply(0.45);
             if dim {
                 c = c.gamma_multiply(0.5);
