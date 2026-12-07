@@ -16,29 +16,31 @@ enum Cmd {
     Preferences,
     ImportTracks,
     ImportFolder,
-    ImportXml,
+    ImportPlaylist,
     MissingTracks,
     RelocateMissing,
-    RelocateFromFolder,
     Duplicates,
     BackupLibrary,
     RestoreLibrary,
     ShowBackups,
-    AnalyzeAll,
-    SyncDevice,
+    ExportXml,
     Layout(PlayerLayout),
     MyTagPanel,
     RelatedPanel,
-    SubBrowser,
-    TrackInfo,
+    /// The sub browser beside the list (true) or under it (false).
+    SubBrowser(bool),
     AnalyzeTrack,
-    LockAnalysis,
+    LockAnalysis(bool),
     ReloadTag,
-    ExportTrack,
+    AddTo(u32),
+    /// Export the selected tracks to this device (an index into the app's devices).
+    ExportTo(usize),
     RemoveFromCollection,
     ShowInFinder,
     Relocate,
     ExportPlaylist,
+    ExportPlaylistFile,
+    Renumber,
     NewPlaylist,
     NewSmart,
     NewFolder,
@@ -58,11 +60,16 @@ pub struct MenuBar {
     layouts: Vec<(PlayerLayout, CheckMenuItem)>,
     my_tag: CheckMenuItem,
     related: CheckMenuItem,
-    sub_browser: CheckMenuItem,
+    sub_vertical: CheckMenuItem,
+    sub_horizontal: CheckMenuItem,
+    /// Track ▸ Add to Playlist and Export Track, filled from the library and the devices
+    /// whenever those change (the key says what they were filled from).
+    add_to: Submenu,
+    export_to: Submenu,
+    filled: (Vec<(u32, String)>, Vec<std::path::PathBuf>),
     /// Items that need a selected track, a playlist, or a device.
     track_items: Vec<MenuItem>,
     playlist_items: Vec<MenuItem>,
-    device_items: Vec<MenuItem>,
 }
 
 impl MenuBar {
@@ -107,7 +114,7 @@ impl MenuBar {
             &[
                 &item("Import Track…", Cmd::ImportTracks, None),
                 &item("Import Folder…", Cmd::ImportFolder, None),
-                &item("Import rekordbox xml…", Cmd::ImportXml, None),
+                &item("Import Playlist…", Cmd::ImportPlaylist, None),
             ],
         )
         .ok()?;
@@ -121,24 +128,23 @@ impl MenuBar {
             ],
         )
         .ok()?;
-        let sync = item("Sync Device with Playlists…", Cmd::SyncDevice, None);
         file.append_items(&[
             &import,
             &PredefinedMenuItem::separator(),
             &item("Manage Missing Tracks", Cmd::MissingTracks, None),
-            &item("Relocate Missing Tracks", Cmd::RelocateMissing, None),
-            &item("Relocate Missing Tracks from Folder…", Cmd::RelocateFromFolder, None),
             &item("Display Duplicates", Cmd::Duplicates, None),
             &PredefinedMenuItem::separator(),
             &library,
             &PredefinedMenuItem::separator(),
-            &item("Analyze All Tracks", Cmd::AnalyzeAll, None),
-            &sync,
+            &item("Export Collection in xml format…", Cmd::ExportXml, None),
         ])
         .ok()?;
 
         let view = Submenu::new("View", true);
         view.append(&PredefinedMenuItem::fullscreen(Some("Full Screen"))).ok()?;
+        // Only the dark look exists, as the Preferences say.
+        let appearance = Submenu::with_items("Appearance", true, &[&CheckMenuItem::new("Dark", true, true, None), &CheckMenuItem::new("Light", false, false, None)]).ok()?;
+        view.append(&appearance).ok()?;
         view.append(&PredefinedMenuItem::separator()).ok()?;
         let mut layouts = Vec::new();
         for (l, name) in LAYOUTS {
@@ -154,9 +160,10 @@ impl MenuBar {
             c
         };
         let my_tag = check(&mut items, "My Tag Panel", Cmd::MyTagPanel);
-        let related = check(&mut items, "\"Related Tracks\" Panel", Cmd::RelatedPanel);
-        let sub_browser = check(&mut items, "Sub Browser", Cmd::SubBrowser);
-        view.append_items(&[&my_tag, &related, &sub_browser]).ok()?;
+        let related = check(&mut items, "\"Related Tracks\" on Subpanel", Cmd::RelatedPanel);
+        let sub_vertical = check(&mut items, "Vertical sub-browser", Cmd::SubBrowser(true));
+        let sub_horizontal = check(&mut items, "Horizontal sub-browser", Cmd::SubBrowser(false));
+        view.append_items(&[&my_tag, &related, &PredefinedMenuItem::separator(), &sub_vertical, &sub_horizontal]).ok()?;
 
         let mut item = |label: &str, cmd: Cmd, key: Option<Accelerator>| {
             let i = MenuItem::new(label, true, key);
@@ -164,35 +171,54 @@ impl MenuBar {
             i
         };
         let track = Submenu::new("Track", true);
+        let lock = Submenu::with_items("Analysis Lock", true, &[&item("Enable", Cmd::LockAnalysis(true), None), &item("Disable", Cmd::LockAnalysis(false), None)]).ok()?;
+        let add_to = Submenu::new("Add to Playlist", true);
+        let export_to = Submenu::new("Export Track", true);
         let track_items = vec![
-            item("Track Information…", Cmd::TrackInfo, None),
             item("Analyze Track", Cmd::AnalyzeTrack, None),
-            item("Lock / Unlock Analysis", Cmd::LockAnalysis, None),
             item("Reload Tag", Cmd::ReloadTag, None),
-            item("Export Track", Cmd::ExportTrack, None),
             item("Remove from Collection…", Cmd::RemoveFromCollection, None),
             item("Show in Finder", Cmd::ShowInFinder, None),
             item("Relocate…", Cmd::Relocate, None),
         ];
-        track.append(&item("Import to Collection…", Cmd::ImportTracks, None)).ok()?;
-        track.append(&PredefinedMenuItem::separator()).ok()?;
-        for i in &track_items {
-            track.append(i).ok()?;
-        }
-        track.append(&item("Auto Relocate", Cmd::RelocateMissing, None)).ok()?;
+        track
+            .append_items(&[
+                &item("Import to Collection…", Cmd::ImportTracks, None),
+                &PredefinedMenuItem::separator(),
+                &track_items[0],
+                &lock,
+                &PredefinedMenuItem::separator(),
+                &add_to,
+                &track_items[1],
+                &PredefinedMenuItem::separator(),
+                &export_to,
+                &PredefinedMenuItem::separator(),
+                &track_items[2],
+                &track_items[3],
+                &PredefinedMenuItem::separator(),
+                &item("Auto Relocate", Cmd::RelocateMissing, None),
+                &track_items[4],
+            ])
+            .ok()?;
 
         let playlist = Submenu::new("Playlist", true);
         let export_pl = item("Export Playlist", Cmd::ExportPlaylist, None);
+        let export_file = item("Export playlist to file…", Cmd::ExportPlaylistFile, None);
+        let renumber = item("Renumber track order", Cmd::Renumber, None);
         let delete_pl = item("Delete Playlist…", Cmd::DeletePlaylist, None);
         playlist
             .append_items(&[
                 &export_pl,
+                &item("Import Playlist…", Cmd::ImportPlaylist, None),
                 &PredefinedMenuItem::separator(),
                 &item("Create New Playlist", Cmd::NewPlaylist, None),
                 &item("Create New Intelligent Playlist", Cmd::NewSmart, None),
                 &item("Create New Folder", Cmd::NewFolder, None),
                 &PredefinedMenuItem::separator(),
                 &delete_pl,
+                &PredefinedMenuItem::separator(),
+                &renumber,
+                &export_file,
             ])
             .ok()?;
 
@@ -213,11 +239,34 @@ impl MenuBar {
             layouts,
             my_tag,
             related,
-            sub_browser,
+            sub_vertical,
+            sub_horizontal,
+            add_to,
+            export_to,
+            filled: (Vec::new(), Vec::new()),
             track_items,
-            playlist_items: vec![export_pl, delete_pl],
-            device_items: vec![sync],
+            playlist_items: vec![export_pl, export_file, renumber, delete_pl],
         })
+    }
+
+    /// Put the current playlists and devices into Add to Playlist and Export Track.
+    fn refill(&mut self, lists: Vec<(u32, String)>, devices: Vec<std::path::PathBuf>) {
+        for sub in [&self.add_to, &self.export_to] {
+            while sub.remove_at(0).is_some() {}
+        }
+        self.items.retain(|(_, c)| !matches!(c, Cmd::AddTo(_) | Cmd::ExportTo(_)));
+        for (id, name) in &lists {
+            let i = MenuItem::new(name, true, None);
+            self.items.push((i.id().0.clone(), Cmd::AddTo(*id)));
+            let _ = self.add_to.append(&i);
+        }
+        for (n, d) in devices.iter().enumerate() {
+            let name = d.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| d.display().to_string());
+            let i = MenuItem::new(name, true, None);
+            self.items.push((i.id().0.clone(), Cmd::ExportTo(n)));
+            let _ = self.export_to.append(&i);
+        }
+        self.filled = (lists, devices);
     }
 
     fn take(&self) -> Vec<Cmd> {
@@ -233,24 +282,38 @@ impl App {
         for c in cmds {
             self.run_menu(ctx, c);
         }
-        let Some(bar) = self.menubar.as_ref() else { return };
+        let lists: Vec<(u32, String)> = self
+            .lib
+            .playlists
+            .iter()
+            .filter(|p| p.editable())
+            .map(|p| {
+                let mut path = self.lib.folder_path(p.id);
+                path.push(p.name.clone());
+                (p.id, path.join(" / "))
+            })
+            .collect();
+        let devices = self.devices.clone();
+        let Some(bar) = self.menubar.as_mut() else { return };
+        if bar.filled.0 != lists || bar.filled.1 != devices {
+            bar.refill(lists, devices);
+        }
         for (l, c) in &bar.layouts {
             c.set_checked(self.prefs.player_layout == *l);
         }
         bar.my_tag.set_checked(self.prefs.my_tag_panel);
         bar.related.set_checked(self.prefs.related_panel);
-        bar.sub_browser.set_checked(self.prefs.sub_browser);
+        bar.sub_vertical.set_checked(self.prefs.sub_browser && self.prefs.sub_vertical);
+        bar.sub_horizontal.set_checked(self.prefs.sub_browser && !self.prefs.sub_vertical);
         let has_selection = !self.selection.is_empty();
         for i in &bar.track_items {
             i.set_enabled(has_selection);
         }
+        bar.add_to.set_enabled(has_selection);
+        bar.export_to.set_enabled(has_selection && !self.devices.is_empty() && !self.jobs.busy());
         let has_playlist = matches!(self.view, View::Playlist(_));
         for i in &bar.playlist_items {
             i.set_enabled(has_playlist);
-        }
-        let can_export = self.target_device.is_some() && !self.jobs.busy();
-        for i in &bar.device_items {
-            i.set_enabled(can_export);
         }
     }
 
@@ -278,9 +341,17 @@ impl App {
                     self.import(vec![dir]);
                 }
             }
-            Cmd::ImportXml => {
-                if let Some(f) = rfd::FileDialog::new().add_filter("rekordbox xml", &["xml"]).pick_file() {
-                    self.import_rekordbox(&f);
+            Cmd::ImportPlaylist => {
+                for f in rfd::FileDialog::new().add_filter("Playlist", &["m3u", "m3u8"]).pick_files().unwrap_or_default() {
+                    self.import_m3u(&f);
+                }
+            }
+            Cmd::ExportXml => {
+                if let Some(f) = rfd::FileDialog::new().add_filter("rekordbox xml", &["xml"]).set_file_name("rekordbox.xml").save_file() {
+                    self.status = match std::fs::write(&f, rekordcraft_core::rbxml::to_xml(&self.lib)) {
+                        Ok(()) => format!("Exported {} tracks to {}", self.lib.tracks.len(), f.display()),
+                        Err(e) => format!("Export failed: {e}"),
+                    };
                 }
             }
             Cmd::MissingTracks => {
@@ -289,11 +360,6 @@ impl App {
                 self.set_view(View::Missing);
             }
             Cmd::RelocateMissing => self.relocate(self.prefs.settings.relocate_folders.clone()),
-            Cmd::RelocateFromFolder => {
-                if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                    self.relocate(vec![dir]);
-                }
-            }
             Cmd::Duplicates => {
                 self.dupes = self.lib.duplicates();
                 self.status = format!("{} group(s) of duplicates", self.dupes.len());
@@ -316,15 +382,6 @@ impl App {
                 let _ = std::fs::create_dir_all(self.lib.backup_dir());
                 let _ = std::process::Command::new("open").arg(self.lib.backup_dir()).spawn();
             }
-            Cmd::AnalyzeAll => {
-                let ids: Vec<u32> = self.lib.tracks.iter().filter(|t| !t.analyzed).map(|t| t.id).collect();
-                if ids.is_empty() {
-                    self.status = "All tracks are analyzed".into();
-                } else {
-                    self.analyze(ids);
-                }
-            }
-            Cmd::SyncDevice => self.ask_sync(),
             Cmd::Layout(l) => {
                 self.set_player_layout(l);
                 self.save_prefs();
@@ -337,17 +394,19 @@ impl App {
                 self.prefs.related_panel = !self.prefs.related_panel;
                 self.save_prefs();
             }
-            Cmd::SubBrowser => {
-                self.prefs.sub_browser = !self.prefs.sub_browser;
+            Cmd::SubBrowser(vertical) => {
+                // The other orientation switches over; the same one closes it.
+                self.prefs.sub_browser = !(self.prefs.sub_browser && self.prefs.sub_vertical == vertical);
+                self.prefs.sub_vertical = vertical;
                 self.save_prefs();
             }
-            Cmd::TrackInfo => row(self, RowAction::Info),
-            Cmd::AnalyzeTrack => row(self, RowAction::Analyze),
-            Cmd::ExportTrack => {
-                if let Some(d) = self.target_device.clone().or_else(|| self.devices.first().cloned()) {
+            Cmd::AddTo(pid) => row(self, RowAction::AddTo(pid)),
+            Cmd::ExportTo(n) => {
+                if let Some(d) = self.devices.get(n).cloned() {
                     row(self, RowAction::Export(d));
                 }
             }
+            Cmd::AnalyzeTrack => row(self, RowAction::Analyze),
             Cmd::RemoveFromCollection => row(self, RowAction::RemoveFromCollection),
             Cmd::ShowInFinder => row(self, RowAction::Reveal),
             Cmd::Relocate => {
@@ -355,9 +414,8 @@ impl App {
                     row(self, RowAction::Relocate(id));
                 }
             }
-            Cmd::LockAnalysis => {
+            Cmd::LockAnalysis(lock) => {
                 let ids: Vec<u32> = self.selection.iter().copied().collect();
-                let lock = !ids.iter().filter_map(|id| self.lib.track(*id)).all(|t| t.grid_locked);
                 for id in &ids {
                     if let Some(t) = self.lib.track_mut(*id) {
                         t.grid_locked = lock;
@@ -405,6 +463,23 @@ impl App {
             Cmd::ExportPlaylist => {
                 if let View::Playlist(pid) = self.view {
                     self.sidebar_action(ctx, Action::Export(pid));
+                }
+            }
+            Cmd::ExportPlaylistFile => {
+                if let View::Playlist(pid) = self.view {
+                    self.export_m3u(pid);
+                }
+            }
+            Cmd::Renumber => {
+                // The playlist's order becomes the order it is shown in now.
+                if let View::Playlist(pid) = self.view {
+                    if self.search.is_empty() {
+                        if let Some(p) = self.lib.playlist_mut(pid).filter(|p| p.editable() && p.track_ids.len() == rows.len()) {
+                            p.track_ids = rows.clone();
+                            self.sort = (crate::browser::Col::Index, true);
+                            self.save();
+                        }
+                    }
                 }
             }
             Cmd::NewPlaylist | Cmd::NewFolder => {

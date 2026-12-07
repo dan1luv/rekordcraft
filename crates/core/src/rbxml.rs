@@ -404,6 +404,122 @@ fn apply(t: &mut Track, x: &RbTrack) {
     }
 }
 
+/// The collection as rekordbox's XML (its File → Export Collection in xml format): every track
+/// with its beat grid and cues, and the playlist tree. rekordbox and other DJ software can
+/// import the file.
+pub fn to_xml(lib: &Library) -> String {
+    use std::fmt::Write as _;
+    let esc = |v: &str| quick_xml::escape::escape(v).into_owned();
+    let mut x = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<DJ_PLAYLISTS Version=\"1.0.0\">\n");
+    let _ = writeln!(x, "  <PRODUCT Name=\"rekordcraft\" Version=\"{}\" Company=\"\"/>", env!("CARGO_PKG_VERSION"));
+    let _ = writeln!(x, "  <COLLECTION Entries=\"{}\">", lib.tracks.len());
+    for t in &lib.tracks {
+        let ext = crate::library::extension(&t.path).to_uppercase();
+        let _ = write!(
+            x,
+            "    <TRACK TrackID=\"{}\" Name=\"{}\" Artist=\"{}\" Composer=\"{}\" Album=\"{}\" Grouping=\"\" Genre=\"{}\" Kind=\"{} File\" Size=\"{}\" TotalTime=\"{}\" DiscNumber=\"{}\" TrackNumber=\"{}\" Year=\"{}\" AverageBpm=\"{:.2}\" DateAdded=\"{}\" BitRate=\"{}\" SampleRate=\"{}\" Comments=\"{}\" PlayCount=\"0\" Rating=\"{}\" Location=\"{}\" Remixer=\"{}\" Tonality=\"{}\" Label=\"{}\" Mix=\"\"",
+            t.id,
+            esc(&t.title),
+            esc(&t.artist),
+            esc(&t.composer),
+            esc(&t.album),
+            esc(&t.genre),
+            esc(&ext),
+            t.file_size,
+            t.duration_s.round() as u32,
+            t.disc_number,
+            t.track_number,
+            t.year,
+            t.bpm,
+            esc(&t.date_added),
+            t.bitrate,
+            t.sample_rate,
+            esc(&t.comment),
+            u32::from(t.rating.min(5)) * 51,
+            esc(&location_url(&t.path)),
+            esc(&t.remixer),
+            esc(&t.key),
+            esc(&t.label),
+        );
+        if let Some(c) = colour_hex(t.color) {
+            let _ = write!(x, " Colour=\"{c}\"");
+        }
+        let grid = lib.load_analysis(t.id).map(|a| a.sections()).filter(|g| !g.is_empty()).unwrap_or_else(|| t.imported_grid.clone());
+        if grid.is_empty() && t.cues.is_empty() {
+            x.push_str("/>\n");
+            continue;
+        }
+        x.push_str(">\n");
+        for g in &grid {
+            let _ = writeln!(x, "      <TEMPO Inizio=\"{:.3}\" Bpm=\"{:.2}\" Metro=\"4/4\" Battito=\"{}\"/>", g.start_ms / 1000.0, g.bpm, g.number.clamp(1, 4));
+        }
+        for c in &t.cues {
+            let num = if c.hot_cue > 0 { c.hot_cue as i32 - 1 } else { -1 };
+            let start = f64::from(c.time_ms) / 1000.0;
+            match c.loop_end_ms {
+                Some(e) => {
+                    let _ = writeln!(x, "      <POSITION_MARK Name=\"{}\" Type=\"4\" Start=\"{start:.3}\" End=\"{:.3}\" Num=\"{num}\"/>", esc(&c.comment), f64::from(e) / 1000.0);
+                }
+                None => {
+                    let _ = writeln!(x, "      <POSITION_MARK Name=\"{}\" Type=\"0\" Start=\"{start:.3}\" Num=\"{num}\"/>", esc(&c.comment));
+                }
+            }
+        }
+        x.push_str("    </TRACK>\n");
+    }
+    x.push_str("  </COLLECTION>\n  <PLAYLISTS>\n");
+    fn node(lib: &Library, parent: u32, depth: usize, x: &mut String) {
+        let esc = |v: &str| quick_xml::escape::escape(v).into_owned();
+        let pad = "  ".repeat(depth);
+        for p in lib.children(parent) {
+            if p.is_folder {
+                let n = lib.children(p.id).len();
+                let _ = writeln!(x, "{pad}<NODE Type=\"0\" Name=\"{}\" Count=\"{n}\">", esc(&p.name));
+                node(lib, p.id, depth + 1, x);
+                let _ = writeln!(x, "{pad}</NODE>");
+            } else {
+                let _ = writeln!(x, "{pad}<NODE Name=\"{}\" Type=\"1\" KeyType=\"0\" Entries=\"{}\">", esc(&p.name), p.track_ids.len());
+                for id in &p.track_ids {
+                    let _ = writeln!(x, "{pad}  <TRACK Key=\"{id}\"/>");
+                }
+                let _ = writeln!(x, "{pad}</NODE>");
+            }
+        }
+    }
+    let _ = writeln!(x, "    <NODE Type=\"0\" Name=\"ROOT\" Count=\"{}\">", lib.children(0).len());
+    node(lib, 0, 3, &mut x);
+    x.push_str("    </NODE>\n  </PLAYLISTS>\n</DJ_PLAYLISTS>\n");
+    x
+}
+
+/// `/Users/me/a b.mp3` → `file://localhost/Users/me/a%20b.mp3`.
+fn location_url(p: &Path) -> String {
+    let mut out = String::from("file://localhost");
+    for &b in p.to_string_lossy().as_bytes() {
+        if b.is_ascii_alphanumeric() || b"/-_.~".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// The RGB value rekordbox writes for a colour label.
+fn colour_hex(c: u8) -> Option<&'static str> {
+    Some(match c {
+        1 => "0xFF007F",
+        2 => "0xFF0000",
+        3 => "0xFFA500",
+        4 => "0xFFFF00",
+        5 => "0x00FF00",
+        6 => "0x25FDE9",
+        7 => "0x0000FF",
+        8 => "0x660099",
+        _ => return None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -521,5 +637,34 @@ mod tests {
         let r = lib.import_rekordbox(&rb);
         assert_eq!((r.added.len(), r.updated.len()), (0, 1));
         assert_eq!(lib.playlists.iter().filter(|p| p.name == IMPORT_FOLDER).count(), 1);
+    }
+
+    #[test]
+    fn writes_xml_that_reads_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let audio = dir.path().join("Locked Club - Тест & Co.wav");
+        write_wav(&audio, 30);
+        let mut lib = Library::open(&dir.path().join("lib")).unwrap();
+        let id = lib.import_paths(&[audio.clone()])[0];
+        {
+            let t = lib.track_mut(id).unwrap();
+            t.title = "A <b> & \"c\"".into();
+            t.rating = 4;
+            t.color = 3;
+            t.cues = vec![Cue { hot_cue: 2, time_ms: 1500, loop_end_ms: None, comment: "drop".into() }, Cue { hot_cue: 0, time_ms: 4000, loop_end_ms: Some(6000), comment: String::new() }];
+            t.imported_grid = vec![GridSection { start_ms: 120.0, bpm: 125.0, number: 1 }];
+        }
+        let folder = lib.create_node("Sets", 0, true);
+        let pl = lib.create_node("Friday", folder, false);
+        lib.playlist_mut(pl).unwrap().track_ids = vec![id];
+        let rb = parse(to_xml(&lib).as_bytes()).unwrap();
+        assert_eq!(rb.tracks.len(), 1);
+        let t = &rb.tracks[0];
+        assert_eq!((t.title.as_str(), t.rating, t.color), ("A <b> & \"c\"", 4, 3));
+        assert_eq!(t.location, lib.track(id).unwrap().path);
+        assert_eq!(t.cues.len(), 2);
+        assert_eq!(t.grid.len(), 1);
+        assert_eq!(rb.playlists[0].name, "Sets");
+        assert_eq!(rb.playlists[0].children[0].keys, vec![id.to_string()]);
     }
 }

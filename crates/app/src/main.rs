@@ -164,6 +164,8 @@ pub struct Prefs {
     /// The second browser under the first (the toolbar's ▭ button).
     #[serde(default)]
     pub sub_browser: bool,
+    /// The sub browser beside the list rather than under it.
+    pub sub_vertical: bool,
     /// Layout menu toggles: the deck, the playlist palette, the tree, the Related Tracks panel.
     #[serde(default = "yes")]
     pub show_deck: bool,
@@ -359,6 +361,7 @@ impl Default for Prefs {
             palette_src: 2,
             palette_open: false,
             sub_browser: false,
+            sub_vertical: false,
             show_deck: true,
             show_palette: true,
             tree_collapsed: false,
@@ -701,6 +704,54 @@ impl App {
         if let Ok(b) = serde_json::to_vec_pretty(&self.prefs) {
             let _ = std::fs::write(Library::default_root().join("ui.json"), b);
         }
+    }
+
+    /// File/Playlist ▸ Import Playlist: an .m3u / .m3u8 becomes a playlist of its tracks,
+    /// importing the files not in the collection yet.
+    pub(crate) fn import_m3u(&mut self, file: &std::path::Path) {
+        let Ok(bytes) = std::fs::read(file) else {
+            self.status = format!("Can't read {}", file.display());
+            return;
+        };
+        let text = String::from_utf8_lossy(&bytes);
+        let dir = file.parent().unwrap_or(std::path::Path::new("/"));
+        let paths: Vec<PathBuf> = text
+            .lines()
+            .map(|l| l.trim().trim_start_matches('\u{feff}'))
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .map(|l| {
+                let p = PathBuf::from(l.strip_prefix("file://").unwrap_or(l));
+                if p.is_absolute() { p } else { dir.join(p) }
+            })
+            .filter(|p| p.is_file())
+            .collect();
+        let new: Vec<PathBuf> = paths.iter().filter(|p| self.lib.track_by_path(p).is_none()).cloned().collect();
+        let added = self.lib.import_paths(&new);
+        let ids: Vec<u32> = paths.iter().filter_map(|p| self.lib.track_by_path(p)).collect();
+        let name = file.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Imported".into());
+        let pid = self.lib.create_playlist(&name);
+        if let Some(p) = self.lib.playlist_mut(pid) {
+            p.track_ids = ids.clone();
+        }
+        self.status = format!("Imported playlist \"{name}\": {} tracks ({} new)", ids.len(), added.len());
+        self.save();
+        if self.prefs.settings.auto_analyze && !added.is_empty() {
+            self.analyze(added);
+        }
+    }
+
+    /// Playlist ▸ Export playlist to file: an .m3u8 of the playlist's files.
+    pub(crate) fn export_m3u(&mut self, pid: u32) {
+        let Some(p) = self.lib.playlists.iter().find(|p| p.id == pid) else { return };
+        let Some(f) = rfd::FileDialog::new().add_filter("m3u8", &["m3u8"]).set_file_name(format!("{}.m3u8", p.name)).save_file() else { return };
+        let mut out = String::from("#EXTM3U\n");
+        for t in p.track_ids.iter().filter_map(|id| self.lib.track(*id)) {
+            out.push_str(&format!("#EXTINF:{},{} - {}\n{}\n", t.duration_s.round() as u32, t.artist, t.display_title(), t.path.display()));
+        }
+        self.status = match std::fs::write(&f, out) {
+            Ok(()) => format!("Saved {}", f.display()),
+            Err(e) => format!("Save failed: {e}"),
+        };
     }
 
     fn import(&mut self, paths: Vec<PathBuf>) {
@@ -1595,12 +1646,21 @@ impl eframe::App for App {
             if let Some(pos) = ui.input(|i| i.pointer.press_origin().filter(|_| i.pointer.any_pressed())) {
                 self.sub_focus = self.sub_rect.is_some_and(|r| r.contains(pos));
             }
-            let h = (ui.available_height() * 0.45).max(160.0);
-            egui::Panel::bottom("sub_browser")
-                .resizable(true)
-                .default_size(h)
-                .frame(theme::central_frame())
-                .show(ui, |ui| self.sub_browser(ui));
+            if self.prefs.sub_vertical {
+                let w = (ui.available_width() * 0.4).max(320.0);
+                egui::Panel::right("sub_browser_v")
+                    .resizable(true)
+                    .default_size(w)
+                    .frame(theme::central_frame())
+                    .show(ui, |ui| self.sub_browser(ui));
+            } else {
+                let h = (ui.available_height() * 0.45).max(160.0);
+                egui::Panel::bottom("sub_browser")
+                    .resizable(true)
+                    .default_size(h)
+                    .frame(theme::central_frame())
+                    .show(ui, |ui| self.sub_browser(ui));
+            }
         } else {
             self.sub_rect = None;
             self.sub_focus = false;

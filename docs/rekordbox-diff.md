@@ -30,24 +30,24 @@
 - [ ] Дерево: корень "All Tracks" с числом справа, плейлисты сразу под "Playlists". У нас есть лишняя папка и шестерёнка.
 
 ## 3. Меню-бар
-- [ ] File:
+- [x] File:
   - Import ▸ (Track / Folder / Playlist);
   - Manage Missing Tracks и Display Duplicates;
   - Library ▸ (Backup, Restore, Backed up device library management, Import from ver.5);
   - Export Collection in xml format;
   - убрать лишнее: Relocate ×2, Analyze All, Sync Device.
-- [ ] View:
+- [x] View:
   - Appearance ▸ Dark/Light;
   - Dual Player;
   - "Track Suggestion" on Subpanel;
   - Information window;
   - Vertical и Horizontal sub-browser.
-- [ ] Track:
+- [x] Track:
   - Analysis Lock ▸;
   - Add to Playlist ▸;
   - Auto Relocate;
   - убрать Track Information.
-- [ ] Playlist: Import Playlist, Arrange, Renumber track order, Export playlist to file.
+- [x] Playlist: Import Playlist, Arrange, Renumber track order, Export playlist to file.
 
 ## 4. Дека
 - [x] Меню ☰:
