@@ -9,17 +9,6 @@ use std::path::{Path, PathBuf};
 
 use crate::{format_bpm, format_time, theme, App, Confirm, DevNode, DeviceCache, DragTracks};
 
-/// (total, free) bytes of the volume holding `path`.
-fn disk_space(path: &Path) -> Option<(u64, u64)> {
-    let out = std::process::Command::new("df").arg("-k").arg(path).output().ok()?;
-    let text = String::from_utf8_lossy(&out.stdout);
-    let line = text.lines().nth(1)?;
-    let f: Vec<&str> = line.split_whitespace().collect();
-    let total: u64 = f.get(1)?.parse().ok()?;
-    let free: u64 = f.get(3)?.parse().ok()?;
-    Some((total * 1024, free * 1024))
-}
-
 pub(crate) fn chrono_today() -> String {
     chrono::Local::now().format("%Y-%m-%d").to_string()
 }
@@ -51,7 +40,7 @@ impl App {
             DeviceCache {
                 root: root.to_path_buf(),
                 manifest,
-                space: disk_space(root),
+                space: crate::platform::disk_space(root),
                 has_db: pdb.exists() && !ours,
                 node: DevNode::All,
                 history: rekordcraft_core::export::device_history(root),
@@ -291,7 +280,7 @@ impl App {
                 DevAction::Load(id) => self.load_into_deck(id),
                 DevAction::SelectAll => self.device_selection = paths.iter().cloned().collect(),
                 DevAction::Reveal(p) => {
-                    let _ = std::process::Command::new("open").arg("-R").arg(p).spawn();
+                    crate::platform::reveal(&p);
                 }
                 DevAction::Remove => {
                     if !self.device_selection.is_empty() {

@@ -542,9 +542,18 @@ fn remove_inner(
     }
 }
 
-/// Unmount a device (macOS).
+/// Unmount a device: `diskutil eject` on macOS, the shell's Eject on Windows.
 pub fn eject_device(device_root: &Path) -> Result<()> {
+    #[cfg(not(windows))]
     let out = std::process::Command::new("diskutil").arg("eject").arg(device_root).output()?;
+    #[cfg(windows)]
+    let out = {
+        use std::os::windows::process::CommandExt;
+        // `E:\` → `E:`; Namespace(17) is "This PC".
+        let drive = device_root.to_string_lossy().trim_end_matches(['\\', '/']).replace('\'', "");
+        let script = format!("(New-Object -ComObject Shell.Application).Namespace(17).ParseName('{drive}').InvokeVerb('Eject')");
+        std::process::Command::new("powershell").args(["-NoProfile", "-Command", &script]).creation_flags(0x0800_0000).output()?
+    };
     if !out.status.success() {
         anyhow::bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
     }
@@ -1032,9 +1041,21 @@ pub fn build_ext_database(manifest: &DeviceManifest) -> ExtDatabase {
     ExtDatabase { categories, track_tags }
 }
 
-/// Mounted removable volumes (macOS: everything under `/Volumes` except the system disk).
+/// Mounted removable volumes. macOS: everything under `/Volumes` except the system disk.
+/// Windows: every drive letter except the system drive.
 pub fn list_devices() -> Vec<PathBuf> {
     let mut out = Vec::new();
+    #[cfg(windows)]
+    {
+        let system = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into()).to_ascii_uppercase();
+        for letter in b'A'..=b'Z' {
+            let drive = format!("{}:", letter as char);
+            let root = PathBuf::from(format!("{drive}\\"));
+            if drive != system && root.is_dir() {
+                out.push(root);
+            }
+        }
+    }
     if let Ok(rd) = std::fs::read_dir("/Volumes") {
         for e in rd.flatten() {
             let p = e.path();

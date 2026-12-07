@@ -628,7 +628,7 @@ impl App {
                 card(ui, "Auto Relocate Search Folders", |ui| {
                     let s = &mut self.prefs.settings;
                     check(ui, &mut s.relocate_music, "Music");
-                    check(ui, &mut s.relocate_movies, "Movies");
+                    check(ui, &mut s.relocate_movies, if cfg!(windows) { "Videos" } else { "Movies" });
                     check(ui, &mut s.relocate_desktop, "Desktop");
                     sub(ui, "Specified user folders");
                     let folders = &mut s.relocate_folders;
@@ -690,7 +690,7 @@ impl App {
             2 => card(ui, "Recordings", |ui| locked(ui, "File location, silence level, start and stop conditions")),
             _ => {
                 card(ui, "Computer name", |ui| {
-                    let host = std::process::Command::new("scutil").args(["--get", "ComputerName"]).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+                    let host = crate::platform::computer_name();
                     ui.horizontal(|ui| {
                         ui.add_space(30.0);
                         ui.label(RichText::new(host).monospace().color(Color32::WHITE));

@@ -31,13 +31,13 @@ pub const ROW_ODD: Color32 = Color32::from_rgb(0x20, 0x20, 0x20);
 const PANEL: Color32 = Color32::from_rgb(0x16, 0x16, 0x16);
 const BAR: Color32 = Color32::from_rgb(0x0f, 0x0f, 0x0f);
 
-/// rekordbox draws its interface in the system sans (Helvetica/Arial on macOS). Use Arial when
+/// rekordbox draws its interface in the system sans (Arial on macOS and Windows). Use Arial when
 /// the system has it, with egui's own fonts behind it for symbols and emoji.
 fn fonts(ctx: &egui::Context) {
     let mut defs = egui::FontDefinitions::default();
     let load = |p: &str| std::fs::read(p).ok();
-    let regular = load("/System/Library/Fonts/Supplemental/Arial.ttf");
-    let bold = load("/System/Library/Fonts/Supplemental/Arial Bold.ttf");
+    let (regular, bold) = crate::platform::font_files();
+    let (regular, bold) = (load(regular), load(bold));
     if let Some(r) = regular {
         defs.font_data.insert("sys".into(), std::sync::Arc::new(egui::FontData::from_owned(r)));
         {
@@ -49,6 +49,15 @@ fn fonts(ctx: &egui::Context) {
     if let Some(b) = bold {
         defs.font_data.insert("sys-bold".into(), std::sync::Arc::new(egui::FontData::from_owned(b)));
         bold_family.push("sys-bold".to_string());
+    }
+    for (i, path) in crate::platform::symbol_fonts().iter().enumerate() {
+        if let Some(data) = load(path) {
+            let name = format!("sys-symbols-{i}");
+            defs.font_data.insert(name.clone(), std::sync::Arc::new(egui::FontData::from_owned(data)));
+            for fam in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+                defs.families.entry(fam).or_default().push(name.clone());
+            }
+        }
     }
     bold_family.extend(defs.families.get(&egui::FontFamily::Proportional).cloned().unwrap_or_default());
     defs.families.insert(egui::FontFamily::Name("bold".into()), bold_family);

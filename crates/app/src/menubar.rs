@@ -1,12 +1,13 @@
-//! The macOS menu bar, laid out as rekordbox's: rekordcraft, File, View, Track, Playlist and
-//! Help. Items run the same actions as the buttons and right-click menus in the window.
+//! The menu bar, laid out as rekordbox's: rekordcraft, File, View, Track, Playlist and Help.
+//! On macOS it is the system menu bar; on Windows it sits in the window, with Preferences and
+//! Exit under File and About under Help, as Windows apps have them. Items run the same actions as the buttons and right-click menus in the window.
 
 use crate::browser::RowAction;
 use crate::deck::PlayerLayout;
 use crate::sidebar::Action;
 use crate::{App, View};
 use eframe::egui;
-use muda::accelerator::{Accelerator, Code, Modifiers};
+use muda::accelerator::{Accelerator, Code, CMD_OR_CTRL};
 use muda::{AboutMetadata, CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use std::sync::mpsc::{channel, Receiver};
 
@@ -14,6 +15,11 @@ use std::sync::mpsc::{channel, Receiver};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Cmd {
     Preferences,
+    /// Windows: the window's own Full Screen and Exit (macOS has system items for both).
+    #[cfg_attr(not(windows), allow(dead_code))]
+    FullScreen,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Quit,
     ImportTracks,
     ImportFolder,
     ImportPlaylist,
@@ -74,7 +80,8 @@ pub struct MenuBar {
 
 impl MenuBar {
     /// Build the menu bar and put it on the app (call on the main thread once the app runs).
-    pub fn install(ctx: &egui::Context) -> Option<MenuBar> {
+    pub fn install(cc: &eframe::CreationContext) -> Option<MenuBar> {
+        let ctx = &cc.egui_ctx;
         let (tx, rx) = channel();
         let repaint = ctx.clone();
         MenuEvent::set_event_handler(Some(move |e: MenuEvent| {
@@ -87,13 +94,15 @@ impl MenuBar {
             items.push((i.id().0.clone(), cmd));
             i
         };
-        let cmd_key = |c: Code| Some(Accelerator::new(Some(Modifiers::SUPER), c));
+        let cmd_key = |c: Code| Some(Accelerator::new(Some(CMD_OR_CTRL), c));
 
-        let app = Submenu::new("rekordcraft", true);
         let about = AboutMetadata { name: Some("rekordcraft".into()), version: Some(env!("CARGO_PKG_VERSION").into()), ..Default::default() };
         let prefs = item("Preferences…", Cmd::Preferences, cmd_key(Code::Comma));
+        #[cfg(target_os = "macos")]
+        let app = Submenu::new("rekordcraft", true);
+        #[cfg(target_os = "macos")]
         app.append_items(&[
-            &PredefinedMenuItem::about(Some("About rekordcraft"), Some(about)),
+            &PredefinedMenuItem::about(Some("About rekordcraft"), Some(about.clone())),
             &PredefinedMenuItem::separator(),
             &prefs,
             &PredefinedMenuItem::separator(),
@@ -124,7 +133,7 @@ impl MenuBar {
             &[
                 &item("Backup Library", Cmd::BackupLibrary, None),
                 &item("Restore Library…", Cmd::RestoreLibrary, None),
-                &item("Show Backups in Finder", Cmd::ShowBackups, None),
+                &item(&format!("Show Backups in {}", crate::platform::FILE_MANAGER), Cmd::ShowBackups, None),
             ],
         )
         .ok()?;
@@ -139,9 +148,20 @@ impl MenuBar {
             &item("Export Collection in xml format…", Cmd::ExportXml, None),
         ])
         .ok()?;
+        #[cfg(windows)]
+        file.append_items(&[
+            &PredefinedMenuItem::separator(),
+            &prefs,
+            &PredefinedMenuItem::separator(),
+            &item("Exit", Cmd::Quit, Some(Accelerator::new(Some(muda::accelerator::Modifiers::ALT), Code::F4))),
+        ])
+        .ok()?;
 
         let view = Submenu::new("View", true);
+        #[cfg(target_os = "macos")]
         view.append(&PredefinedMenuItem::fullscreen(Some("Full Screen"))).ok()?;
+        #[cfg(not(target_os = "macos"))]
+        view.append(&item("Full Screen", Cmd::FullScreen, Some(Accelerator::new(None, Code::F11)))).ok()?;
         // Only the dark look exists, as the Preferences say.
         let appearance = Submenu::with_items("Appearance", true, &[&CheckMenuItem::new("Dark", true, true, None), &CheckMenuItem::new("Light", false, false, None)]).ok()?;
         view.append(&appearance).ok()?;
@@ -226,12 +246,23 @@ impl MenuBar {
         help.append_items(&[&item("Keyboard Shortcuts", Cmd::Keyboard, None), &item("rekordcraft on GitHub", Cmd::Website, None)]).ok()?;
 
         let menu = Menu::new();
-        menu.append_items(&[&app, &file, &view, &track, &playlist, &help]).ok()?;
         #[cfg(target_os = "macos")]
         {
+            menu.append_items(&[&app, &file, &view, &track, &playlist, &help]).ok()?;
             menu.init_for_nsapp();
             help.set_as_help_menu_for_nsapp();
         }
+        #[cfg(windows)]
+        {
+            use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            help.append_items(&[&PredefinedMenuItem::separator(), &PredefinedMenuItem::about(Some("About rekordcraft"), Some(about))]).ok()?;
+            menu.append_items(&[&file, &view, &track, &playlist, &help]).ok()?;
+            let RawWindowHandle::Win32(h) = cc.window_handle().ok()?.as_raw() else { return None };
+            // SAFETY: the handle is eframe's main window, alive for the whole run.
+            unsafe { menu.init_for_hwnd_with_theme(h.hwnd.get(), muda::MenuTheme::Dark).ok()? };
+        }
+        #[cfg(not(any(target_os = "macos", windows)))]
+        let _ = (cc, &about, &prefs);
         Some(MenuBar {
             _menu: menu,
             rx,
@@ -278,7 +309,18 @@ impl App {
     /// Run what was chosen in the menu bar, and keep its ticks and greyed items current.
     pub fn menu_bar(&mut self, ctx: &egui::Context) {
         let Some(bar) = self.menubar.as_ref() else { return };
-        let cmds = bar.take();
+        #[allow(unused_mut)]
+        let mut cmds = bar.take();
+        // A window menu on Windows shows its shortcuts but leaves the keys to the window.
+        #[cfg(windows)]
+        ctx.input_mut(|i| {
+            if i.consume_key(egui::Modifiers::COMMAND, egui::Key::Comma) {
+                cmds.push(Cmd::Preferences);
+            }
+            if i.consume_key(egui::Modifiers::NONE, egui::Key::F11) {
+                cmds.push(Cmd::FullScreen);
+            }
+        });
         for c in cmds {
             self.run_menu(ctx, c);
         }
@@ -324,13 +366,18 @@ impl App {
         let first = self.selection.iter().next().copied();
         match c {
             Cmd::Preferences => self.open_preferences(),
+            Cmd::FullScreen => {
+                let on = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!on));
+            }
+            Cmd::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Cmd::Keyboard => {
                 self.open_preferences();
                 self.prefs_cat = 4;
                 self.prefs_tab = 0;
             }
             Cmd::Website => {
-                let _ = std::process::Command::new("open").arg("https://github.com/dan1luv/rekordcraft").spawn();
+                crate::platform::open("https://github.com/dan1luv/rekordcraft");
             }
             Cmd::ImportTracks => {
                 let picked = rfd::FileDialog::new().add_filter("Audio", &rekordcraft_core::library::AUDIO_EXTENSIONS).pick_files();
@@ -380,7 +427,7 @@ impl App {
             }
             Cmd::ShowBackups => {
                 let _ = std::fs::create_dir_all(self.lib.backup_dir());
-                let _ = std::process::Command::new("open").arg(self.lib.backup_dir()).spawn();
+                crate::platform::open(self.lib.backup_dir());
             }
             Cmd::Layout(l) => {
                 self.set_player_layout(l);

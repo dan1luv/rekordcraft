@@ -931,7 +931,7 @@ impl App {
                     ui.close();
                 }
                 if ui.button("Show in Finder").clicked() {
-                    let _ = std::process::Command::new("open").arg(&d).spawn();
+                    crate::platform::open(&d);
                     ui.close();
                 }
                 if ui.button("Reload").clicked() {

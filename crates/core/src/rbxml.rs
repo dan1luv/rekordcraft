@@ -279,6 +279,8 @@ fn location_path(loc: &str) -> PathBuf {
     let s = String::from_utf8_lossy(&out).into_owned();
     // Windows paths come as `/C:/Music/…`.
     let s = if s.len() > 2 && s.as_bytes()[0] == b'/' && s.as_bytes()[2] == b':' { s[1..].to_string() } else { s };
+    // On Windows, with its own separators, so it matches the paths in the collection.
+    let s = if cfg!(windows) { s.replace('/', "\\") } else { s };
     PathBuf::from(s)
 }
 
@@ -493,11 +495,21 @@ pub fn to_xml(lib: &Library, with_grid: bool) -> String {
     x
 }
 
-/// `/Users/me/a b.mp3` → `file://localhost/Users/me/a%20b.mp3`.
+/// `/Users/me/a b.mp3` → `file://localhost/Users/me/a%20b.mp3`;
+/// `C:\Music\a.mp3` → `file://localhost/C:/Music/a.mp3` (on Windows).
 fn location_url(p: &Path) -> String {
+    let mut path = p.to_string_lossy().into_owned();
+    if cfg!(windows) {
+        path = path.replace('\\', "/");
+    }
+    if !path.starts_with('/') {
+        path.insert(0, '/');
+    }
+    let b = path.as_bytes();
+    let drive = b.len() > 2 && b[1].is_ascii_alphabetic() && b[2] == b':';
     let mut out = String::from("file://localhost");
-    for &b in p.to_string_lossy().as_bytes() {
-        if b.is_ascii_alphanumeric() || b"/-_.~".contains(&b) {
+    for (i, &b) in path.as_bytes().iter().enumerate() {
+        if b.is_ascii_alphanumeric() || b"/-_.~".contains(&b) || (drive && i == 2) {
             out.push(b as char);
         } else {
             out.push_str(&format!("%{b:02X}"));

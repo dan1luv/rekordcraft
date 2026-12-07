@@ -19,5 +19,5 @@ ln -s /Applications "$DIST/dmg/Applications"
 hdiutil create -quiet -volname "rekordcraft $VERSION" -srcfolder "$DIST/dmg" -format UDZO "$DIST/$NAME.dmg"
 rm -rf "$DIST/dmg"
 ditto -c -k --keepParent target/rekordcraft.app "$DIST/$NAME.zip"
-(cd "$DIST" && shasum -a 256 "$NAME.dmg" "$NAME.zip" > SHA256SUMS)
+(cd "$DIST" && shasum -a 256 *.dmg *.zip > SHA256SUMS)
 ls -l "$DIST"

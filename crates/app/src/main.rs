@@ -1,5 +1,8 @@
 //! rekordcraft: a desktop app for preparing USB drives for Pioneer DJ players (export mode).
 
+// No console window behind the app on Windows (debug builds keep it for logs).
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod audio;
 mod bank_ui;
 mod browser;
@@ -9,6 +12,7 @@ mod filters;
 mod preferences;
 mod jobs;
 mod menubar;
+mod platform;
 mod sidebar;
 mod smart_ui;
 mod theme;
@@ -313,7 +317,7 @@ impl Default for Settings {
             relocate_music: true,
             relocate_movies: false,
             relocate_desktop: true,
-            relocate_folders: dirs_home().map(|h| h.join("Downloads")).into_iter().collect(),
+            relocate_folders: dirs::download_dir().into_iter().collect(),
         }
     }
 }
@@ -321,10 +325,10 @@ impl Default for Settings {
 impl Settings {
     /// Where Auto Relocate looks: the ticked standard folders, then the specified ones.
     pub fn relocate_search_folders(&self) -> Vec<PathBuf> {
-        let mut v: Vec<PathBuf> = [(self.relocate_music, "Music"), (self.relocate_movies, "Movies"), (self.relocate_desktop, "Desktop")]
+        // The system's own Music, Movies (Videos on Windows) and Desktop folders.
+        let mut v: Vec<PathBuf> = [(self.relocate_music, dirs::audio_dir()), (self.relocate_movies, dirs::video_dir()), (self.relocate_desktop, dirs::desktop_dir())]
             .into_iter()
-            .filter(|(on, _)| *on)
-            .filter_map(|(_, d)| dirs_home().map(|h| h.join(d)))
+            .filter_map(|(on, d)| d.filter(|_| on))
             .collect();
         for f in &self.relocate_folders {
             if !v.contains(f) {
@@ -353,10 +357,6 @@ impl Settings {
     pub fn color_name(&self, i: usize) -> String {
         self.color_names.get(i).filter(|s| !s.is_empty()).cloned().unwrap_or_else(|| browser::COLOR_NAMES[i].to_string())
     }
-}
-
-fn dirs_home() -> Option<PathBuf> {
-    std::env::var_os("HOME").map(PathBuf::from)
 }
 
 fn yes() -> bool {
@@ -685,7 +685,7 @@ impl App {
             missing: Default::default(),
             missing_checked: 0.0,
             dupes: Vec::new(),
-            menubar: menubar::MenuBar::install(&cc.egui_ctx),
+            menubar: menubar::MenuBar::install(cc),
         };
         app.player.set_master(master_gain(app.prefs.master));
         app.preview.set_master(master_gain(app.prefs.master));

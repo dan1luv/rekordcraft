@@ -13,6 +13,8 @@ The app is not notarized by Apple, so the first start is blocked with "rekordcra
 - or System Settings › Privacy & Security, then "Open Anyway" next to rekordcraft;
 - or in Terminal: `xattr -dr com.apple.quarantine /Applications/rekordcraft.app`.
 
+Windows 10 or 11, 64-bit. Download `rekordcraft-<version>-windows-x64.zip`, unpack it anywhere and run `rekordcraft.exe`; there is no installer. The program is not signed, so SmartScreen may say "Windows protected your PC": choose More info, then Run anyway. The library is kept in `%APPDATA%\rekordcraft`. USB drives show under Devices by their letter (every drive except the system drive). The Windows build is cross-compiled on a Mac and has been started under Wine, not yet on a real Windows PC.
+
 ## Before you export to a drive
 
 - **Test on a spare drive first.** Exports have been checked byte for byte against rekordbox's and read back with an independent parser, but not yet on a real CDJ/XDJ (see "Not yet").
@@ -43,7 +45,10 @@ To make the release downloads (runs the tests first):
 
 ```sh
 scripts/release-macos.sh                    # target/dist: universal .dmg, .zip and SHA256SUMS
+scripts/release-windows.sh                  # adds the Windows .zip (needs: brew install mingw-w64)
 ```
+
+Under Wine or CrossOver, start it with `WGPU_BACKEND=vulkan`: Wine cannot compile Direct3D 12 shaders.
 
 The version is set once, in the workspace `Cargo.toml`.
 
