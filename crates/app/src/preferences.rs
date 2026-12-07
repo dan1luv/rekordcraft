@@ -565,8 +565,12 @@ impl App {
             0 => {
                 card(ui, "iTunes", |ui| locked(ui, "Load method, iTunes Library XML, convert Collections to Labels"));
                 let mut import: Option<std::path::PathBuf> = None;
+                let xml_grid = &mut self.prefs.settings.xml_grid;
                 card(ui, "rekordbox xml", |ui| {
-                    locked(ui, "Export beat grid information (BPM change points)");
+                    sub(ui, "Export beat grid information");
+                    radio(ui, xml_grid, false, "None");
+                    radio(ui, xml_grid, true, "BPM change points");
+                    ui.separator();
                     sub(ui, "Imported Library");
                     ui.horizontal(|ui| {
                         ui.add_space(30.0);

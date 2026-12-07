@@ -102,7 +102,7 @@ impl Default for Deck {
             cue_point: 0.0,
             visible_s: 4.0,
             quantize: true,
-            loop_beats: 4.0,
+            loop_beats: 8.0,
             last_pos: 0.0,
             hold: None,
             scrub: None,
@@ -738,17 +738,12 @@ impl App {
         if let Some(t) = &v.track {
             let clip = egui::Rect::from_min_max(egui::pos2(l + 120.0, ty - 11.0), egui::pos2(r - 880.0, ty + 11.0));
             p.with_clip_rect(clip).text(egui::pos2(l + 120.0, ty), egui::Align2::LEFT_CENTER, t.display_title(), theme::bold(15.0), Color32::WHITE);
-        } else {
-            p.text(egui::pos2(l + 120.0, ty), egui::Align2::LEFT_CENTER, "Drag or double-click a track to load it", egui::FontId::proportional(13.0), theme::DIM);
         }
         for off in [872.0, 501.0, 343.0, 288.0] {
             p.rect_filled(egui::Rect::from_center_size(egui::pos2(r - off, ty), Vec2::new(1.0, 16.0)), 0.0, Color32::from_gray(0x49));
         }
-        if v.track.is_some() {
-            let bpm = v.analysis.as_ref().map(|a| a.bpm_at(v.pos * 1000.0)).or(v.track.as_ref().map(|t| t.bpm)).unwrap_or(0.0) * self.deck.tempo as f32;
-            let key = v.track.as_ref().map(|t| self.key_display(&t.key)).unwrap_or_default();
-            // Times with the tenths smaller, as in rekordbox.
-            let clock = |p: &egui::Painter, cx: f32, s: f64, prefix: &str, c: Color32| {
+        // Times with the tenths smaller, as in rekordbox.
+        let clock = |p: &egui::Painter, cx: f32, s: f64, prefix: &str, c: Color32| {
                 let full = format!("{prefix}{}", fmt_clock(s));
                 let (main, tenth) = full.split_at(full.len() - 1);
                 let big = egui::FontId::proportional(15.0);
@@ -758,7 +753,15 @@ impl App {
                 let x0 = cx - (wm + wt) / 2.0;
                 p.text(egui::pos2(x0, ty), egui::Align2::LEFT_CENTER, main, big, c);
                 p.text(egui::pos2(x0 + wm, ty + 2.0), egui::Align2::LEFT_CENTER, tenth, small, c);
-            };
+        };
+        if v.track.is_none() {
+            // An empty deck shows its clocks at zero, dimmed.
+            clock(p, r - 452.0, 0.0, "-", Color32::from_gray(0x50));
+            clock(p, r - 387.0, 0.0, "", Color32::from_gray(0x50));
+        }
+        if v.track.is_some() {
+            let bpm = v.analysis.as_ref().map(|a| a.bpm_at(v.pos * 1000.0)).or(v.track.as_ref().map(|t| t.bpm)).unwrap_or(0.0) * self.deck.tempo as f32;
+            let key = v.track.as_ref().map(|t| self.key_display(&t.key)).unwrap_or_default();
             clock(p, r - 452.0, v.dur - v.pos, "-", Color32::WHITE);
             clock(p, r - 387.0, v.pos, "", Color32::from_gray(0x70));
             p.text(egui::pos2(r - 316.0, ty), egui::Align2::CENTER_CENTER, if key.is_empty() { "-".to_string() } else { key }, egui::FontId::proportional(13.0), Color32::WHITE);
@@ -916,9 +919,7 @@ impl App {
                     let clip = egui::Rect::from_min_max(egui::pos2(cl + 78.0, top), egui::pos2(cr - 300.0, top + 24.0));
                     p.with_clip_rect(clip).text(egui::pos2(cl + 78.0, ty), egui::Align2::LEFT_CENTER, t.display_title(), theme::bold(15.0), Color32::WHITE);
                 }
-                None => {
-                    p.text(egui::pos2(cl + 78.0, ty), egui::Align2::LEFT_CENTER, "Drag or double-click a track to load it", egui::FontId::proportional(13.0), theme::DIM);
-                }
+                None => {}
             }
             for off in [288.0, 133.0, 77.0] {
                 p.rect_filled(egui::Rect::from_center_size(egui::pos2(cr - off, iy), Vec2::new(1.0, 15.0)), 0.0, Color32::from_gray(0x49));
@@ -1054,7 +1055,12 @@ impl App {
                     self.player.end_scrub(was_playing);
                 }
             }
-            DetailInput::Zoom(f) => self.deck.visible_s = (self.deck.visible_s * f).clamp(1.0, 64.0),
+            DetailInput::Zoom(f) => {
+                self.deck.visible_s = (self.deck.visible_s * f).clamp(1.0, 64.0);
+                if self.prefs.zoom_link && self.prefs.player_layout == PlayerLayout::Two {
+                    self.other_deck.visible_s = self.deck.visible_s;
+                }
+            }
             _ => {}
         }
     }

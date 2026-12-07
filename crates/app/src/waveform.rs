@@ -320,7 +320,10 @@ pub fn overview(
     let p = ui.painter_at(rect);
     p.rect_filled(rect, 0.0, BG);
     let Some(a) = a.filter(|a| a.color_preview.len() >= 6 && a.duration_s > 0.0) else {
-        p.text(rect.center(), egui::Align2::CENTER_CENTER, "not analyzed", egui::FontId::proportional(12.0), Color32::from_gray(90));
+        // An empty deck stays blank, as rekordbox's.
+        if wave.is_some() {
+            p.text(rect.center(), egui::Align2::CENTER_CENTER, "not analyzed", egui::FontId::proportional(12.0), Color32::from_gray(90));
+        }
         return None;
     };
     let dur = a.duration_s;
@@ -534,9 +537,6 @@ pub fn detail(
     let p = ui.painter_at(clip);
     p.rect_filled(clip, 0.0, BG);
     let Some(a) = a.filter(|a| !a.color_detail.is_empty()) else {
-        if half_of.is_none() {
-            p.text(rect.center(), egui::Align2::CENTER_CENTER, "Load a track: double-click it in the list", egui::FontId::proportional(13.0), Color32::from_gray(90));
-        }
         return DetailInput::None;
     };
     let px_per_s = rect.width() / visible_s;

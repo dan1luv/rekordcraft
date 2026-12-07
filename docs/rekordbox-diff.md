@@ -78,3 +78,30 @@
 ## 5. Верхняя панель
 - [x] rekordbox: EXPORT ▾, layout ▾, ◉ запись, info, шестерёнка, облако, индикаторы, часы.
 - [x] У нас лишние элементы: "N tracks in collection", выбор устройства и кнопка "Export selected".
+
+# Второй осмотр (2026-12-07)
+
+Осмотрено в фоновом режиме: CUE/LOOP, 2 PLAYER, Simple Player, Full Browser, раздел Collection, Preferences.
+Почти совпадает: раскладки, нижняя панель CUE/LOOP, раздел Collection (All / Date Added / Genre / Artist / Album).
+
+## 6. Дека
+- [x] Пустая дека: rekordbox ничего не пишет. У нас «not analyzed», «Load a track: double-click it in the list», «Drag or double-click a track to load it».
+- [x] Длина авто-лупа по умолчанию: у rekordbox 8, у нас 4. rekordbox помнит её для каждой деки отдельно, в 2 PLAYER было 8 и 16.
+- [x] 2 PLAYER: справа между деками кнопка-цепочка (общий зум двух волн). У нас её нет.
+
+## 7. Preferences
+- [ ] Отдельное окно macOS (800×828), а не панель поверх главного окна.
+- [ ] Категории PLAN и CLOUD (у нас их нет; можно показать закрытыми).
+- [ ] View: «Show the selected track in the center» и «Highlight played tracks (LINK EXPORT)» + RESET у нас закрыты.
+- [ ] DJ System: настройки CDJ, записываемые на флешку, у нас закрыты:
+  - имя на экране;
+  - цвет фона;
+  - цвет волны BLUE / RGB / 3Band;
+  - положение волны LEFT / CENTER;
+  - деления Time Scale / Phrase.
+- [x] Advanced › rekordbox xml: «Export beat grid information: None / BPM change points» у нас закрыто, хотя экспорт в xml теперь есть.
+- [ ] Advanced › Auto Relocate Search Folders: у rekordbox галочки Music / Movies / Desktop и «Specified user folders». У нас список папок.
+
+## 8. Прочее
+- [x] Меню приложения в строке меню называется «rekordcraft — Export» (заголовок окна), у rekordbox — «rekordbox».
+- [ ] Не осмотрено: меню правого клика по плейлисту/папке (в фоне не открыть), окно Track Information, страница Keyboard.

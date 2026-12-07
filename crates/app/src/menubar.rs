@@ -348,7 +348,7 @@ impl App {
             }
             Cmd::ExportXml => {
                 if let Some(f) = rfd::FileDialog::new().add_filter("rekordbox xml", &["xml"]).set_file_name("rekordbox.xml").save_file() {
-                    self.status = match std::fs::write(&f, rekordcraft_core::rbxml::to_xml(&self.lib)) {
+                    self.status = match std::fs::write(&f, rekordcraft_core::rbxml::to_xml(&self.lib, self.prefs.settings.xml_grid)) {
                         Ok(()) => format!("Exported {} tracks to {}", self.lib.tracks.len(), f.display()),
                         Err(e) => format!("Export failed: {e}"),
                     };

@@ -407,7 +407,8 @@ fn apply(t: &mut Track, x: &RbTrack) {
 /// The collection as rekordbox's XML (its File → Export Collection in xml format): every track
 /// with its beat grid and cues, and the playlist tree. rekordbox and other DJ software can
 /// import the file.
-pub fn to_xml(lib: &Library) -> String {
+/// `with_grid`: write each track's beat grid as its tempo changes (rekordbox's "BPM change points").
+pub fn to_xml(lib: &Library, with_grid: bool) -> String {
     use std::fmt::Write as _;
     let esc = |v: &str| quick_xml::escape::escape(v).into_owned();
     let mut x = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<DJ_PLAYLISTS Version=\"1.0.0\">\n");
@@ -444,7 +445,7 @@ pub fn to_xml(lib: &Library) -> String {
         if let Some(c) = colour_hex(t.color) {
             let _ = write!(x, " Colour=\"{c}\"");
         }
-        let grid = lib.load_analysis(t.id).map(|a| a.sections()).filter(|g| !g.is_empty()).unwrap_or_else(|| t.imported_grid.clone());
+        let grid = if !with_grid { Vec::new() } else { lib.load_analysis(t.id).map(|a| a.sections()).filter(|g| !g.is_empty()).unwrap_or_else(|| t.imported_grid.clone()) };
         if grid.is_empty() && t.cues.is_empty() {
             x.push_str("/>\n");
             continue;
@@ -657,7 +658,7 @@ mod tests {
         let folder = lib.create_node("Sets", 0, true);
         let pl = lib.create_node("Friday", folder, false);
         lib.playlist_mut(pl).unwrap().track_ids = vec![id];
-        let rb = parse(to_xml(&lib).as_bytes()).unwrap();
+        let rb = parse(to_xml(&lib, true).as_bytes()).unwrap();
         assert_eq!(rb.tracks.len(), 1);
         let t = &rb.tracks[0];
         assert_eq!((t.title.as_str(), t.rating, t.color), ("A <b> & \"c\"", 4, 3));

@@ -32,7 +32,7 @@ fn main() -> eframe::Result {
     let _ = Library::default_root();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("rekordcraft — Export")
+            .with_title("rekordcraft")
             .with_inner_size([1440.0, 900.0])
             .with_maximized(true)
             .with_min_inner_size([1000.0, 640.0])
@@ -166,6 +166,8 @@ pub struct Prefs {
     pub sub_browser: bool,
     /// The sub browser beside the list rather than under it.
     pub sub_vertical: bool,
+    /// 2 PLAYER: zooming one waveform zooms the other too (the chain button between them).
+    pub zoom_link: bool,
     /// Layout menu toggles: the deck, the playlist palette, the tree, the Related Tracks panel.
     #[serde(default = "yes")]
     pub show_deck: bool,
@@ -237,6 +239,8 @@ pub struct Settings {
     pub bpm_hi: u16,
     pub analyze_key: bool,
     pub auto_analyze: bool,
+    /// Advanced › rekordbox xml: write the beat grids (BPM change points) into an exported XML.
+    pub xml_grid: bool,
     // DJ System › Device
     pub remove_playlist_tracks: bool,
     pub auto_import_history: bool,
@@ -271,6 +275,7 @@ impl Default for Settings {
             bpm_hi: 180,
             analyze_key: true,
             auto_analyze: true,
+            xml_grid: true,
             remove_playlist_tracks: true,
             auto_import_history: false,
             rekordbox_xml: None,
@@ -362,6 +367,7 @@ impl Default for Prefs {
             palette_open: false,
             sub_browser: false,
             sub_vertical: false,
+            zoom_link: false,
             show_deck: true,
             show_palette: true,
             tree_collapsed: false,

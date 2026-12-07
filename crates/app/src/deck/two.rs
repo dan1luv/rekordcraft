@@ -231,6 +231,36 @@ impl App {
             self.deck.visible_s = z;
             self.other_deck.visible_s = z;
         }
+        // rekordbox's chain at the right, between the two waveforms: links their zoom.
+        let link = egui::Rect::from_center_size(egui::pos2(center.right() - 16.0, rect.top() + 203.0), Vec2::splat(20.0));
+        let on = self.prefs.zoom_link;
+        let r = ui.interact(link, ui.scope_id().with("two-link"), egui::Sense::click()).on_hover_text("Link the zoom of the two waveforms");
+        let c = if on { theme::ACCENT } else if r.hovered() { Color32::WHITE } else { Color32::from_gray(0x90) };
+        let p = ui.painter();
+        p.circle_stroke(link.center(), 9.0, egui::Stroke::new(1.0, Color32::from_gray(0x50)));
+        // Two links of a chain, at 45°.
+        let d = Vec2::new(2.4, -2.4);
+        for k in [-1.0f32, 1.0] {
+            let o = link.center() + d * k;
+            let a = o;
+            let pts: Vec<egui::Pos2> = (0..=16)
+                .map(|i| {
+                    let t = std::f32::consts::TAU * i as f32 / 16.0;
+                    // An ellipse along the 45° axis.
+                    let (x, y) = (3.6 * t.cos(), 1.9 * t.sin());
+                    let s = std::f32::consts::FRAC_1_SQRT_2;
+                    a + Vec2::new((x + y) * s, (-x + y) * s)
+                })
+                .collect();
+            p.add(egui::Shape::line(pts, egui::Stroke::new(1.4, c)));
+        }
+        if r.clicked() {
+            self.prefs.zoom_link = !on;
+            if !on {
+                self.other_deck.visible_s = self.deck.visible_s;
+            }
+            self.save_prefs();
+        }
     }
 
     /// The vertical crossfader between A (top) and B (bottom); double-click centres it.
@@ -325,6 +355,11 @@ impl App {
             p.text(egui::pos2(cr - 275.0, iy), egui::Align2::CENTER_CENTER, fmt_clock(v.pos), f.clone(), Color32::from_gray(0x70));
             p.text(egui::pos2(cr - 207.0, iy), egui::Align2::CENTER_CENTER, if key.is_empty() { "-".to_string() } else { key }, f.clone(), Color32::WHITE);
             p.text(egui::pos2(cr - 140.0, iy), egui::Align2::CENTER_CENTER, format_bpm(bpm), f, Color32::WHITE);
+        } else {
+            // An empty deck shows its clocks at zero, dimmed.
+            let f = egui::FontId::proportional(13.0);
+            p.text(egui::pos2(cr - 329.0, iy), egui::Align2::CENTER_CENTER, format!("-{}", fmt_clock(0.0)), f.clone(), Color32::from_gray(0x50));
+            p.text(egui::pos2(cr - 275.0, iy), egui::Align2::CENTER_CENTER, fmt_clock(0.0), f, Color32::from_gray(0x50));
         }
         if self.player.is_loading() {
             p.text(egui::pos2(cl + 52.0, top + pl.info_y), egui::Align2::LEFT_CENTER, "Loading…", egui::FontId::proportional(11.0), theme::DIM);
