@@ -44,6 +44,16 @@ impl Kind {
         }
     }
 
+    /// How many variants rekordbox offers of this kind in a mood (Intro 1–2, Up 1–3,
+    /// Chorus 1–2 and Outro 1–2 in the High mood).
+    pub fn variants(self, mood: Mood) -> u8 {
+        match (mood, self) {
+            (Mood::High, Kind::Up) => 3,
+            (Mood::High, Kind::Intro | Kind::Chorus | Kind::Outro) => 2,
+            _ => 1,
+        }
+    }
+
     /// Phrase kind code in `PSSI` for a mood.
     fn code(self, mood: Mood) -> u16 {
         match (mood, self) {
@@ -67,6 +77,21 @@ pub struct Phrase {
     /// Index (0-based) of the beat the phrase starts on.
     pub beat: usize,
     pub kind: Kind,
+    /// High mood: which Intro, Up, Chorus or Outro (rekordbox's "Up 3", "Chorus 1"); 0 or 1
+    /// is the first.
+    #[serde(default)]
+    pub variant: u8,
+}
+
+impl Phrase {
+    /// The name rekordbox shows, with the variant number where the mood has variants.
+    pub fn label(&self, mood: Mood) -> String {
+        if self.kind.variants(mood) > 1 {
+            format!("{} {}", self.kind.label(), self.variant.max(1))
+        } else {
+            self.kind.label()
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -223,7 +248,7 @@ pub fn detect(a: &Analysis) -> Option<Phrases> {
         }
     }
 
-    let phrases = segs.iter().zip(&kinds).map(|(s, k)| Phrase { beat: starts[s.0], kind: *k }).collect();
+    let phrases = segs.iter().zip(&kinds).map(|(s, k)| Phrase { beat: starts[s.0], kind: *k, variant: 1 }).collect();
     Some(Phrases { mood, phrases, end_beat: a.beats.len() - 1 })
 }
 
@@ -285,9 +310,15 @@ pub fn pssi_payload(p: &Phrases) -> Vec<u8> {
         e[0..2].copy_from_slice(&(i as u16 + 1).to_be_bytes());
         e[2..4].copy_from_slice(&(ph.beat as u16 + 1).to_be_bytes());
         e[4..6].copy_from_slice(&ph.kind.code(p.mood).to_be_bytes());
-        // High-mood variant flags: plain "Intro 1", "Chorus 1"...
-        if p.mood == Mood::High && matches!(ph.kind, Kind::Intro | Kind::Chorus | Kind::Outro) {
-            e[7] = 1;
+        // High-mood variant flags, as rekordbox writes them: k1 set for Intro 1, Chorus 1 and
+        // Outro 1 (clear for the 2s); for Up, k3 marks Up 2 and k2 Up 3.
+        if p.mood == Mood::High {
+            match (ph.kind, ph.variant.max(1)) {
+                (Kind::Intro | Kind::Chorus | Kind::Outro, v) => e[7] = u8::from(v != 2),
+                (Kind::Up, 2) => e[19] = 1,
+                (Kind::Up, 3) => e[9] = 1,
+                _ => {}
+            }
         }
         b.extend(e);
     }
@@ -301,6 +332,30 @@ pub fn pssi_payload(p: &Phrases) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Variant flags as rekordbox writes them (seen in its own analysis: Intro 2 has k1 clear,
+    /// Chorus 1 k1 set, Up 3 k2 set).
+    #[test]
+    fn pssi_variant_flags() {
+        let ph = |kind, variant| Phrase { beat: 0, kind, variant };
+        let p = Phrases {
+            mood: Mood::High,
+            phrases: vec![ph(Kind::Intro, 2), ph(Kind::Chorus, 1), ph(Kind::Up, 3), ph(Kind::Up, 2), ph(Kind::Up, 1), ph(Kind::Outro, 1)],
+            end_beat: 64,
+        };
+        let mut b = pssi_payload(&p);
+        let c = p.phrases.len() as u8;
+        for (i, byte) in b[6..].iter_mut().enumerate() {
+            *byte ^= MASK[i % 19].wrapping_add(c) ^ 0x80;
+        }
+        let flags: Vec<(u8, u8, u8)> = (0..p.phrases.len()).map(|k| {
+            let e = &b[20 + 24 * k..44 + 24 * k];
+            (e[7], e[9], e[19])
+        }).collect();
+        assert_eq!(flags, vec![(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1), (0, 0, 0), (1, 0, 0)]);
+        assert_eq!(p.phrases[2].label(Mood::High), "Up 3");
+        assert_eq!(ph(Kind::Down, 0).label(Mood::High), "Down");
+    }
     use crate::analysis::{Analysis, Beat};
 
     /// A 128 BPM track built from sections of (bars, low, mid, high) levels.

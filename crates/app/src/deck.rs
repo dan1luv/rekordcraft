@@ -1938,31 +1938,35 @@ impl App {
             self.edit_phrases(|_, p| {
                 if let Some(p) = p {
                     let i = p.phrases.iter().rposition(|x| x.beat < bar).map_or(0, |i| i + 1);
-                    let kind = p.phrases.get(i.saturating_sub(1)).map_or(Kind::Intro, |x| x.kind);
-                    p.phrases.insert(i, Phrase { beat: bar, kind });
+                    let (kind, variant) = p.phrases.get(i.saturating_sub(1)).map_or((Kind::Intro, 1), |x| (x.kind, x.variant));
+                    p.phrases.insert(i, Phrase { beat: bar, kind, variant });
                 }
             });
         }
         // The kind of the phrase at the playhead; the menu also holds the mood and detection.
         let dd = at(0.660, 80.0, 22.0);
-        let cur_kind = cur.and_then(|i| phrases.as_ref().map(|p| p.phrases[i].kind));
+        let cur_phrase = cur.and_then(|i| phrases.as_ref().map(|p| p.phrases[i]));
         ui.painter().rect_filled(dd, 1.0, box_fill);
         let enabled_dd = phrases.is_some() || has;
-        let label = cur_kind.map(|k| k.label()).unwrap_or_default();
+        let label = cur_phrase.map(|x| x.label(mood)).unwrap_or_default();
         ui.painter().text(egui::pos2(dd.left() + 8.0, dd.center().y), egui::Align2::LEFT_CENTER, label, theme::bold(10.0), Color32::from_gray(0xe0));
         let chev = egui::pos2(dd.right() - 10.0, dd.center().y);
         ui.painter().line_segment([chev + Vec2::new(-3.5, -1.5), chev + Vec2::new(0.0, 2.0)], egui::Stroke::new(1.2, Color32::from_gray(if enabled_dd { 0xc0 } else { 0x55 })));
         ui.painter().line_segment([chev + Vec2::new(0.0, 2.0), chev + Vec2::new(3.5, -1.5)], egui::Stroke::new(1.2, Color32::from_gray(if enabled_dd { 0xc0 } else { 0x55 })));
         let dd_resp = ui.interact(dd, ui.scope_id().with("p-kind"), if enabled_dd { egui::Sense::click() } else { egui::Sense::hover() });
-        let mut set_kind: Option<Kind> = None;
+        let mut set_kind: Option<(Kind, u8)> = None;
         let mut set_mood: Option<Mood> = None;
         let mut redetect = false;
         egui::Popup::menu(&dd_resp).show(|ui| {
             ui.set_min_width(140.0);
             if cur.is_some() {
                 for k in phrase_kinds(mood) {
-                    if ui.selectable_label(Some(k) == cur_kind, k.label()).clicked() {
-                        set_kind = Some(k);
+                    for v in 1..=k.variants(mood) {
+                        let item = Phrase { beat: 0, kind: k, variant: v };
+                        let on = cur_phrase.is_some_and(|c| c.kind == k && c.variant.max(1) == v);
+                        if ui.selectable_label(on, item.label(mood)).clicked() {
+                            set_kind = Some((k, v));
+                        }
                     }
                 }
                 ui.separator();
@@ -1978,10 +1982,11 @@ impl App {
                 redetect = true;
             }
         });
-        if let (Some(i), Some(k)) = (cur, set_kind) {
+        if let (Some(i), Some((k, v))) = (cur, set_kind) {
             self.edit_phrases(|_, p| {
                 if let Some(p) = p {
                     p.phrases[i].kind = k;
+                    p.phrases[i].variant = v;
                 }
             });
         }
@@ -2001,6 +2006,7 @@ impl App {
                                 k => k,
                             };
                         }
+                        x.variant = x.variant.clamp(1, x.kind.variants(m));
                     }
                 }
             });

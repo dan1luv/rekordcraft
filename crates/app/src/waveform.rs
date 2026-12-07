@@ -401,7 +401,7 @@ pub fn phrase_strip(p: &egui::Painter, rect: Rect, a: &Analysis) {
         }
         p.rect_filled(block, 0.0, phrase_color(phrase.kind));
         let room = block.width() - 5.0;
-        let name = phrase.kind.label().to_uppercase();
+        let name = phrase.label(ph.mood).to_uppercase();
         let fits = |t: &str| p.layout_no_wrap(t.to_string(), font.clone(), Color32::WHITE).size().x <= room;
         let mut text = name.clone();
         if !fits(&text) {
@@ -761,7 +761,7 @@ pub fn detail(
             let band = Rect::from_min_max(Pos2::new(x0, rect.bottom() - h), Pos2::new(x1, rect.bottom()));
             p.rect_filled(band, 0.0, phrase_color(phrase.kind));
             let tx = x0.max(rect.left()).min(x1 - 50.0).max(x0) + 4.0;
-            p.with_clip_rect(band).text(Pos2::new(tx, band.center().y), egui::Align2::LEFT_CENTER, phrase.kind.label().to_uppercase(), font.clone(), Color32::WHITE);
+            p.with_clip_rect(band).text(Pos2::new(tx, band.center().y), egui::Align2::LEFT_CENTER, phrase.label(ph.mood).to_uppercase(), font.clone(), Color32::WHITE);
         }
     }
 
