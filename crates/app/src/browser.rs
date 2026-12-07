@@ -255,21 +255,10 @@ fn header_cell_bg(ui: &mut egui::Ui) {
     ui.painter().line_segment([r.right_top(), r.right_bottom()], egui::Stroke::new(1.0, egui::Color32::from_gray(0x14)));
 }
 
-/// The Preview column: the track's colour waveform, mirrored around the middle.
-fn list_thumb(ui: &mut egui::Ui, t: &[u8]) {
+/// The Preview column: the track's waveform in the player's colour mode.
+fn list_thumb(ui: &mut egui::Ui, t: &[u8], color: crate::waveform::WaveColor) {
     let r = ui.max_rect().shrink2(egui::vec2(2.0, 3.0));
-    let n = t.len() / 4;
-    if n == 0 {
-        return;
-    }
-    let w = r.width() / n as f32;
-    let mid = r.center().y;
-    let p = ui.painter();
-    for (i, c) in t.chunks_exact(4).enumerate() {
-        let h = f32::from(c[0]) / 255.0 * r.height() / 2.0;
-        let x = r.left() + i as f32 * w;
-        p.rect_filled(egui::Rect::from_min_max(egui::pos2(x, mid - h), egui::pos2(x + w, mid + h)), 0.0, egui::Color32::from_rgb(c[1], c[2], c[3]));
-    }
+    crate::waveform::list_thumb(ui.painter(), r, t, color);
 }
 
 /// Where the preview should play from.
@@ -894,7 +883,7 @@ impl App {
                                 }
                                 Col::Preview => {
                                     match this.thumbs.get(id) {
-                                        Some(th) => list_thumb(ui, &th),
+                                        Some(th) => list_thumb(ui, &th, this.prefs.wave_color()),
                                         None if t.analyzed => missing_thumb.borrow_mut().push(id),
                                         None => {}
                                     }

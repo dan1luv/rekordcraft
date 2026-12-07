@@ -227,6 +227,48 @@ fn three_band_column(p: &egui::Painter, x: f32, w: f32, mid_y: f32, half: f32, b
     }
 }
 
+/// The track list's Preview cell: [`Analysis::list_thumb`] drawn in the player's colour mode.
+pub fn list_thumb(p: &egui::Painter, r: Rect, t: &[u8], color: WaveColor) {
+    use rekordcraft_core::analysis::{THUMB_COLS, THUMB_STRIDE};
+    if t.len() < THUMB_COLS * THUMB_STRIDE {
+        return;
+    }
+    let cols = t.chunks_exact(THUMB_STRIDE);
+    let w = r.width() / THUMB_COLS as f32;
+    let mid = r.center().y;
+    let half = r.height() / 2.0;
+    let has_3band = cols.clone().any(|c| c[6..9].iter().any(|&b| b > 0));
+    let has_blue = cols.clone().any(|c| c[4] > 0);
+    for (i, c) in cols.enumerate() {
+        let x = r.left() + i as f32 * w;
+        let bar = |h: f32| Rect::from_min_max(Pos2::new(x, mid - h * half), Pos2::new(x + w, mid + h * half));
+        match color {
+            WaveColor::ThreeBand if has_3band => {
+                // As the players' track lists show it: not mirrored but standing on the
+                // bottom, the bands stacked — a blue bass body, a thin amber band of mids on
+                // it, the highs as white spikes on top.
+                let b = [c[6], c[7], c[8]].map(|v| f32::from(v) / 255.0);
+                let mut y = r.bottom();
+                // A power curve, so breakdowns drop as clearly as they do there.
+                for (h, col) in [(0.68 * b[0].powf(1.8), LOW), (0.12 * b[1], MID), (0.3 * b[2].powf(1.4), HIGH)] {
+                    let top = (y - h * r.height()).max(r.top());
+                    if y - top >= 0.3 {
+                        p.rect_filled(Rect::from_min_max(Pos2::new(x, top), Pos2::new(x + w, y)), 0.0, col);
+                    }
+                    y = top;
+                }
+            }
+            WaveColor::Blue if has_blue => {
+                let col = overview_mix(WaveColor::Blue, white_rel(f32::from(c[5]) / 7.0));
+                p.rect_filled(bar(f32::from(c[4]) / 31.0), 0.0, col);
+            }
+            _ => {
+                p.rect_filled(bar(f32::from(c[0]) / 255.0), 0.0, Color32::from_rgb(c[1], c[2], c[3]));
+            }
+        }
+    }
+}
+
 /// Fill a waveform mirrored around `mid` through the given (x, half-height, colour) points,
 /// as one mesh: heights and colours blend between points, with no seams between columns.
 fn envelope(p: &egui::Painter, mid: f32, pts: impl Iterator<Item = (f32, f32, Color32)>) {

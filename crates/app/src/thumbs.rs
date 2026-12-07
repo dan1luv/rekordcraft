@@ -17,7 +17,7 @@ pub struct Thumbs {
 }
 
 fn thumb_path(root: &std::path::Path, id: u32) -> PathBuf {
-    root.join("analysis").join(format!("{id}.thumb3"))
+    root.join("analysis").join(format!("{id}.thumb4"))
 }
 
 impl Thumbs {
@@ -28,7 +28,7 @@ impl Thumbs {
         std::thread::spawn(move || {
             for id in req {
                 let path = thumb_path(&r, id);
-                let t = std::fs::read(&path).ok().filter(|t| t.len() == 400).unwrap_or_else(|| {
+                let t = std::fs::read(&path).ok().filter(|t| t.len() == rekordcraft_core::analysis::THUMB_COLS * rekordcraft_core::analysis::THUMB_STRIDE).unwrap_or_else(|| {
                     let t = Library::load_analysis_at(&r, id).map(|a| a.list_thumb()).unwrap_or_default();
                     if !t.is_empty() {
                         let _ = std::fs::write(&path, &t);

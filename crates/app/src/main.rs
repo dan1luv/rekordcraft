@@ -839,6 +839,7 @@ impl App {
                         a.three_band = detail;
                         a.three_band_preview = preview;
                         let _ = self.lib.store_analysis(id, &a);
+                        self.thumbs.update(id, &a);
                         self.waveform_cache.insert(id, Arc::new(a));
                     }
                 }

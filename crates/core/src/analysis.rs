@@ -67,6 +67,11 @@ pub struct Analysis {
 /// The current [`Analysis::timeline`].
 pub const TIMELINE: u8 = 1;
 
+/// Columns of [`Analysis::list_thumb`].
+pub const THUMB_COLS: usize = 100;
+/// Bytes per column of [`Analysis::list_thumb`].
+pub const THUMB_STRIDE: usize = 9;
+
 impl Analysis {
     /// Time of the first downbeat (beat number 1), or the first beat.
     /// Move the waveforms of an analysis made on the old timeline `lead_s` seconds later.
@@ -199,17 +204,24 @@ impl Analysis {
         [ch(v[0]), ch(v[1]), ch(v[2])]
     }
 
-    /// A small colour waveform for track lists: 100 columns × `height, r, g, b`.
+    /// A small waveform for track lists, in every colour mode: [`THUMB_COLS`] columns ×
+    /// `height, r, g, b` (RGB), `height, whiteness` (BLUE, from `preview`, height 0–31,
+    /// whiteness 0–7) and `low, mid, high` (3Band, 0–255 against the loudest; all zero when
+    /// the analysis has no 3-band data).
     pub fn list_thumb(&self) -> Vec<u8> {
-        const N: usize = 100;
+        const N: usize = THUMB_COLS;
         let cols = self.color_preview.len() / 6;
         if cols == 0 {
             return Vec::new();
         }
+        let range = |i: usize, cols: usize| (i * cols / N, ((i + 1) * cols / N).max(i * cols / N + 1).min(cols));
         let means = self.band_means();
-        let mut out = Vec::with_capacity(N * 4);
+        let tb = &self.three_band_preview;
+        let tb_cols = tb.len() / 3;
+        let tb_top = f32::from(tb.iter().copied().max().unwrap_or(0)).max(1.0);
+        let mut out = Vec::with_capacity(N * THUMB_STRIDE);
         for i in 0..N {
-            let (a, b) = (i * cols / N, ((i + 1) * cols / N).max(i * cols / N + 1).min(cols));
+            let (a, b) = range(i, cols);
             let mut h = 0u8;
             let mut sum = [0f32; 6];
             for c in self.color_preview[a * 6..b * 6].chunks_exact(6) {
@@ -222,6 +234,28 @@ impl Analysis {
             let avg = [0, 0, 0, (sum[3] / n) as u8, (sum[4] / n) as u8, (sum[5] / n) as u8];
             let [r, g, bl] = Analysis::preview_color(&avg, means);
             out.extend_from_slice(&[h, r, g, bl]);
+            // BLUE: the tallest column of the mono preview, and its mean whiteness.
+            let (mut bh, mut white, mut wn) = (0u8, 0f32, 0f32);
+            if !self.preview.is_empty() {
+                let (a, b) = range(i, self.preview.len());
+                for &byte in &self.preview[a..b] {
+                    bh = bh.max(byte & 31);
+                    white += f32::from(byte >> 5);
+                    wn += 1.0;
+                }
+            }
+            out.extend_from_slice(&[bh, (white / wn.max(1.0)).round() as u8]);
+            // 3Band: each band's peak over the span.
+            let mut band = [0u8; 3];
+            if tb_cols > 0 {
+                let (a, b) = range(i, tb_cols);
+                for c in tb[a * 3..b * 3].chunks_exact(3) {
+                    for k in 0..3 {
+                        band[k] = band[k].max((f32::from(c[k]) / tb_top * 255.0) as u8);
+                    }
+                }
+            }
+            out.extend_from_slice(&band);
         }
         out
     }
