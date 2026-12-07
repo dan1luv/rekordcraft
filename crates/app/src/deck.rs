@@ -823,22 +823,26 @@ impl App {
             draw_icon(ui.painter(), r, icon, c);
             resp
         };
-        if boxed(ui, at(11.0, 28.5, 26.0, 26.0), "prev-track", Icon::PrevTrack, true).on_hover_text("Previous track in the list").clicked() {
-            self.step_track(-1);
+        if boxed(ui, at(11.0, 28.5, 26.0, 26.0), "prev-track", Icon::PrevTrack, true).on_hover_text("Track Search (back):\nPlays from the start of the current track. Press twice in a row to go to the start of the previous track.").clicked() {
+            if v.loaded && v.pos > 1.0 {
+                self.player.seek(0.0);
+            } else {
+                self.step_track(-1);
+            }
         }
-        if boxed(ui, at(42.0, 28.5, 26.0, 26.0), "next-track", Icon::NextTrack, true).on_hover_text("Next track in the list").clicked() {
+        if boxed(ui, at(42.0, 28.5, 26.0, 26.0), "next-track", Icon::NextTrack, true).on_hover_text("Track Search (forward):\nGoes to the start of the next track.").clicked() {
             self.step_track(1);
         }
         let jump = self.beat_period() * f64::from(self.deck.jump_beats);
-        if boxed(ui, at(11.0, 74.0, 26.0, 26.0), "jump-back", Icon::Back, v.loaded).on_hover_text("Beat jump back").clicked() {
+        if boxed(ui, at(11.0, 74.0, 26.0, 26.0), "jump-back", Icon::Back, v.loaded).on_hover_text("Jump back").clicked() {
             self.player.seek((v.pos - jump).max(0.0));
         }
-        if boxed(ui, at(42.0, 74.0, 26.0, 26.0), "jump-fwd", Icon::Forward, v.loaded).on_hover_text("Beat jump forward").clicked() {
+        if boxed(ui, at(42.0, 74.0, 26.0, 26.0), "jump-fwd", Icon::Forward, v.loaded).on_hover_text("Jump forward").clicked() {
             self.player.seek((v.pos + jump).min(v.dur));
         }
         // Beat jump size: the size with a ⌄ under it; a menu of sizes.
         let size_r = at(11.0, 104.0, 57.0, 26.0);
-        let resp = row_box(ui, size_r, "jump-size", Color32::from_gray(0x28), true).on_hover_text("Beat jump size");
+        let resp = row_box(ui, size_r, "jump-size", Color32::from_gray(0x28), true).on_hover_text("Change the number of beats to jump");
         let p = ui.painter();
         p.text(size_r.center() - Vec2::new(0.0, 5.0), egui::Align2::CENTER_CENTER, fmt_jump(self.deck.jump_beats), theme::bold(9.0), Color32::WHITE);
         p.text(size_r.center() + Vec2::new(0.0, 6.0), egui::Align2::CENTER_CENTER, "⌄", egui::FontId::proportional(11.0), Color32::WHITE);
@@ -1474,8 +1478,10 @@ enum GridIcon {
     RemoveAfter,
     Undo,
     Redo,
-    Reset,
+    /// Metronome on/off: a crossed box, as rekordbox's.
     Metronome,
+    /// Metronome volume: a blue level bar (0–2) by a white block.
+    MetronomeVolume(u8),
     Lock(bool),
 }
 
@@ -1547,14 +1553,15 @@ fn draw_grid_icon(p: &egui::Painter, rect: egui::Rect, icon: GridIcon, c: Color3
             p.add(egui::Shape::line(pts, st));
             p.add(egui::Shape::convex_polygon(vec![end + Vec2::new(-2.5, -1.0), end + Vec2::new(2.5, -1.0), end + Vec2::new(0.0, 3.0)], c, egui::Stroke::NONE));
         }
-        GridIcon::Reset => {
+        GridIcon::Metronome => {
             let r = egui::Rect::from_center_size(o, Vec2::new(10.0, 12.0));
             p.rect_stroke(r, 1.0, st, egui::StrokeKind::Inside);
             p.line_segment([v(-6.0, -7.0), v(6.0, 7.0)], egui::Stroke::new(1.6, c));
         }
-        GridIcon::Metronome => {
-            p.rect_filled(egui::Rect::from_center_size(v(-3.0, 1.0), Vec2::new(1.5, 8.0)), 0.0, c);
-            p.rect_filled(egui::Rect::from_center_size(v(2.0, 0.0), Vec2::new(4.0, 12.0)), 0.0, Color32::WHITE);
+        GridIcon::MetronomeVolume(level) => {
+            let h = [5.0, 8.0, 11.0][level.min(2) as usize];
+            p.rect_filled(egui::Rect::from_min_size(v(-4.0, 6.0 - h), Vec2::new(1.8, h)), 0.0, Color32::from_rgb(0x2e, 0x86, 0xff));
+            p.rect_filled(egui::Rect::from_center_size(v(2.0, 0.0), Vec2::new(4.0, 12.0)), 0.0, c);
         }
         GridIcon::Lock(locked) => {
             let body = egui::Rect::from_center_size(v(0.0, 2.5), Vec2::new(11.0, 8.0));
@@ -1594,9 +1601,12 @@ impl App {
     /// The waveform ☰ menu, with rekordbox's items.
     fn deck_menu(&mut self, ui: &mut egui::Ui) {
         let id = self.deck.track_id;
+        theme::rb_menu_style(ui);
         ui.menu_button("Change waveform color", |ui| {
+            theme::rb_menu_style(ui);
             for c in waveform::WaveColor::ALL {
-                if ui.radio(self.prefs.wave_color() == c, c.label()).clicked() {
+                let label = if c == waveform::WaveColor::Blue { "Blue" } else { c.label() };
+                if theme::menu_tick(ui, self.prefs.wave_color() == c, true, label) {
                     self.prefs.set_wave_color(c);
                     self.save_prefs();
                     ui.close();
@@ -1609,8 +1619,9 @@ impl App {
         }
         ui.separator();
         ui.menu_button("Beat Count Display", |ui| {
+            theme::rb_menu_style(ui);
             for c in waveform::BeatCount::ALL {
-                if ui.radio(self.prefs.beat_count == c, c.label()).clicked() {
+                if theme::menu_tick(ui, self.prefs.beat_count == c, true, c.label()) {
                     self.prefs.beat_count = c;
                     self.save_prefs();
                     ui.close();
@@ -1621,6 +1632,7 @@ impl App {
         let devices = self.devices.clone();
         ui.add_enabled_ui(id.is_some() && !devices.is_empty() && !self.jobs.busy(), |ui| {
             ui.menu_button("Export Track", |ui| {
+                theme::rb_menu_style(ui);
                 for d in devices {
                     let name = d.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| d.display().to_string());
                     if ui.button(name).clicked() {
@@ -1641,8 +1653,9 @@ impl App {
         }
         ui.separator();
         ui.menu_button("Active Loop Playback", |ui| {
-            for (on, label) in [(true, "On"), (false, "Off")] {
-                if ui.radio(self.prefs.active_loop == on, label).on_hover_text("On: the track's first memory loop starts looping when playback reaches it").clicked() {
+            theme::rb_menu_style(ui);
+            for (on, label) in [(true, "Enable"), (false, "Disable")] {
+                if theme::menu_tick(ui, self.prefs.active_loop == on, true, label) {
                     self.prefs.active_loop = on;
                     self.save_prefs();
                     ui.close();
@@ -1651,8 +1664,9 @@ impl App {
         });
         ui.separator();
         ui.menu_button("Click on the waveform for PLAY and CUE", |ui| {
-            for (on, label) in [(true, "On"), (false, "Off")] {
-                if ui.radio(self.prefs.click_wave_cue == on, label).on_hover_text("On: a click on the full waveform while paused also sets the cue point there").clicked() {
+            theme::rb_menu_style(ui);
+            for (on, label) in [(true, "Enable"), (false, "Disable")] {
+                if theme::menu_tick(ui, self.prefs.click_wave_cue == on, true, label) {
                     self.prefs.click_wave_cue = on;
                     self.save_prefs();
                     ui.close();
@@ -1766,7 +1780,7 @@ impl App {
             clicked
         };
 
-        if button(ui, 0.0569, 24.0, GridIcon::Downbeat, can_edit, true, "Set beat 1 exactly at the playhead", "g-down") {
+        if button(ui, 0.0569, 24.0, GridIcon::Downbeat, can_edit, true, "Move the first beat of the grid to the current position", "g-down") {
             self.grid_op(pos, |s, k, t| an::set_downbeat(s, k, t));
         }
 
@@ -1809,35 +1823,35 @@ impl App {
         if can_edit && pressed(ui, &tap) {
             self.tap(now, pos);
         }
-        tap.on_hover_text("Tap along with the beat (4 taps or more)");
+        tap.on_hover_text("Set the BPM by tap interval");
 
         let step = if fine { 1.0 } else { 5.0 };
-        if button(ui, 0.1378, 25.0, GridIcon::ShiftLeft, can_edit, true, "Move the grid earlier by 5 ms (Shift: 1 ms)", "g-sl") {
+        if button(ui, 0.1378, 25.0, GridIcon::ShiftLeft, can_edit, true, "Shift the beat grid to the left", "g-sl") {
             self.grid_op(pos, |s, k, _| an::shift_sections(s, k, -step));
         }
-        if button(ui, 0.1584, 25.0, GridIcon::ShiftRight, can_edit, true, "Move the grid later by 5 ms (Shift: 1 ms)", "g-sr") {
+        if button(ui, 0.1584, 25.0, GridIcon::ShiftRight, can_edit, true, "Shift the beat grid to the right", "g-sr") {
             self.grid_op(pos, |s, k, _| an::shift_sections(s, k, step));
         }
         let d = if fine { 0.1 } else { 0.01 };
-        if button(ui, 0.179, 25.0, GridIcon::Wider, can_edit, true, "Wider beat interval: −0.01 BPM (Shift: −0.1)", "g-wide") {
+        if button(ui, 0.179, 25.0, GridIcon::Wider, can_edit, true, "Widen the beat interval", "g-wide") {
             self.grid_op(pos, |s, k, t| {
                 let b = s[k].bpm - d;
                 an::set_section_bpm(s, k, t, b)
             });
         }
-        if button(ui, 0.1988, 25.0, GridIcon::Narrower, can_edit, true, "Narrower beat interval: +0.01 BPM (Shift: +0.1)", "g-narrow") {
+        if button(ui, 0.1988, 25.0, GridIcon::Narrower, can_edit, true, "Narrow the beat interval", "g-narrow") {
             self.grid_op(pos, |s, k, t| {
                 let b = s[k].bpm + d;
                 an::set_section_bpm(s, k, t, b)
             });
         }
-        if button(ui, 0.2219, 25.0, GridIcon::Double, can_edit, true, "Double the BPM", "g-x2") {
+        if button(ui, 0.2219, 25.0, GridIcon::Double, can_edit, true, "Double the BPM value", "g-x2") {
             self.grid_op(pos, |s, k, t| {
                 let b = s[k].bpm * 2.0;
                 an::set_section_bpm(s, k, t, b)
             });
         }
-        if button(ui, 0.2409, 25.0, GridIcon::Half, can_edit, true, "Halve the BPM", "g-half") {
+        if button(ui, 0.2409, 25.0, GridIcon::Half, can_edit, true, "Halve the BPM value", "g-half") {
             self.grid_op(pos, |s, k, t| {
                 let b = s[k].bpm / 2.0;
                 an::set_section_bpm(s, k, t, b)
@@ -1851,33 +1865,38 @@ impl App {
         if can_edit && r.clicked() {
             self.deck.grid_marker = if marking { None } else { a.map(|a| a.snap_to_beat(pos * 1000.0) / 1000.0) };
         }
-        r.on_hover_text("Edit the grid from the beat at the playhead on, for tracks whose tempo changes. Click again to edit the whole section.");
+        r.on_hover_text(if marking { "Adjust from the current position (click: whole track)" } else { "Adjust from the current position" });
         let sections = a.map_or(0, |a| a.sections().len());
-        if button(ui, 0.2847, 21.0, GridIcon::RemoveAfter, can_edit && sections > 1, true, "Remove the tempo changes after the playhead", "g-after") {
+        if button(ui, 0.2847, 21.0, GridIcon::RemoveAfter, can_edit && sections > 1, true, "Adjust over the whole track (remove the tempo changes after the playhead)", "g-after") {
             self.deck.grid_marker = None;
             self.grid_op(pos, |s, _, t| an::remove_sections_after(s, t));
         }
-        if button(ui, 0.3094, 16.0, GridIcon::Undo, !locked && !self.deck.undo.is_empty(), false, "Undo grid edit", "g-undo") {
+        if button(ui, 0.3094, 16.0, GridIcon::Undo, !locked && !self.deck.undo.is_empty(), false, "Undo", "g-undo") {
             self.grid_undo(false);
         }
-        if button(ui, 0.3276, 16.0, GridIcon::Redo, !locked && !self.deck.redo.is_empty(), false, "Redo grid edit", "g-redo") {
+        if button(ui, 0.3276, 16.0, GridIcon::Redo, !locked && !self.deck.redo.is_empty(), false, "Redo", "g-redo") {
             self.grid_undo(true);
         }
-        if button(ui, 0.344, 22.0, GridIcon::Reset, !locked && !self.deck.undo.is_empty(), true, "Undo all grid edits of this track", "g-reset") {
-            while !self.deck.undo.is_empty() {
-                self.grid_undo(false);
-            }
-        }
-        // Metronome: blue while it clicks.
+        // rekordbox's pair: the metronome on/off box, then its volume.
         let on = self.deck.metronome;
-        let mr = at(0.3639, 22.0, 22.0);
-        let r = row_box(ui, mr, "g-metro", box_fill, v.loaded && has);
-        let c = if !(v.loaded && has) { Color32::from_gray(0x55) } else if on { Color32::from_rgb(0x2e, 0x86, 0xff) } else { Color32::from_gray(0x90) };
-        draw_grid_icon(ui.painter(), mr, GridIcon::Metronome, c);
-        if v.loaded && has && r.clicked() {
+        let can = v.loaded && has;
+        let mr = at(0.344, 22.0, 22.0);
+        let r = row_box(ui, mr, "g-metro", if on && can { theme::ACCENT } else { box_fill }, can);
+        draw_grid_icon(ui.painter(), mr, GridIcon::Metronome, if on && can { Color32::WHITE } else { icon_color(can, r.hovered()) });
+        if can && r.clicked() {
             self.deck.metronome = !on;
         }
-        r.on_hover_text("Metronome: click on every beat while playing (higher on beat 1)");
+        r.on_hover_text("Metronome on/off");
+        let level = self.prefs.settings.click_level.min(2);
+        let vr = at(0.3639, 22.0, 22.0);
+        let r = row_box(ui, vr, "g-metro-vol", box_fill, true);
+        draw_grid_icon(ui.painter(), vr, GridIcon::MetronomeVolume(level), icon_color(true, r.hovered()));
+        if r.clicked() {
+            self.prefs.settings.click_level = (level + 1) % 3;
+            crate::audio::CLICK_LEVEL.store(self.prefs.settings.click_level, std::sync::atomic::Ordering::Relaxed);
+            self.save_prefs();
+        }
+        r.on_hover_text(format!("Metronome volume: {}", ["Small", "Middle", "Large"][level as usize]));
         // Lock.
         let lr = at(0.3837, 22.0, 22.0);
         let r = row_box(ui, lr, "g-lock", if locked { theme::ACCENT } else { box_fill }, has);
@@ -1888,7 +1907,7 @@ impl App {
             }
             self.save();
         }
-        r.on_hover_text("Lock the beat grid against edits and re-analysis");
+        r.on_hover_text("Enable/disable functions (lock the beat grid)");
 
         // --- PHRASE EDIT -------------------------------------------------------------------
         caption(ui, 0.6213, "PHRASE EDIT");

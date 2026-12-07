@@ -349,7 +349,7 @@ impl Default for Prefs {
             hidden_attrs: Vec::new(),
             beat_count: waveform::BeatCount::Position,
             click_wave_cue: false,
-            active_loop: false,
+            active_loop: true,
             my_tag_panel: false,
             layout: 1,
             palette: vec![None; 12],

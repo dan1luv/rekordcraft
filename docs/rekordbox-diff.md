@@ -50,18 +50,18 @@
 - [ ] Playlist: Import Playlist, Arrange, Renumber track order, Export playlist to file.
 
 ## 4. Дека
-- [ ] Меню ☰:
+- [x] Меню ☰:
   - пункты "Blue / RGB / 3Band";
   - подменю Enable / Disable вместо On / Off;
   - Active Loop по умолчанию Enable;
   - Beat Count открывается влево, если справа нет места.
-- [ ] Подсказки левой колонки:
+- [x] Подсказки левой колонки:
   - "Track Search (back)": с начала, двойное нажатие — предыдущий трек;
   - "Track Search (forward)";
   - Jump back / Jump forward;
   - выбор величины прыжка (32Bars ▾);
   - Reset zoom.
-- [ ] Панель GRID EDIT: порядок и подсказки:
+- [x] Панель GRID EDIT: порядок и подсказки:
   - set first beat;
   - BPM;
   - TAP;
