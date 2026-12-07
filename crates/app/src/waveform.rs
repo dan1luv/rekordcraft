@@ -419,6 +419,51 @@ pub enum DetailInput {
     Zoom(f32),
 }
 
+/// What the counter on the enlarged waveform shows (rekordbox's Beat Count Display).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub enum BeatCount {
+    /// Bar and beat at the playhead (`12.3Bars`).
+    #[default]
+    Position,
+    /// Bars and beats left to the next memory cue.
+    BarsToMemory,
+    /// Beats left to the next memory cue.
+    BeatsToMemory,
+}
+
+impl BeatCount {
+    pub const ALL: [BeatCount; 3] = [BeatCount::Position, BeatCount::BarsToMemory, BeatCount::BeatsToMemory];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            BeatCount::Position => "Current Position (Bars)",
+            BeatCount::BarsToMemory => "Count to the next MEMORY CUE (Bars)",
+            BeatCount::BeatsToMemory => "Count to the next MEMORY CUE (Beats)",
+        }
+    }
+
+    /// The counter's text at `position_s`, if there is one to show.
+    fn text(self, a: &Analysis, cues: &[Cue], position_s: f64) -> Option<String> {
+        let ms = position_s * 1000.0;
+        if self == BeatCount::Position {
+            let (bar, beat) = a.bar_beat_at(ms)?;
+            return Some(format!("{bar}.{beat}Bars"));
+        }
+        // Whole beats from the playhead up to the next memory cue.
+        let next = cues.iter().filter(|c| c.hot_cue == 0 && f64::from(c.time_ms) > ms + 1.0).map(|c| f64::from(c.time_ms)).fold(None, |m: Option<f64>, t| Some(m.map_or(t, |m| m.min(t))));
+        let Some(cue) = next else {
+            return Some(if self == BeatCount::BarsToMemory { "--.-Bars".into() } else { "--Beats".into() });
+        };
+        let from = a.beats.partition_point(|b| f64::from(b.time_ms) <= ms + 0.5);
+        let to = a.beats.partition_point(|b| f64::from(b.time_ms) <= cue - 0.5);
+        let n = to.saturating_sub(from);
+        Some(match self {
+            BeatCount::BarsToMemory => format!("{}.{}Bars", n / 4, n % 4),
+            _ => format!("{n}Beats"),
+        })
+    }
+}
+
 /// What the detail waveform shows of grid editing.
 pub struct GridView {
     /// GRID mode: stronger beat lines, tempo section markers.
@@ -428,6 +473,8 @@ pub struct GridView {
     /// 2 PLAYER: draw into this rect (shared by both decks) instead of taking space, showing
     /// only one half of the mirrored waveform.
     pub area: Option<(Rect, Half)>,
+    /// What the bar counter shows.
+    pub count: BeatCount,
 }
 
 /// Which half of a shared waveform a deck shows (2 PLAYER: A above the centre line, B below).
@@ -664,8 +711,8 @@ pub fn detail(
     if half_of.is_none() {
         p.line_segment([Pos2::new(cx, rect.top()), Pos2::new(cx, rect.bottom())], Stroke::new(1.0, PLAYHEAD));
     }
-    // Bar and beat at the playhead, as "bar.beat" (deck B: at the bottom).
-    if let Some((bar, beat)) = a.bar_beat_at(position_s * 1000.0) {
+    // The bar counter by the playhead (deck B: at the bottom).
+    if let Some(text) = grid.count.text(a, cues, position_s) {
         let (pos, align) = match half_of {
             Some(Half::Bottom) => (Pos2::new(rect.center().x - 7.0, rect.bottom() - 1.0), egui::Align2::RIGHT_BOTTOM),
             _ => (Pos2::new(rect.center().x - 7.0, rect.top() + 1.0), egui::Align2::RIGHT_TOP),
@@ -673,7 +720,7 @@ pub fn detail(
         p.text(
             pos,
             align,
-            format!("{bar}.{beat}Bars"),
+            text,
             egui::FontId::proportional(13.0),
             Color32::from_rgb(0x2a, 0x7d, 0xff),
         );

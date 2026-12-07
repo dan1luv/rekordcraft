@@ -61,6 +61,8 @@ pub struct Deck {
     metro_sig: Option<(u32, usize, u64)>,
     /// Beat jump size in beats.
     pub jump_beats: f32,
+    /// Playhead at the previous frame, to see playback cross the active loop's start.
+    last_pos: f64,
     /// Loop mode: manual (IN/OUT) instead of auto beat loop.
     pub loop_manual: bool,
     /// Manual loop: IN point set, waiting for OUT.
@@ -101,6 +103,7 @@ impl Default for Deck {
             visible_s: 4.0,
             quantize: true,
             loop_beats: 4.0,
+            last_pos: 0.0,
             hold: None,
             scrub: None,
             played_s: 0.0,
@@ -541,6 +544,7 @@ impl App {
         };
         self.sync_metronome(v.analysis.as_deref());
         self.player.set_speed(self.deck.tempo * self.deck.bend);
+        self.active_loop(&v);
 
         // A held button is released wherever the pointer is (a held key, when the key is let go).
         // A key let go while the window was in the background never arrives: let go then too.
@@ -734,9 +738,7 @@ impl App {
         let mut c = ui.new_child(egui::UiBuilder::new().max_rect(ov));
         let wave = self.player.wave.clone().filter(|_| self.player.track_id == self.deck.track_id);
         if let Some(t) = waveform::overview(&mut c, ov.size(), v.analysis.as_deref(), v.pos, &v.cues, v.looping, self.prefs.wave_color(), wave.as_deref()) {
-            if self.deck.scrub.is_none() && self.deck.hold.is_none() {
-                self.player.seek(t);
-            }
+            self.overview_clicked(t, v.playing);
         }
 
         // Rating of the loaded track, in a dark box at the right; click a star to set it.
@@ -900,9 +902,7 @@ impl App {
         let mut ov_ui = ui.new_child(egui::UiBuilder::new().max_rect(ov));
         let wave = self.player.wave.clone().filter(|_| self.player.track_id == self.deck.track_id);
         if let Some(t) = waveform::overview(&mut ov_ui, ov.size(), v.analysis.as_deref(), v.pos, &v.cues, v.looping, self.prefs.wave_color(), wave.as_deref()) {
-            if self.deck.scrub.is_none() && self.deck.hold.is_none() {
-                self.player.seek(t);
-            }
+            self.overview_clicked(t, v.playing);
         }
 
         // --- Zoom buttons and the detail waveform -----------------------------------------
@@ -941,7 +941,7 @@ impl App {
                 v.track.as_ref().map(|_| self.deck.cue_point),
                 v.looping,
                 self.prefs.wave_color(),
-                &waveform::GridView { editing: self.deck.mode == DeckMode::Grid, marker: self.deck.grid_marker, area: None },
+                &waveform::GridView { editing: self.deck.mode == DeckMode::Grid, marker: self.deck.grid_marker, area: None, count: self.prefs.beat_count },
                 self.player.wave.clone().filter(|_| self.player.track_id == self.deck.track_id).as_deref(),
             );
             self.detail_input(input, v);
@@ -1552,14 +1552,136 @@ impl App {
         let menu_rect = egui::Rect::from_min_size(egui::pos2(right - 42.0, cy - 11.0), Vec2::new(22.0, 22.0));
         let mut menu_ui = ui.new_child(egui::UiBuilder::new().max_rect(menu_rect));
         let burger = egui::Button::new(RichText::new("☰").size(18.0).color(Color32::WHITE)).frame(false);
-        egui::containers::menu::MenuButton::from_button(burger).ui(&mut menu_ui, |ui| {
+        egui::containers::menu::MenuButton::from_button(burger).ui(&mut menu_ui, |ui| self.deck_menu(ui));
+    }
+
+    /// The waveform ☰ menu, with rekordbox's items.
+    fn deck_menu(&mut self, ui: &mut egui::Ui) {
+        let id = self.deck.track_id;
+        ui.menu_button("Change waveform color", |ui| {
             for c in waveform::WaveColor::ALL {
-                if ui.radio(self.prefs.wave_color() == c, format!("Waveform: {}", c.label())).clicked() {
+                if ui.radio(self.prefs.wave_color() == c, c.label()).clicked() {
                     self.prefs.set_wave_color(c);
                     self.save_prefs();
+                    ui.close();
                 }
             }
         });
+        if ui.add_enabled(id.is_some() && !self.jobs.busy(), egui::Button::new("Analyze Track")).on_hover_text("New BPM, grid, key and waveforms for the loaded track. Grids from rekordbox and locked grids are kept.").clicked() {
+            self.analyze(id.into_iter().collect());
+            ui.close();
+        }
+        ui.separator();
+        ui.menu_button("Beat Count Display", |ui| {
+            for c in waveform::BeatCount::ALL {
+                if ui.radio(self.prefs.beat_count == c, c.label()).clicked() {
+                    self.prefs.beat_count = c;
+                    self.save_prefs();
+                    ui.close();
+                }
+            }
+        });
+        ui.separator();
+        let devices = self.devices.clone();
+        ui.add_enabled_ui(id.is_some() && !devices.is_empty() && !self.jobs.busy(), |ui| {
+            ui.menu_button("Export Track", |ui| {
+                for d in devices {
+                    let name = d.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| d.display().to_string());
+                    if ui.button(name).clicked() {
+                        let req = rekordcraft_core::export::ExportRequest { track_ids: id.into_iter().collect(), ..Default::default() };
+                        self.export_to(d, req);
+                        ui.close();
+                    }
+                }
+            });
+        });
+        ui.separator();
+        let looping = self.player.looping().filter(|_| self.player.wave.is_some() && self.player.track_id == id);
+        if ui.add_enabled(looping.is_some(), egui::Button::new("Export Loop As WAV")).clicked() {
+            if let Some(l) = looping {
+                self.export_loop_wav(l);
+            }
+            ui.close();
+        }
+        ui.separator();
+        ui.menu_button("Active Loop Playback", |ui| {
+            for (on, label) in [(true, "On"), (false, "Off")] {
+                if ui.radio(self.prefs.active_loop == on, label).on_hover_text("On: the track's first memory loop starts looping when playback reaches it").clicked() {
+                    self.prefs.active_loop = on;
+                    self.save_prefs();
+                    ui.close();
+                }
+            }
+        });
+        ui.separator();
+        ui.menu_button("Click on the waveform for PLAY and CUE", |ui| {
+            for (on, label) in [(true, "On"), (false, "Off")] {
+                if ui.radio(self.prefs.click_wave_cue == on, label).on_hover_text("On: a click on the full waveform while paused also sets the cue point there").clicked() {
+                    self.prefs.click_wave_cue = on;
+                    self.save_prefs();
+                    ui.close();
+                }
+            }
+        });
+    }
+
+    /// A click or drag on the full waveform: play on from there; while paused with PLAY and
+    /// CUE on, that point also becomes the cue point.
+    fn overview_clicked(&mut self, t: f64, playing: bool) {
+        if self.deck.scrub.is_some() || self.deck.hold.is_some() {
+            return;
+        }
+        self.player.seek(t);
+        if !playing && self.prefs.click_wave_cue {
+            self.deck.cue_point = self.quantized(t);
+            self.player.seek(self.deck.cue_point);
+        }
+    }
+
+    /// Active Loop Playback: engage the track's first memory loop when playback runs into it.
+    fn active_loop(&mut self, v: &View) {
+        let prev = std::mem::replace(&mut self.deck.last_pos, v.pos);
+        if !self.prefs.active_loop || !v.playing || v.looping.is_some() || self.deck.scrub.is_some() {
+            return;
+        }
+        let Some((a, b)) = v.cues.iter().filter(|c| c.hot_cue == 0).filter_map(|c| c.loop_end_ms.map(|e| (c.time_ms, e))).min_by_key(|l| l.0) else {
+            return;
+        };
+        let (a, b) = (f64::from(a) / 1000.0, f64::from(b) / 1000.0);
+        // Crossed the loop's start in normal playback (not a jump).
+        if prev < a && v.pos >= a && v.pos - prev < 0.5 {
+            self.player.set_loop(Some((a, b)));
+        }
+    }
+
+    /// Save the playing loop as a 16-bit stereo WAV file.
+    fn export_loop_wav(&mut self, (a, b): (f64, f64)) {
+        let Some(wave) = self.player.wave.clone() else { return };
+        let title = self.deck.track_id.and_then(|id| self.lib.track(id)).map(|t| t.display_title()).unwrap_or_default();
+        let name = format!("{} loop.wav", title.replace(['/', ':'], " ").trim());
+        let Some(path) = rfd::FileDialog::new().add_filter("WAV", &["wav"]).set_file_name(&name).save_file() else { return };
+        let r = f64::from(wave.rate);
+        let n = wave.samples.len() / 2;
+        let (i0, i1) = (((a * r) as usize).min(n), ((b * r) as usize).min(n));
+        let pcm: Vec<u8> = wave.samples[i0 * 2..i1 * 2].iter().flat_map(|x| ((x.clamp(-1.0, 1.0) * 32767.0).round() as i16).to_le_bytes()).collect();
+        let mut out = Vec::with_capacity(44 + pcm.len());
+        out.extend_from_slice(b"RIFF");
+        out.extend_from_slice(&(36 + pcm.len() as u32).to_le_bytes());
+        out.extend_from_slice(b"WAVEfmt ");
+        out.extend_from_slice(&16u32.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&2u16.to_le_bytes());
+        out.extend_from_slice(&wave.rate.to_le_bytes());
+        out.extend_from_slice(&(wave.rate * 4).to_le_bytes());
+        out.extend_from_slice(&4u16.to_le_bytes());
+        out.extend_from_slice(&16u16.to_le_bytes());
+        out.extend_from_slice(b"data");
+        out.extend_from_slice(&(pcm.len() as u32).to_le_bytes());
+        out.extend_from_slice(&pcm);
+        self.status = match std::fs::write(&path, out) {
+            Ok(()) => format!("Saved the loop to {}", path.display()),
+            Err(e) => format!("Could not save the loop: {e}"),
+        };
     }
 
     /// The GRID tab's row, laid out as rekordbox's: GRID EDIT (beat 1 here, BPM, TAP, shift,

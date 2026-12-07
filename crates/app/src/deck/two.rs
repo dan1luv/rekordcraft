@@ -356,9 +356,7 @@ impl App {
         let mut c = ui.new_child(egui::UiBuilder::new().max_rect(ov));
         let wave = self.player.wave.clone().filter(|_| self.player.track_id == self.deck.track_id);
         if let Some(t) = waveform::overview(&mut c, ov.size(), v.analysis.as_deref(), v.pos, &v.cues, v.looping, self.prefs.wave_color(), wave.as_deref()) {
-            if self.deck.scrub.is_none() && self.deck.hold.is_none() {
-                self.player.seek(t);
-            }
+            self.overview_clicked(t, v.playing);
         }
 
         // --- Enlarged waveform: A above the centre line, B below -------------------------------
@@ -376,7 +374,7 @@ impl App {
             v.track.as_ref().map(|_| self.deck.cue_point),
             v.looping,
             self.prefs.wave_color(),
-            &GridView { editing: false, marker: None, area: Some((detail, half)) },
+            &GridView { editing: false, marker: None, area: Some((detail, half)), count: self.prefs.beat_count },
             wave.as_deref(),
         );
         self.detail_input(input, &v);

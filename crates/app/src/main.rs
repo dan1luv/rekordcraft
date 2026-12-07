@@ -129,6 +129,12 @@ pub struct Prefs {
     /// Draw waveforms in the one-colour blue look (wins over `three_band`).
     #[serde(default)]
     pub blue_wave: bool,
+    /// What the bar counter on the enlarged waveform shows.
+    pub beat_count: waveform::BeatCount,
+    /// A click on the full waveform also sets the cue point there while paused (PLAY and CUE).
+    pub click_wave_cue: bool,
+    /// Active Loop Playback: the track's first memory loop engages when playback reaches it.
+    pub active_loop: bool,
     /// Show the My Tag panel above the track list.
     pub my_tag_panel: bool,
     /// Layout revision, to bring old column sets up to date once (0 in files written before).
@@ -338,6 +344,9 @@ impl Default for Prefs {
             camelot: false,
             three_band: false,
             blue_wave: false,
+            beat_count: waveform::BeatCount::Position,
+            click_wave_cue: false,
+            active_loop: false,
             my_tag_panel: false,
             layout: 1,
             palette: vec![None; 12],
