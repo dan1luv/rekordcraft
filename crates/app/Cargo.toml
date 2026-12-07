@@ -12,7 +12,7 @@ eframe = "0.38.0"
 egui_extras = "0.38.0"
 muda = { version = "0.17", default-features = false }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
-rekordcraft-core = { version = "0.1.0", path = "../core" }
+rekordcraft-core = { path = "../core" }
 rfd = "0.18.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"

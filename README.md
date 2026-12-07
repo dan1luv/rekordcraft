@@ -2,7 +2,26 @@
 
 A desktop app in Rust for preparing USB drives for Pioneer DJ players (CDJ/XDJ), modelled on rekordbox's Export mode.
 
-## Run
+rekordcraft is an independent project. It is not made by, endorsed by or connected with AlphaTheta or Pioneer DJ; rekordbox, CDJ and XDJ are their trademarks.
+
+## Install
+
+macOS 11 or later. Download `rekordcraft-<version>-macos-<arch>.dmg` from the releases page (`arm64` for Apple silicon, `x86_64` for Intel Macs), open it and drag rekordcraft onto Applications.
+
+The app is not notarized by Apple, so the first start is blocked with "rekordcraft cannot be opened". To open it anyway, do one of these once:
+- right-click rekordcraft in Applications, choose Open, then Open again;
+- or System Settings › Privacy & Security, then "Open Anyway" next to rekordcraft;
+- or in Terminal: `xattr -dr com.apple.quarantine /Applications/rekordcraft.app`.
+
+## Before you export to a drive
+
+- **Test on a spare drive first.** Exports have been checked byte for byte against rekordbox's and read back with an independent parser, but not yet on a real CDJ/XDJ (see "Not yet").
+- **Export writes into the drive's `PIONEER` folder.** On a drive that rekordcraft exported before, it adds to what is there. On a drive that holds a rekordbox library, it **replaces that library** with rekordcraft's tracks only (the Device view warns you). Copy the `PIONEER` folder somewhere first if you want to keep it.
+- Preferences › DJ System (waveform colour and position, divisions) and the key notation are written into the drive's player settings with every export.
+
+## Build from source
+
+Needs Rust (stable) and the Xcode command line tools.
 
 ```sh
 scripts/bundle-macos.sh                     # builds target/rekordcraft.app
@@ -20,7 +39,15 @@ The icon is drawn by `scripts/make-icon.py` (needs Pillow) into `assets/rekordcr
 
 Or, for development: `cargo run -p rekordcraft`.
 
-## What works (v0.8)
+To make the release downloads (runs the tests first):
+
+```sh
+scripts/release-macos.sh                    # target/dist: .dmg, .zip and SHA256SUMS
+```
+
+The version is set once, in the workspace `Cargo.toml`.
+
+## What works (0.8.0)
 
 - **Collection:**
   - import files and folders (button, drag and drop, or command-line arguments);
@@ -103,7 +130,14 @@ Or, for development: `cargo run -p rekordcraft`.
   - `exportExt.pdb` holds My Tag;
   - history recorded by players in `export.pdb` survives a re-export.
   - Exporting again adds to the drive. The `PIONEER/rekordcraft.json` manifest makes this work.
-- **macOS menu bar** laid out as rekordbox's: rekordcraft (About, Preferences… ⌘,, Hide, Quit), File (Import ▸, Manage Missing Tracks, Relocate, Display Duplicates, Library ▸ Backup / Restore, Analyze All Tracks, Sync Device), View (Full Screen, the player layouts, My Tag, Related Tracks and the sub browser, ticked when on), Track (Track Information, Analyze, Lock / Unlock Analysis, Reload Tag, Export, Remove, Show in Finder, Relocate, Auto Relocate — for the selected tracks), Playlist (Export, Create New Playlist / Intelligent Playlist / Folder, Delete) and Help (Keyboard Shortcuts, the project page).
+- **macOS menu bar** laid out as rekordbox's:
+  - rekordcraft: About, Preferences… (⌘,), Hide, Quit;
+  - File: Import ▸ (Track, Folder, Playlist), Library ▸ (Backup, Restore, Show Backups in Finder), Manage Missing Tracks, Display Duplicates, Export Collection in xml format (with or without the beat grid, as set in Preferences › Advanced);
+  - View: Full Screen, Appearance ▸ Dark / Light, the player layouts, My Tag, Related Tracks and the vertical or horizontal sub-browser, ticked when on;
+  - Track, for the selected tracks: Analysis Lock ▸ Enable / Disable, Add to Playlist ▸, Export Track, Analyze Track, Reload Tag, Remove from Collection, Show in Finder, Relocate, Auto Relocate;
+  - Playlist: Import Playlist (m3u / m3u8), Export Playlist, Export playlist to file (m3u8), Renumber track order, Create New Playlist / Intelligent Playlist / Folder, Delete;
+  - Help: Keyboard Shortcuts and the project page.
+- **Preferences** laid out as rekordbox's (View, Audio, Analysis, DJ System, Keyboard, Advanced). Settings rekordcraft does not have are shown locked. DJ System › General sets what the players show for the exported drive: waveform colour (BLUE, RGB or 3Band), waveform current position (LEFT or CENTER) and waveform divisions (Time Scale or Phrase).
 - **Library upkeep** (EXPORT ▾ → Library, or the File menu):
   - **Missing files**: tracks whose file is gone show ⚠ in red; "Missing files (N)" lists them. "Relocate missing files" looks for them by file name (and size, when several files share the name) in the search folders of Preferences › Advanced › Auto Relocate Search Folders (Music, Desktop and Downloads at first); "Relocate from folder…" searches one folder; right-click → Relocate… points one track at a file by hand. Cues, grids and playlists stay with the track;
   - **Find duplicates**: tracks with the same artist and title (case, punctuation and spacing ignored) and lengths within 2 s, or with the same file size and length, listed group by group;
@@ -147,9 +181,13 @@ cargo run -p rekordcraft-core --example dump_pdb -- /Volumes/USB/PIONEER/rekordb
 
 ## Not yet
 
-- **Not tested on a real CDJ/XDJ.** This is the next step.
+- **Not tested on a real CDJ/XDJ.** This is the next step. The place of the waveform divisions setting in `MYSETTING2.DAT` is also taken from a public description and not yet seen on a player.
 - The layout of the tag-to-track row in `exportExt.pdb` (table 4) is a guess: the reference export has no such rows. Tag categories and tags match it byte for byte.
 - No Sync Manager or link export.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
 
 ## Layout
 

@@ -1,0 +1,21 @@
+#!/bin/sh
+# Build the release downloads for macOS into target/dist:
+#   rekordcraft-<version>-macos-<arch>.dmg  (drag the app onto Applications)
+#   rekordcraft-<version>-macos-<arch>.zip
+# The app is ad-hoc signed, not notarized: see "Install" in the README.
+set -e
+cd "$(dirname "$0")/.."
+cargo test --release
+sh scripts/bundle-macos.sh
+VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+NAME="rekordcraft-$VERSION-macos-$(uname -m)"
+DIST=target/dist
+rm -rf "$DIST"
+mkdir -p "$DIST/dmg"
+cp -R target/rekordcraft.app "$DIST/dmg/"
+ln -s /Applications "$DIST/dmg/Applications"
+hdiutil create -quiet -volname "rekordcraft $VERSION" -srcfolder "$DIST/dmg" -format UDZO "$DIST/$NAME.dmg"
+rm -rf "$DIST/dmg"
+ditto -c -k --keepParent target/rekordcraft.app "$DIST/$NAME.zip"
+(cd "$DIST" && shasum -a 256 "$NAME.dmg" "$NAME.zip" > SHA256SUMS)
+ls -l "$DIST"

@@ -5,6 +5,8 @@ export PATH="$HOME/.cargo/bin:$PATH"
 cd "$(dirname "$0")/.."
 cargo build --release -p rekordcraft
 APP=target/rekordcraft.app
+# The version comes from the workspace Cargo.toml.
+VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp target/release/rekordcraft "$APP/Contents/MacOS/rekordcraft"
@@ -20,8 +22,12 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <key>CFBundleIconFile</key><string>rekordcraft</string>
 <key>CFBundleDisplayName</key><string>rekordcraft</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.1.0</string>
+<key>CFBundleShortVersionString</key><string>$VERSION</string>
+<key>CFBundleVersion</key><string>$VERSION</string>
+<key>LSMinimumSystemVersion</key><string>11.0</string>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 PLIST
+# Ad-hoc signature over the whole bundle, so macOS sees it as one sealed app.
+codesign --force --deep --sign - "$APP" >/dev/null
 echo "$APP"
