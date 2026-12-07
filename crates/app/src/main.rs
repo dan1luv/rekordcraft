@@ -241,6 +241,11 @@ pub struct Settings {
     pub auto_analyze: bool,
     /// Advanced › rekordbox xml: write the beat grids (BPM change points) into an exported XML.
     pub xml_grid: bool,
+    // DJ System › General: shown on the players, written to the drive on export.
+    /// 0 BLUE, 1 RGB, 2 3Band.
+    pub cdj_wave_color: u8,
+    pub cdj_wave_left: bool,
+    pub cdj_divisions_phrase: bool,
     // DJ System › Device
     pub remove_playlist_tracks: bool,
     pub auto_import_history: bool,
@@ -276,6 +281,9 @@ impl Default for Settings {
             analyze_key: true,
             auto_analyze: true,
             xml_grid: true,
+            cdj_wave_color: 1,
+            cdj_wave_left: false,
+            cdj_divisions_phrase: true,
             remove_playlist_tracks: true,
             auto_import_history: false,
             rekordbox_xml: None,
@@ -841,6 +849,13 @@ impl App {
 
     fn export(&mut self, mut req: ExportRequest) {
         req.camelot_keys = self.prefs.camelot;
+        let st = &self.prefs.settings;
+        req.player_settings = Some(rekordcraft_core::export::PlayerSettings {
+            waveform_color: st.cdj_wave_color,
+            waveform_left: st.cdj_wave_left,
+            key_alphanumeric: self.prefs.camelot,
+            divisions_phrase: st.cdj_divisions_phrase,
+        });
         let Some(device) = self.target_device.clone() else {
             self.status = "Select a device first".into();
             return;

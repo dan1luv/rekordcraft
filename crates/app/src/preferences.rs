@@ -479,14 +479,28 @@ impl App {
             0 => {
                 card(ui, "Display username on-screen", |ui| locked(ui, "Display the account nickname on CDJ/XDJ"));
                 card(ui, "Background color", |ui| locked(ui, "Color of the device displayed on CDJ/XDJ"));
+                let st = &mut self.prefs.settings;
                 card(ui, "Waveform color", |ui| {
+                    sub(ui, "Waveform color displayed on CDJ/XDJ");
+                    radio(ui, &mut st.cdj_wave_color, 0, "BLUE");
+                    radio(ui, &mut st.cdj_wave_color, 1, "RGB");
+                    radio(ui, &mut st.cdj_wave_color, 2, "3Band");
+                });
+                card(ui, "Waveform Current Position", |ui| {
+                    sub(ui, "Waveform Current Position displayed on CDJ/XDJ");
+                    radio(ui, &mut st.cdj_wave_left, true, "LEFT");
+                    radio(ui, &mut st.cdj_wave_left, false, "CENTER");
+                });
+                card(ui, "Waveform Divisions", |ui| {
+                    sub(ui, "Waveform division displayed under the CDJ/XDJ waveform");
+                    radio(ui, &mut st.cdj_divisions_phrase, false, "Time Scale");
+                    radio(ui, &mut st.cdj_divisions_phrase, true, "Phrase");
+                    ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         ui.add_space(30.0);
-                        ui.label(RichText::new("Exports carry the BLUE, RGB and 3Band waveforms; pick on the player.").size(12.0).color(Color32::from_gray(0xb0)));
+                        ui.label(RichText::new("Written to the drive with the next export.").size(11.5).color(Color32::from_gray(0x90)));
                     });
                 });
-                card(ui, "Waveform Current Position", |ui| locked(ui, "LEFT / CENTER on CDJ/XDJ"));
-                card(ui, "Waveform Divisions", |ui| locked(ui, "Time Scale / Phrase on CDJ/XDJ"));
             }
             1 => card(ui, "Category", |ui| {
                 ui.horizontal(|ui| {

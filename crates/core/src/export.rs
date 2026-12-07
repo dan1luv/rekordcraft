@@ -72,6 +72,26 @@ pub struct DeviceManifest {
     pub camelot_keys: bool,
 }
 
+/// What rekordbox's Preferences › DJ System › General sets on the players, written into the
+/// drive's `DEVSETTING.DAT` and `MYSETTING2.DAT`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlayerSettings {
+    /// 0 BLUE, 1 RGB, 2 3Band.
+    pub waveform_color: u8,
+    /// Waveform current position at the left (otherwise centred).
+    pub waveform_left: bool,
+    /// Keys as `8A` rather than `Am`.
+    pub key_alphanumeric: bool,
+    /// Phrase divisions under the waveform (otherwise the time scale).
+    pub divisions_phrase: bool,
+}
+
+impl Default for PlayerSettings {
+    fn default() -> Self {
+        PlayerSettings { waveform_color: 1, waveform_left: false, key_alphanumeric: false, divisions_phrase: true }
+    }
+}
+
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct DeviceHistory {
     pub name: String,
@@ -98,6 +118,9 @@ pub struct ExportRequest {
     /// Key names on the drive in Camelot notation (`8A`), as rekordbox does when its key
     /// display is set to alphanumeric; otherwise classic (`Am`). Players show the name as is.
     pub camelot_keys: bool,
+    /// The players' display settings to put on the drive (Preferences › DJ System); None
+    /// leaves the drive's setting files as they are.
+    pub player_settings: Option<PlayerSettings>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -338,6 +361,9 @@ fn export_into(
 
     progress(total, total, "Writing export.pdb");
     write_device(device_root, &mut manifest)?;
+    if let Some(ps) = &req.player_settings {
+        write_player_settings(device_root, ps)?;
+    }
     report.device_tracks = manifest.tracks.len();
     progress(total, total, "Checking the drive");
     report.check = check_device(device_root, &manifest);
@@ -388,6 +414,53 @@ fn write_settings_files(device_root: &Path) -> Result<()> {
             std::fs::write(p, bytes)?;
         }
     }
+    Ok(())
+}
+
+/// CRC-16/XMODEM, the checksum of the setting files.
+fn crc16_xmodem(data: &[u8]) -> u16 {
+    let mut crc = 0u16;
+    for &b in data {
+        crc ^= u16::from(b) << 8;
+        for _ in 0..8 {
+            crc = if crc & 0x8000 != 0 { (crc << 1) ^ 0x1021 } else { crc << 1 };
+        }
+    }
+    crc
+}
+
+/// Set bytes of a setting file's data section (which starts at 104) and renew its checksum,
+/// the two bytes after the data. Files of an unexpected shape are left alone.
+fn patch_setting(path: &Path, set: &[(usize, u8)]) -> Result<()> {
+    let mut b = std::fs::read(path)?;
+    if b.len() < 112 || u32::from_le_bytes([b[0], b[1], b[2], b[3]]) != 0x60 {
+        return Ok(());
+    }
+    let len = u32::from_le_bytes([b[100], b[101], b[102], b[103]]) as usize;
+    let end = 104 + len;
+    if b.len() < end + 4 || set.iter().any(|(i, _)| *i >= len) {
+        return Ok(());
+    }
+    for (i, v) in set {
+        b[104 + i] = *v;
+    }
+    let crc = crc16_xmodem(&b[104..end]);
+    b[end..end + 2].copy_from_slice(&crc.to_le_bytes());
+    std::fs::write(path, b)?;
+    Ok(())
+}
+
+/// Put the player display settings into the drive's setting files.
+pub fn write_player_settings(device_root: &Path, ps: &PlayerSettings) -> Result<()> {
+    write_settings_files(device_root)?;
+    let dir = device_root.join("PIONEER");
+    // DEVSETTING: waveform colour (1 BLUE, 3 RGB, 4 3Band), key format (1 classic, 2
+    // alphanumeric) and current position (1 centre, 2 left), after nine fixed bytes and the
+    // overview type.
+    let color = [0x01, 0x03, 0x04][usize::from(ps.waveform_color.min(2))];
+    patch_setting(&dir.join("DEVSETTING.DAT"), &[(10, color), (12, if ps.key_alphanumeric { 2 } else { 1 }), (13, if ps.waveform_left { 2 } else { 1 })])?;
+    // MYSETTING2: waveform divisions (0x80 time scale, 0x81 phrase), the fifth byte.
+    patch_setting(&dir.join("MYSETTING2.DAT"), &[(4, if ps.divisions_phrase { 0x81 } else { 0x80 })])?;
     Ok(())
 }
 
@@ -969,4 +1042,37 @@ pub fn list_devices() -> Vec<PathBuf> {
     }
     out.sort();
     out
+}
+
+#[cfg(test)]
+mod setting_tests {
+    use super::*;
+
+    #[test]
+    fn bundled_setting_files_have_valid_checksums() {
+        for (name, b) in SETTINGS_FILES {
+            let len = u32::from_le_bytes([b[100], b[101], b[102], b[103]]) as usize;
+            if name == "DJMMYSETTING.DAT" {
+                continue; // its checksum covers the whole file
+            }
+            let stored = u16::from_le_bytes([b[104 + len], b[105 + len]]);
+            assert_eq!(crc16_xmodem(&b[104..104 + len]), stored, "{name}");
+        }
+    }
+
+    #[test]
+    fn writes_player_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let ps = PlayerSettings { waveform_color: 2, waveform_left: true, key_alphanumeric: true, divisions_phrase: false };
+        write_player_settings(dir.path(), &ps).unwrap();
+        let dev = std::fs::read(dir.path().join("PIONEER/DEVSETTING.DAT")).unwrap();
+        assert_eq!((dev[114], dev[116], dev[117]), (0x04, 2, 2));
+        assert_eq!(u16::from_le_bytes([dev[136], dev[137]]), crc16_xmodem(&dev[104..136]));
+        let my2 = std::fs::read(dir.path().join("PIONEER/MYSETTING2.DAT")).unwrap();
+        assert_eq!(my2[108], 0x80);
+        assert_eq!(u16::from_le_bytes([my2[144], my2[145]]), crc16_xmodem(&my2[104..144]));
+        // The rest of the files is untouched.
+        let orig = SETTINGS_FILES[0].1;
+        assert_eq!(&dev[..114], &orig[..114]);
+    }
 }
