@@ -394,6 +394,11 @@ impl App {
         if let Some(t) = waveform::overview(&mut c, ov.size(), v.analysis.as_deref(), v.pos, &v.cues, v.looping, self.prefs.wave_color(), wave.as_deref()) {
             self.overview_clicked(t, v.playing);
         }
+        // Phrases under the overview, as in 1 PLAYER (both players have room there).
+        if let Some(a) = v.analysis.as_deref().filter(|_| self.prefs.settings.phrase_overview) {
+            let strip = egui::Rect::from_min_max(egui::pos2(ov.left(), ov.bottom() + 3.0), egui::pos2(ov.right(), ov.bottom() + 13.0));
+            waveform::phrase_strip(&ui.painter().with_clip_rect(strip), strip, a);
+        }
 
         // --- Enlarged waveform: A above the centre line, B below -------------------------------
         // As rekordbox, the waveform runs under the zoom buttons, so the playhead sits at the
