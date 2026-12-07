@@ -244,6 +244,10 @@ pub struct Settings {
     /// View › Layout › Phrases: the phrase strip on the enlarged (detail) and full (overview) waveforms.
     pub phrase_enlarged: bool,
     pub phrase_overview: bool,
+    /// View › Display Type: keep the selected track in the centre of the list.
+    pub selected_center: bool,
+    /// View › Display Type: highlight the tracks played this session.
+    pub highlight_played: bool,
     /// Advanced › rekordbox xml: write the beat grids (BPM change points) into an exported XML.
     pub xml_grid: bool,
     // DJ System › General: shown on the players, written to the drive on export.
@@ -262,6 +266,11 @@ pub struct Settings {
     /// Track Information edits also go into the audio files' tags.
     pub write_tags: bool,
     /// Folders searched for files that moved (Advanced › Auto Relocate Search Folders).
+    /// Auto Relocate Search Folders: the standard folders, as rekordbox offers them …
+    pub relocate_music: bool,
+    pub relocate_movies: bool,
+    pub relocate_desktop: bool,
+    /// … and the "Specified user folders".
     pub relocate_folders: Vec<PathBuf>,
 }
 
@@ -288,6 +297,8 @@ impl Default for Settings {
             auto_analyze: true,
             phrase_enlarged: true,
             phrase_overview: true,
+            selected_center: false,
+            highlight_played: false,
             xml_grid: true,
             cdj_wave_color: 1,
             cdj_wave_left: false,
@@ -299,12 +310,30 @@ impl Default for Settings {
             tag_list_remove_on_load: false,
             tag_list_clear_on_exit: false,
             write_tags: true,
-            relocate_folders: ["Music", "Desktop", "Downloads"].iter().filter_map(|d| dirs_home().map(|h| h.join(d))).collect(),
+            relocate_music: true,
+            relocate_movies: false,
+            relocate_desktop: true,
+            relocate_folders: dirs_home().map(|h| h.join("Downloads")).into_iter().collect(),
         }
     }
 }
 
 impl Settings {
+    /// Where Auto Relocate looks: the ticked standard folders, then the specified ones.
+    pub fn relocate_search_folders(&self) -> Vec<PathBuf> {
+        let mut v: Vec<PathBuf> = [(self.relocate_music, "Music"), (self.relocate_movies, "Movies"), (self.relocate_desktop, "Desktop")]
+            .into_iter()
+            .filter(|(on, _)| *on)
+            .filter_map(|(_, d)| dirs_home().map(|h| h.join(d)))
+            .collect();
+        for f in &self.relocate_folders {
+            if !v.contains(f) {
+                v.push(f.clone());
+            }
+        }
+        v
+    }
+
     /// Hand the settings that live outside the UI to the audio and analysis code.
     pub fn apply(&self, ctx: &egui::Context) {
         use std::sync::atomic::Ordering::Relaxed;
@@ -529,6 +558,10 @@ pub struct App {
     sidebar_w: f32,
     /// The Preferences window: open, its category and tab, and its search field.
     prefs_open: bool,
+    /// Tracks played this session (Preferences › View › Highlight played tracks).
+    played: std::collections::HashSet<u32>,
+    /// Row of the track list to scroll to on the next frame (keyboard selection).
+    list_scroll: Option<usize>,
     /// Ctrl+F: put the cursor in the search field on the next frame.
     focus_search: bool,
     /// Master level to go back to when Mute is pressed again.
@@ -639,6 +672,8 @@ impl App {
             sub_rect: None,
             sidebar_w: 305.0,
             prefs_open: false,
+            played: Default::default(),
+            list_scroll: None,
             focus_search: false,
             unmute_to: None,
             prefs_cat: 0,

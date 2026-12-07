@@ -6,7 +6,7 @@ use eframe::egui::{self, Color32, RichText, Sense};
 
 use crate::{audio, sidebar::Section, App};
 
-const CATS: [&str; 6] = ["View", "Audio", "Analysis", "DJ System", "Keyboard", "Advanced"];
+const CATS: [&str; 8] = ["View", "Audio", "Analysis", "DJ System", "Keyboard", "Advanced", "PLAN", "CLOUD"];
 
 fn tabs_of(cat: usize) -> &'static [&'static str] {
     match cat {
@@ -14,7 +14,7 @@ fn tabs_of(cat: usize) -> &'static [&'static str] {
         1 => &["Configuration", "Input/Output"],
         2 => &["Track Analysis", "CUE Analysis"],
         3 => &["General", "Category", "Sort", "Column", "My Settings", "Device", "Other"],
-        4 => &[],
+        4 | 6 | 7 => &[],
         _ => &["Database", "Browse", "Recordings", "Other"],
     }
 }
@@ -145,52 +145,21 @@ impl App {
         if !self.prefs_open {
             return;
         }
-        // A floating window over the app, rekordbox's size and layout.
-        let mut open = true;
+        // Its own macOS window, rekordbox's size, as rekordbox opens it.
         let before = serde_json::to_string(&self.prefs).unwrap_or_default();
-        let frame = egui::Frame::new().fill(Color32::BLACK).stroke(egui::Stroke::new(1.0, Color32::from_gray(0x40))).corner_radius(8.0);
-        egui::Window::new(RichText::new("Preferences").strong())
-            .id(egui::Id::unique("rekordcraft-preferences"))
-            .open(&mut open)
-            .frame(frame)
-            .title_bar(true)
-            .collapsible(false)
-            .resizable(false)
-            .fixed_size([800.0, 720.0])
-            .default_pos(ctx.content_rect().center() - egui::vec2(400.0, 380.0))
-            .show(ctx, |ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
-                // Sliders as rekordbox draws them: a thin light rail and a white handle.
-                let v = ui.visuals_mut();
-                v.widgets.inactive.bg_fill = Color32::from_gray(0x60);
-                v.widgets.inactive.fg_stroke = egui::Stroke::new(1.0, Color32::WHITE);
-                v.widgets.hovered.bg_fill = Color32::from_gray(0x70);
-                v.widgets.active.bg_fill = Color32::from_gray(0x80);
-                v.selection.bg_fill = BLUE;
-                v.slider_trailing_fill = false;
-                let h = 720.0;
-                ui.horizontal_top(|ui| {
-                    ui.spacing_mut().item_spacing.x = 0.0;
-                    // Categories on the left.
-                    let (left, _) = ui.allocate_exact_size(egui::vec2(160.0, h), Sense::hover());
-                    ui.painter().rect_filled(left, 0.0, Color32::from_gray(0x1e));
-                    let mut l = ui.new_child(egui::UiBuilder::new().max_rect(left.shrink(8.0)).layout(egui::Layout::top_down(egui::Align::Min)));
-                    self.prefs_categories(&mut l);
-                    // The chosen page on the right.
-                    let (right, _) = ui.allocate_exact_size(egui::vec2(640.0, h), Sense::hover());
-                    let mut r = ui.new_child(egui::UiBuilder::new().max_rect(right.shrink(4.0)).layout(egui::Layout::top_down(egui::Align::Min)));
-                    self.prefs_tabs(&mut r);
-                    let body_h = r.available_height() - 40.0;
-                    egui::ScrollArea::vertical().id_salt("prefs-page").max_height(body_h).auto_shrink([false, false]).show(&mut r, |ui| {
-                        ui.spacing_mut().item_spacing.y = 6.0;
-                        self.prefs_page(ui);
-                    });
-                    r.add_space(6.0);
-                    if r.add(egui::Button::new(RichText::new("Reset to default settings").size(13.0)).fill(Color32::from_gray(0x2a)).min_size(egui::vec2(250.0, 30.0))).clicked() {
-                        self.reset_page();
-                    }
-                });
+        let mut open = true;
+        let id = egui::ViewportId::from_hash_of("rekordcraft-preferences");
+        let builder = egui::ViewportBuilder::default().with_title("Preferences").with_inner_size([800.0, 828.0]).with_resizable(false);
+        // (Without window support egui shows it as a window inside the main one.)
+        ctx.show_viewport_immediate(id, builder, |ctx, _class| {
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::BLACK)).show(ctx, |ui| {
+                let h = ui.available_height();
+                self.prefs_body(ui, h);
             });
+            if ctx.input(|i| i.viewport().close_requested()) {
+                open = false;
+            }
+        });
         if !open {
             self.prefs_open = false;
         }
@@ -198,6 +167,40 @@ impl App {
             self.prefs.settings.apply(&self.ctx);
             self.save_prefs();
         }
+    }
+
+    /// The window's content: categories on the left, the chosen page on the right.
+    fn prefs_body(&mut self, ui: &mut egui::Ui, h: f32) {
+        ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
+        // Sliders as rekordbox draws them: a thin light rail and a white handle.
+        let v = ui.visuals_mut();
+        v.widgets.inactive.bg_fill = Color32::from_gray(0x60);
+        v.widgets.inactive.fg_stroke = egui::Stroke::new(1.0, Color32::WHITE);
+        v.widgets.hovered.bg_fill = Color32::from_gray(0x70);
+        v.widgets.active.bg_fill = Color32::from_gray(0x80);
+        v.selection.bg_fill = BLUE;
+        v.slider_trailing_fill = false;
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            // Categories on the left.
+            let (left, _) = ui.allocate_exact_size(egui::vec2(160.0, h), Sense::hover());
+            ui.painter().rect_filled(left, 0.0, Color32::from_gray(0x1e));
+            let mut l = ui.new_child(egui::UiBuilder::new().max_rect(left.shrink(8.0)).layout(egui::Layout::top_down(egui::Align::Min)));
+            self.prefs_categories(&mut l);
+            // The chosen page on the right.
+            let (right, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), h), Sense::hover());
+            let mut r = ui.new_child(egui::UiBuilder::new().max_rect(right.shrink(4.0)).layout(egui::Layout::top_down(egui::Align::Min)));
+            self.prefs_tabs(&mut r);
+            let body_h = r.available_height() - 40.0;
+            egui::ScrollArea::vertical().id_salt("prefs-page").max_height(body_h).auto_shrink([false, false]).show(&mut r, |ui| {
+                ui.spacing_mut().item_spacing.y = 6.0;
+                self.prefs_page(ui);
+            });
+            r.add_space(6.0);
+            if r.add(egui::Button::new(RichText::new("Reset to default settings").size(13.0)).fill(Color32::from_gray(0x2a)).min_size(egui::vec2(250.0, 30.0))).clicked() {
+                self.reset_page();
+            }
+        });
     }
 
     fn prefs_categories(&mut self, ui: &mut egui::Ui) {
@@ -271,6 +274,16 @@ impl App {
             }
             (3, t) => self.page_dj_system(ui, t),
             (4, _) => self.page_keyboard(ui),
+            // rekordbox's subscription and cloud pages: nothing of the kind in rekordcraft.
+            (6, _) => card(ui, "Plan", |ui| {
+                locked(ui, "Subscription plan and the features it unlocks");
+                locked(ui, "Sign in with an AlphaTheta account");
+            }),
+            (7, _) => card(ui, "Cloud", |ui| {
+                locked(ui, "Cloud Library Sync");
+                locked(ui, "Cloud Export and CloudDirectPlay");
+                locked(ui, "Cloud Analysis");
+            }),
             (_, t) => self.page_advanced(ui, t),
         }
     }
@@ -307,8 +320,15 @@ impl App {
                 ui.add(egui::Slider::new(&mut s.line_spacing, 0.0..=8.0).show_value(false));
             });
             ui.separator();
-            locked(ui, "Show the selected track in the center");
-            locked(ui, "Highlight played tracks (LINK EXPORT)");
+            check(ui, &mut s.selected_center, "Show the selected track in the center");
+            let mut reset = false;
+            ui.horizontal(|ui| {
+                check(ui, &mut s.highlight_played, "Highlight played tracks");
+                reset = ui.button("RESET").on_hover_text("Forget the tracks played so far").clicked();
+            });
+            if reset {
+                self.played.clear();
+            }
         });
         card(ui, "Key display format", |ui| {
             radio(ui, &mut self.prefs.camelot, false, "Classic");
@@ -606,7 +626,12 @@ impl App {
                     self.import_rekordbox(&f);
                 }
                 card(ui, "Auto Relocate Search Folders", |ui| {
-                    let folders = &mut self.prefs.settings.relocate_folders;
+                    let s = &mut self.prefs.settings;
+                    check(ui, &mut s.relocate_music, "Music");
+                    check(ui, &mut s.relocate_movies, "Movies");
+                    check(ui, &mut s.relocate_desktop, "Desktop");
+                    sub(ui, "Specified user folders");
+                    let folders = &mut s.relocate_folders;
                     let mut drop = None;
                     for (i, f) in folders.iter().enumerate() {
                         ui.horizontal(|ui| {
@@ -688,9 +713,13 @@ impl App {
                 s.list_font = d.list_font;
                 s.list_bold = d.list_bold;
                 s.line_spacing = d.line_spacing;
+                s.selected_center = d.selected_center;
+                s.highlight_played = d.highlight_played;
                 self.prefs.camelot = false;
             }
             (0, 1) => {
+                s.phrase_enlarged = d.phrase_enlarged;
+                s.phrase_overview = d.phrase_overview;
                 s.hidden_sections.clear();
                 s.hot_cue_bank_lists = true;
                 s.playlist_search = true;
@@ -709,7 +738,13 @@ impl App {
                 s.bpm_lo = d.bpm_lo;
                 s.bpm_hi = d.bpm_hi;
                 s.analyze_key = true;
+                s.analyze_phrase = true;
                 s.auto_analyze = true;
+            }
+            (3, 0) => {
+                s.cdj_wave_color = d.cdj_wave_color;
+                s.cdj_wave_left = d.cdj_wave_left;
+                s.cdj_divisions_phrase = d.cdj_divisions_phrase;
             }
             (3, _) => {
                 s.remove_playlist_tracks = true;
@@ -756,6 +791,17 @@ fn draw_cat_icon(p: &egui::Painter, c: egui::Pos2, k: usize, col: Color32) {
         4 => {
             p.rect_stroke(egui::Rect::from_center_size(c, egui::vec2(12.0, 12.0)), 2.0, st, egui::StrokeKind::Inside);
             p.text(c, egui::Align2::CENTER_CENTER, "A", egui::FontId::proportional(9.0), col);
+        }
+        // PLAN: a card.
+        6 => {
+            p.rect_stroke(egui::Rect::from_center_size(c, egui::vec2(14.0, 10.0)), 2.0, st, egui::StrokeKind::Inside);
+            p.line_segment([c + egui::vec2(-7.0, -1.5), c + egui::vec2(7.0, -1.5)], st);
+        }
+        // CLOUD: a cloud.
+        7 => {
+            p.circle_stroke(c + egui::vec2(-3.0, 1.5), 3.0, st);
+            p.circle_stroke(c + egui::vec2(1.0, -1.5), 4.0, st);
+            p.circle_stroke(c + egui::vec2(4.5, 2.0), 2.5, st);
         }
         // Advanced: three lines.
         _ => {

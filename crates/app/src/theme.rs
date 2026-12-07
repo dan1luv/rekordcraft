@@ -3,6 +3,8 @@
 use eframe::egui::{self, Color32, CornerRadius, Margin, Stroke};
 
 /// rekordbox blue: selected tabs, Q, the selected list row's text accents.
+/// Tracks played this session, when highlighted (Preferences › View).
+pub const PLAYED: Color32 = Color32::from_rgb(0x6c, 0xb4, 0xf0);
 pub const ACCENT: Color32 = Color32::from_rgb(0x1f, 0x7a, 0xf0);
 pub const ACCENT_DARK: Color32 = Color32::from_rgb(0x1a, 0x5c, 0xc0);
 pub const DIM: Color32 = Color32::from_rgb(0x8c, 0x8c, 0x8c);

@@ -935,6 +935,7 @@ impl App {
         let preview = self.preview_state();
         let attrs_on = !self.prefs.hidden_attrs.is_empty();
         let mut funnel_at: Option<egui::Pos2> = None;
+        let scroll_row = self.list_scroll.take();
         let this = &*self;
         // The columns can be wider than the panel: scroll sideways, as in rekordbox.
         // Even rows on near black; the table stripes the odd ones.
@@ -954,6 +955,11 @@ impl App {
                 .sense(Sense::click_and_drag())
                 .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
                 .min_scrolled_height(0.0);
+            // Keyboard selection stays in view; centred with Preferences › View › "Show the
+            // selected track in the center".
+            if let Some(r) = scroll_row {
+                table = table.scroll_to_row(r, st.selected_center.then_some(egui::Align::Center));
+            }
             // rekordbox's two narrow first columns: the filter funnel (empty on the rows), then
             // the track's status marks.
             table = table.column(Column::exact(24.0));
@@ -1091,6 +1097,9 @@ impl App {
                                 Col::Title if !t.analyzed => {
                                     ui.label(c.text(t, this));
                                     ui.label(RichText::new("•").color(theme::DIM)).on_hover_text("Not analyzed yet");
+                                }
+                                Col::Title | Col::Artist if st.highlight_played && this.played.contains(&id) => {
+                                    ui.label(RichText::new(c.text(t, this)).color(theme::PLAYED)).on_hover_text("Played in this session");
                                 }
                                 _ => {
                                     let text = c.text(t, this);
@@ -1293,6 +1302,7 @@ impl App {
                 (Some(p), false) => (p + 1).min(rows.len() - 1),
             };
             actions.push(RowAction::Click { id: rows[next], cmd: false, shift });
+            self.list_scroll = Some(next);
         }
         if enter {
             if let Some(a) = self.anchor {

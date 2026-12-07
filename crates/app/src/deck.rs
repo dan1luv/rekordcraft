@@ -593,6 +593,7 @@ impl App {
             if !self.deck.recorded && self.deck.played_s >= HISTORY_AFTER_S {
                 if let Some(id) = id {
                     self.lib.record_play(id);
+                    self.played.insert(id);
                     self.deck.recorded = true;
                     self.save();
                 }

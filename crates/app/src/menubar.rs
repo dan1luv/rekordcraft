@@ -359,7 +359,7 @@ impl App {
                 self.status = format!("{} missing track(s)", self.missing.len());
                 self.set_view(View::Missing);
             }
-            Cmd::RelocateMissing => self.relocate(self.prefs.settings.relocate_folders.clone()),
+            Cmd::RelocateMissing => self.relocate(self.prefs.settings.relocate_search_folders()),
             Cmd::Duplicates => {
                 self.dupes = self.lib.duplicates();
                 self.status = format!("{} group(s) of duplicates", self.dupes.len());

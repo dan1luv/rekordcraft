@@ -90,9 +90,9 @@
 - [x] 2 PLAYER: справа между деками кнопка-цепочка (общий зум двух волн). У нас её нет.
 
 ## 7. Preferences
-- [ ] Отдельное окно macOS (800×828), а не панель поверх главного окна.
-- [ ] Категории PLAN и CLOUD (у нас их нет; можно показать закрытыми).
-- [ ] View: «Show the selected track in the center» и «Highlight played tracks (LINK EXPORT)» + RESET у нас закрыты.
+- [x] Отдельное окно macOS (800×828), а не панель поверх главного окна.
+- [x] Категории PLAN и CLOUD (у нас их нет; можно показать закрытыми).
+- [x] View: «Show the selected track in the center» и «Highlight played tracks (LINK EXPORT)» + RESET у нас закрыты.
 - [x] DJ System: настройки CDJ, записываемые на флешку, у нас закрыты:
   - имя на экране (остаётся закрытым: нужен аккаунт);
   - цвет фона (остаётся закрытым);
@@ -100,7 +100,7 @@
   - положение волны LEFT / CENTER;
   - деления Time Scale / Phrase.
 - [x] Advanced › rekordbox xml: «Export beat grid information: None / BPM change points» у нас закрыто, хотя экспорт в xml теперь есть.
-- [ ] Advanced › Auto Relocate Search Folders: у rekordbox галочки Music / Movies / Desktop и «Specified user folders». У нас список папок.
+- [x] Advanced › Auto Relocate Search Folders: у rekordbox галочки Music / Movies / Desktop и «Specified user folders». У нас список папок.
 
 ## 8. Прочее
 - [x] Меню приложения в строке меню называется «rekordcraft — Export» (заголовок окна), у rekordbox — «rekordbox».
