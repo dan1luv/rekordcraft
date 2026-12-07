@@ -1,14 +1,16 @@
 #!/bin/sh
 # Build the release downloads for macOS into target/dist:
-#   rekordcraft-<version>-macos-<arch>.dmg  (drag the app onto Applications)
-#   rekordcraft-<version>-macos-<arch>.zip
+#   rekordcraft-<version>-macos.dmg  (drag the app onto Applications)
+#   rekordcraft-<version>-macos.zip
+# One universal app for Apple silicon and Intel Macs.
 # The app is ad-hoc signed, not notarized: see "Install" in the README.
 set -e
 cd "$(dirname "$0")/.."
 cargo test --release
-sh scripts/bundle-macos.sh
+rustup target add aarch64-apple-darwin x86_64-apple-darwin >/dev/null
+UNIVERSAL=1 sh scripts/bundle-macos.sh
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-NAME="rekordcraft-$VERSION-macos-$(uname -m)"
+NAME="rekordcraft-$VERSION-macos"
 DIST=target/dist
 rm -rf "$DIST"
 mkdir -p "$DIST/dmg"

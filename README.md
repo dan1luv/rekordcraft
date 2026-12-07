@@ -6,7 +6,7 @@ rekordcraft is an independent project. It is not made by, endorsed by or connect
 
 ## Install
 
-macOS 11 or later. Download `rekordcraft-<version>-macos-<arch>.dmg` from the releases page (`arm64` for Apple silicon, `x86_64` for Intel Macs), open it and drag rekordcraft onto Applications.
+macOS 11 or later, Apple silicon or Intel. Download `rekordcraft-<version>-macos.dmg` from the releases page, open it and drag rekordcraft onto Applications.
 
 The app is not notarized by Apple, so the first start is blocked with "rekordcraft cannot be opened". To open it anyway, do one of these once:
 - right-click rekordcraft in Applications, choose Open, then Open again;
@@ -42,7 +42,7 @@ Or, for development: `cargo run -p rekordcraft`.
 To make the release downloads (runs the tests first):
 
 ```sh
-scripts/release-macos.sh                    # target/dist: .dmg, .zip and SHA256SUMS
+scripts/release-macos.sh                    # target/dist: universal .dmg, .zip and SHA256SUMS
 ```
 
 The version is set once, in the workspace `Cargo.toml`.

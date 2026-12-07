@@ -3,13 +3,25 @@
 set -e
 export PATH="$HOME/.cargo/bin:$PATH"
 cd "$(dirname "$0")/.."
-cargo build --release -p rekordcraft
+# UNIVERSAL=1: one binary for Apple silicon and Intel Macs (needs
+# `rustup target add aarch64-apple-darwin x86_64-apple-darwin`).
+if [ -n "$UNIVERSAL" ]; then
+  cargo build --release -p rekordcraft --target aarch64-apple-darwin
+  cargo build --release -p rekordcraft --target x86_64-apple-darwin
+  mkdir -p target/universal
+  lipo -create -output target/universal/rekordcraft \
+    target/aarch64-apple-darwin/release/rekordcraft target/x86_64-apple-darwin/release/rekordcraft
+  BIN=target/universal/rekordcraft
+else
+  cargo build --release -p rekordcraft
+  BIN=target/release/rekordcraft
+fi
 APP=target/rekordcraft.app
 # The version comes from the workspace Cargo.toml.
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp target/release/rekordcraft "$APP/Contents/MacOS/rekordcraft"
+cp "$BIN" "$APP/Contents/MacOS/rekordcraft"
 # The icon (redraw it with scripts/make-icon.py).
 cp assets/rekordcraft.icns "$APP/Contents/Resources/rekordcraft.icns"
 cat > "$APP/Contents/Info.plist" <<PLIST
