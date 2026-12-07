@@ -280,7 +280,7 @@ pub fn list_thumb(p: &egui::Painter, r: Rect, t: &[u8], color: WaveColor) {
             (crate::wave::height(f32::from(cols[i][0]), 255.0), overview_mix(WaveColor::Rgb, rel.map(|v| v * v)))
         };
         // The loudest parts stop short of the edges, as in the players' lists.
-        (r.left() + (i as f32 + 0.5) * w, h * half * 0.85, col)
+        (r.left() + (i as f32 + 0.5) * w, h * half * 0.95, col)
     });
     envelope(p, mid, pts);
 }

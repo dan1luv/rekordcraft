@@ -162,3 +162,39 @@ pub fn art_icon(p: &egui::Painter, c: egui::Pos2, r: f32, icon: ArtIcon, hot: bo
         }
     }
 }
+
+/// A menu item as rekordbox draws one: a ✓ in a margin at the left when on, the text turning
+/// blue under the pointer (no highlight behind it), grey when it can't be chosen. Returns
+/// whether it was clicked; the caller closes the menu.
+pub fn menu_tick(ui: &mut egui::Ui, on: bool, enabled: bool, label: &str) -> bool {
+    let font = egui::FontId::proportional(13.0);
+    let galley = ui.painter().layout_no_wrap(label.to_string(), font.clone(), TEXT);
+    let h = ui.spacing().interact_size.y.max(18.0);
+    let w = ui.available_width().max(galley.size().x + 30.0);
+    let (r, resp) = ui.allocate_exact_size(egui::vec2(w, h), if enabled { egui::Sense::click() } else { egui::Sense::hover() });
+    let color = if !enabled {
+        Color32::from_gray(0x66)
+    } else if resp.hovered() {
+        ACCENT
+    } else {
+        TEXT
+    };
+    let p = ui.painter();
+    if on {
+        p.text(egui::pos2(r.left() + 4.0, r.center().y), egui::Align2::LEFT_CENTER, "✓", font.clone(), color);
+    }
+    p.text(egui::pos2(r.left() + 20.0, r.center().y), egui::Align2::LEFT_CENTER, label, font, color);
+    enabled && resp.clicked()
+}
+
+/// Menus as rekordbox draws them: the item under the pointer turns its text blue, with no
+/// highlight behind it.
+pub fn rb_menu_style(ui: &mut egui::Ui) {
+    let w = &mut ui.visuals_mut().widgets;
+    for s in [&mut w.hovered, &mut w.active] {
+        s.weak_bg_fill = Color32::TRANSPARENT;
+        s.bg_fill = Color32::TRANSPARENT;
+        s.bg_stroke = egui::Stroke::NONE;
+        s.fg_stroke.color = ACCENT;
+    }
+}

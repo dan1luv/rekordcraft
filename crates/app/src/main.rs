@@ -482,6 +482,8 @@ pub struct App {
     /// The header funnel's attribute filter while open: where it opened, and the attributes
     /// unticked so far (applied on OK).
     attr_edit: Option<(egui::Pos2, Vec<browser::Attribute>)>,
+    /// The header menu's Auto-fit, done on the next frame: one column, or all (None).
+    col_fit: Option<Option<browser::Col>>,
     /// My Tag panel clicks filter instead of tagging.
     tag_filter_mode: bool,
     /// The track filter of the list's funnel button.
@@ -600,6 +602,7 @@ impl App {
             last_device_scan: 0.0,
             tag_filter: BTreeSet::new(),
             attr_edit: None,
+            col_fit: None,
             tag_filter_mode: false,
             filter: filters::TrackFilter::default(),
             category: filters::CategoryFilter::default(),

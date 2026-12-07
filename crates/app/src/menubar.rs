@@ -343,7 +343,11 @@ impl App {
             }
             Cmd::TrackInfo => row(self, RowAction::Info),
             Cmd::AnalyzeTrack => row(self, RowAction::Analyze),
-            Cmd::ExportTrack => row(self, RowAction::Export),
+            Cmd::ExportTrack => {
+                if let Some(d) = self.target_device.clone().or_else(|| self.devices.first().cloned()) {
+                    row(self, RowAction::Export(d));
+                }
+            }
             Cmd::RemoveFromCollection => row(self, RowAction::RemoveFromCollection),
             Cmd::ShowInFinder => row(self, RowAction::Reveal),
             Cmd::Relocate => {

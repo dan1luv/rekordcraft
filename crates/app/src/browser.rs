@@ -10,7 +10,7 @@ use std::cmp::Ordering;
 
 use crate::{format_bpm, format_time, theme, App, Confirm, DragTracks, View};
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub enum Col {
     Index,
     Color,
@@ -91,9 +91,15 @@ impl Col {
         }
     }
 
+    /// Whether Auto-fit can change the width (fixed-width columns keep theirs).
+    fn fits(self) -> bool {
+        !matches!(self, Col::Index | Col::Color | Col::Preview | Col::Rating | Col::Artwork)
+    }
+
     fn menu_name(self) -> &'static str {
         match self {
             Col::Color => "Color",
+            Col::FileType => "File Type",
             c => c.name(),
         }
     }
@@ -266,7 +272,7 @@ const PREVIEW_GUTTER: f32 = 22.0;
 
 /// Where the waveform sits in a Preview cell.
 fn preview_wave_rect(cell: egui::Rect) -> egui::Rect {
-    egui::Rect::from_min_max(egui::pos2(cell.left() + PREVIEW_GUTTER, cell.top() + 3.0), egui::pos2(cell.right() - 3.0, cell.bottom() - 3.0))
+    egui::Rect::from_min_max(egui::pos2(cell.left() + PREVIEW_GUTTER, cell.top() + 1.5), egui::pos2(cell.right() - 3.0, cell.bottom() - 1.5))
 }
 
 /// What kind of track a row is, for the header funnel's filter (rekordbox's track
@@ -344,15 +350,15 @@ fn status_marks(ui: &mut egui::Ui, t: &rekordcraft_core::library::Track, in_deck
     let p = ui.painter();
     let grey = egui::Color32::from_gray(0x96);
     let cy = r.center().y;
-    if missing {
+    // As rekordbox marks them: ★ analysed, ?★ no analysis data yet. (A missing file is marked
+    // on its title.)
+    p.text(egui::pos2(r.left() + 9.0, cy), egui::Align2::LEFT_CENTER, "★", egui::FontId::proportional(10.0), egui::Color32::WHITE);
+    if !t.analyzed {
         p.text(egui::pos2(r.left() + 2.0, cy), egui::Align2::LEFT_CENTER, "?", theme::bold(11.0), grey);
-    }
-    if t.analyzed {
-        p.text(egui::pos2(r.left() + 9.0, cy), egui::Align2::LEFT_CENTER, "★", egui::FontId::proportional(10.0), egui::Color32::WHITE);
     }
     let x = r.left() + 19.0;
     if in_deck {
-        p.text(egui::pos2(x, cy), egui::Align2::LEFT_CENTER, "▶", egui::FontId::proportional(9.0), egui::Color32::WHITE);
+        p.text(egui::pos2(x, cy), egui::Align2::LEFT_CENTER, "▶", egui::FontId::proportional(9.0), grey);
     } else if previewing {
         p.text(egui::pos2(x, cy), egui::Align2::LEFT_CENTER, "♪", egui::FontId::proportional(10.0), egui::Color32::WHITE);
     } else if !t.cues.is_empty() {
@@ -360,15 +366,26 @@ fn status_marks(ui: &mut egui::Ui, t: &rekordcraft_core::library::Track, in_deck
         p.with_clip_rect(r).text(egui::pos2(x, cy), egui::Align2::LEFT_CENTER, "CUE", egui::FontId::proportional(8.5), grey);
     }
     let resp = ui.interact(r, ui.scope_id().with(("status", t.id)), Sense::hover());
+    // rekordbox's own tooltip lines.
     let mut tip = Vec::new();
     if missing {
-        tip.push("File not found".to_string());
+        tip.push("File not found");
     }
-    tip.push(if t.analyzed { "Analyzed".into() } else { "Not analyzed".into() });
+    tip.push(if t.analyzed {
+        "Collection Radar/Streaming Radar Analyzed"
+    } else {
+        "Collection Radar/Streaming Radar cannot be used because there is no analysis data. Right-click the track and click [Add New Analysis Data]."
+    });
     if !t.cues.is_empty() {
-        tip.push(format!("{} cue(s)", t.cues.len()));
+        tip.push("Hot Cue/Memory Cue set");
     }
-    resp.on_hover_text(tip.join(" · "));
+    if in_deck {
+        tip.push("Now playing");
+    }
+    resp.on_hover_ui(|ui| {
+        ui.set_max_width(320.0);
+        ui.label(tip.join("\n"));
+    });
 }
 
 /// Where the preview should play from.
@@ -524,7 +541,7 @@ pub(crate) enum RowAction {
     /// Add the selection to the Tag List (true) or take it out.
     TagList(bool),
     Info,
-    Export,
+    Export(std::path::PathBuf),
     Reveal,
     /// Point a track at another file.
     Relocate(u32),
@@ -889,7 +906,11 @@ impl App {
         let tall = self.prefs.artwork_view;
         let row_h = if tall { TALL_ROW_H } else { ROW_H + self.prefs.settings.line_spacing.round() };
         let cols = if tall { ARTWORK_COLS.to_vec() } else { self.prefs.columns.clone() };
-        let mut toggle_col: Option<Col> = None;
+        let mut col_menu: Option<ColMenu> = None;
+        let fit = self.col_fit.take();
+        if fit.is_some() {
+            ui.ctx().request_repaint();
+        }
         // Header cells, for dragging a column to a new place as in rekordbox.
         let mut header_rects: Vec<(Col, egui::Rect, egui::Id)> = Vec::new();
         // Header cells only sense clicks, so egui calls a press that moved and came back up a
@@ -939,6 +960,7 @@ impl App {
             for c in &cols {
                 table = table.column(match c {
                     Col::Artwork if tall => Column::exact(TALL_ROW_H),
+                    c if c.fits() && fit.is_some_and(|f| f.is_none_or(|f| f == *c)) => c.column().auto_size_this_frame(true),
                     c => c.column(),
                 });
             }
@@ -966,12 +988,12 @@ impl App {
                         }
                         header_rects.push((*c, resp.rect, resp.id));
                         if !tall {
-                            resp.context_menu(|ui| column_menu(ui, &cols, &mut toggle_col));
+                            resp.context_menu(|ui| column_menu(ui, &cols, Some(*c), this.sort.0, &mut col_menu));
                         }
                     }
                     let (_, resp) = header.col(header_cell_bg);
                     if !tall {
-                        resp.context_menu(|ui| column_menu(ui, &cols, &mut toggle_col));
+                        resp.context_menu(|ui| column_menu(ui, &cols, None, this.sort.0, &mut col_menu));
                     }
                 })
                 .body(|body| {
@@ -1162,7 +1184,11 @@ impl App {
                 sort_by = None; // the release that ends a column drag is not a click on the header
             }
         }
-        if let Some(c) = toggle_col {
+        if let Some(ColMenu::Fit(c)) = col_menu {
+            self.col_fit = Some(c);
+            ui.ctx().request_repaint();
+        }
+        if let Some(ColMenu::Toggle(c)) = col_menu {
             if let Some(pos) = self.prefs.columns.iter().position(|x| *x == c) {
                 self.prefs.columns.remove(pos);
             } else {
@@ -1277,37 +1303,62 @@ impl App {
 
     fn row_menu(&self, ui: &mut egui::Ui, id: u32, playlist: Option<u32>, actions: &mut Vec<RowAction>) {
         let n = self.selection.len().max(1);
-        if self.prefs.player_layout == crate::deck::PlayerLayout::Two {
-            for n in [1u8, 2] {
-                if ui.button(format!("Load to Player {}", crate::deck::deck_letter(n))).clicked() {
-                    actions.push(RowAction::LoadTo(n, id));
-                    ui.close();
+        theme::rb_menu_style(ui);
+        // In rekordbox's groups: Load; analysis; playlists and tags; export; removal; the file.
+        ui.menu_button("Load", |ui| {
+            theme::rb_menu_style(ui);
+            if self.prefs.player_layout == crate::deck::PlayerLayout::Two {
+                for n in [1u8, 2] {
+                    if ui.button(format!("Player {}", crate::deck::deck_letter(n))).clicked() {
+                        actions.push(RowAction::LoadTo(n, id));
+                        ui.close();
+                    }
                 }
+            } else if ui.button("Player A").clicked() {
+                actions.push(RowAction::Load(id));
+                ui.close();
             }
-        } else if ui.button("Load to Deck").clicked() {
-            actions.push(RowAction::Load(id));
-            ui.close();
-        }
+        });
         ui.separator();
         if ui.button(format!("Analyze Track{}", if n > 1 { "s" } else { "" })).clicked() {
             actions.push(RowAction::Analyze);
             ui.close();
         }
-        ui.menu_button("Add to Playlist", |ui| {
-            for p in self.lib.playlists.iter().filter(|p| p.editable()) {
-                let mut path = self.lib.folder_path(p.id);
-                path.push(p.name.clone());
-                if ui.button(path.join(" / ")).clicked() {
-                    actions.push(RowAction::AddTo(p.id));
-                    ui.close();
+        ui.separator();
+        ui.menu_button("Add To Playlist", |ui| {
+            theme::rb_menu_style(ui);
+            // Two columns, as rekordbox lays a long list of playlists out.
+            let lists: Vec<_> = self.lib.playlists.iter().filter(|p| p.editable()).collect();
+            let half = lists.len().div_ceil(2);
+            ui.horizontal_top(|ui| {
+                for part in lists.chunks(half.max(1)) {
+                    ui.vertical(|ui| {
+                        for p in part {
+                            let mut path = self.lib.folder_path(p.id);
+                            path.push(p.name.clone());
+                            if ui.button(format!("☰ {}", path.join(" / "))).clicked() {
+                                actions.push(RowAction::AddTo(p.id));
+                                ui.close();
+                            }
+                        }
+                    });
                 }
-            }
+            });
             ui.separator();
             if ui.button("New Playlist from Selection").clicked() {
                 actions.push(RowAction::NewPlaylistWithSelection);
                 ui.close();
             }
         });
+        {
+            let sel: Vec<u32> = if self.selection.is_empty() { vec![id] } else { self.selection.iter().copied().collect() };
+            let all_in = sel.iter().all(|i| self.prefs.tag_list.contains(i));
+            let (label, add) = if all_in { ("Remove From Tag List", false) } else { ("Add To Tag List", true) };
+            if ui.button(label).clicked() {
+                actions.push(RowAction::TagList(add));
+                ui.close();
+            }
+        }
         if self.prefs.settings.hot_cue_bank_lists {
             ui.menu_button("Add Hot Cues to Bank List", |ui| {
                 for b in &self.lib.hot_cue_banks {
@@ -1363,26 +1414,31 @@ impl App {
                 }
             }
         });
-        {
-            let sel: Vec<u32> = if self.selection.is_empty() { vec![id] } else { self.selection.iter().copied().collect() };
-            let all_in = sel.iter().all(|i| self.prefs.tag_list.contains(i));
-            let (label, add) = if all_in { ("Remove from Tag List", false) } else { ("Add To Tag List", true) };
-            if ui.button(label).clicked() {
-                actions.push(RowAction::TagList(add));
-                ui.close();
-            }
+        ui.separator();
+        ui.add_enabled_ui(!self.jobs.busy() && !self.devices.is_empty(), |ui| {
+            ui.menu_button("Export Track", |ui| {
+                theme::rb_menu_style(ui);
+                for d in &self.devices {
+                    let name = d.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| d.display().to_string());
+                    if ui.button(name).clicked() {
+                        actions.push(RowAction::Export(d.clone()));
+                        ui.close();
+                    }
+                }
+            });
+        });
+        ui.separator();
+        if ui.add_enabled(playlist.is_some(), egui::Button::new("Remove From Playlist")).clicked() {
+            actions.push(RowAction::RemoveFromPlaylist);
+            ui.close();
         }
-        if ui.button("Track Information…").clicked() {
-            actions.push(RowAction::Info);
+        if ui.button("Remove From Collection").clicked() {
+            actions.push(RowAction::RemoveFromCollection);
             ui.close();
         }
         ui.separator();
-        let dev = self.target_device.as_ref().and_then(|d| d.file_name()).map(|s| s.to_string_lossy().into_owned());
-        if ui
-            .add_enabled(dev.is_some() && !self.jobs.busy(), egui::Button::new(format!("Export to {}", dev.unwrap_or_else(|| "device".into()))))
-            .clicked()
-        {
-            actions.push(RowAction::Export);
+        if ui.button("Show Information").clicked() {
+            actions.push(RowAction::Info);
             ui.close();
         }
         if ui.button("Show in Finder").clicked() {
@@ -1391,15 +1447,6 @@ impl App {
         }
         if ui.button(if self.missing.contains(&id) { "Relocate…" } else { "Relocate to another file…" }).clicked() {
             actions.push(RowAction::Relocate(id));
-            ui.close();
-        }
-        ui.separator();
-        if playlist.is_some() && ui.button("Remove from Playlist").clicked() {
-            actions.push(RowAction::RemoveFromPlaylist);
-            ui.close();
-        }
-        if ui.button("Remove from Collection…").clicked() {
-            actions.push(RowAction::RemoveFromCollection);
             ui.close();
         }
     }
@@ -1509,7 +1556,7 @@ impl App {
                 self.save();
             }
             RowAction::Info => self.open_editor(sel),
-            RowAction::Export => self.export(ExportRequest { track_ids: sel, playlist_ids: vec![], ..Default::default() }),
+            RowAction::Export(d) => self.export_to(d, ExportRequest { track_ids: sel, playlist_ids: vec![], ..Default::default() }),
             RowAction::Reveal => {
                 if let Some(t) = sel.first().and_then(|id| self.lib.track(*id)) {
                     let _ = std::process::Command::new("open").arg("-R").arg(&t.path).spawn();
@@ -1926,15 +1973,55 @@ impl App {
     }
 }
 
-fn column_menu(ui: &mut egui::Ui, cols: &[Col], toggle: &mut Option<Col>) {
-    ui.label(RichText::new("Columns").color(theme::DIM));
-    for c in Col::ALL {
-        if c == Col::Title {
-            continue;
-        }
-        let mut on = cols.contains(&c);
-        if ui.checkbox(&mut on, c.menu_name()).changed() {
-            *toggle = Some(c);
+/// What the header's context menu asked for.
+#[derive(Clone, Copy)]
+enum ColMenu {
+    Toggle(Col),
+    /// Auto-fit one column, or all (None).
+    Fit(Option<Col>),
+}
+
+/// The columns in the order of rekordbox's header menu.
+const MENU_ORDER: [Col; 20] = [
+    Col::Index,
+    Col::Preview,
+    Col::Artwork,
+    Col::Title,
+    Col::Artist,
+    Col::Bpm,
+    Col::Comment,
+    Col::Rating,
+    Col::Time,
+    Col::FileType,
+    Col::Year,
+    Col::Remixer,
+    Col::Label,
+    Col::Key,
+    Col::Bitrate,
+    Col::DateAdded,
+    Col::Color,
+    Col::MyTag,
+    Col::Genre,
+    Col::Album,
+];
+
+/// rekordbox's header menu: Auto-fit this column / all columns, then every column with a tick
+/// on those shown. The title and the column the list is sorted by can't be hidden.
+fn column_menu(ui: &mut egui::Ui, cols: &[Col], here: Option<Col>, sorted: Col, out: &mut Option<ColMenu>) {
+    ui.set_min_width(190.0);
+    if theme::menu_tick(ui, false, here.is_some_and(Col::fits), "Auto-fit this column") {
+        *out = Some(ColMenu::Fit(here));
+        ui.close();
+    }
+    if theme::menu_tick(ui, false, true, "Auto-fit all columns") {
+        *out = Some(ColMenu::Fit(None));
+        ui.close();
+    }
+    ui.separator();
+    for c in MENU_ORDER {
+        if theme::menu_tick(ui, cols.contains(&c), c != Col::Title && c != sorted, c.menu_name()) {
+            *out = Some(ColMenu::Toggle(c));
+            ui.close();
         }
     }
 }
