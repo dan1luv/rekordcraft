@@ -62,7 +62,7 @@ impl Col {
     ];
 
     pub fn default_set() -> Vec<Col> {
-        vec![Col::Index, Col::Preview, Col::Artwork, Col::Title, Col::Artist, Col::Bpm, Col::Comment, Col::Rating, Col::Time, Col::Key, Col::DateAdded]
+        vec![Col::Preview, Col::Artwork, Col::Title, Col::Artist, Col::Bpm, Col::Comment, Col::Rating, Col::Time, Col::Key, Col::DateAdded]
     }
 
     fn name(self) -> &'static str {
@@ -269,6 +269,108 @@ fn preview_wave_rect(cell: egui::Rect) -> egui::Rect {
     egui::Rect::from_min_max(egui::pos2(cell.left() + PREVIEW_GUTTER, cell.top() + 3.0), egui::pos2(cell.right() - 3.0, cell.bottom() - 3.0))
 }
 
+/// What kind of track a row is, for the header funnel's filter (rekordbox's track
+/// attributes). Streaming and cloud tracks never occur here, but the list keeps their places.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum Attribute {
+    SoundCloud,
+    Beatport,
+    Tidal,
+    Spotify,
+    AppleMusic,
+    Inflyte,
+    Dropbox,
+    GoogleDrive,
+    Sampler,
+    Video,
+    LinkFile,
+    Karaoke,
+    Edited,
+    NoAttribute,
+}
+
+impl Attribute {
+    pub const ALL: [Attribute; 14] = [
+        Attribute::SoundCloud,
+        Attribute::Beatport,
+        Attribute::Tidal,
+        Attribute::Spotify,
+        Attribute::AppleMusic,
+        Attribute::Inflyte,
+        Attribute::Dropbox,
+        Attribute::GoogleDrive,
+        Attribute::Sampler,
+        Attribute::Video,
+        Attribute::LinkFile,
+        Attribute::Karaoke,
+        Attribute::Edited,
+        Attribute::NoAttribute,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Attribute::SoundCloud => "SoundCloud",
+            Attribute::Beatport => "Beatport",
+            Attribute::Tidal => "Tidal",
+            Attribute::Spotify => "Spotify",
+            Attribute::AppleMusic => "Apple Music",
+            Attribute::Inflyte => "Inflyte",
+            Attribute::Dropbox => "Dropbox",
+            Attribute::GoogleDrive => "Google Drive",
+            Attribute::Sampler => "Sampler",
+            Attribute::Video => "Video",
+            Attribute::LinkFile => "LINK file",
+            Attribute::Karaoke => "Karaoke File",
+            Attribute::Edited => "Edited Tracks",
+            Attribute::NoAttribute => "No Attribute",
+        }
+    }
+
+    /// The attribute of a track in this library: video files, or none.
+    fn of(t: &Track) -> Attribute {
+        let ext = t.path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+        if matches!(ext.as_str(), "mp4" | "m4v" | "mov" | "avi" | "mkv" | "mpg" | "mpeg" | "webm") {
+            Attribute::Video
+        } else {
+            Attribute::NoAttribute
+        }
+    }
+}
+
+/// The status column, as rekordbox's: ? for a file that isn't there, ★ once analysed, then
+/// CUE for a track with cues — or ▶ for the track in the deck, ♪ for the one previewing.
+fn status_marks(ui: &mut egui::Ui, t: &rekordcraft_core::library::Track, in_deck: bool, previewing: bool, missing: bool) {
+    let r = ui.max_rect();
+    let p = ui.painter();
+    let grey = egui::Color32::from_gray(0x96);
+    let cy = r.center().y;
+    if missing {
+        p.text(egui::pos2(r.left() + 2.0, cy), egui::Align2::LEFT_CENTER, "?", theme::bold(11.0), grey);
+    }
+    if t.analyzed {
+        p.text(egui::pos2(r.left() + 9.0, cy), egui::Align2::LEFT_CENTER, "★", egui::FontId::proportional(10.0), egui::Color32::WHITE);
+    }
+    let x = r.left() + 19.0;
+    if in_deck {
+        p.text(egui::pos2(x, cy), egui::Align2::LEFT_CENTER, "▶", egui::FontId::proportional(9.0), egui::Color32::WHITE);
+    } else if previewing {
+        p.text(egui::pos2(x, cy), egui::Align2::LEFT_CENTER, "♪", egui::FontId::proportional(10.0), egui::Color32::WHITE);
+    } else if !t.cues.is_empty() {
+        // Clipped by the column, as rekordbox's CUE mark is.
+        p.with_clip_rect(r).text(egui::pos2(x, cy), egui::Align2::LEFT_CENTER, "CUE", egui::FontId::proportional(8.5), grey);
+    }
+    let resp = ui.interact(r, ui.scope_id().with(("status", t.id)), Sense::hover());
+    let mut tip = Vec::new();
+    if missing {
+        tip.push("File not found".to_string());
+    }
+    tip.push(if t.analyzed { "Analyzed".into() } else { "Not analyzed".into() });
+    if !t.cues.is_empty() {
+        tip.push(format!("{} cue(s)", t.cues.len()));
+    }
+    resp.on_hover_text(tip.join(" · "));
+}
+
 /// Where the preview should play from.
 #[derive(Clone, Copy, Debug)]
 pub enum PreviewAt {
@@ -298,10 +400,19 @@ fn preview_cell(ui: &mut egui::Ui, id: u32, state: Option<(f32, bool)>, cues: &[
         p.rect_filled(egui::Rect::from_center_size(c, egui::vec2(rad * 0.75, rad * 0.75)), 0.5, col);
     }
     // Hot cues: a small lettered tag over the upper half of the waveform; hot loops also get a
-    // bar along the bottom.
+    // bar along the bottom. Memory cues: a red triangle at the top.
     let mut markers: Vec<(egui::Rect, &rekordcraft_core::anlz::Cue)> = Vec::new();
     if duration_s > 0.0 {
         let x_of = |ms: u32| r.left() + (ms as f32 / 1000.0 / duration_s).clamp(0.0, 1.0) * r.width();
+        for c in cues.iter().filter(|c| c.hot_cue == 0) {
+            let x = x_of(c.time_ms);
+            let y = cell.top() + 1.0;
+            p.add(egui::Shape::convex_polygon(
+                vec![egui::pos2(x - 2.5, y), egui::pos2(x + 2.5, y), egui::pos2(x, y + 3.5)],
+                egui::Color32::from_rgb(0xe8, 0x20, 0x20),
+                egui::Stroke::NONE,
+            ));
+        }
         let mut hot: Vec<&rekordcraft_core::anlz::Cue> = cues.iter().filter(|c| c.hot_cue > 0).collect();
         hot.sort_by_key(|c| c.hot_cue);
         let side = (cell.height() * 0.42).clamp(6.0, 9.0);
@@ -605,6 +716,7 @@ impl App {
             .iter()
             .filter_map(|id| self.lib.track(*id))
             .filter(|t| tag_filter.iter().all(|g| t.tags.contains(g)))
+            .filter(|t| !self.prefs.hidden_attrs.contains(&Attribute::of(t)))
             .filter(|t| category.is_none_or(|c| c.keeps(t)))
             .filter(|t| track_filter.is_none_or(|f| f.keeps(t, master_bpm)))
             .filter(|t| q.is_empty() || self.prefs.search_fields.matches(self, t, &q))
@@ -660,7 +772,7 @@ impl App {
 
     fn view_title(&self) -> String {
         match &self.view {
-            View::Collection => "Collection".into(),
+            View::Collection => "All Tracks".into(),
             View::Category(c, None) => c.name().into(),
             View::Category(_, Some(v)) if v.is_empty() => "(none)".into(),
             View::Category(_, Some(v)) => v.clone(),
@@ -694,7 +806,7 @@ impl App {
         ui.horizontal(|ui| {
             ui.set_height(22.0);
             ui.add_space(6.0);
-            ui.label(RichText::new(format!("{} ({} tracks)", self.view_title(), rows.len())).size(14.5).color(theme::TEXT));
+            ui.label(RichText::new(format!("{}  ({} tracks)", self.view_title(), rows.len())).size(14.5).color(theme::TEXT));
             if let Some(pid) = self.smart_view() {
                 if self.smart_edit.is_none() && !self.in_sub && ui.small_button("⚙ Edit conditions").clicked() {
                     self.open_smart_editor(pid, false);
@@ -795,8 +907,8 @@ impl App {
         let missing_art = std::cell::RefCell::new(Vec::<u32>::new());
         let missing_thumb = std::cell::RefCell::new(Vec::<u32>::new());
         let preview = self.preview_state();
-        let mut show_filter = self.prefs.track_filter;
-        let filter_on = self.prefs.track_filter && self.filter.active();
+        let attrs_on = !self.prefs.hidden_attrs.is_empty();
+        let mut funnel_at: Option<egui::Pos2> = None;
         let this = &*self;
         // The columns can be wider than the panel: scroll sideways, as in rekordbox.
         // Even rows on near black; the table stripes the odd ones.
@@ -816,9 +928,10 @@ impl App {
                 .sense(Sense::click_and_drag())
                 .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
                 .min_scrolled_height(0.0);
-            // rekordbox's narrow first column: the filter funnel in the header, ▶ / ♪ on the
-            // tracks in the deck and the preview player.
-            table = table.column(Column::exact(30.0));
+            // rekordbox's two narrow first columns: the filter funnel (empty on the rows), then
+            // the track's status marks.
+            table = table.column(Column::exact(24.0));
+            table = table.column(Column::exact(38.0));
             for c in &cols {
                 table = table.column(match c {
                     Col::Artwork if tall => Column::exact(TALL_ROW_H),
@@ -830,8 +943,11 @@ impl App {
                 .header(ROW_H, |mut header| {
                     header.col(|ui| {
                         header_cell_bg(ui);
-                        filter_button(ui, &mut show_filter, filter_on);
+                        if let Some(r) = filter_button(ui, attrs_on) {
+                            funnel_at = Some(r.left_bottom());
+                        }
                     });
+                    header.col(header_cell_bg);
                     for c in &cols {
                         let (_, resp) = header.col(|ui| {
                             header_cell_bg(ui);
@@ -860,22 +976,8 @@ impl App {
                         let id = rows[i];
                         let Some(t) = this.lib.track(id) else { return };
                         row.set_selected(this.selection.contains(&id));
-                        row.col(|ui| {
-                            let mark = if Some(id) == deck_id {
-                                Some(("▶", theme::ACCENT))
-                            } else if preview.is_some_and(|p| p.0 == id && p.2) {
-                                Some(("♪", theme::TEXT))
-                            } else {
-                                None
-                            };
-                            if let Some((m, c)) = mark {
-                                ui.label(RichText::new(m).color(c).size(10.0));
-                            } else if !t.cues.is_empty() {
-                                // Tracks with memory or hot cues, as rekordbox's CUE mark.
-                                ui.label(RichText::new("★CUE").color(egui::Color32::from_gray(0xa0)).size(8.5))
-                                    .on_hover_text(format!("{} cue(s)", t.cues.len()));
-                            }
-                        });
+                        row.col(|_| {});
+                        row.col(|ui| status_marks(ui, t, Some(id) == deck_id, preview.is_some_and(|p| p.0 == id && p.2), this.missing.contains(&id)));
                         for c in &cols {
                             row.col(|ui| match c {
                                 Col::Index => {
@@ -893,6 +995,8 @@ impl App {
                                     ui.painter().rect_filled(bar, 1.0, theme::track_color(t.color));
                                 }
                                 Col::Preview => {
+                                    // The cell is black, as rekordbox draws it on every row.
+                                    ui.painter().rect_filled(ui.max_rect().expand2(egui::vec2(4.0, 0.0)), 0.0, egui::Color32::BLACK);
                                     match this.thumbs.get(id) {
                                         Some(th) => list_thumb(ui, &th, this.prefs.wave_color()),
                                         None if t.analyzed => missing_thumb.borrow_mut().push(id),
@@ -1004,10 +1108,10 @@ impl App {
 
         // Artwork and preview thumbnails of rows that were drawn without them: a few
         // artworks per frame, thumbnails from the background loader.
-        if show_filter != self.prefs.track_filter {
-            self.prefs.track_filter = show_filter;
-            self.save_prefs();
+        if let Some(at) = funnel_at {
+            self.attr_edit = if self.attr_edit.is_some() { None } else { Some((at, self.prefs.hidden_attrs.clone())) };
         }
+        self.attribute_filter(ui.ctx());
         let art = missing_art.into_inner();
         for id in art.iter().take(16) {
             let _ = self.artwork_texture(ui.ctx(), *id);
@@ -1842,19 +1946,90 @@ fn star_points(c: egui::Pos2, r: f32) -> Vec<egui::Pos2> {
 
 /// The funnel in the first column header: shows or hides the Track Filter (blue while a
 /// filter is on).
-fn filter_button(ui: &mut egui::Ui, show: &mut bool, active: bool) {
+/// A tick box as rekordbox draws them: a light square outline with a tick when on. Returns
+/// true when clicked.
+fn tick_box(ui: &mut egui::Ui, on: &mut bool, label: &str) -> bool {
+    let galley = ui.painter().layout_no_wrap(label.to_string(), egui::FontId::proportional(14.0), theme::TEXT);
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(22.0 + galley.size().x, 18.0), Sense::click());
+    let b = egui::Rect::from_min_size(egui::pos2(rect.left(), rect.center().y - 6.5), egui::vec2(13.0, 13.0));
+    let p = ui.painter();
+    let c = if resp.hovered() { egui::Color32::WHITE } else { egui::Color32::from_gray(0xd8) };
+    p.rect_stroke(b, 1.0, egui::Stroke::new(1.2, c), egui::StrokeKind::Inside);
+    if *on {
+        p.add(egui::Shape::line(vec![b.left_center() + egui::vec2(2.5, 0.5), b.center_bottom() + egui::vec2(-1.0, -3.0), b.right_top() + egui::vec2(-2.5, 3.0)], egui::Stroke::new(1.4, c)));
+    }
+    p.galley(egui::pos2(rect.left() + 22.0, rect.center().y - galley.size().y / 2.0), galley, theme::TEXT);
+    if resp.clicked() {
+        *on = !*on;
+        return true;
+    }
+    false
+}
+
+/// The header funnel: lit while the attribute filter hides something; returns its rect when
+/// clicked.
+fn filter_button(ui: &mut egui::Ui, active: bool) -> Option<egui::Rect> {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), Sense::click());
     let c = rect.center();
-    let color = if active || *show { theme::ACCENT } else if resp.hovered() { theme::TEXT } else { theme::DIM };
+    let color = if active { theme::ACCENT } else if resp.hovered() { theme::TEXT } else { theme::DIM };
     let top = vec![egui::pos2(c.x - 5.0, c.y - 4.0), egui::pos2(c.x + 5.0, c.y - 4.0), egui::pos2(c.x, c.y + 1.0)];
     ui.painter().add(egui::Shape::convex_polygon(top, color, egui::Stroke::NONE));
     ui.painter().rect_filled(egui::Rect::from_min_max(egui::pos2(c.x - 1.0, c.y), egui::pos2(c.x + 1.0, c.y + 5.0)), 0.0, color);
-    if resp.on_hover_text("Show/hide Track Filter").clicked() {
-        *show = !*show;
-    }
+    resp.on_hover_text("Filter tracks by attribute").clicked().then_some(rect)
 }
 
 impl App {
+    /// The funnel's window: a tick per track attribute (and Select All); OK applies, Cancel
+    /// or a click elsewhere drops the changes.
+    fn attribute_filter(&mut self, ctx: &egui::Context) {
+        let Some((at, mut hidden)) = self.attr_edit.take() else { return };
+        let mut done: Option<bool> = None;
+        let area = egui::Area::new(egui::Id::unique("attr_filter")).order(egui::Order::Foreground).fixed_pos(at + egui::vec2(-4.0, 4.0)).show(ctx, |ui| {
+            egui::Frame::new()
+                .fill(egui::Color32::from_gray(0x24))
+                .stroke(egui::Stroke::new(1.0, egui::Color32::from_gray(0x50)))
+                .inner_margin(egui::Margin::symmetric(18, 14))
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 6.0;
+                    let mut all = hidden.is_empty();
+                    if tick_box(ui, &mut all, "Select All") {
+                        hidden = if all { Vec::new() } else { Attribute::ALL.to_vec() };
+                    }
+                    for a in Attribute::ALL {
+                        let mut on = !hidden.contains(&a);
+                        if tick_box(ui, &mut on, a.label()) {
+                            if on {
+                                hidden.retain(|h| *h != a);
+                            } else {
+                                hidden.push(a);
+                            }
+                        }
+                    }
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        let ok = egui::Button::new(RichText::new("OK").color(egui::Color32::BLACK)).fill(egui::Color32::from_gray(0xf2)).min_size(egui::vec2(90.0, 26.0));
+                        if ui.add(ok).clicked() {
+                            done = Some(true);
+                        }
+                        if ui.add(egui::Button::new("Cancel").fill(egui::Color32::from_gray(0x33)).min_size(egui::vec2(80.0, 26.0))).clicked() {
+                            done = Some(false);
+                        }
+                    });
+                });
+        });
+        let clicked_away = area.response.clicked_elsewhere() && ctx.input(|i| i.pointer.any_pressed());
+        match done {
+            Some(true) => {
+                hidden.sort_by_key(|a| *a as u8);
+                self.prefs.hidden_attrs = hidden;
+                self.save_prefs();
+            }
+            Some(false) => {}
+            None if clicked_away || ctx.input(|i| i.key_pressed(egui::Key::Escape)) => {}
+            None => self.attr_edit = Some((at, hidden)),
+        }
+    }
+
     /// rekordbox's playlist palette: four tabs above the list that hold playlists. Click a tab
     /// to open its playlist; drop tracks on it to add them; pick its playlist with ⊟ or drop a
     /// playlist from the tree onto it.

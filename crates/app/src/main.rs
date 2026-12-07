@@ -129,6 +129,8 @@ pub struct Prefs {
     /// Draw waveforms in the one-colour blue look (wins over `three_band`).
     #[serde(default)]
     pub blue_wave: bool,
+    /// Track attributes hidden by the header funnel.
+    pub hidden_attrs: Vec<browser::Attribute>,
     /// What the bar counter on the enlarged waveform shows.
     pub beat_count: waveform::BeatCount,
     /// A click on the full waveform also sets the cue point there while paused (PLAY and CUE).
@@ -344,6 +346,7 @@ impl Default for Prefs {
             camelot: false,
             three_band: false,
             blue_wave: false,
+            hidden_attrs: Vec::new(),
             beat_count: waveform::BeatCount::Position,
             click_wave_cue: false,
             active_loop: false,
@@ -473,6 +476,9 @@ pub struct App {
     last_device_scan: f64,
     /// My Tag filter: tracks must carry all of these.
     tag_filter: BTreeSet<u32>,
+    /// The header funnel's attribute filter while open: where it opened, and the attributes
+    /// unticked so far (applied on OK).
+    attr_edit: Option<(egui::Pos2, Vec<browser::Attribute>)>,
     /// My Tag panel clicks filter instead of tagging.
     tag_filter_mode: bool,
     /// The track filter of the list's funnel button.
@@ -589,6 +595,7 @@ impl App {
             prefs,
             last_device_scan: 0.0,
             tag_filter: BTreeSet::new(),
+            attr_edit: None,
             tag_filter_mode: false,
             filter: filters::TrackFilter::default(),
             category: filters::CategoryFilter::default(),

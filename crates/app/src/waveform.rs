@@ -239,38 +239,50 @@ pub fn list_thumb(p: &egui::Painter, r: Rect, t: &[u8], color: WaveColor) {
     let half = r.height() / 2.0;
     let has_3band = cols.clone().any(|c| c[6..9].iter().any(|&b| b > 0));
     let has_blue = cols.clone().any(|c| c[4] > 0);
-    for (i, c) in cols.enumerate() {
-        let x = r.left() + i as f32 * w;
-        // The loudest parts stop short of the edges, as in the players' lists.
-        let bar = |h: f32| Rect::from_min_max(Pos2::new(x, mid - h * half * 0.85), Pos2::new(x + w, mid + h * half * 0.85));
-        match color {
-            WaveColor::ThreeBand if has_3band => {
-                // As the players' track lists show it: not mirrored but standing on the
-                // bottom, the bands stacked — a blue bass body, a thin amber band of mids on
-                // it, the highs as white spikes on top.
-                let b = [c[6], c[7], c[8]].map(|v| f32::from(v) / 255.0);
-                let mut y = r.bottom();
-                // A power curve, so breakdowns drop as clearly as they do there.
-                for (h, col) in [(0.68 * b[0].powf(1.8), LOW), (0.12 * b[1], MID), (0.3 * b[2].powf(1.4), HIGH)] {
-                    let top = (y - h * r.height()).max(r.top());
-                    if y - top >= 0.3 {
-                        p.rect_filled(Rect::from_min_max(Pos2::new(x, top), Pos2::new(x + w, y)), 0.0, col);
-                    }
-                    y = top;
+    if color == WaveColor::ThreeBand && has_3band {
+        for (i, c) in cols.enumerate() {
+            let x = r.left() + i as f32 * w;
+            // As the players' track lists show it: not mirrored but standing on the bottom,
+            // the bands stacked — a blue bass body, a thin amber band of mids on it, the
+            // highs as white spikes on top.
+            let b = [c[6], c[7], c[8]].map(|v| f32::from(v) / 255.0);
+            let mut y = r.bottom();
+            // A power curve, so breakdowns drop as clearly as they do there.
+            for (h, col) in [(0.68 * b[0].powf(1.8), LOW), (0.12 * b[1], MID), (0.3 * b[2].powf(1.4), HIGH)] {
+                let top = (y - h * r.height()).max(r.top());
+                if y - top >= 0.3 {
+                    p.rect_filled(Rect::from_min_max(Pos2::new(x, top), Pos2::new(x + w, y)), 0.0, col);
                 }
-            }
-            WaveColor::Blue if has_blue => {
-                let col = overview_mix(WaveColor::Blue, white_rel(f32::from(c[5]) / 7.0));
-                p.rect_filled(bar(crate::wave::height(f32::from(c[4]), 31.0)), 0.0, col);
-            }
-            _ => {
-                // Coloured like the RGB overview, from the bands against their means.
-                // Squared once more than the overview, so the small cells keep clear colours.
-                let col = overview_mix(WaveColor::Rgb, [c[1], c[2], c[3]].map(|v| (f32::from(v) / 100.0).powi(2)));
-                p.rect_filled(bar(crate::wave::height(f32::from(c[0]), 255.0)), 0.0, col);
+                y = top;
             }
         }
+        return;
     }
+    // BLUE and RGB: one smooth mirrored outline, the colour of each point taken over its
+    // neighbours so it flows along the track instead of flickering column to column.
+    let cols: Vec<&[u8]> = cols.collect();
+    let blue = color == WaveColor::Blue && has_blue;
+    let n = cols.len();
+    let pts = (0..n).map(|i| {
+        let (a, b) = (i.saturating_sub(2), (i + 3).min(n));
+        let k = (b - a) as f32;
+        let (h, col) = if blue {
+            let white = cols[a..b].iter().map(|c| f32::from(c[5])).sum::<f32>() / k / 7.0;
+            (crate::wave::height(f32::from(cols[i][4]), 31.0), overview_mix(WaveColor::Blue, white_rel(white)))
+        } else {
+            let mut rel = [0f32; 3];
+            for c in &cols[a..b] {
+                for j in 0..3 {
+                    rel[j] += f32::from(c[1 + j]) / 100.0 / k;
+                }
+            }
+            // Squared once more than the overview, so the small cells keep clear colours.
+            (crate::wave::height(f32::from(cols[i][0]), 255.0), overview_mix(WaveColor::Rgb, rel.map(|v| v * v)))
+        };
+        // The loudest parts stop short of the edges, as in the players' lists.
+        (r.left() + (i as f32 + 0.5) * w, h * half * 0.85, col)
+    });
+    envelope(p, mid, pts);
 }
 
 /// Fill a waveform mirrored around `mid` through the given (x, half-height, colour) points,

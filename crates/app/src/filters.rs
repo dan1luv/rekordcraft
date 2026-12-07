@@ -89,15 +89,6 @@ impl Default for TrackFilter {
 }
 
 impl TrackFilter {
-    /// Whether the filter drops any track.
-    pub fn active(&self) -> bool {
-        (self.bpm_on && (self.bpm.is_some() || self.master))
-            || (self.key_on && self.key.is_some())
-            || (self.rating_on && self.rating.is_some())
-            || (self.color_on && self.color.is_some())
-            || self.tags.iter().any(|c| c.on && !c.tags.is_empty())
-    }
-
     /// `master_bpm`: the master player's BPM at its current tempo.
     pub fn keeps(&self, t: &Track, master_bpm: Option<f32>) -> bool {
         if self.bpm_on {
