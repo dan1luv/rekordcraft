@@ -26,8 +26,8 @@
 - [x] Наведение на пункт меню: синий текст без подсветки фона.
 
 ## 2. Сайдбар
-- [ ] Подсказки иконок: Display Collection / Playlists / Related Track List / Track Suggestion / Apple Music / Spotify / rekordbox xml / Explorer / Devices, Show the Cloud Export, Show the CloudDirectPlay Filter, Display Histories, Display Recordings.
-- [ ] Дерево: корень "All Tracks" с числом справа, плейлисты сразу под "Playlists". У нас есть лишняя папка и шестерёнка.
+- [x] Подсказки иконок: Display Collection / Playlists / Related Track List / Track Suggestion / Apple Music / Spotify / rekordbox xml / Explorer / Devices, Show the Cloud Export, Show the CloudDirectPlay Filter, Display Histories, Display Recordings.
+- [x] Дерево: корень "All Tracks" с числом справа, плейлисты сразу под "Playlists". У нас есть лишняя папка и шестерёнка.
 
 ## 3. Меню-бар
 - [x] File:

@@ -120,6 +120,25 @@ impl Section {
         }
     }
 
+    /// The strip button's tooltip, in rekordbox's words.
+    fn tooltip(self) -> &'static str {
+        match self {
+            Section::Collection => "Display Collection",
+            Section::Playlists => "Display Playlists",
+            Section::Related => "Display Related Track List",
+            Section::Suggestion => "Display Track Suggestion",
+            Section::AppleMusic => "Display Apple Music",
+            Section::Streaming => "Display Spotify",
+            Section::RekordboxXml => "Display rekordbox xml",
+            Section::Explorer => "Display Explorer",
+            Section::Devices => "Display Devices",
+            Section::CloudLibrary => "Show the Cloud Export",
+            Section::CloudSync => "Show the CloudDirectPlay Filter",
+            Section::Histories => "Display Histories",
+            Section::Recordings => "Display Recordings",
+        }
+    }
+
     /// Drawn darkened with a padlock, as rekordbox shows sections the plan lacks.
     fn locked(self) -> bool {
         matches!(self, Section::CloudLibrary | Section::CloudSync)
@@ -562,7 +581,7 @@ impl App {
             if locked {
                 draw_lock(p, c + egui::vec2(-1.0, 1.0), egui::Color32::from_gray(0x80));
             }
-            let resp = resp.on_hover_text(if locked { format!("{}: not available in rekordcraft", s.title()) } else { s.title().to_string() });
+            let resp = resp.on_hover_text(if locked { format!("{} (not available in rekordcraft)", s.tooltip()) } else { s.tooltip().to_string() });
             if resp.clicked() {
                 self.prefs.sidebar_section = s;
                 self.prefs.tree_collapsed = false;
@@ -726,20 +745,19 @@ impl App {
                 return;
             }
             let (pl_open, header) = section_row(ui, "playlists", "Playlists");
-            // ⊕ at the right of the row: a new playlist or folder at the top level.
-            let plus = egui::Rect::from_min_size(egui::pos2(header.rect.right() - 22.0, header.rect.top()), egui::vec2(18.0, header.rect.height()));
-            let mut plus_ui = ui.new_child(egui::UiBuilder::new().max_rect(plus));
-            let b = egui::Button::new(RichText::new("⊕").size(13.0).color(theme::TEXT)).frame(false);
-            egui::containers::menu::MenuButton::from_button(b).ui(&mut plus_ui, |ui| {
-                if ui.button("New Playlist").clicked() {
+            // As in rekordbox, new playlists and folders come from the row's right-click menu.
+            header.context_menu(|ui| {
+               theme::rb_menu_style(ui);
+                theme::rb_menu_style(ui);
+                if ui.button("Create New Playlist").clicked() {
                     actions.push(Action::NewNode { parent: 0, folder: false });
                     ui.close();
                 }
-                if ui.button("New Intelligent Playlist").clicked() {
+                if ui.button("Create New Intelligent Playlist").clicked() {
                     actions.push(Action::NewSmart(0));
                     ui.close();
                 }
-                if ui.button("New Folder").clicked() {
+                if ui.button("Create New Folder").clicked() {
                     actions.push(Action::NewNode { parent: 0, folder: true });
                     ui.close();
                 }
@@ -808,6 +826,7 @@ impl App {
                 actions.push(Action::AddToBank(id, t.0.clone()));
             }
             r.context_menu(|ui| {
+                theme::rb_menu_style(ui);
                 for d in &self.devices {
                     let label = format!("Export to {}", crate::device::device_name(d));
                     if ui.add_enabled(!busy && n > 0, egui::Button::new(label)).clicked() {
@@ -838,6 +857,7 @@ impl App {
                 actions.push(Action::Select(View::History(hid)));
             }
             r.context_menu(|ui| {
+                theme::rb_menu_style(ui);
                 if ui.button("Save as Playlist").clicked() {
                     actions.push(Action::HistoryToPlaylist(hid));
                     ui.close();
@@ -903,6 +923,7 @@ impl App {
             }
             drop_export(ui, &r, &d, actions);
             r.context_menu(|ui| {
+                theme::rb_menu_style(ui);
                 if ui.add_enabled(!busy, egui::Button::new("Export Collection to Device")).clicked() {
                     actions.push(Action::ExportCollection(d.clone()));
                     ui.close();
@@ -957,6 +978,7 @@ impl App {
                 ui.ctx().data_mut(|x| x.insert_persisted(hk, !h_open));
             }
             r.context_menu(|ui| {
+                theme::rb_menu_style(ui);
                 if ui.add_enabled(!history.is_empty(), egui::Button::new("Import All to History")).clicked() {
                     actions.push(Action::ImportDeviceHistory(d.clone(), (0..history.len()).collect()));
                     ui.close();
@@ -972,6 +994,7 @@ impl App {
                         actions.push(Action::DeviceNode(d.clone(), DevNode::History(i)));
                     }
                     r.context_menu(|ui| {
+                        theme::rb_menu_style(ui);
                         if ui.button("Import to History").clicked() {
                             actions.push(Action::ImportDeviceHistory(d.clone(), vec![i]));
                             ui.close();
@@ -1042,6 +1065,7 @@ impl App {
                 actions.push(Action::DeviceNode(d.to_path_buf(), DevNode::Playlist(i)));
             }
             r.context_menu(|ui| {
+                theme::rb_menu_style(ui);
                 if ui.button("Import to Playlists").clicked() {
                     actions.push(Action::ImportDevicePlaylist(d.to_path_buf(), i));
                     ui.close();
@@ -1131,6 +1155,7 @@ impl App {
             }
 
             resp.context_menu(|ui| {
+                theme::rb_menu_style(ui);
                 if node.is_folder {
                     if ui.button("New Playlist").clicked() {
                         actions.push(Action::NewNode { parent: node.id, folder: false });
