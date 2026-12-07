@@ -640,12 +640,12 @@ impl App {
                         s.color_names.resize(8, String::new());
                     }
                     egui::Grid::new("color-names").num_columns(2).spacing([24.0, 6.0]).show(ui, |ui| {
-                        for k in 0..8 {
+                        for (k, name) in s.color_names.iter_mut().enumerate().take(8) {
                             ui.horizontal(|ui| {
                                 ui.add_space(if k % 2 == 0 { 30.0 } else { 0.0 });
                                 let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), Sense::hover());
                                 ui.painter().circle_filled(r.center(), 4.5, crate::theme::track_color(k as u8 + 1));
-                                ui.add(egui::TextEdit::singleline(&mut s.color_names[k]).desired_width(180.0).background_color(Color32::BLACK));
+                                ui.add(egui::TextEdit::singleline(name).desired_width(180.0).background_color(Color32::BLACK));
                             });
                             if k % 2 == 1 {
                                 ui.end_row();

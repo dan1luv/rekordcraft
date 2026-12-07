@@ -767,7 +767,7 @@ pub fn read_device_string(row: &[u8], at: usize) -> Option<String> {
     match h {
         0x40 => Some(String::from_utf8_lossy(body).into_owned()),
         0x90 => {
-            let units: Vec<u16> = body.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+            let units: Vec<u16> = body.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
             Some(String::from_utf16_lossy(&units))
         }
         _ => None,
@@ -791,8 +791,7 @@ pub fn read_rows(file: &[u8], kind: u32) -> Vec<&[u8]> {
     let (Some(first), Some(last)) = (get_u32(file, entry + 8), get_u32(file, entry + 12)) else { return out };
     let mut page_no = first;
     let mut guard = 0;
-    loop {
-        let Some(page) = file.get(page_no as usize * PAGE_SIZE..(page_no as usize + 1) * PAGE_SIZE) else { break };
+    while let Some(page) = file.get(page_no as usize * PAGE_SIZE..(page_no as usize + 1) * PAGE_SIZE) {
         let is_data = page[0x1b] & 0x40 == 0;
         if is_data && get_u32(page, 8) == Some(kind) {
             let count = (u32::from(page[0x18]) | (u32::from(page[0x19]) << 8)) & 0x1fff;
@@ -831,7 +830,7 @@ pub fn read_history(file: &[u8]) -> Vec<(String, Vec<String>)> {
             paths.insert(id, p);
         }
     }
-    let mut lists: Vec<(u32, String, Vec<(u32, u32)>)> = read_rows(file, TableType::HistoryPlaylists as u32)
+    let mut lists: Vec<HistoryList> = read_rows(file, TableType::HistoryPlaylists as u32)
         .into_iter()
         .filter_map(|r| Some((get_u32(r, 0)?, read_device_string(r, 4)?, Vec::new())))
         .collect();
@@ -851,6 +850,11 @@ pub fn read_history(file: &[u8]) -> Vec<(String, Vec<String>)> {
         .collect()
 }
 
+/// A history list read from a drive: id, name and its (entry index, track id) rows.
+pub type HistoryList = (u32, String, Vec<(u32, u32)>);
+/// A hot cue bank list read from a drive: its name and (track id, in, optional out) points.
+pub type HotCueBank = (String, Vec<(u32, u32, Option<u32>)>);
+
 /// What an `export.pdb` holds, read back: track paths by id, the playlist tree with its
 /// entries, and the Hot Cue Bank Lists.
 #[derive(Debug, Default)]
@@ -859,7 +863,7 @@ pub struct DeviceContents {
     /// (id, parent id, is folder, name, track ids in order)
     pub playlists: Vec<(u32, u32, bool, String, Vec<u32>)>,
     /// (name, slots as (track id, in ms, loop end ms))
-    pub banks: Vec<(String, Vec<(u32, u32, Option<u32>)>)>,
+    pub banks: Vec<HotCueBank>,
 }
 
 impl DeviceContents {

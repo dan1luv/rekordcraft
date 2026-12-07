@@ -646,7 +646,7 @@ mod tests {
         let audio = dir.path().join("Locked Club - Тест & Co.wav");
         write_wav(&audio, 30);
         let mut lib = Library::open(&dir.path().join("lib")).unwrap();
-        let id = lib.import_paths(&[audio.clone()])[0];
+        let id = lib.import_paths(std::slice::from_ref(&audio))[0];
         {
             let t = lib.track_mut(id).unwrap();
             t.title = "A <b> & \"c\"".into();

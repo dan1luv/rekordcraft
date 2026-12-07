@@ -292,6 +292,7 @@ pub enum Attribute {
     LinkFile,
     Karaoke,
     Edited,
+    #[allow(clippy::enum_variant_names)] // rekordbox's "No Attribute"
     NoAttribute,
 }
 
@@ -1179,11 +1180,10 @@ impl App {
             }
         }
 
-        if !tall {
-            if self.drag_columns(ui, &header_rects) {
+        if !tall
+            && self.drag_columns(ui, &header_rects) {
                 sort_by = None; // the release that ends a column drag is not a click on the header
             }
-        }
         if let Some(ColMenu::Fit(c)) = col_menu {
             self.col_fit = Some(c);
             ui.ctx().request_repaint();
@@ -1255,7 +1255,7 @@ impl App {
             let cols = &mut self.prefs.columns;
             if let Some(from) = cols.iter().position(|c| *c == col) {
                 let to = if target > from { target - 1 } else { target };
-                if to != from && to <= cols.len() - 1 {
+                if to != from && to < cols.len() {
                     let c = cols.remove(from);
                     cols.insert(to, c);
                     self.save_prefs();
@@ -2401,7 +2401,7 @@ impl App {
                 (p.id, path.join(" / "))
             })
             .collect();
-        lists.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
+        lists.sort_by_key(|a| a.1.to_lowercase());
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             for k in 0..4 {

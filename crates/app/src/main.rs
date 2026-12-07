@@ -1249,11 +1249,11 @@ impl App {
         }
         let (rect, resp) = ui.allocate_exact_size(egui::vec2(120.0, 10.0), egui::Sense::hover());
         let p = ui.painter();
-        for k in 0..2 {
+        for (k, level) in self.meter.iter().enumerate() {
             let row = egui::Rect::from_min_size(rect.min + egui::vec2(0.0, 1.0 + k as f32 * 5.0), egui::vec2(rect.width(), 3.0));
             p.rect_filled(row, 0.0, egui::Color32::from_gray(0x3a));
             // Segments, as on a hardware meter, on a dB scale from -48 dB.
-            let db = 20.0 * self.meter[k].max(1e-6).log10();
+            let db = 20.0 * level.max(1e-6).log10();
             let level = ((db + 48.0) / 48.0).clamp(0.0, 1.0);
             let n = 30;
             let seg_w = row.width() / n as f32;

@@ -129,9 +129,9 @@ fn cue_list(kind: u32, cues: &[Cue], hot: std::ops::RangeInclusive<u32>) -> Vec<
     let mut list: Vec<&Cue> =
         cues.iter().filter(|c| if kind == 1 { hot.contains(&c.hot_cue) } else { c.hot_cue == 0 }).collect();
     if kind == 1 {
-        list.sort_by(|a, b| b.hot_cue.cmp(&a.hot_cue));
+        list.sort_by_key(|c| std::cmp::Reverse(c.hot_cue));
     } else {
-        list.sort_by(|a, b| b.time_ms.cmp(&a.time_ms));
+        list.sort_by_key(|c| std::cmp::Reverse(c.time_ms));
     }
     list
 }

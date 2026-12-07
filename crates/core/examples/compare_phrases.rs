@@ -31,7 +31,7 @@ fn be16(b: &[u8], o: usize) -> u16 {
 fn rb_beats(dat: &[u8]) -> Vec<Beat> {
     let s = section(dat, b"PQTZ").expect("PQTZ");
     let hl = u32::from_be_bytes(s[4..8].try_into().unwrap()) as usize;
-    s[hl..].chunks_exact(8).map(|e| Beat { number: be16(e, 0), tempo: be16(e, 2), time_ms: u32::from_be_bytes(e[4..8].try_into().unwrap()) }).collect()
+    s[hl..].as_chunks::<8>().0.iter().map(|e| Beat { number: be16(e, 0), tempo: be16(e, 2), time_ms: u32::from_be_bytes(e[4..8].try_into().unwrap()) }).collect()
 }
 
 /// (mood, end beat, [(beat 1-based, kind code)]) from a `PSSI` section, unmasked if needed.
@@ -117,7 +117,7 @@ fn score(rb: &Spans, us: &Spans, beat_ms: f64) -> (f64, usize, usize) {
 fn ppth(file: &[u8]) -> Option<String> {
     let s = section(file, b"PPTH")?;
     let hl = u32::from_be_bytes(s[4..8].try_into().ok()?) as usize;
-    let u: Vec<u16> = s[hl..].chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).take_while(|c| *c != 0).collect();
+    let u: Vec<u16> = s[hl..].as_chunks::<2>().0.iter().map(|c| u16::from_be_bytes([c[0], c[1]])).take_while(|c| *c != 0).collect();
     Some(String::from_utf16_lossy(&u))
 }
 

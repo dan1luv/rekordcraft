@@ -154,7 +154,7 @@ impl App {
         keys.sort();
         keys.dedup();
         let mut out: Vec<(String, String)> = keys.into_iter().map(|k| (self.key_display(&k), k)).collect();
-        out.sort_by(|a, b| natural(&a.0).cmp(&natural(&b.0)));
+        out.sort_by_key(|a| natural(&a.0));
         out.into_iter().map(|(shown, k)| (k, shown)).collect()
     }
 }

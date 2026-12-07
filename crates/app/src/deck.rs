@@ -914,12 +914,9 @@ impl App {
         let iy = top + 10.0;
         {
             let p = ui.painter();
-            match &v.track {
-                Some(t) => {
-                    let clip = egui::Rect::from_min_max(egui::pos2(cl + 78.0, top), egui::pos2(cr - 300.0, top + 24.0));
-                    p.with_clip_rect(clip).text(egui::pos2(cl + 78.0, ty), egui::Align2::LEFT_CENTER, t.display_title(), theme::bold(15.0), Color32::WHITE);
-                }
-                None => {}
+            if let Some(t) = &v.track {
+                let clip = egui::Rect::from_min_max(egui::pos2(cl + 78.0, top), egui::pos2(cr - 300.0, top + 24.0));
+                p.with_clip_rect(clip).text(egui::pos2(cl + 78.0, ty), egui::Align2::LEFT_CENTER, t.display_title(), theme::bold(15.0), Color32::WHITE);
             }
             for off in [288.0, 133.0, 77.0] {
                 p.rect_filled(egui::Rect::from_center_size(egui::pos2(cr - off, iy), Vec2::new(1.0, 15.0)), 0.0, Color32::from_gray(0x49));

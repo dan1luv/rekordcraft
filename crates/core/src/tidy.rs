@@ -116,9 +116,9 @@ impl Library {
             }
         }
         let mut groups: HashMap<usize, Vec<u32>> = HashMap::new();
-        for i in 0..n {
+        for (i, t) in self.tracks.iter().enumerate().take(n) {
             let r = find(&mut parent, i);
-            groups.entry(r).or_default().push(self.tracks[i].id);
+            groups.entry(r).or_default().push(t.id);
         }
         let mut out: Vec<(usize, Vec<u32>)> = groups.into_iter().filter(|(_, g)| g.len() > 1).collect();
         out.sort_by_key(|(r, _)| *r);
@@ -284,7 +284,7 @@ mod tests {
             track(3, "", "", 0.0, 1, "/gone/nowhere.mp3"),
         ];
         assert_eq!(lib.missing(), vec![1, 2, 3]);
-        let found = lib.relocate(&[new.clone()]);
+        let found = lib.relocate(std::slice::from_ref(&new));
         assert_eq!(found, vec![1, 2]);
         assert!(lib.track(1).unwrap().path.ends_with("deep/song.mp3"));
         assert!(lib.track(2).unwrap().path.ends_with("x/twin.mp3"));

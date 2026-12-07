@@ -70,7 +70,7 @@ fn import_analyze_export_read_back() {
     }
 
     let mut lib = Library::open(&tmp.path().join("lib")).unwrap();
-    let ids = lib.import_paths(&[music.clone()]);
+    let ids = lib.import_paths(std::slice::from_ref(&music));
     assert_eq!(ids.len(), 3);
     let folder = lib.create_node("Club", 0, true);
     let pl = lib.create_node("Warmup", folder, false);
@@ -264,7 +264,7 @@ fn sync_follows_the_collection() {
         write_wav(&music.join(format!("{name}.wav")), 6.0, bpm);
     }
     let mut lib = Library::open(&tmp.path().join("lib")).unwrap();
-    let ids = lib.import_paths(&[music.clone()]);
+    let ids = lib.import_paths(std::slice::from_ref(&music));
     let (a, b, c, d) = (ids[0], ids[1], ids[2], ids[3]);
     let keep = lib.create_node("Keep", 0, false);
     let gone = lib.create_node("Gone", 0, false);

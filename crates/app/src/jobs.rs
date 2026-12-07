@@ -94,9 +94,8 @@ impl Jobs {
     pub fn three_band(&self, id: u32, path: PathBuf) {
         let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
         std::thread::spawn(move || {
-            let mut a = Analysis::default();
             // Phrases stay the stored analysis's own.
-            a.phrases = Some(rekordcraft_core::phrase::Phrases { mood: rekordcraft_core::phrase::Mood::High, phrases: Vec::new(), end_beat: 0 });
+            let mut a = Analysis { phrases: Some(rekordcraft_core::phrase::Phrases { mood: rekordcraft_core::phrase::Mood::High, phrases: Vec::new(), end_beat: 0 }), ..Default::default() };
             let r = rekordcraft_core::analysis::fill_three_band(&path, &mut a).map(|_| a).map_err(|e| format!("{e:#}"));
             let _ = tx.send(Msg::ThreeBand(id, r));
             ctx.request_repaint();

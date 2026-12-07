@@ -192,7 +192,7 @@ impl Analysis {
     pub fn band_means(&self) -> [f32; 3] {
         let mut m = [0f32; 3];
         let mut n = 0f32;
-        for c in self.color_preview.chunks_exact(6).filter(|c| c[1] > 8) {
+        for c in self.color_preview.as_chunks::<6>().0.iter().filter(|c| c[1] > 8) {
             for k in 0..3 {
                 m[k] += f32::from(c[3 + k]);
             }
@@ -231,7 +231,7 @@ impl Analysis {
             let (a, b) = range(i, cols);
             let mut h = 0u8;
             let mut sum = [0f32; 6];
-            for c in self.color_preview[a * 6..b * 6].chunks_exact(6) {
+            for c in self.color_preview[a * 6..b * 6].as_chunks::<6>().0 {
                 h = h.max(c[1]);
                 for k in 3..6 {
                     sum[k] += f32::from(c[k]);
@@ -255,7 +255,7 @@ impl Analysis {
             let mut band = [0u8; 3];
             if tb_cols > 0 {
                 let (a, b) = range(i, tb_cols);
-                for c in tb[a * 3..b * 3].chunks_exact(3) {
+                for c in tb[a * 3..b * 3].as_chunks::<3>().0 {
                     for k in 0..3 {
                         band[k] = band[k].max((f32::from(c[k]) / tb_top * 255.0) as u8);
                     }
@@ -505,7 +505,7 @@ impl Accumulator {
             n.push(x);
         }
         self.pos += 1;
-        if self.pos % u64::from(self.decim) == 0 {
+        if self.pos.is_multiple_of(u64::from(self.decim)) {
             self.key_signal.push(self.decim_acc / self.decim as f32);
             self.decim_acc = 0.0;
         }

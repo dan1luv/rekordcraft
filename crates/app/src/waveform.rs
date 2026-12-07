@@ -293,7 +293,7 @@ pub fn list_thumb(p: &egui::Painter, r: Rect, t: &[u8], color: WaveColor) {
     if t.len() < THUMB_COLS * THUMB_STRIDE {
         return;
     }
-    let cols = t.chunks_exact(THUMB_STRIDE);
+    let cols = t.as_chunks::<THUMB_STRIDE>().0.iter();
     let w = r.width() / THUMB_COLS as f32;
     let mid = r.center().y;
     let half = r.height() / 2.0;
@@ -320,7 +320,7 @@ pub fn list_thumb(p: &egui::Painter, r: Rect, t: &[u8], color: WaveColor) {
     }
     // BLUE and RGB: one smooth mirrored outline, the colour of each point taken over its
     // neighbours so it flows along the track instead of flickering column to column.
-    let cols: Vec<&[u8]> = cols.collect();
+    let cols: Vec<&[u8; THUMB_STRIDE]> = cols.collect();
     let blue = color == WaveColor::Blue && has_blue;
     let n = cols.len();
     let pts = (0..n).map(|i| {
@@ -394,6 +394,7 @@ pub fn phrase_strip(p: &egui::Painter, rect: Rect, a: &Analysis) {
 }
 
 /// Full-track overview. Returns a seek target (seconds) when clicked or dragged.
+#[allow(clippy::too_many_arguments)]
 pub fn overview(
     ui: &mut egui::Ui,
     size: Vec2,

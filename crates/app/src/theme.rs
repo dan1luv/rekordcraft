@@ -38,7 +38,8 @@ fn fonts(ctx: &egui::Context) {
     let bold = load("/System/Library/Fonts/Supplemental/Arial Bold.ttf");
     if let Some(r) = regular {
         defs.font_data.insert("sys".into(), std::sync::Arc::new(egui::FontData::from_owned(r)));
-        for fam in [egui::FontFamily::Proportional] {
+        {
+            let fam = egui::FontFamily::Proportional;
             defs.families.entry(fam).or_default().insert(0, "sys".into());
         }
     }

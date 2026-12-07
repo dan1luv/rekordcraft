@@ -746,7 +746,7 @@ impl App {
     pub fn master_bpm(&self) -> Option<f32> {
         let d = self.deck_no(self.master_no());
         let t = d.track_id.and_then(|id| self.lib.track(id))?;
-        (t.bpm > 0.0).then(|| t.bpm * d.tempo as f32)
+        (t.bpm > 0.0).then_some(t.bpm * d.tempo as f32)
     }
 
     /// "PLAYER A ⌄" in the browser header: which player Traffic Light follows (the Key column
