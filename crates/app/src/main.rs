@@ -1059,126 +1059,24 @@ impl App {
         ui.spacing_mut().button_padding = egui::vec2(6.0, 1.0);
         ui.horizontal(|ui| {
             ui.set_height(21.0);
-            let unanalyzed: Vec<u32> = self.lib.tracks.iter().filter(|t| !t.analyzed).map(|t| t.id).collect();
             // "EXPORT" in bold, the chevron in the regular face (the bold one lacks it).
             let mut job = egui::text::LayoutJob::default();
             job.append("EXPORT", 0.0, egui::TextFormat { font_id: theme::bold(10.5), color: theme::TEXT, ..Default::default() });
             job.append("▾", 28.0, egui::TextFormat { font_id: egui::FontId::proportional(13.0), color: theme::TEXT, ..Default::default() });
             let mode = egui::Button::new(job).frame(false);
+            // rekordbox's mode switch: only EXPORT exists here.
             egui::containers::menu::MenuButton::from_button(mode).ui(ui, |ui| {
-                ui.set_min_width(220.0);
-                if ui.button("Import tracks…").clicked() {
-                    let picked = rfd::FileDialog::new()
-                        .add_filter("Audio", &rekordcraft_core::library::AUDIO_EXTENSIONS)
-                        .pick_files();
-                    self.import(picked.unwrap_or_default());
-                }
-                if ui.button("Import folder…").clicked() {
-                    if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                        self.import(vec![dir]);
+                ui.set_min_width(140.0);
+                theme::rb_menu_style(ui);
+                for (m, on) in [("EXPORT", true), ("PERFORMANCE", false), ("LIGHTING", false), ("EDIT", false)] {
+                    if theme::menu_tick(ui, on, on, m) {
+                        ui.close();
                     }
-                }
-                if ui
-                    .button("Import rekordbox xml…")
-                    .on_hover_text("In rekordbox choose File → Export Collection in xml format, then pick that file. Tracks, beat grids, cues, ratings, colours and playlists come over.")
-                    .clicked()
-                {
-                    if let Some(f) = rfd::FileDialog::new().add_filter("rekordbox xml", &["xml"]).pick_file() {
-                        self.import_rekordbox(&f);
-                    }
-                }
-                ui.separator();
-                if ui
-                    .add_enabled(!unanalyzed.is_empty() && !self.jobs.busy(), egui::Button::new(format!("Analyze tracks ({})", unanalyzed.len())))
-                    .clicked()
-                {
-                    self.analyze(unanalyzed.clone());
-                }
-                let all = self.lib.tracks.len();
-                if ui
-                    .add_enabled(all > 0 && !self.jobs.busy(), egui::Button::new(format!("Re-analyze all tracks ({all})")))
-                    .on_hover_text("New BPM, grid, key and waveforms. Grids from rekordbox and locked grids are kept.")
-                    .clicked()
-                {
-                    let ids = self.lib.tracks.iter().map(|t| t.id).collect();
-                    self.analyze(ids);
-                }
-                ui.separator();
-                ui.label(egui::RichText::new("Library").size(10.5).color(theme::DIM));
-                let missing = self.missing.len();
-                if ui.add_enabled(missing > 0, egui::Button::new(format!("Missing files ({missing})"))).clicked() {
-                    self.set_view(View::Missing);
-                    ui.close();
-                }
-                let folders = self.prefs.settings.relocate_folders.clone();
-                if ui
-                    .add_enabled(missing > 0, egui::Button::new("Relocate missing files"))
-                    .on_hover_text(format!(
-                        "Look for the missing files by name (and size) in the search folders (Preferences › Advanced): {}",
-                        folders.iter().map(|f| f.display().to_string()).collect::<Vec<_>>().join(", ")
-                    ))
-                    .clicked()
-                {
-                    ui.close();
-                    self.relocate(folders);
-                }
-                if ui.add_enabled(missing > 0, egui::Button::new("Relocate from folder…")).clicked() {
-                    ui.close();
-                    if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                        self.relocate(vec![dir]);
-                    }
-                }
-                if ui.button("Find duplicates").on_hover_text("Tracks with the same artist and title and about the same length, or the same file size and length").clicked() {
-                    self.dupes = self.lib.duplicates();
-                    self.status = format!("{} group(s) of duplicates", self.dupes.len());
-                    self.set_view(View::Duplicates);
-                    ui.close();
-                }
-                ui.separator();
-                if ui.button("Back up library").on_hover_text("Also done once a day when rekordcraft starts; the last 10 are kept").clicked() {
-                    ui.close();
-                    self.save();
-                    self.status = match self.lib.backup(BACKUPS_KEPT) {
-                        Ok(p) => format!("Backed up to {}", p.display()),
-                        Err(e) => format!("Backup failed: {e:#}"),
-                    };
-                }
-                let backups = self.lib.backups();
-                ui.add_enabled_ui(!backups.is_empty(), |ui| {
-                    ui.menu_button("Restore from backup", |ui| {
-                        for (p, n) in backups.iter().rev() {
-                            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                            if ui.button(format!("{name}  ·  {n} tracks")).clicked() {
-                                self.confirm = Some(Confirm::Restore(p.clone()));
-                                ui.close();
-                            }
-                        }
-                    });
-                });
-                if ui.button("Show backups in Finder").clicked() {
-                    let _ = std::fs::create_dir_all(self.lib.backup_dir());
-                    let _ = std::process::Command::new("open").arg(self.lib.backup_dir()).spawn();
-                    ui.close();
-                }
-                ui.separator();
-                let dev = self.target_device.as_ref().and_then(|d| d.file_name()).map(|s| s.to_string_lossy().into_owned());
-                if ui
-                    .add_enabled(dev.is_some() && !self.jobs.busy(), egui::Button::new(format!("Sync {} with playlists…", dev.unwrap_or_else(|| "device".into()))))
-                    .on_hover_text("Bring the playlists on the drive up to date with the collection: new tracks are copied, removed playlists and tracks no playlist needs are deleted from the drive. Asks first.")
-                    .clicked()
-                {
-                    ui.close();
-                    self.ask_sync();
                 }
             });
             ui.add_space(14.0);
             self.layout_menu(ui);
             ui.add_space(14.0);
-            if let Some(p) = self.jobs.progress() {
-                ui.add(egui::ProgressBar::new(p.fraction()).desired_width(180.0).desired_height(12.0).text(egui::RichText::new(p.text.clone()).size(10.0)));
-            }
-            ui.add(egui::Label::new(egui::RichText::new(&self.status).size(11.0).color(theme::DIM)).truncate());
-
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(egui::RichText::new(chrono::Local::now().format("%H:%M").to_string()).font(theme::bold(11.0)).color(theme::TEXT));
                 ui.add_space(10.0);
@@ -1208,34 +1106,6 @@ impl App {
                             });
                         }
                     });
-                });
-                ui.add_space(14.0);
-                let can_export = self.target_device.is_some() && !self.jobs.busy();
-                let (label, req) = match &self.view {
-                    View::Playlist(pid) => ("Export playlist", ExportRequest { track_ids: vec![], playlist_ids: vec![*pid], ..Default::default() }),
-                    _ if !self.selection.is_empty() => (
-                        "Export selected",
-                        ExportRequest { track_ids: self.selection.iter().copied().collect(), playlist_ids: vec![], ..Default::default() },
-                    ),
-                    _ => (
-                        "Export collection",
-                        self.collection_export(),
-                    ),
-                };
-                if ui.add_enabled(can_export, egui::Button::new(egui::RichText::new(label).size(11.0)).fill(theme::ACCENT_DARK)).clicked() {
-                    self.export(req);
-                }
-                let name = self
-                    .target_device
-                    .as_ref()
-                    .and_then(|p| p.file_name())
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "No device".into());
-                egui::ComboBox::from_id_salt("device").selected_text(egui::RichText::new(format!("🖴 {name}")).size(11.0)).show_ui(ui, |ui| {
-                    for d in self.devices.clone() {
-                        let n = d.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                        ui.selectable_value(&mut self.target_device, Some(d), n);
-                    }
                 });
             });
         });
@@ -1382,24 +1252,25 @@ impl App {
             ui.set_height(22.0);
             ui.label(egui::RichText::new("◉").size(16.0).color(theme::TEXT));
             ui.label(egui::RichText::new("rekordcraft").font(theme::bold(17.0)).color(theme::TEXT));
+            ui.add_space(16.0);
+            // Jobs and the last message (all messages: ⓘ at the top right).
+            if let Some(p) = self.jobs.progress() {
+                ui.add(egui::ProgressBar::new(p.fraction()).desired_width(180.0).desired_height(12.0).text(egui::RichText::new(p.text.clone()).size(10.0)));
+            }
+            let status = self.status.clone();
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if matches!(self.view, View::Device(_)) {
-                    return;
+                if !matches!(self.view, View::Device(_)) {
+                    let rows = self.visible_tracks();
+                    let (secs, bytes) = rows
+                        .iter()
+                        .filter_map(|id| self.lib.track(*id))
+                        .fold((0.0f32, 0u64), |(s, b), t| (s + t.duration_s, b + t.file_size));
+                    let s = secs.round() as u64;
+                    let text = format!("{} tracks, {} hours {} minutes, {:.1} MB", rows.len(), s / 3600, (s % 3600) / 60, bytes as f64 / 1_000_000.0);
+                    ui.label(egui::RichText::new(text).size(11.0).color(theme::DIM));
                 }
-                let rows = self.visible_tracks();
-                let (secs, bytes) = rows
-                    .iter()
-                    .filter_map(|id| self.lib.track(*id))
-                    .fold((0.0f32, 0u64), |(s, b), t| (s + t.duration_s, b + t.file_size));
-                let s = secs.round() as u64;
-                let text = format!(
-                    "{} tracks, {} hours {} minutes, {:.1} MB",
-                    rows.len(),
-                    s / 3600,
-                    (s % 3600) / 60,
-                    bytes as f64 / 1_000_000.0
-                );
-                ui.label(egui::RichText::new(text).size(11.0).color(theme::DIM));
+                ui.add_space(16.0);
+                ui.add(egui::Label::new(egui::RichText::new(status).size(11.0).color(theme::DIM)).truncate());
             });
         });
     }

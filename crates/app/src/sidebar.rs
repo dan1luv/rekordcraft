@@ -53,6 +53,8 @@ pub(crate) enum Action {
     ExportCollection(PathBuf),
     /// Read a drive back and compare it with what was exported.
     CheckDevice(PathBuf),
+    /// Bring the drive's playlists up to date with the collection (asks first).
+    SyncDevice(PathBuf),
 }
 
 /// Width of the strip of section buttons on the left.
@@ -940,6 +942,14 @@ impl App {
                     actions.push(Action::CheckDevice(d.clone()));
                     ui.close();
                 }
+                if ui
+                    .add_enabled(!busy, egui::Button::new("Sync with Playlists…"))
+                    .on_hover_text("Bring the playlists on the drive up to date with the collection: new tracks are copied, removed playlists and tracks no playlist needs are deleted from the drive. Asks first.")
+                    .clicked()
+                {
+                    actions.push(Action::SyncDevice(d.clone()));
+                    ui.close();
+                }
                 ui.separator();
                 if ui.add_enabled(!busy, egui::Button::new("Eject")).clicked() {
                     actions.push(Action::Eject(d.clone()));
@@ -1308,6 +1318,10 @@ impl App {
             Action::ExportCollection(d) => {
                 let req = self.collection_export();
                 self.export_to(d, req);
+            }
+            Action::SyncDevice(d) => {
+                self.target_device = Some(d);
+                self.ask_sync();
             }
             Action::CheckDevice(d) => {
                 let manifest = rekordcraft_core::export::DeviceManifest::load(&d);
