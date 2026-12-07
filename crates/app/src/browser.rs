@@ -257,8 +257,16 @@ fn header_cell_bg(ui: &mut egui::Ui) {
 
 /// The Preview column: the track's waveform in the player's colour mode.
 fn list_thumb(ui: &mut egui::Ui, t: &[u8], color: crate::waveform::WaveColor) {
-    let r = ui.max_rect().shrink2(egui::vec2(2.0, 3.0));
-    crate::waveform::list_thumb(ui.painter(), r, t, color);
+    crate::waveform::list_thumb(ui.painter(), preview_wave_rect(ui.max_rect()), t, color);
+}
+
+/// Room at the left of a Preview cell for the stop button, kept free in every row (as in
+/// rekordbox), so the waveform never moves.
+const PREVIEW_GUTTER: f32 = 22.0;
+
+/// Where the waveform sits in a Preview cell.
+fn preview_wave_rect(cell: egui::Rect) -> egui::Rect {
+    egui::Rect::from_min_max(egui::pos2(cell.left() + PREVIEW_GUTTER, cell.top() + 3.0), egui::pos2(cell.right() - 3.0, cell.bottom() - 3.0))
 }
 
 /// Where the preview should play from.
@@ -275,44 +283,46 @@ pub enum PreviewAt {
 /// is (position 0–1, playing) when this row's track is in the preview player. Returns
 /// Some(Some(at)) to play, Some(None) to stop.
 fn preview_cell(ui: &mut egui::Ui, id: u32, state: Option<(f32, bool)>, cues: &[rekordcraft_core::anlz::Cue], duration_s: f32) -> Option<Option<PreviewAt>> {
-    let r = ui.max_rect().shrink2(egui::vec2(2.0, 1.0));
-    let resp = ui.interact(r, ui.scope_id().with(("preview", id)), Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let cell = ui.max_rect();
+    let r = preview_wave_rect(cell);
+    let resp = ui.interact(cell, ui.scope_id().with(("preview", id)), Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::PointingHand);
     let p = ui.painter();
-    // Bottom-left, below the hot cue tags.
-    let stop = egui::Rect::from_min_max(egui::pos2(r.left(), r.bottom() - 10.0), egui::pos2(r.left() + 12.0, r.bottom()));
-    if let Some((pos, _)) = state {
-        let x = r.left() + pos.clamp(0.0, 1.0) * r.width();
-        p.rect_filled(egui::Rect::from_min_max(r.left_top(), egui::pos2(x, r.bottom())), 0.0, egui::Color32::from_black_alpha(110));
+    // The stop button in the gutter at the left: a ring with a square, while this row plays.
+    let stop = egui::Rect::from_center_size(egui::pos2(cell.left() + PREVIEW_GUTTER / 2.0, cell.center().y), egui::vec2(PREVIEW_GUTTER, cell.height()));
+    if state.is_some_and(|s| s.1) {
+        let c = stop.center();
+        let rad = (cell.height() / 2.0 - 2.5).clamp(4.0, 7.0);
+        let hot = resp.hover_pos().is_some_and(|h| stop.contains(h));
+        let col = if hot { egui::Color32::WHITE } else { egui::Color32::from_gray(0x9a) };
+        p.circle_stroke(c, rad, egui::Stroke::new(1.3, col));
+        p.rect_filled(egui::Rect::from_center_size(c, egui::vec2(rad * 0.75, rad * 0.75)), 0.5, col);
     }
-    // Hot cues: a lettered tag at the top and a thin line through the waveform; hot loops also
-    // get a bar along the bottom.
+    // Hot cues: a small lettered tag over the upper half of the waveform; hot loops also get a
+    // bar along the bottom.
     let mut markers: Vec<(egui::Rect, &rekordcraft_core::anlz::Cue)> = Vec::new();
     if duration_s > 0.0 {
         let x_of = |ms: u32| r.left() + (ms as f32 / 1000.0 / duration_s).clamp(0.0, 1.0) * r.width();
         let mut hot: Vec<&rekordcraft_core::anlz::Cue> = cues.iter().filter(|c| c.hot_cue > 0).collect();
         hot.sort_by_key(|c| c.hot_cue);
+        let side = (cell.height() * 0.42).clamp(6.0, 9.0);
         for c in hot {
             let color = crate::waveform::hot_cue_color(c.hot_cue);
             let x = x_of(c.time_ms);
             if let Some(end) = c.loop_end_ms {
-                let bar = egui::Rect::from_min_max(egui::pos2(x, r.bottom() - 2.0), egui::pos2(x_of(end).max(x + 2.0), r.bottom()));
+                let bar = egui::Rect::from_min_max(egui::pos2(x, r.bottom() - 1.5), egui::pos2(x_of(end).max(x + 2.0), r.bottom()));
                 p.rect_filled(bar, 0.0, color);
             }
-            p.line_segment([egui::pos2(x, r.top()), egui::pos2(x, r.bottom())], egui::Stroke::new(1.0, color));
-            let tag = egui::Rect::from_min_size(egui::pos2(x.min(r.right() - 9.0), r.top()), egui::vec2(9.0, 9.0));
-            p.rect_filled(tag, 1.0, color);
+            let tag = egui::Rect::from_min_size(egui::pos2(x.min(r.right() - side), cell.center().y - side * 0.85), egui::vec2(side, side));
+            p.rect_filled(tag, 0.5, color);
             let letter = char::from(b'A' + (c.hot_cue - 1).min(25) as u8).to_string();
-            p.text(tag.center(), egui::Align2::CENTER_CENTER, letter, egui::FontId::proportional(8.0), egui::Color32::BLACK);
-            markers.push((tag.expand(2.0), c));
+            p.text(tag.center(), egui::Align2::CENTER_CENTER, letter, egui::FontId::proportional(side - 0.5), egui::Color32::BLACK);
+            markers.push((tag.expand(1.5), c));
         }
     }
-    if let Some((pos, playing)) = state {
+    // The playhead: a light green bar.
+    if let Some((pos, _)) = state {
         let x = r.left() + pos.clamp(0.0, 1.0) * r.width();
-        p.line_segment([egui::pos2(x, r.top()), egui::pos2(x, r.bottom())], egui::Stroke::new(1.5, egui::Color32::WHITE));
-        if playing && resp.hovered() {
-            p.rect_filled(stop, 1.0, egui::Color32::from_black_alpha(210));
-            p.rect_filled(egui::Rect::from_center_size(stop.center(), egui::vec2(6.0, 6.0)), 0.0, egui::Color32::WHITE);
-        }
+        p.rect_filled(egui::Rect::from_center_size(egui::pos2(x, r.center().y), egui::vec2(2.0, r.height())), 0.0, egui::Color32::from_rgb(0xa8, 0xf0, 0x9c));
     }
     let hovered = resp.hover_pos().and_then(|h| markers.iter().rev().find(|(m, _)| m.contains(h)).map(|(_, c)| *c));
     let resp = match hovered {
@@ -335,8 +345,9 @@ fn preview_cell(ui: &mut egui::Ui, id: u32, state: Option<(f32, bool)>, cues: &[
             return Some(Some(PreviewAt::Seconds(f64::from(c.time_ms) / 1000.0)));
         }
     }
-    if state.is_some_and(|s| s.1) && resp.clicked() && stop.contains(at) {
-        return Some(None);
+    if stop.contains(at) {
+        // The gutter only stops; it never starts playback.
+        return (state.is_some_and(|s| s.1) && resp.clicked()).then_some(None);
     }
     Some(Some(PreviewAt::Fraction(((at.x - r.left()) / r.width()).clamp(0.0, 1.0))))
 }

@@ -205,7 +205,7 @@ impl Analysis {
     }
 
     /// A small waveform for track lists, in every colour mode: [`THUMB_COLS`] columns ×
-    /// `height, r, g, b` (RGB), `height, whiteness` (BLUE, from `preview`, height 0–31,
+    /// `height, low, mid, high` (RGB: each band against its track-wide mean, ×100), `height, whiteness` (BLUE, from `preview`, height 0–31,
     /// whiteness 0–7) and `low, mid, high` (3Band, 0–255 against the loudest; all zero when
     /// the analysis has no 3-band data).
     pub fn list_thumb(&self) -> Vec<u8> {
@@ -231,9 +231,8 @@ impl Analysis {
                 }
             }
             let n = (b - a) as f32;
-            let avg = [0, 0, 0, (sum[3] / n) as u8, (sum[4] / n) as u8, (sum[5] / n) as u8];
-            let [r, g, bl] = Analysis::preview_color(&avg, means);
-            out.extend_from_slice(&[h, r, g, bl]);
+            let rel = |k: usize| (sum[3 + k] / n / means[k] * 100.0).min(255.0) as u8;
+            out.extend_from_slice(&[h, rel(0), rel(1), rel(2)]);
             // BLUE: the tallest column of the mono preview, and its mean whiteness.
             let (mut bh, mut white, mut wn) = (0u8, 0f32, 0f32);
             if !self.preview.is_empty() {

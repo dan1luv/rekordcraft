@@ -17,7 +17,7 @@ pub struct Thumbs {
 }
 
 fn thumb_path(root: &std::path::Path, id: u32) -> PathBuf {
-    root.join("analysis").join(format!("{id}.thumb4"))
+    root.join("analysis").join(format!("{id}.thumb5"))
 }
 
 impl Thumbs {

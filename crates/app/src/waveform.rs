@@ -241,7 +241,8 @@ pub fn list_thumb(p: &egui::Painter, r: Rect, t: &[u8], color: WaveColor) {
     let has_blue = cols.clone().any(|c| c[4] > 0);
     for (i, c) in cols.enumerate() {
         let x = r.left() + i as f32 * w;
-        let bar = |h: f32| Rect::from_min_max(Pos2::new(x, mid - h * half), Pos2::new(x + w, mid + h * half));
+        // The loudest parts stop short of the edges, as in the players' lists.
+        let bar = |h: f32| Rect::from_min_max(Pos2::new(x, mid - h * half * 0.85), Pos2::new(x + w, mid + h * half * 0.85));
         match color {
             WaveColor::ThreeBand if has_3band => {
                 // As the players' track lists show it: not mirrored but standing on the
@@ -260,10 +261,13 @@ pub fn list_thumb(p: &egui::Painter, r: Rect, t: &[u8], color: WaveColor) {
             }
             WaveColor::Blue if has_blue => {
                 let col = overview_mix(WaveColor::Blue, white_rel(f32::from(c[5]) / 7.0));
-                p.rect_filled(bar(f32::from(c[4]) / 31.0), 0.0, col);
+                p.rect_filled(bar(crate::wave::height(f32::from(c[4]), 31.0)), 0.0, col);
             }
             _ => {
-                p.rect_filled(bar(f32::from(c[0]) / 255.0), 0.0, Color32::from_rgb(c[1], c[2], c[3]));
+                // Coloured like the RGB overview, from the bands against their means.
+                // Squared once more than the overview, so the small cells keep clear colours.
+                let col = overview_mix(WaveColor::Rgb, [c[1], c[2], c[3]].map(|v| (f32::from(v) / 100.0).powi(2)));
+                p.rect_filled(bar(crate::wave::height(f32::from(c[0]), 255.0)), 0.0, col);
             }
         }
     }
