@@ -255,6 +255,40 @@ fn fmt_clock(s: f64) -> String {
 }
 
 impl App {
+    /// Over the deck's artwork while a track is loaded: an eject button that takes the track
+    /// out of the player (while it is paused).
+    fn eject_button(&mut self, ui: &mut egui::Ui, art: egui::Rect, v: &View) {
+        if v.track.is_none() || !ui.rect_contains_pointer(art) {
+            return;
+        }
+        let resp = ui.interact(art, ui.scope_id().with("eject"), egui::Sense::click());
+        let resp = if v.playing { resp.on_hover_text("Pause to eject the track") } else { resp.on_hover_text("Eject the track").on_hover_cursor(egui::CursorIcon::PointingHand) };
+        let rad = (art.width() * 0.32).min(16.0);
+        crate::theme::art_icon(ui.painter(), art.center(), rad, crate::theme::ArtIcon::Eject, resp.hovered() && !v.playing);
+        if resp.clicked() && !v.playing {
+            self.eject_deck();
+        }
+    }
+
+    /// Take the track out of the deck; the deck's own settings (zoom, tempo, Q …) stay.
+    pub(crate) fn eject_deck(&mut self) {
+        self.player.unload();
+        self.deck.previous = self.deck.track_id.take();
+        self.deck.last_loop = None;
+        self.deck.hold = None;
+        self.deck.scrub = None;
+        self.deck.played_s = 0.0;
+        self.deck.recorded = false;
+        self.deck.grid_marker = None;
+        self.deck.taps.clear();
+        self.deck.undo.clear();
+        self.deck.redo.clear();
+        self.deck.grid_drag = false;
+        self.deck.metro_sig = None;
+        self.deck.loop_in = None;
+        self.deck.cue_point = 0.0;
+    }
+
     pub fn load_into_deck(&mut self, id: u32) {
         if self.lib.track(id).is_none() {
             return;
@@ -696,6 +730,7 @@ impl App {
                 p.circle_filled(art.center(), 5.0, Color32::from_gray(0x1a));
             }
         }
+        self.eject_button(ui, art, &v);
 
         // Title, and times / key / BPM on its line at the right.
         let ty = top + 14.0;
@@ -867,6 +902,7 @@ impl App {
                 p.circle_filled(art.center(), 5.0, Color32::from_gray(0x1a));
             }
         }
+        self.eject_button(ui, art, v);
         let ty = top + 12.0;
         let iy = top + 10.0;
         {

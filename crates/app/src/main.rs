@@ -463,6 +463,9 @@ pub struct App {
     preview: audio::Player,
     /// Where to start the preview once its track is decoded (0–1 of the track).
     preview_start: Option<browser::PreviewAt>,
+    /// The track previewing from its artwork's play button: it stops once the pointer leaves
+    /// that artwork.
+    art_preview: Option<(u32, bool)>,
     /// The deck in use (double-click and Space go to it); in 2 PLAYER the other one is kept in
     /// `other_deck` / `other_player` and swapped in while it is drawn.
     deck: deck::Deck,
@@ -587,6 +590,7 @@ impl App {
             player: audio::Player::new(),
             preview: audio::Player::preview(),
             preview_start: None,
+            art_preview: None,
             deck: deck::Deck::default(),
             other_deck: deck::Deck::default(),
             other_player: audio::Player::new(),

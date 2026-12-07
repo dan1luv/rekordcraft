@@ -131,3 +131,34 @@ pub fn track_color(i: u8) -> Color32 {
         _ => Color32::TRANSPARENT,
     }
 }
+
+/// What a round overlay button on an artwork shows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ArtIcon {
+    Play,
+    /// Skip ahead (two triangles).
+    Skip,
+    Eject,
+}
+
+/// A round button over an artwork: a dark translucent disc, a white ring and the symbol.
+pub fn art_icon(p: &egui::Painter, c: egui::Pos2, r: f32, icon: ArtIcon, hot: bool) {
+    p.circle_filled(c, r, Color32::from_black_alpha(if hot { 150 } else { 90 }));
+    let w = Color32::WHITE;
+    p.circle_stroke(c, r * 0.72, Stroke::new((r * 0.12).max(1.0), w));
+    let s = r * 0.32;
+    let tri = |x0: f32, x1: f32| egui::Shape::convex_polygon(vec![egui::pos2(c.x + x0, c.y - s * 0.8), egui::pos2(c.x + x1, c.y), egui::pos2(c.x + x0, c.y + s * 0.8)], w, Stroke::NONE);
+    match icon {
+        ArtIcon::Play => {
+            p.add(tri(-s * 0.55, s * 0.85));
+        }
+        ArtIcon::Skip => {
+            p.add(tri(-s * 0.9, s * 0.05));
+            p.add(tri(s * 0.05, s * 1.0));
+        }
+        ArtIcon::Eject => {
+            p.add(egui::Shape::convex_polygon(vec![egui::pos2(c.x - s, c.y + s * 0.15), egui::pos2(c.x, c.y - s * 0.85), egui::pos2(c.x + s, c.y + s * 0.15)], w, Stroke::NONE));
+            p.rect_filled(egui::Rect::from_min_max(egui::pos2(c.x - s, c.y + s * 0.4), egui::pos2(c.x + s, c.y + s * 0.75)), 0.0, w);
+        }
+    }
+}

@@ -307,6 +307,7 @@ impl App {
                 ui.painter().circle_filled(art.center(), 3.0, Color32::from_gray(0x1a));
             }
         }
+        self.eject_button(ui, art, &v);
         if let Some(t) = &v.track {
             let clip = egui::Rect::from_min_max(egui::pos2(cl + 52.0, top + pl.title_y - 12.0), egui::pos2(cr - 90.0, top + pl.title_y + 12.0));
             ui.painter().with_clip_rect(clip).text(egui::pos2(cl + 52.0, top + pl.title_y), egui::Align2::LEFT_CENTER, t.display_title(), theme::bold(16.0), Color32::WHITE);

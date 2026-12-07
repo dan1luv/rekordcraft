@@ -517,6 +517,8 @@ pub(crate) enum RowAction {
     SetRating(u32, u8),
     /// Listen to a track from a point of its Preview waveform (0–1), or stop.
     Preview(u32, Option<PreviewAt>),
+    /// Listen from the artwork's play button, only while the pointer stays on it.
+    ArtPreview(u32, PreviewAt),
     SetRatingSelected(u8),
     Tag(u32, bool),
     /// Add the selection to the Tag List (true) or take it out.
@@ -906,6 +908,8 @@ impl App {
         let deck_key = self.traffic_track().and_then(|t| camelot_num(&t.key));
         let missing_art = std::cell::RefCell::new(Vec::<u32>::new());
         let missing_thumb = std::cell::RefCell::new(Vec::<u32>::new());
+        // The row whose artwork the pointer is on this frame.
+        let art_hover = std::cell::Cell::new(None::<u32>);
         let preview = self.preview_state();
         let attrs_on = !self.prefs.hidden_attrs.is_empty();
         let mut funnel_at: Option<egui::Pos2> = None;
@@ -1007,19 +1011,30 @@ impl App {
                                         actions.push(RowAction::Preview(id, a));
                                     }
                                 }
-                                Col::Artwork => match this.artwork.get(&id) {
-                                    Some(Some(tex)) => {
-                                        // The cover fills the cell, cropped to its shape, as in rekordbox.
-                                        let r = ui.max_rect();
-                                        let aspect = r.width() / r.height().max(1.0);
-                                        let h = (1.0 / aspect).min(1.0);
-                                        let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.5 - h / 2.0), egui::pos2(1.0, 0.5 + h / 2.0));
-                                        ui.painter().image(tex.id(), r, uv, egui::Color32::WHITE);
+                                Col::Artwork => {
+                                    match this.artwork.get(&id) {
+                                        Some(Some(tex)) => {
+                                            // The cover fills the cell, cropped to its shape, as in rekordbox.
+                                            let r = ui.max_rect();
+                                            let aspect = r.width() / r.height().max(1.0);
+                                            let h = (1.0 / aspect).min(1.0);
+                                            let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.5 - h / 2.0), egui::pos2(1.0, 0.5 + h / 2.0));
+                                            ui.painter().image(tex.id(), r, uv, egui::Color32::WHITE);
+                                        }
+                                        Some(None) => {}
+                                        None if t.has_artwork => missing_art.borrow_mut().push(id),
+                                        None => {}
                                     }
-                                    Some(None) => {}
-                                    None if t.has_artwork => missing_art.borrow_mut().push(id),
-                                    None => {}
-                                },
+                                    // Hovered: a play button that previews the track; on the
+                                    // track already previewing, a skip-ahead button.
+                                    let here = preview.filter(|p| p.0 == id && p.2);
+                                    if ui.rect_contains_pointer(ui.max_rect()) {
+                                        art_hover.set(Some(id));
+                                    }
+                                    if let Some(a) = artwork_button(ui, id, here.map(|p| p.1)) {
+                                        actions.push(RowAction::ArtPreview(id, a));
+                                    }
+                                }
                                 Col::Key if deck_key.is_some() && camelot_num(&t.key).is_some_and(|k| keys_match(k, deck_key.unwrap())) => {
                                     let r = ui.max_rect();
                                     ui.painter().rect_filled(r, 0.0, theme::KEY_MATCH);
@@ -1112,6 +1127,16 @@ impl App {
             self.attr_edit = if self.attr_edit.is_some() { None } else { Some((at, self.prefs.hidden_attrs.clone())) };
         }
         self.attribute_filter(ui.ctx());
+        // A preview started from an artwork stops when the pointer leaves that artwork.
+        // (Each list — the main one, the sub browser — watches only its own artwork.)
+        if let Some((id, _)) = self.art_preview.filter(|a| a.1 == self.in_sub) {
+            if art_hover.get() != Some(id) {
+                if self.preview.track_id == Some(id) {
+                    self.preview_track(id, None);
+                }
+                self.art_preview = None;
+            }
+        }
         let art = missing_art.into_inner();
         for id in art.iter().take(16) {
             let _ = self.artwork_texture(ui.ctx(), *id);
@@ -1444,7 +1469,14 @@ impl App {
                 }
                 self.save();
             }
-            RowAction::Preview(id, at) => self.preview_track(id, at),
+            RowAction::Preview(id, at) => {
+                self.art_preview = None;
+                self.preview_track(id, at);
+            }
+            RowAction::ArtPreview(id, at) => {
+                self.preview_track(id, Some(at));
+                self.art_preview = Some((id, self.in_sub));
+            }
             RowAction::TagList(add) => {
                 let list = &mut self.prefs.tag_list;
                 if add {
@@ -1964,6 +1996,27 @@ fn tick_box(ui: &mut egui::Ui, on: &mut bool, label: &str) -> bool {
         return true;
     }
     false
+}
+
+/// The play / skip button over a hovered artwork cell. `playing_at` is the preview position
+/// (0–1) when this row's track is previewing. Returns where to play from when clicked.
+fn artwork_button(ui: &mut egui::Ui, id: u32, playing_at: Option<f32>) -> Option<PreviewAt> {
+    let cell = ui.max_rect();
+    let hover = ui.rect_contains_pointer(cell);
+    if !hover {
+        return None;
+    }
+    let rad = (cell.height() * 0.5 - 1.0).clamp(6.0, 14.0);
+    let c = cell.center();
+    let btn = egui::Rect::from_center_size(c, egui::vec2(rad * 2.0, rad * 2.0));
+    let resp = ui.interact(btn, ui.scope_id().with(("art-play", id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let icon = if playing_at.is_some() { theme::ArtIcon::Skip } else { theme::ArtIcon::Play };
+    theme::art_icon(ui.painter(), c, rad, icon, resp.hovered());
+    if !resp.clicked() {
+        return None;
+    }
+    // Play from the start, or skip an eighth of the track ahead.
+    Some(PreviewAt::Fraction(playing_at.map_or(0.0, |f| (f + 0.125).min(0.99))))
 }
 
 /// The header funnel: lit while the attribute filter hides something; returns its rect when
