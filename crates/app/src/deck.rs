@@ -100,7 +100,7 @@ impl Default for Deck {
         Deck {
             track_id: None,
             cue_point: 0.0,
-            visible_s: 4.0,
+            visible_s: 8.0,
             quantize: true,
             loop_beats: 8.0,
             last_pos: 0.0,
@@ -330,7 +330,7 @@ impl App {
         };
         if a.is_none() && !self.lib.track(id).is_some_and(|t| t.analyzed) {
             self.analyze(vec![id]);
-        } else if a.as_ref().is_some_and(|a| a.three_band.is_empty()) {
+        } else if a.as_ref().is_some_and(|a| a.three_band.is_empty() || a.wave < rekordcraft_core::analysis::WAVE) {
             self.jobs.three_band(id, path_for_bands);
         }
     }
@@ -945,6 +945,11 @@ impl App {
         if let Some(t) = waveform::overview(&mut ov_ui, ov.size(), v.analysis.as_deref(), v.pos, &v.cues, v.looping, self.prefs.wave_color(), wave.as_deref()) {
             self.overview_clicked(t, v.playing);
         }
+        // Phrases under the overview (Preferences › View › Layout › Phrase on the full waveform).
+        if let Some(a) = v.analysis.as_deref().filter(|_| self.prefs.settings.phrase_overview) {
+            let strip = egui::Rect::from_min_max(egui::pos2(ov.left(), ov.bottom() + 3.0), egui::pos2(ov.right(), ov.bottom() + 14.0));
+            waveform::phrase_strip(&ui.painter().with_clip_rect(strip), strip, a);
+        }
 
         // --- Zoom buttons and the detail waveform -----------------------------------------
         ui.horizontal_top(|ui| {
@@ -961,7 +966,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.add_space(4.0);
                     if ui.add(egui::Label::new(RichText::new("RST").size(10.0).color(theme::DIM)).sense(egui::Sense::click())).on_hover_text("Reset zoom").clicked() {
-                        self.deck.visible_s = 4.0;
+                        self.deck.visible_s = 8.0;
                     }
                 });
                 ui.horizontal(|ui| {
@@ -982,7 +987,7 @@ impl App {
                 v.track.as_ref().map(|_| self.deck.cue_point),
                 v.looping,
                 self.prefs.wave_color(),
-                &waveform::GridView { editing: self.deck.mode == DeckMode::Grid, marker: self.deck.grid_marker, area: None, count: self.prefs.beat_count },
+                &waveform::GridView { editing: self.deck.mode == DeckMode::Grid, marker: self.deck.grid_marker, area: None, count: self.prefs.beat_count, phrases: self.prefs.settings.phrase_enlarged },
                 self.player.wave.clone().filter(|_| self.player.track_id == self.deck.track_id).as_deref(),
             );
             self.detail_input(input, v);

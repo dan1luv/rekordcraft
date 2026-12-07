@@ -8,15 +8,16 @@ const BG: Color32 = Color32::BLACK;
 const PLAYHEAD: Color32 = Color32::from_rgb(0xf2, 0xf2, 0xf2);
 const MEMORY: Color32 = Color32::from_rgb(0xff, 0x3b, 0x30);
 
-/// Phrase colours (this app's own palette, in the spirit of rekordbox's).
+/// Phrase colours, as rekordbox shows the High mood (Intro red, Up purple, Down ochre,
+/// Chorus green, Outro blue); the Mid mood's Verse and Bridge in this app's own colours.
 pub fn phrase_color(k: rekordcraft_core::phrase::Kind) -> Color32 {
     use rekordcraft_core::phrase::Kind;
     match k {
-        Kind::Intro => Color32::from_rgb(0xe0, 0x4a, 0x5a),
-        Kind::Up => Color32::from_rgb(0xa8, 0x6c, 0xf0),
-        Kind::Down => Color32::from_rgb(0x4a, 0x84, 0xe8),
-        Kind::Chorus => Color32::from_rgb(0x5c, 0xd0, 0x6a),
-        Kind::Outro => Color32::from_rgb(0x52, 0xb4, 0xd8),
+        Kind::Intro => Color32::from_rgb(0xd0, 0x3c, 0x2c),
+        Kind::Up => Color32::from_rgb(0x64, 0x3c, 0xd8),
+        Kind::Down => Color32::from_rgb(0xa4, 0x84, 0x28),
+        Kind::Chorus => Color32::from_rgb(0x38, 0xb4, 0x2c),
+        Kind::Outro => Color32::from_rgb(0x44, 0x74, 0xd8),
         Kind::Verse(_) => Color32::from_rgb(0xe8, 0xa0, 0x40),
         Kind::Bridge => Color32::from_rgb(0x48, 0xc8, 0xb8),
     }
@@ -132,10 +133,6 @@ fn rel_bands(wd: &crate::wave::WaveData, bands: [f32; 3]) -> [f32; 3] {
     [bands[0] / wd.max_band[0], bands[1] / wd.max_band[1], bands[2] / wd.max_band[2]]
 }
 
-/// [`band_mix`] for the audio's band levels.
-fn wave_mix(color: WaveColor, wd: &crate::wave::WaveData, bands: [f32; 3]) -> Color32 {
-    band_mix(color, rel_bands(wd, bands))
-}
 
 /// Band levels for a whiteness (0–1) of the mono waveforms: dull is bass, bright is highs.
 fn white_rel(white: f32) -> [f32; 3] {
@@ -143,66 +140,129 @@ fn white_rel(white: f32) -> [f32; 3] {
     [1.0 - w, 0.8, w * w * 0.7]
 }
 
-/// Width (points) of one column of the close-up waveform.
-const COLUMN_PX: f32 = 0.5;
+/// Colour of an `r g b` entry of the colour waveform (3 bits each), as rekordbox draws it:
+/// measured column by column against rekordbox's own drawing of its data.
+fn rgb_of(word: u16) -> Color32 {
+    let b = [(word >> 13) & 7, (word >> 10) & 7, (word >> 7) & 7].map(f32::from);
+    let lift = 1.2 * (b[0] + b[1] + b[2]) + 15.5;
+    let ch = |v: f32| (27.0 * v + lift).min(255.0) as u8;
+    Color32::from_rgb(ch(b[0]), ch(b[1]), ch(b[2]))
+}
 
-/// The waveform itself, as the players draw it close up: one column per pixel from the
-/// lowest to the highest sample under it, joined to its neighbours, so at close zoom the
-/// trace of the signal shows (a bass note as a wavy line), not a mirrored outline. Columns
-/// sit on a grid fixed in track time, so they keep their shape while the track scrolls.
+/// Height on screen (share of the half height) of a 5-bit waveform height, as rekordbox draws it.
+fn drawn(h: u16) -> f32 {
+    0.75 * (f32::from(h.min(31)) / 31.0).sqrt()
+}
+
+/// Colour of the waveform at a moment: the colour waveform's entry there (blended with the
+/// next, so it changes smoothly when zoomed in), or the BLUE look's from the mono waveform.
+fn color_at(a: &Analysis, t: f64, color: WaveColor) -> Color32 {
+    let x = (t * f64::from(WAVE_FPS)).max(0.0);
+    let (i, f) = (x.floor() as usize, (x.fract()) as f32);
+    if color == WaveColor::Blue {
+        let white = |i: usize| a.detail.get(i).map_or(0.0, |b| mono(*b).1);
+        return band_mix(WaveColor::Blue, white_rel(white(i) * (1.0 - f) + white(i + 1) * f));
+    }
+    let c0 = rgb_of(a.color_detail.get(i).copied().unwrap_or(0));
+    let c1 = a.color_detail.get(i + 1).map_or(c0, |w| rgb_of(*w));
+    let mixc = |p: u8, q: u8| (f32::from(p) * (1.0 - f) + f32::from(q) * f) as u8;
+    Color32::from_rgb(mixc(c0.r(), c1.r()), mixc(c0.g(), c1.g()), mixc(c0.b(), c1.b()))
+}
+
+/// The BLUE and RGB close-up as rekordbox draws it, from the audio itself: each half-point
+/// column spans the lowest to the highest sample under it (joined to the column before), so
+/// at the default zoom the waveform is a dense mirrored shape with spiky kicks, and zoomed in
+/// all the way the signal shows as a thick line, a bass note as a curve. Columns sit on a grid
+/// fixed in track time, so nothing shimmers while the track scrolls. The colour comes from
+/// the colour waveform ([`color_at`]).
 #[allow(clippy::too_many_arguments)]
-fn trace(p: &egui::Painter, rect: Rect, mid: f32, half: f32, wd: &crate::wave::WaveData, start_t: f64, visible_s: f32, color: WaveColor) {
+fn signal(p: &egui::Painter, rect: Rect, mid: f32, half: f32, wd: &crate::wave::WaveData, a: &Analysis, start_t: f64, visible_s: f32, color: WaveColor) {
+    const COL: f32 = 0.5;
     let px_per_s = f64::from(rect.width() / visible_s);
     let r = f64::from(wd.rate);
     let n = wd.samples.len() / 2;
     let s = &wd.samples;
-    let mono = |i: usize| 0.5 * (s[i * 2] + s[i * 2 + 1]);
-    // Single samples rarely land on the peaks, so the line is scaled up a little.
-    let scale = half * 1.3 / wd.loud_peak;
+    let mono_at = |i: usize| 0.5 * (s[i * 2] + s[i * 2 + 1]);
+    let scale = half * 0.92 / wd.loud_peak.max(1e-6);
     let y = |v: f32| mid - (v * scale).clamp(-half, half);
-    let x_of = |t: f64| rect.left() + ((t - start_t) * px_per_s) as f32;
+    let span = f64::from(COL) / px_per_s;
     let end_t = start_t + f64::from(visible_s);
-    // Colour from at least one envelope frame around the moment, so it changes smoothly.
-    let col_at = |t: f64| wave_mix(color, wd, wd.bands(t - 0.006, t + 0.006));
-    let spp = r / px_per_s;
-    let width = 1.2;
-    if spp <= f64::from(COLUMN_PX) {
-        // Fewer samples than pixels: a line through the samples.
-        let (i0, i1) = (((start_t * r).floor().max(0.0)) as usize, ((end_t * r).ceil() as usize + 1).min(n));
-        let mut prev: Option<Pos2> = None;
-        let mut c = Color32::WHITE;
-        for i in i0..i1 {
-            let t = i as f64 / r;
-            if i % 64 == 0 || prev.is_none() {
-                c = col_at(t);
-            }
-            let pt = Pos2::new(x_of(t), y(mono(i)));
-            if let Some(q) = prev {
-                p.line_segment([q, pt], Stroke::new(width, c));
-            }
-            prev = Some(pt);
-        }
-        return;
-    }
-    // Otherwise the line runs through one sample per column, taken on a grid fixed in track
-    // time: loud parts read as uneven spikes around a dense core, a lone bass note as a clean
-    // curve, and nothing shimmers while the track scrolls.
-    let span = f64::from(COLUMN_PX) / px_per_s;
-    let (k0, k1) = ((start_t / span).floor() as i64 - 1, (end_t / span).ceil() as i64 + 1);
-    let mut prev: Option<Pos2> = None;
-    for k in k0..=k1 {
-        let t = k as f64 * span;
-        let i = (t * r).round();
-        if i < 0.0 || i as usize >= n {
+    let x_of = |t: f64| rect.left() + ((t - start_t) * px_per_s) as f32;
+    let dur = wd.duration_s();
+    let mut mesh = egui::Mesh::default();
+    let mut prev: Option<f32> = None;
+    for k in (start_t / span).floor() as i64..=(end_t / span).ceil() as i64 {
+        let t0 = k as f64 * span;
+        if t0 + span <= 0.0 || t0 >= dur {
             prev = None;
             continue;
         }
-        let pt = Pos2::new(x_of(t), y(mono(i as usize)));
-        if let Some(q) = prev {
-            p.line_segment([q, pt], Stroke::new(width, col_at(t)));
+        let (i0, i1) = (((t0.max(0.0)) * r) as usize, (((t0 + span) * r) as usize).clamp(0, n));
+        let (mut lo, mut hi);
+        if i1.saturating_sub(i0) > 64 {
+            // Many samples to a column: the envelope frames' peak, mirrored.
+            let m = wd.peak(t0, t0 + span);
+            (lo, hi) = (-m, m);
+            prev = None;
+        } else {
+            let i1 = i1.max(i0 + 1).min(n);
+            (lo, hi) = (f32::MAX, f32::MIN);
+            for i in i0..i1 {
+                let v = mono_at(i);
+                lo = lo.min(v);
+                hi = hi.max(v);
+            }
+            if let Some(q) = prev {
+                lo = lo.min(q);
+                hi = hi.max(q);
+            }
+            prev = Some(mono_at(i1 - 1));
         }
-        prev = Some(pt);
+        let (top, bottom) = (y(hi), y(lo));
+        // The line keeps some thickness where the signal is flat.
+        let (top, bottom) = if bottom - top < 1.6 { let c = 0.5 * (top + bottom); (c - 0.8, c + 0.8) } else { (top, bottom) };
+        let x0 = x_of(t0);
+        mesh.add_colored_rect(Rect::from_min_max(Pos2::new(x0, top), Pos2::new(x0 + COL, bottom)), color_at(a, t0 + span / 2.0, color));
     }
+    p.add(egui::Shape::mesh(mesh));
+}
+
+/// The BLUE and RGB close-up as rekordbox draws it: mirrored columns from the 150/s waveform
+/// data. Columns sit on a grid fixed in track time (each the loudest entry under it, or one
+/// entry spread over several pixels when zoomed in), so they keep their shape while the track
+/// scrolls.
+#[allow(clippy::too_many_arguments)]
+fn data_columns(p: &egui::Painter, rect: Rect, mid: f32, half: f32, a: &Analysis, start_t: f64, visible_s: f32, color: WaveColor) {
+    let px_per_s = f64::from(rect.width() / visible_s);
+    let fps = f64::from(WAVE_FPS);
+    let span = (1.0 / px_per_s).max(1.0 / fps);
+    let end_t = start_t + f64::from(visible_s);
+    let n = if color == WaveColor::Blue { a.detail.len() } else { a.color_detail.len() };
+    let x_of = |t: f64| rect.left() + ((t - start_t) * px_per_s) as f32;
+    let mut mesh = egui::Mesh::default();
+    for k in (start_t / span).floor() as i64..=(end_t / span).ceil() as i64 {
+        let t0 = k as f64 * span;
+        let i0 = (t0 * fps).floor();
+        if i0 < 0.0 || i0 as usize >= n {
+            continue;
+        }
+        let i0 = i0 as usize;
+        let i1 = (((t0 + span) * fps).floor() as usize).clamp(i0 + 1, n);
+        let (h, c) = if color == WaveColor::Blue {
+            let byte = *a.detail[i0..i1].iter().max_by_key(|b| *b & 31).unwrap();
+            let (h, white) = mono(byte);
+            (drawn((h * 31.0).round() as u16), band_mix(WaveColor::Blue, white_rel(white)))
+        } else {
+            let word = *a.color_detail[i0..i1].iter().max_by_key(|w| (*w >> 2) & 31).unwrap();
+            (drawn((word >> 2) & 31), rgb_of(word))
+        };
+        if h <= 0.0 {
+            continue;
+        }
+        let r = Rect::from_min_max(Pos2::new(x_of(t0), mid - h * half), Pos2::new(x_of(t0 + span).max(x_of(t0) + 1.0), mid + h * half));
+        mesh.add_colored_rect(r, c);
+    }
+    p.add(egui::Shape::mesh(mesh));
 }
 
 /// Height (0–1) and whiteness (0–1) of a byte of the mono waveforms (`height(5) | white(3) << 5`).
@@ -301,6 +361,35 @@ fn envelope(p: &egui::Painter, mid: f32, pts: impl Iterator<Item = (f32, f32, Co
     }
     if mesh.vertices.len() >= 4 {
         p.add(egui::Shape::mesh(mesh));
+    }
+}
+
+/// The phrases of the whole track as rekordbox shows them under the overview: a block per
+/// phrase in its colour, named in capitals (shortened with "…" when the block is narrow).
+pub fn phrase_strip(p: &egui::Painter, rect: Rect, a: &Analysis) {
+    let Some(ph) = a.phrases.as_ref() else { return };
+    if a.duration_s <= 0.0 {
+        return;
+    }
+    let x_of = |ms: f64| rect.left() + (ms / 1000.0 / a.duration_s) as f32 * rect.width();
+    let font = egui::FontId::new(rect.height() * 0.72, egui::FontFamily::Proportional);
+    for (phrase, t0, t1) in ph.spans(a) {
+        let block = Rect::from_min_max(Pos2::new(x_of(t0), rect.top()), Pos2::new(x_of(t1) - 1.0, rect.bottom()));
+        if block.width() < 1.0 {
+            continue;
+        }
+        p.rect_filled(block, 0.0, phrase_color(phrase.kind));
+        let room = block.width() - 5.0;
+        let name = phrase.kind.label().to_uppercase();
+        let fits = |t: &str| p.layout_no_wrap(t.to_string(), font.clone(), Color32::WHITE).size().x <= room;
+        let mut text = name.clone();
+        if !fits(&text) {
+            let chars: Vec<char> = name.chars().collect();
+            text = (0..chars.len()).rev().map(|n| format!("{}…", chars[..n].iter().collect::<String>())).find(|t| fits(t)).unwrap_or_default();
+        }
+        if !text.is_empty() && room > 4.0 {
+            p.with_clip_rect(block).text(Pos2::new(block.left() + 3.0, block.center().y), egui::Align2::LEFT_CENTER, text, font.clone(), Color32::WHITE);
+        }
     }
 }
 
@@ -494,6 +583,8 @@ pub struct GridView {
     pub area: Option<(Rect, Half)>,
     /// What the bar counter shows.
     pub count: BeatCount,
+    /// Preferences › View › Layout: phrases on the enlarged waveform (shown in GRID mode).
+    pub phrases: bool,
 }
 
 /// Which half of a shared waveform a deck shows (2 PLAYER: A above the centre line, B below).
@@ -549,7 +640,10 @@ pub fn detail(
     let start_t = position_s - f64::from(visible_s) / 2.0;
     let tb = &a.three_band;
     if let Some(wd) = wave.filter(|_| !three_band) {
-        trace(&p, rect, mid, half, wd, start_t, visible_s, color);
+        signal(&p, rect, mid, half, wd, a, start_t, visible_s, color);
+    } else if !three_band {
+        // Until the audio is loaded: the stored 150/s waveform.
+        data_columns(&p, rect, mid, half, a, start_t, visible_s, color);
     } else if let Some(wd) = wave {
         // One column per pixel, laid on a grid fixed in track time (column k covers
         // [k·span, (k+1)·span)), so a column keeps its shape while the track scrolls and only
@@ -630,22 +724,20 @@ pub fn detail(
     }
     }
 
-    // Phrases (GRID mode, where they are edited): a strip along the bottom with the phrase name
-    // at its start.
-    if let Some(ph) = a.phrases.as_ref().filter(|_| grid.editing) {
-        let h = 13.0;
+    // Phrases (Preferences › View › Layout), as rekordbox shows them: a band along the bottom
+    // in the colour of each phrase, named in capitals at its start (kept in view while it scrolls).
+    if let Some(ph) = a.phrases.as_ref().filter(|_| grid.phrases) {
+        let h = (rect.height() * 0.12).clamp(9.0, 16.0);
+        let font = egui::FontId::proportional(h * 0.75);
         for (phrase, t0, t1) in ph.spans(a) {
             let (x0, x1) = (x_of(t0 / 1000.0), x_of(t1 / 1000.0));
             if x1 < rect.left() || x0 > rect.right() {
                 continue;
             }
-            let c = phrase_color(phrase.kind);
             let band = Rect::from_min_max(Pos2::new(x0, rect.bottom() - h), Pos2::new(x1, rect.bottom()));
-            p.rect_filled(band, 0.0, c.gamma_multiply(0.85));
-            p.line_segment([Pos2::new(x0, rect.top()), Pos2::new(x0, rect.bottom())], Stroke::new(1.0, c.gamma_multiply(0.7)));
-            // Keep the name in view while the phrase scrolls past.
-            let tx = x0.max(rect.left()).min(x1 - 40.0).max(x0) + 4.0;
-            p.text(Pos2::new(tx, band.center().y), egui::Align2::LEFT_CENTER, phrase.kind.label(), egui::FontId::proportional(10.5), Color32::BLACK);
+            p.rect_filled(band, 0.0, phrase_color(phrase.kind));
+            let tx = x0.max(rect.left()).min(x1 - 50.0).max(x0) + 4.0;
+            p.with_clip_rect(band).text(Pos2::new(tx, band.center().y), egui::Align2::LEFT_CENTER, phrase.kind.label().to_uppercase(), font.clone(), Color32::WHITE);
         }
     }
 

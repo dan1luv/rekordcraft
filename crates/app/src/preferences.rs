@@ -351,7 +351,8 @@ impl App {
             check(ui, &mut s.tree_counts, "Display the number of tracks in a playlist on the Tree View");
             ui.separator();
             sub(ui, "Phrases");
-            locked(ui, "Phrase on the enlarged / full waveform");
+            check(ui, &mut s.phrase_enlarged, "Phrase on the enlarged waveform");
+            check(ui, &mut s.phrase_overview, "Phrase on the full waveform");
             sub(ui, "Vocal");
             locked(ui, "Vocal on the enlarged / full waveform");
         });
@@ -462,7 +463,7 @@ impl App {
             let mut always = true;
             check(ui, &mut always, "BPM / Grid");
             check(ui, &mut s.analyze_key, "Key");
-            locked(ui, "Phrase");
+            check(ui, &mut s.analyze_phrase, "Phrase");
             locked(ui, "Vocal");
             ui.separator();
             sub(ui, "Auto Analysis");

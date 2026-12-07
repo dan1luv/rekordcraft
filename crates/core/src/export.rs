@@ -580,13 +580,13 @@ fn export_track(
     manifest: &mut DeviceManifest,
     source_to_device: &mut HashMap<PathBuf, String>,
 ) -> Result<bool> {
-    let analysis: Analysis = match lib.load_analysis(track.id) {
+    let mut analysis: Analysis = match lib.load_analysis(track.id) {
         Some(mut a) => {
             // Analyses made before 3-band support: add the 3-band waveforms only.
-            if a.three_band.is_empty() {
+            if a.three_band.is_empty() || a.wave < crate::analysis::WAVE {
                 crate::analysis::fill_three_band(&track.path, &mut a)?;
                 lib.store_analysis(track.id, &a)?;
-            } else if a.phrases.is_none() {
+            } else if a.phrases.is_none() && crate::analysis::ANALYZE_PHRASE.load(std::sync::atomic::Ordering::Relaxed) {
                 // Analyses made before phrase analysis.
                 a.phrases = crate::phrase::detect(&a);
                 lib.store_analysis(track.id, &a)?;
@@ -599,6 +599,10 @@ fn export_track(
             a
         }
     };
+    // Phrase analysis off: the drive gets no phrases (the stored analysis keeps its own).
+    if !crate::analysis::ANALYZE_PHRASE.load(std::sync::atomic::Ordering::Relaxed) {
+        analysis.phrases = None;
+    }
 
     // A track already on the drive keeps its place, unless an older export named it past
     // rekordbox's 48-character limit: then it moves to the name rekordbox would give it.

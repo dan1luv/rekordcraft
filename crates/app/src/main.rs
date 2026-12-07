@@ -238,7 +238,12 @@ pub struct Settings {
     pub bpm_lo: u16,
     pub bpm_hi: u16,
     pub analyze_key: bool,
+    /// Track Analysis Setting › Phrase: detect phrases and export them (`PSSI`).
+    pub analyze_phrase: bool,
     pub auto_analyze: bool,
+    /// View › Layout › Phrases: the phrase strip on the enlarged (detail) and full (overview) waveforms.
+    pub phrase_enlarged: bool,
+    pub phrase_overview: bool,
     /// Advanced › rekordbox xml: write the beat grids (BPM change points) into an exported XML.
     pub xml_grid: bool,
     // DJ System › General: shown on the players, written to the drive on export.
@@ -279,7 +284,10 @@ impl Default for Settings {
             bpm_lo: 70,
             bpm_hi: 180,
             analyze_key: true,
+            analyze_phrase: true,
             auto_analyze: true,
+            phrase_enlarged: true,
+            phrase_overview: true,
             xml_grid: true,
             cdj_wave_color: 1,
             cdj_wave_left: false,
@@ -308,6 +316,7 @@ impl Settings {
         audio::BUFFER_FRAMES.store(self.buffer, Relaxed);
         rekordcraft_core::beat::set_bpm_range(f32::from(self.bpm_lo), f32::from(self.bpm_hi));
         rekordcraft_core::analysis::ANALYZE_KEY.store(self.analyze_key, Relaxed);
+        rekordcraft_core::analysis::ANALYZE_PHRASE.store(self.analyze_phrase, Relaxed);
         let tooltips = self.tooltips;
         ctx.global_style_mut(|s| s.interaction.tooltip_delay = if tooltips { 0.5 } else { f32::INFINITY });
     }
@@ -929,10 +938,13 @@ impl App {
                     }
                 }
                 Msg::ExportDone(Err(e)) => self.status = format!("Export failed: {e}"),
-                Msg::ThreeBand(id, Ok((detail, preview))) => {
-                    if let Some(mut a) = self.lib.load_analysis(id) {
-                        a.three_band = detail;
-                        a.three_band_preview = preview;
+                Msg::ThreeBand(id, Ok(w)) => {
+                    if let Some(mut a) = self.lib.load_analysis(id).filter(|a| a.detail.len() == w.detail.len()) {
+                        a.three_band = w.three_band;
+                        a.three_band_preview = w.three_band_preview;
+                        a.detail = w.detail;
+                        a.color_detail = w.color_detail;
+                        a.wave = w.wave;
                         let _ = self.lib.store_analysis(id, &a);
                         self.thumbs.update(id, &a);
                         self.waveform_cache.insert(id, Arc::new(a));
@@ -952,7 +964,7 @@ impl App {
         }
         let mut a = self.lib.load_analysis(id)?;
         // Analyses made before phrase analysis get their phrases now.
-        if a.phrases.is_none() && !a.three_band.is_empty() {
+        if a.phrases.is_none() && !a.three_band.is_empty() && self.prefs.settings.analyze_phrase {
             a.phrases = rekordcraft_core::phrase::detect(&a);
             if a.phrases.is_some() {
                 let _ = self.lib.store_analysis(id, &a);

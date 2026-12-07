@@ -12,7 +12,8 @@ pub enum Msg {
     Analyzed(u32, Result<Analysis, String>),
     ExportDone(Result<ExportReport, String>),
     /// 3-band waveforms (detail, preview) computed for an existing analysis.
-    ThreeBand(u32, Result<(Vec<u8>, Vec<u8>), String>),
+    /// Waveforms recomputed for an older analysis (3-band and detail fields filled).
+    ThreeBand(u32, Result<Analysis, String>),
 }
 
 #[derive(Clone, Default)]
@@ -94,9 +95,9 @@ impl Jobs {
         let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
         std::thread::spawn(move || {
             let mut a = Analysis::default();
-            let r = rekordcraft_core::analysis::fill_three_band(&path, &mut a)
-                .map(|_| (a.three_band, a.three_band_preview))
-                .map_err(|e| format!("{e:#}"));
+            // Phrases stay the stored analysis's own.
+            a.phrases = Some(rekordcraft_core::phrase::Phrases { mood: rekordcraft_core::phrase::Mood::High, phrases: Vec::new(), end_beat: 0 });
+            let r = rekordcraft_core::analysis::fill_three_band(&path, &mut a).map(|_| a).map_err(|e| format!("{e:#}"));
             let _ = tx.send(Msg::ThreeBand(id, r));
             ctx.request_repaint();
         });

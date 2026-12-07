@@ -170,7 +170,9 @@ pub fn menu_tick(ui: &mut egui::Ui, on: bool, enabled: bool, label: &str) -> boo
     let font = egui::FontId::proportional(13.0);
     let galley = ui.painter().layout_no_wrap(label.to_string(), font.clone(), TEXT);
     let h = ui.spacing().interact_size.y.max(18.0);
-    let w = ui.available_width().max(galley.size().x + 30.0);
+    // As wide as the label, or the items above it: not the space the popup could take
+    // (a submenu that opens to the left would stretch across the window).
+    let w = (galley.size().x + 30.0).max(ui.min_rect().width());
     let (r, resp) = ui.allocate_exact_size(egui::vec2(w, h), if enabled { egui::Sense::click() } else { egui::Sense::hover() });
     let color = if !enabled {
         Color32::from_gray(0x66)
