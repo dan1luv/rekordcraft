@@ -183,8 +183,10 @@ impl Col {
 /// Camelot number and letter (`8A` → (8, 'A')).
 fn camelot_num(key: &str) -> Option<(u8, char)> {
     let c = rekordcraft_core::key::camelot(key);
-    let (n, l) = c.split_at(c.len().checked_sub(1)?);
-    Some((n.parse().ok()?, l.chars().next()?))
+    // `camelot` returns an unknown name as it is, which may end in a multi-byte char.
+    let l = c.chars().last()?;
+    let n = &c[..c.len() - l.len_utf8()];
+    Some((n.parse().ok()?, l))
 }
 
 /// Keys that mix with the loaded track: the same number or a neighbour on the Camelot wheel,
@@ -2630,4 +2632,17 @@ fn new_files_in(dir: &std::path::Path, lib: &rekordcraft_core::library::Library)
         })
         .filter(|p| !lib.tracks.iter().any(|t| &t.path == p))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn camelot_num_handles_unicode_keys() {
+        assert_eq!(camelot_num("Am"), Some((8, 'A')));
+        assert_eq!(camelot_num("B♭"), Some((6, 'B')));
+        assert_eq!(camelot_num("ключ"), None);
+        assert_eq!(camelot_num(""), None);
+    }
 }

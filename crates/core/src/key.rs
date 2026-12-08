@@ -149,13 +149,12 @@ pub fn parse_key(name: &str) -> Option<(usize, bool)> {
 }
 
 fn parse_camelot(s: &str) -> Option<(usize, bool)> {
-    let (num, letter) = s.split_at(s.len().checked_sub(1)?);
-    let n: usize = num.parse().ok().filter(|n| (1..=12).contains(n))?;
-    let minor = match letter {
-        "A" | "a" => true,
-        "B" | "b" => false,
-        _ => return None,
+    // Not `split_at(len - 1)`: a name may end in a multi-byte char (`B♭`).
+    let (num, minor) = match s.strip_suffix(['A', 'a']) {
+        Some(num) => (num, true),
+        None => (s.strip_suffix(['B', 'b'])?, false),
     };
+    let n: usize = num.parse().ok().filter(|n| (1..=12).contains(n))?;
     // Camelot 8B = C major; each step adds a fifth.
     let major_pc = ((n + 12 - 8) * 7) % 12;
     Some(if minor { ((major_pc + 9) % 12, true) } else { (major_pc, false) })
@@ -198,6 +197,18 @@ mod tests {
         for n in MAJOR_NAMES.iter().chain(MINOR_NAMES.iter()) {
             assert_eq!(classic(&camelot(n)), *n);
         }
+    }
+
+    #[test]
+    fn unicode_accidentals_do_not_panic() {
+        assert_eq!(camelot("B♭"), "6B");
+        assert_eq!(camelot("B♭m"), "3A");
+        assert_eq!(camelot("F♯m"), "11A");
+        assert_eq!(camelot("F♯"), camelot("F#"));
+        assert_eq!(classic("E♭"), "Eb");
+        // Unknown names ending in a multi-byte char come back unchanged.
+        assert_eq!(camelot("ключ"), "ключ");
+        assert_eq!(parse_key("♭"), None);
     }
 
     fn chord_signal(notes: &[f32], rate: f32, seconds: f32) -> Vec<f32> {
