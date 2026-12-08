@@ -1,4 +1,4 @@
-# Features (0.8.0)
+# Features (0.8.1)
 
 Everything rekordcraft does, in detail. Back to the [README](../README.md).
 
