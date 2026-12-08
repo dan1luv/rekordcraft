@@ -73,7 +73,7 @@ impl Jobs {
                 loop {
                     let Some((id, path, bpm)) = queue.lock().unwrap().pop() else { break };
                     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    let r = analyze_file(&path, bpm).map_err(|e| format!("{e:#}"));
+                    let r = guarded(|| analyze_file(&path, bpm));
                     let _ = tx.send(Msg::Analyzed(id, r));
                     let mut d = done.lock().unwrap();
                     *d += 1;
@@ -96,7 +96,7 @@ impl Jobs {
         std::thread::spawn(move || {
             // Phrases stay the stored analysis's own.
             let mut a = Analysis { phrases: Some(rekordcraft_core::phrase::Phrases { mood: rekordcraft_core::phrase::Mood::High, phrases: Vec::new(), end_beat: 0 }), ..Default::default() };
-            let r = rekordcraft_core::analysis::fill_three_band(&path, &mut a).map(|_| a).map_err(|e| format!("{e:#}"));
+            let r = guarded(|| rekordcraft_core::analysis::fill_three_band(&path, &mut a).map(|_| a));
             let _ = tx.send(Msg::ThreeBand(id, r));
             ctx.request_repaint();
         });
@@ -106,11 +106,12 @@ impl Jobs {
         *self.running.lock().unwrap() += 1;
         let (tx, ctx, progress, running) = (self.tx.clone(), self.ctx.clone(), self.progress.clone(), self.running.clone());
         std::thread::spawn(move || {
-            let r = export_to_device(&lib, &device, &req, |done, total, text| {
-                *progress.lock().unwrap() = Some(Progress { done, total, text: format!("Exporting {text}") });
-                ctx.request_repaint();
-            })
-            .map_err(|e| format!("{e:#}"));
+            let r = guarded(|| {
+                export_to_device(&lib, &device, &req, |done, total, text| {
+                    *progress.lock().unwrap() = Some(Progress { done, total, text: format!("Exporting {text}") });
+                    ctx.request_repaint();
+                })
+            });
             let _ = tx.send(Msg::ExportDone(r));
             *running.lock().unwrap() -= 1;
             *progress.lock().unwrap() = None;
@@ -123,15 +124,45 @@ impl Jobs {
         *self.running.lock().unwrap() += 1;
         let (tx, ctx, progress, running) = (self.tx.clone(), self.ctx.clone(), self.progress.clone(), self.running.clone());
         std::thread::spawn(move || {
-            let r = sync_device(&lib, &device, &plan, camelot_keys, |done, total, text| {
-                *progress.lock().unwrap() = Some(Progress { done, total, text: format!("Syncing {text}") });
-                ctx.request_repaint();
-            })
-            .map_err(|e| format!("{e:#}"));
+            let r = guarded(|| {
+                sync_device(&lib, &device, &plan, camelot_keys, |done, total, text| {
+                    *progress.lock().unwrap() = Some(Progress { done, total, text: format!("Syncing {text}") });
+                    ctx.request_repaint();
+                })
+            });
             let _ = tx.send(Msg::ExportDone(r));
             *running.lock().unwrap() -= 1;
             *progress.lock().unwrap() = None;
             ctx.request_repaint();
         });
+    }
+}
+
+/// Run a job step, turning a panic into an error: a thread that dies without reporting would
+/// leave its job counted as running, and the app busy, until restart.
+fn guarded<T>(f: impl FnOnce() -> anyhow::Result<T>) -> Result<T, String> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(r) => r.map_err(|e| format!("{e:#}")),
+        Err(p) => {
+            let text = p
+                .downcast_ref::<&str>()
+                .map(|s| s.to_string())
+                .or_else(|| p.downcast_ref::<String>().cloned())
+                .unwrap_or_default();
+            Err(format!("internal error: {text}"))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn guarded_turns_panics_into_errors() {
+        assert_eq!(guarded(|| Ok(1)), Ok(1));
+        assert_eq!(guarded::<()>(|| Err(anyhow::anyhow!("no device"))), Err("no device".to_string()));
+        let r = guarded::<()>(|| panic!("row does not fit"));
+        assert_eq!(r, Err("internal error: row does not fit".to_string()));
     }
 }
