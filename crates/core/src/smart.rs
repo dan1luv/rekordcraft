@@ -248,7 +248,9 @@ impl Rule {
                 match self.op {
                     Op::InLast | Op::NotInLast => {
                         let Ok(days) = self.value.trim().parse::<i64>() else { return false };
-                        let inside = have > today - chrono::Duration::days(days);
+                        // A typed day count can be any size; past chrono's range it means "all" (or none).
+                        let since = chrono::Duration::try_days(days).and_then(|d| today.checked_sub_signed(d));
+                        let inside = since.map_or(days > 0, |since| have > since);
                         if self.op == Op::InLast { inside } else { !inside }
                     }
                     Op::Is => date(&self.value) == Some(have),
@@ -396,6 +398,20 @@ mod tests {
         assert_eq!(eval(true, vec![rule(Field::Key, Op::Is, "8a", "")]), vec![1, 2, 3]);
         assert_eq!(eval(true, vec![rule(Field::MyTag, Op::Contains, "7", "")]), vec![2]);
         assert!(eval(true, vec![]).is_empty());
+    }
+
+    #[test]
+    fn huge_day_counts_do_not_panic() {
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 8).unwrap();
+        let t = track(1, "Bicep", 124.0, 3, "2026-12-01");
+        let in_last = |v: &str| rule(Field::DateAdded, Op::InLast, v, "").matches(&t, today);
+        assert!(in_last("30"));
+        assert!(!in_last("3"));
+        assert!(in_last("100000000"));
+        assert!(in_last(&i64::MAX.to_string()));
+        assert!(!in_last("-100000000"));
+        assert!(!in_last(&i64::MIN.to_string()));
+        assert!(!rule(Field::DateAdded, Op::NotInLast, "100000000", "").matches(&t, today));
     }
 
     #[test]
