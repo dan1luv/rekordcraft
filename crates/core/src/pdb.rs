@@ -199,8 +199,9 @@ fn encode_track(t: &TrackRow) -> Vec<u8> {
     put_u16(&mut v, 0x5c, 3);
 
     let lossless = matches!(t.file_type, 11 | 12);
+    // Free text from tags has no length limit, but the whole row must fit in one page.
     let strings: [&str; NSTR] = [
-        &t.isrc,
+        cut_chars(&t.isrc, 32),
         "",
         "3",
         if lossless { "2" } else { "3" },
@@ -212,12 +213,12 @@ fn encode_track(t: &TrackRow) -> Vec<u8> {
         "",
         &t.date_added,
         &t.release_date,
-        &t.mix_name,
+        cut_chars(&t.mix_name, 128),
         "",
         &t.analyze_path,
         &t.analyze_date,
-        &t.comment,
-        &t.title,
+        cut_chars(&t.comment, 256),
+        cut_chars(&t.title, 256),
         "",
         &t.filename,
         &t.file_path,
@@ -228,6 +229,11 @@ fn encode_track(t: &TrackRow) -> Vec<u8> {
         v.extend(device_string(s));
     }
     v
+}
+
+/// `s` cut to at most `n` chars.
+fn cut_chars(s: &str, n: usize) -> &str {
+    s.char_indices().nth(n).map_or(s, |(i, _)| &s[..i])
 }
 
 fn id_name_row(id: u32, name: &str) -> Vec<u8> {
@@ -1050,6 +1056,24 @@ fn data_page_bytes(index: u32, t: u32, index_shift: bool, next: u32, seq: u32, r
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_tag_text_still_fits_in_a_page() {
+        let mut db = Database { today: "2026-12-08".into(), ..Default::default() };
+        db.tracks.push(TrackRow {
+            id: 1,
+            file_path: "/Contents/a.mp3".into(),
+            title: "é".repeat(3000),
+            mix_name: "m".repeat(3000),
+            comment: "lyrics ".repeat(1000),
+            isrc: "😀".repeat(100),
+            ..Default::default()
+        });
+        let bytes = db.to_bytes();
+        assert_eq!(read_contents(&bytes).tracks.len(), 1);
+        assert_eq!(cut_chars("héllo", 2), "hé");
+        assert_eq!(cut_chars("hi", 5), "hi");
+    }
 
     #[test]
     fn hot_cue_banks_read_back() {
