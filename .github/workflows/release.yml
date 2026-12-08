@@ -1,0 +1,59 @@
+# Build the release downloads and attach them to a draft GitHub release.
+#
+# Push a tag `vX.Y.Z` (matching the version in Cargo.toml) to make a release.
+# Run it by hand from the Actions tab for a dry run: the files are kept as a workflow
+# artifact and no release is made. See docs/RELEASING.md.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    # The same scripts as a manual release: the universal macOS app and the Windows .exe
+    # cross-built with mingw-w64, both on one Mac.
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the tag matches Cargo.toml
+        if: github.ref_type == 'tag'
+        run: |
+          VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "$GITHUB_REF_NAME" != "v$VERSION" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version $VERSION in Cargo.toml"
+            exit 1
+          fi
+
+      - name: Install tools
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          brew install mingw-w64
+
+      - name: Build macOS (runs the tests first)
+        run: sh scripts/release-macos.sh
+
+      - name: Build Windows
+        run: sh scripts/release-windows.sh
+
+      - name: Draft the release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" target/dist/*.dmg target/dist/*.zip target/dist/SHA256SUMS \
+            --draft --prerelease --generate-notes \
+            --title "rekordcraft ${GITHUB_REF_NAME#v} (pre-release)"
+
+      - name: Keep the files (dry run)
+        if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@v4
+        with:
+          name: rekordcraft-dist
+          path: target/dist/

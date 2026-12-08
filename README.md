@@ -104,7 +104,7 @@ scripts/release-windows.sh                  # adds the Windows .zip (needs: brew
 
 Under Wine or CrossOver, start the Windows build with `WGPU_BACKEND=vulkan`: Wine cannot compile Direct3D 12 shaders.
 
-The version is set once, in the workspace `Cargo.toml`.
+The version is set once, in the workspace `Cargo.toml`. Releases are built by GitHub Actions from a version tag: see [docs/RELEASING.md](docs/RELEASING.md).
 
 ### Layout
 
