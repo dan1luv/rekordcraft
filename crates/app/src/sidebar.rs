@@ -68,7 +68,9 @@ const TITLE_H: f32 = 17.0;
 const PANEL_BG: egui::Color32 = egui::Color32::from_gray(0x1e);
 const TITLE_BG: egui::Color32 = egui::Color32::from_gray(0x10);
 
-/// The sections of the strip, top to bottom, as in rekordbox.
+/// The sections of the sidebar. Suggestion, Apple Music, Streaming, the two cloud sections and
+/// Recordings are rekordbox features rekordcraft lacks: they stay in the enum only so that
+/// prefs saved by 0.8.x (which name them) still load, and are never shown.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 pub enum Section {
     Collection,
@@ -88,20 +90,15 @@ pub enum Section {
 }
 
 impl Section {
-    const ALL: [Section; 13] = [
+    /// The strip, top to bottom, as in rekordbox.
+    const ALL: [Section; 7] = [
         Section::Collection,
         Section::Playlists,
         Section::Related,
-        Section::Suggestion,
-        Section::AppleMusic,
-        Section::Streaming,
         Section::RekordboxXml,
         Section::Explorer,
         Section::Devices,
-        Section::CloudLibrary,
-        Section::CloudSync,
         Section::Histories,
-        Section::Recordings,
     ];
 
     fn title(self) -> &'static str {
@@ -109,16 +106,11 @@ impl Section {
             Section::Collection => "Collection",
             Section::Playlists => "Playlists",
             Section::Related => "Related Tracks",
-            Section::Suggestion => "Track Suggestion",
-            Section::AppleMusic => "Apple Music",
-            Section::Streaming => "Streaming",
             Section::RekordboxXml => "rekordbox xml",
             Section::Explorer => "Explorer",
             Section::Devices => "Devices",
-            Section::CloudLibrary => "Cloud Library",
-            Section::CloudSync => "Cloud Sync",
             Section::Histories => "Histories",
-            Section::Recordings => "Recordings",
+            Section::Suggestion | Section::AppleMusic | Section::Streaming | Section::CloudLibrary | Section::CloudSync | Section::Recordings => "",
         }
     }
 
@@ -128,37 +120,33 @@ impl Section {
             Section::Collection => "Display Collection",
             Section::Playlists => "Display Playlists",
             Section::Related => "Display Related Track List",
-            Section::Suggestion => "Display Track Suggestion",
-            Section::AppleMusic => "Display Apple Music",
-            Section::Streaming => "Display Spotify",
             Section::RekordboxXml => "Display rekordbox xml",
             Section::Explorer => "Display Explorer",
             Section::Devices => "Display Devices",
-            Section::CloudLibrary => "Show the Cloud Export",
-            Section::CloudSync => "Show the CloudDirectPlay Filter",
             Section::Histories => "Display Histories",
-            Section::Recordings => "Display Recordings",
+            Section::Suggestion | Section::AppleMusic | Section::Streaming | Section::CloudLibrary | Section::CloudSync | Section::Recordings => "",
         }
-    }
-
-    /// Drawn darkened with a padlock, as rekordbox shows sections the plan lacks.
-    fn locked(self) -> bool {
-        matches!(self, Section::CloudLibrary | Section::CloudSync)
     }
 }
 
-/// A row of a section: an optional padlock (rekordbox's fixed nodes) or ▸/▾, the label grey
-/// when locked, blue when selected.
-fn section_item(ui: &mut egui::Ui, lock: bool, open: Option<bool>, label: &str, selected: bool, dim: bool) -> egui::Response {
+/// The section the sidebar shows: the saved one, or Playlists when it is hidden or one of the
+/// sections rekordcraft no longer shows.
+fn shown_section(saved: Section, hidden: &[Section]) -> Section {
+    if Section::ALL.contains(&saved) && !hidden.contains(&saved) {
+        saved
+    } else {
+        Section::Playlists
+    }
+}
+
+/// A row of a section: an optional ▸/▾, the label grey when dimmed, blue when selected.
+fn section_item(ui: &mut egui::Ui, open: Option<bool>, label: &str, selected: bool, dim: bool) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 18.0), Sense::click());
     let p = ui.painter();
     if selected {
         p.rect_filled(rect, 0.0, theme::ROW_SELECTED);
     } else if resp.hovered() {
         p.rect_filled(rect, 0.0, egui::Color32::from_gray(0x2a));
-    }
-    if lock {
-        draw_lock(p, egui::pos2(rect.left() + 8.0, rect.center().y), egui::Color32::from_gray(0x9a));
     }
     if let Some(open) = open {
         p.text(egui::pos2(rect.left() + 9.0, rect.center().y), egui::Align2::CENTER_CENTER, if open { "▼" } else { "▶" }, egui::FontId::proportional(7.0), egui::Color32::from_gray(0xc0));
@@ -176,11 +164,6 @@ fn empty_note(ui: &mut egui::Ui, text: &str) {
     });
 }
 
-/// A small padlock centred on `c`.
-fn draw_lock(p: &egui::Painter, c: egui::Pos2, col: egui::Color32) {
-    p.rect_filled(egui::Rect::from_center_size(c + egui::vec2(0.0, 1.5), egui::vec2(8.0, 6.5)), 1.0, col);
-    p.circle_stroke(c + egui::vec2(0.0, -2.0), 2.6, egui::Stroke::new(1.3, col));
-}
 
 /// The icon of a section button, drawn in the 19 pt box centred on `c`.
 fn draw_section_icon(p: &egui::Painter, c: egui::Pos2, s: Section, col: egui::Color32) {
@@ -205,33 +188,6 @@ fn draw_section_icon(p: &egui::Painter, c: egui::Pos2, s: Section, col: egui::Co
             p.circle_filled(c + egui::vec2(-4.0, 4.0), 2.6, col);
             p.circle_filled(c + egui::vec2(4.0, -4.0), 2.6, col);
         }
-        Section::Suggestion => {
-            // A folder with a spark.
-            p.rect_stroke(r(-6.5, -4.0, 6.5, 6.0), 1.0, st, egui::StrokeKind::Inside);
-            p.rect_filled(r(-6.5, -6.0, -1.5, -3.5), 0.5, col);
-            for a in [0.0f32, 1.05, 2.1] {
-                let d = egui::vec2(a.cos(), a.sin()) * 3.5;
-                p.line_segment([c + egui::vec2(0.0, 1.0) - d, c + egui::vec2(0.0, 1.0) + d], egui::Stroke::new(1.0, col));
-            }
-        }
-        Section::AppleMusic => {
-            // A red tile with a note.
-            p.rect_filled(r(-7.5, -7.5, 7.5, 7.5), 2.5, egui::Color32::from_rgb(0xf0, 0x40, 0x55));
-            p.circle_filled(c + egui::vec2(-2.5, 3.5), 2.0, egui::Color32::WHITE);
-            p.circle_filled(c + egui::vec2(3.0, 2.5), 2.0, egui::Color32::WHITE);
-            p.line_segment([c + egui::vec2(-0.8, 3.5), c + egui::vec2(-0.8, -4.5)], egui::Stroke::new(1.3, egui::Color32::WHITE));
-            p.line_segment([c + egui::vec2(4.7, 2.5), c + egui::vec2(4.7, -5.5)], egui::Stroke::new(1.3, egui::Color32::WHITE));
-            p.line_segment([c + egui::vec2(-0.8, -4.5), c + egui::vec2(4.7, -5.5)], egui::Stroke::new(1.6, egui::Color32::WHITE));
-        }
-        Section::Streaming => {
-            // A green disc with three arcs.
-            p.circle_filled(c, 7.0, egui::Color32::from_rgb(0x1e, 0xb8, 0x55));
-            for (k, y) in [-2.5f32, 0.5, 3.2].into_iter().enumerate() {
-                let w = 4.5 - k as f32;
-                let pts: Vec<egui::Pos2> = (0..=6).map(|i| c + egui::vec2(-w + 2.0 * w * i as f32 / 6.0, y - 1.2 * (1.0 - ((i as f32 / 3.0) - 1.0).powi(2)))).collect();
-                p.add(egui::Shape::line(pts, egui::Stroke::new(1.3, egui::Color32::BLACK)));
-            }
-        }
         Section::RekordboxXml => {
             // ‹ › inside a square.
             p.rect_stroke(r(-6.0, -6.0, 6.0, 6.0), 1.0, st, egui::StrokeKind::Inside);
@@ -252,13 +208,6 @@ fn draw_section_icon(p: &egui::Painter, c: egui::Pos2, s: Section, col: egui::Co
             p.rect_filled(r(-1.5, -5.0, -0.5, -3.5), 0.0, col);
             p.rect_filled(r(0.5, -5.0, 1.5, -3.5), 0.0, col);
         }
-        Section::CloudLibrary | Section::CloudSync => {
-            // A cloud.
-            p.circle_filled(c + egui::vec2(-3.0, 1.0), 3.5, col);
-            p.circle_filled(c + egui::vec2(1.0, -1.5), 4.5, col);
-            p.circle_filled(c + egui::vec2(4.5, 1.5), 3.0, col);
-            p.rect_filled(r(-3.0, 1.0, 4.5, 4.5), 0.0, col);
-        }
         Section::Histories => {
             // A clock with a turning arrow.
             let pts: Vec<egui::Pos2> = (0..=16).map(|i| {
@@ -270,11 +219,7 @@ fn draw_section_icon(p: &egui::Painter, c: egui::Pos2, s: Section, col: egui::Co
             p.line_segment([c, c + egui::vec2(0.0, -3.5)], st);
             p.line_segment([c, c + egui::vec2(2.5, 1.5)], st);
         }
-        Section::Recordings => {
-            // A ring with a dot: record.
-            p.circle_stroke(c, 6.5, egui::Stroke::new(1.5, col));
-            p.circle_filled(c, 4.0, col);
-        }
+        Section::Suggestion | Section::AppleMusic | Section::Streaming | Section::CloudLibrary | Section::CloudSync | Section::Recordings => {}
     }
 }
 
@@ -394,10 +339,7 @@ impl App {
         self.strip_buttons(ui, strip);
         ui.advance_cursor_after_rect(full);
 
-        let mut section = self.prefs.sidebar_section;
-        if self.prefs.settings.hidden_sections.contains(&section) {
-            section = Section::Playlists;
-        }
+        let section = shown_section(self.prefs.sidebar_section, &self.prefs.settings.hidden_sections);
         let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(panel).layout(egui::Layout::top_down(egui::Align::Min)));
         let ui = &mut ui;
         ui.spacing_mut().item_spacing.y = 0.0;
@@ -440,13 +382,7 @@ impl App {
                             }
                         }
                     }
-                    _ => {
-                        ui.add_space(6.0);
-                        ui.horizontal(|ui| {
-                            ui.add_space(8.0);
-                            ui.label(RichText::new("Not available in rekordcraft").color(theme::DIM).size(12.5));
-                        });
-                    }
+                    _ => {}
                 }
             });
         }
@@ -493,35 +429,33 @@ impl App {
             self.prefs.sub_browser = !on;
             self.save_prefs();
         }
-        // TAG, REQ and the three palette banks pick what the bar over the list shows.
+        // TAG and the three palette banks pick what the bar over the list shows.
         let small = |x: f32, w: f32| egui::Rect::from_min_size(egui::pos2(x0 + x, cy - 4.5), egui::vec2(w, 9.5));
         let src = self.prefs.palette_src;
         let mut pick: Option<u8> = None;
-        for (k, label, tip) in [(0u8, "TAG", "Tag List"), (1, "REQ", "Request Catalog")] {
-            let r = small(77.0 + k as f32 * 27.0, 22.0);
-            let resp = ui.interact(r.expand(2.0), ui.scope_id().with(("tb-src", k)), Sense::click());
-            let tip = if k == 0 { format!("{tip} ({}/100)", self.prefs.tag_list.len()) } else { tip.to_string() };
-            let resp = resp.on_hover_text(tip);
-            let on = src == k;
+        {
+            let r = small(77.0, 22.0);
+            let resp = ui.interact(r.expand(2.0), ui.scope_id().with("tb-tag"), Sense::click());
+            let resp = resp.on_hover_text(format!("Tag List ({}/100)", self.prefs.tag_list.len()));
+            // A saved 1 (the Request Catalog of 0.8.x) shows the Tag List too.
+            let on = src < 2;
             let c = gray(on, &resp);
             p.rect_stroke(r, 0.0, egui::Stroke::new(1.0, c), egui::StrokeKind::Inside);
-            p.text(r.center(), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(8.0), c);
+            p.text(r.center(), egui::Align2::CENTER_CENTER, "TAG", egui::FontId::proportional(8.0), c);
             if resp.clicked() {
-                pick = Some(k);
+                pick = Some(0);
             }
-            if k == 0 {
-                if let Some(d) = resp.dnd_release_payload::<DragTracks>() {
-                    for id in d.0.iter() {
-                        if !self.prefs.tag_list.contains(id) && self.prefs.tag_list.len() < 100 {
-                            self.prefs.tag_list.push(*id);
-                        }
+            if let Some(d) = resp.dnd_release_payload::<DragTracks>() {
+                for id in d.0.iter() {
+                    if !self.prefs.tag_list.contains(id) && self.prefs.tag_list.len() < 100 {
+                        self.prefs.tag_list.push(*id);
                     }
-                    self.save_prefs();
                 }
+                self.save_prefs();
             }
         }
         for k in 0..3u8 {
-            let r = small(131.0 + k as f32 * 27.0, 22.0);
+            let r = small(104.0 + k as f32 * 27.0, 22.0);
             let resp = ui.interact(r.expand(2.0), ui.scope_id().with(("tb-bank", k)), Sense::click()).on_hover_text(format!("Select Palette Bank {}", k + 1));
             let on = src == 2 + k;
             p.rect_filled(r, 0.0, if on { egui::Color32::from_gray(0xa0) } else { egui::Color32::BLACK });
@@ -536,16 +470,16 @@ impl App {
             self.save_prefs();
         }
         // ☰ ⌄: open the bar to show the Tag List's or the palette playlists' tracks.
-        let r = egui::Rect::from_min_size(egui::pos2(x0 + 211.0, cy - 8.0), egui::vec2(32.0, 16.0));
+        let r = egui::Rect::from_min_size(egui::pos2(x0 + 184.0, cy - 8.0), egui::vec2(32.0, 16.0));
         let resp = ui.interact(r, ui.scope_id().with("tb-palette"), Sense::click()).on_hover_text("Show/Hide playlists in Tag List/Palette");
         let on = self.prefs.palette_open && self.prefs.show_palette;
         let c = if on { egui::Color32::from_rgb(0x2a, 0x8c, 0xff) } else { hover_col(&resp) };
         for k in 0..3 {
             let y = cy - 4.0 + k as f32 * 4.0;
-            p.rect_filled(egui::Rect::from_min_size(egui::pos2(x0 + 212.0, y - 0.8), egui::vec2(2.0, 1.8)), 0.0, c);
-            p.rect_filled(egui::Rect::from_min_size(egui::pos2(x0 + 216.0, y - 0.8), egui::vec2(10.0, 1.8)), 0.0, c);
+            p.rect_filled(egui::Rect::from_min_size(egui::pos2(x0 + 185.0, y - 0.8), egui::vec2(2.0, 1.8)), 0.0, c);
+            p.rect_filled(egui::Rect::from_min_size(egui::pos2(x0 + 189.0, y - 0.8), egui::vec2(10.0, 1.8)), 0.0, c);
         }
-        let o = egui::pos2(x0 + 236.0, cy);
+        let o = egui::pos2(x0 + 209.0, cy);
         let d = if on { -1.0 } else { 1.0 };
         p.line_segment([o + egui::vec2(-4.0, -2.0 * d), o + egui::vec2(0.0, 2.0 * d)], egui::Stroke::new(1.3, c));
         p.line_segment([o + egui::vec2(0.0, 2.0 * d), o + egui::vec2(4.0, -2.0 * d)], egui::Stroke::new(1.3, c));
@@ -557,64 +491,28 @@ impl App {
     }
 
     /// The strip of section buttons: a boxed icon each, the current one lit blue with a blue
-    /// mark at the edge; sections rekordcraft lacks are drawn locked. The mobile and sync
-    /// icons sit at the bottom.
+    /// mark at the edge.
     fn strip_buttons(&mut self, ui: &mut egui::Ui, strip: egui::Rect) {
         let cx = strip.left() + 16.5;
         let hidden = self.prefs.settings.hidden_sections.clone();
         for (k, s) in Section::ALL.into_iter().filter(|s| !hidden.contains(s)).enumerate() {
             let c = egui::pos2(cx, strip.top() + 13.5 + k as f32 * STRIP_PITCH);
             let r = egui::Rect::from_center_size(c, egui::vec2(19.0, 19.0));
-            let locked = s.locked();
-            let resp = ui.interact(r.expand(1.0), ui.scope_id().with(("strip", k)), if locked { Sense::hover() } else { Sense::click() });
+            let resp = ui.interact(r.expand(1.0), ui.scope_id().with(("strip", k)), Sense::click());
             let on = self.prefs.sidebar_section == s && !self.prefs.tree_collapsed;
             let p = ui.painter();
-            if locked {
-                p.rect_filled(r, 2.0, egui::Color32::from_gray(0x0c));
-            } else {
-                p.rect_filled(r, 2.0, if on { egui::Color32::from_rgb(0x2c, 0x47, 0x66) } else { egui::Color32::from_gray(0x0c) });
-                let border = if on || resp.hovered() { egui::Color32::WHITE } else { egui::Color32::from_gray(0x6a) };
-                p.rect_stroke(r, 2.0, egui::Stroke::new(1.0, border), egui::StrokeKind::Inside);
-            }
+            p.rect_filled(r, 2.0, if on { egui::Color32::from_rgb(0x2c, 0x47, 0x66) } else { egui::Color32::from_gray(0x0c) });
+            let border = if on || resp.hovered() { egui::Color32::WHITE } else { egui::Color32::from_gray(0x6a) };
+            p.rect_stroke(r, 2.0, egui::Stroke::new(1.0, border), egui::StrokeKind::Inside);
             if on {
                 p.rect_filled(egui::Rect::from_min_max(egui::pos2(strip.left() + 1.0, r.top() - 1.0), egui::pos2(strip.left() + 2.5, r.bottom() + 1.0)), 0.0, egui::Color32::from_rgb(0x40, 0x6f, 0xdb));
             }
-            draw_section_icon(p, c, s, if locked { egui::Color32::from_gray(0x50) } else { egui::Color32::WHITE });
-            if locked {
-                draw_lock(p, c + egui::vec2(-1.0, 1.0), egui::Color32::from_gray(0x80));
-            }
-            let resp = resp.on_hover_text(if locked { format!("{} (not available in rekordcraft)", s.tooltip()) } else { s.tooltip().to_string() });
+            draw_section_icon(p, c, s, egui::Color32::WHITE);
+            let resp = resp.on_hover_text(s.tooltip());
             if resp.clicked() {
                 self.prefs.sidebar_section = s;
                 self.prefs.tree_collapsed = false;
                 self.save_prefs();
-            }
-        }
-        // Bottom: mobile devices over Wi-Fi and the sync manager (not available here).
-        for (k, tip) in ["Mobile devices: not available in rekordcraft", "Sync Manager: not available in rekordcraft"].into_iter().enumerate() {
-            let c = egui::pos2(cx + 1.0, strip.bottom() - 63.0 + k as f32 * 35.0);
-            let r = egui::Rect::from_center_size(c, egui::vec2(20.0, 20.0));
-            ui.interact(r, ui.scope_id().with(("strip-bottom", k)), Sense::hover()).on_hover_text(tip);
-            let p = ui.painter();
-            let col = egui::Color32::from_gray(0xd8);
-            if k == 0 {
-                // A phone with Wi-Fi arcs.
-                p.rect_stroke(egui::Rect::from_min_size(c + egui::vec2(2.0, -8.0), egui::vec2(7.0, 15.0)), 1.0, egui::Stroke::new(1.3, col), egui::StrokeKind::Inside);
-                for (rad, a) in [(3.0f32, 1.0f32), (6.0, 1.0), (9.0, 1.0)] {
-                    let o = c + egui::vec2(-2.0, 5.0);
-                    let pts: Vec<egui::Pos2> = (0..=8).map(|i| {
-                        let t = std::f32::consts::PI * (1.25 + 0.5 * i as f32 / 8.0);
-                        o + egui::vec2(t.cos(), t.sin()) * rad * a
-                    }).collect();
-                    p.add(egui::Shape::line(pts, egui::Stroke::new(1.4, col)));
-                }
-            } else {
-                // Two arrows round a circle.
-                let pts = |a0: f32, a1: f32| -> Vec<egui::Pos2> { (0..=12).map(|i| { let t = a0 + (a1 - a0) * i as f32 / 12.0; c + egui::vec2(t.cos(), t.sin()) * 6.5 }).collect() };
-                p.add(egui::Shape::line(pts(3.6, 5.9), egui::Stroke::new(1.8, col)));
-                p.add(egui::Shape::line(pts(0.5, 2.8), egui::Stroke::new(1.8, col)));
-                p.add(egui::Shape::convex_polygon(vec![c + egui::vec2(7.5, -5.5), c + egui::vec2(9.5, 0.5), c + egui::vec2(3.5, -0.5)], col, egui::Stroke::NONE));
-                p.add(egui::Shape::convex_polygon(vec![c + egui::vec2(-7.5, 5.5), c + egui::vec2(-9.5, -0.5), c + egui::vec2(-3.5, 0.5)], col, egui::Stroke::NONE));
             }
         }
     }
@@ -630,17 +528,16 @@ impl App {
         ui.advance_cursor_after_rect(full);
     }
 
-    /// Collection: All, then Date Added, Genre, Artist and Album (locked, as rekordbox marks
-    /// them); each opens to its values.
+    /// Collection: All, then Date Added, Genre, Artist and Album; each opens to its values.
     fn collection_section(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
-        if section_item(ui, false, None, "All", self.view == View::Collection, false).clicked() {
+        if section_item(ui, None, "All", self.view == View::Collection, false).clicked() {
             actions.push(Action::Select(View::Collection));
         }
         for cat in Category::ALL {
             let open_key = egui::Id::unique(("cat-open", cat.name()));
             let open = ui.ctx().data_mut(|d| *d.get_persisted_mut_or(open_key, false));
             let selected = self.view == View::Category(cat, None);
-            let r = section_item(ui, false, Some(open), cat.name(), selected, false);
+            let r = section_item(ui, Some(open), cat.name(), selected, false);
             if r.clicked() {
                 ui.ctx().data_mut(|d| d.insert_persisted(open_key, !open || !selected));
                 actions.push(Action::Select(View::Category(cat, None)));
@@ -1339,5 +1236,39 @@ impl App {
                 self.confirm = Some(Confirm::RemoveFromDevice { root: d, tracks: vec![], playlists: vec![(folder, name)] });
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Sections rekordcraft has no function for: kept in the enum for saved prefs only.
+    const STUBS: [Section; 6] =
+        [Section::Suggestion, Section::AppleMusic, Section::Streaming, Section::CloudLibrary, Section::CloudSync, Section::Recordings];
+
+    #[test]
+    fn strip_shows_only_working_sections() {
+        for s in STUBS {
+            assert!(!Section::ALL.contains(&s), "{s:?} is a stub");
+        }
+        assert_eq!(Section::ALL.len(), 7);
+    }
+
+    #[test]
+    fn removed_or_hidden_section_opens_playlists() {
+        assert_eq!(shown_section(Section::AppleMusic, &[]), Section::Playlists);
+        assert_eq!(shown_section(Section::Explorer, &[Section::Explorer]), Section::Playlists);
+        assert_eq!(shown_section(Section::Devices, &[Section::Recordings]), Section::Devices);
+    }
+
+    #[test]
+    fn prefs_from_0_8_with_removed_sections_load() {
+        let mut v = serde_json::to_value(crate::Prefs::default()).unwrap();
+        v["sidebar_section"] = "AppleMusic".into();
+        v["palette_src"] = 1.into();
+        v["settings"]["hidden_sections"] = serde_json::json!(["Recordings", "Streaming"]);
+        let p: crate::Prefs = serde_json::from_value(v).expect("old prefs load");
+        assert_eq!(shown_section(p.sidebar_section, &p.settings.hidden_sections), Section::Playlists);
     }
 }

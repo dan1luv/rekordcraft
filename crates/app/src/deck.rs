@@ -138,8 +138,6 @@ pub enum PlayerLayout {
     #[default]
     One,
     Two,
-    /// DUAL PLAYER is locked in rekordbox's Export mode; kept for the menu only.
-    Dual,
     Simple,
     FullBrowser,
 }
@@ -149,7 +147,6 @@ impl PlayerLayout {
         match self {
             PlayerLayout::One => "1 PLAYER",
             PlayerLayout::Two => "2 PLAYER",
-            PlayerLayout::Dual => "DUAL PLAYER",
             PlayerLayout::Simple => "SIMPLE PLAYER",
             PlayerLayout::FullBrowser => "FULL BROWSER",
         }
@@ -171,10 +168,6 @@ fn layout_icon(p: &egui::Painter, c: egui::Pos2, l: PlayerLayout, color: Color32
         PlayerLayout::Two => {
             boxed(egui::Rect::from_center_size(c - Vec2::new(0.0, 4.0), Vec2::new(18.0, 7.0)), true);
             boxed(egui::Rect::from_center_size(c + Vec2::new(0.0, 4.5), Vec2::new(18.0, 7.0)), true);
-        }
-        PlayerLayout::Dual => {
-            boxed(egui::Rect::from_center_size(c - Vec2::new(2.5, 2.5), Vec2::new(13.0, 9.0)), false);
-            boxed(egui::Rect::from_center_size(c + Vec2::new(2.5, 2.5), Vec2::new(13.0, 9.0)), false);
         }
         PlayerLayout::Simple => boxed(egui::Rect::from_center_size(c, Vec2::new(18.0, 8.0)), false),
         PlayerLayout::FullBrowser => {
@@ -202,39 +195,24 @@ pub fn player_layout_menu(ui: &mut egui::Ui, current: PlayerLayout) -> Option<Pl
         .frame(egui::Frame::new().fill(Color32::from_gray(0x1e)).stroke(egui::Stroke::new(1.0, Color32::from_gray(0x80))).inner_margin(egui::Margin::symmetric(0, 4)))
         .show(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            for l in [PlayerLayout::One, PlayerLayout::Two, PlayerLayout::Dual, PlayerLayout::Simple, PlayerLayout::FullBrowser] {
-                let locked = l == PlayerLayout::Dual;
-                let (r, row) = ui.allocate_exact_size(Vec2::new(207.0, 26.0), if locked { egui::Sense::hover() } else { egui::Sense::click() });
+            for l in [PlayerLayout::One, PlayerLayout::Two, PlayerLayout::Simple, PlayerLayout::FullBrowser] {
+                let (r, row) = ui.allocate_exact_size(Vec2::new(207.0, 26.0), egui::Sense::click());
                 let p = ui.painter();
                 let selected = l == current;
                 // The selected row is lit, as is the one under the pointer.
-                if (row.hovered() && !locked) || selected {
-                    p.rect_filled(r, 0.0, Color32::from_gray(if row.hovered() && !locked { 0x34 } else { 0x2a }));
+                if row.hovered() || selected {
+                    p.rect_filled(r, 0.0, Color32::from_gray(if row.hovered() { 0x34 } else { 0x2a }));
                 }
-                let color = if locked {
-                    Color32::from_gray(0x60)
-                } else if selected {
-                    theme::ACCENT
-                } else {
-                    Color32::WHITE
-                };
+                let color = if selected { theme::ACCENT } else { Color32::WHITE };
                 if selected {
                     // A check mark.
                     let o = egui::pos2(r.left() + 14.0, r.center().y);
                     p.line_segment([o + Vec2::new(-4.0, 0.0), o + Vec2::new(-1.0, 3.5)], egui::Stroke::new(1.6, theme::ACCENT));
                     p.line_segment([o + Vec2::new(-1.0, 3.5), o + Vec2::new(5.0, -4.0)], egui::Stroke::new(1.6, theme::ACCENT));
                 }
-                if locked {
-                    // A padlock.
-                    let o = egui::pos2(r.left() + 32.0, r.center().y + 2.0);
-                    p.rect_filled(egui::Rect::from_center_size(o, Vec2::new(8.0, 6.0)), 1.0, Color32::from_gray(0x70));
-                    p.circle_stroke(o - Vec2::new(0.0, 3.5), 2.5, egui::Stroke::new(1.3, Color32::from_gray(0x70)));
-                }
                 layout_icon(p, egui::pos2(r.left() + 53.0, r.center().y), l, color);
                 p.text(egui::pos2(r.left() + 74.0, r.center().y), egui::Align2::LEFT_CENTER, l.label(), egui::FontId::proportional(13.0), color);
-                if locked {
-                    row.on_hover_text("Not available in Export mode");
-                } else if row.clicked() {
+                if row.clicked() {
                     picked = Some(l);
                     ui.close();
                 }
