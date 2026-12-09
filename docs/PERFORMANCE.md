@@ -70,7 +70,7 @@ crates/app       egui: режимы Export и Performance
 ### 1. Движок и две деки (основа сделана)
 - Сделано: `crates/engine` (реестр с формулами Mixxx, один аудиопоток без блокировок, 4 деки + превью + 16 сэмплеров,
   кроссфейдер Mixxx, мастер gain/balance, VU, cue CDJ, темп, лупы, beatloop/beatjump по сетке, quantize);
-  `audio::Player` приложения работает поверх движка. Осталось: keylock (растяжение времени).
+  `audio::Player` приложения работает поверх движка. Keylock сделан на этапе 3.
 - `crates/engine`: реестр контролов, один аудиопоток, микшер-шина.
 - Деки 1–4:
   - `play`, `cue_default` (режимы CDJ / Pioneer / Mixxx), `playposition`, `rate`,
@@ -101,7 +101,28 @@ crates/app       egui: режимы Export и Performance
 - Наушники: `headMix`, `headSplit`, `headGain`.
 - Настройки: выбор устройств и каналов Master/Headphones.
 
-### 3. Возможности деки
+### 3. Возможности деки (движок сделан)
+- Сделано в движке (`crates/engine/src/perform.rs`):
+  - hot cue 1–36: `hotcue_N_activate` / `_activate_preview` / `_set` / `_clear` / `_goto` /
+    `_gotoandplay` / `_gotoandstop` / `_position` / `_endposition` / `_enabled` (`_status`) / `_color` / `_type`.
+    На остановленной деке играет, пока кнопка нажата, и возвращается при отпускании, как на CDJ.
+    При активном лупе сохраняется сохранённый луп;
+  - связь с библиотекой в обе стороны: метки трека публикуются в контролы. Метки, которые поставил
+    или стёр контроллер, и перенос cue записываются в библиотеку, а значит, попадают в экспорт;
+  - sync как в Mixxx: лидер явный (`sync_leader`) или выбранный автоматически, темп ×½ / ×1 / ×2.
+    Фаза выравнивается при включении и при старте, потом держится поправкой скорости до ±3 %.
+    Есть `sync_mode`, однократные `beatsync` / `beatsync_tempo` / `beatsync_phase` и старое имя `sync_master`;
+  - скретч и jog: `scratch2` / `scratch2_enable`, `jog` (сглаженный, как в Mixxx), `wheel`.
+    Остановленная дека двигается рукой, неподвижный «диск» молчит;
+  - slip (`slip_enabled`): после лупа, скретча или реверса воспроизведение встаёт туда,
+    где был бы трек. Также `beatlooproll_X_activate`, `beatlooproll_activate`, `reverseroll`, `play_stutter`,
+    `loop_move`, `beat_distance`;
+  - keylock на `signalsmith-stretch` (MIT, C++) и `pitch_adjust` (сдвиг тональности в полутонах).
+    Для Windows libstdc++ линкуется статически, .exe по-прежнему без лишних DLL.
+- Нагрузка: 21 канал плюс keylock на 4 деках — 3.8 % реального времени при буфере 256.
+- Осталось: тормоз и раскрутка (это функции JS API `engine.brake` / `engine.spinback`, этап 5)
+  и сглаживание `engine.scratchTick` (alpha-beta фильтр, этап 5). Ещё не сделаны `key` (определение тональности)
+  и цвета hot cue из библиотеки: в `anlz` цвет пока не читается.
 - Hot cue 1–36:
   - `hotcue_N_activate`, `_clear`, `_gotoandplay`, `_set`, `_enabled`, `_color`;
   - сохраняются в библиотеку, то есть потом попадают в экспорт на флешку.

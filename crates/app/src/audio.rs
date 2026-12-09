@@ -85,6 +85,12 @@ fn set_if_changed(e: &Engine, c: &Control, v: f64) {
     }
 }
 
+/// A cue the engine changed, for the library.
+pub enum CueChange {
+    HotCue { n: u32, at: Option<(f64, Option<f64>)> },
+    CuePoint(f64),
+}
+
 pub struct Player {
     ch: Channel,
     pub error: Option<String>,
@@ -101,6 +107,8 @@ pub struct Player {
     scrub: Option<f64>,
     /// The beat grid last sent to the engine.
     grid_sig: Option<(usize, u64)>,
+    /// The cues last published to the engine.
+    cues_sig: Option<u64>,
 }
 
 impl Player {
@@ -117,7 +125,7 @@ impl Player {
 
     fn on(ch: Channel, waves: bool) -> Self {
         let e = engine();
-        Player { ch, error: e.error(), track_id: None, loading: None, wave: None, waves, rate: 0, frames: 0, scrub: None, grid_sig: None }
+        Player { ch, error: e.error(), track_id: None, loading: None, wave: None, waves, rate: 0, frames: 0, scrub: None, grid_sig: None, cues_sig: None }
     }
 
     fn e(&self) -> &'static Engine {
@@ -139,6 +147,7 @@ impl Player {
         self.frames = 0;
         self.scrub = None;
         self.grid_sig = None;
+        self.cues_sig = None;
         self.track_id = Some(id);
         self.wave = None;
         let (tx, rx) = channel();
@@ -281,6 +290,45 @@ impl Player {
         self.c().file_bpm.publish(bpm);
     }
 
+    /// Publish the track's hot cues (number, start s, loop end s) and the cue point (s) to the
+    /// engine, for controllers. Built and written only when `sig` changed.
+    pub fn set_cues(&mut self, sig: u64, cue_point_s: f64, hot: impl FnOnce() -> Vec<(u32, f64, Option<f64>)>) {
+        if !self.is_ready() || self.cues_sig == Some(sig) {
+            return;
+        }
+        self.cues_sig = Some(sig);
+        let r = f64::from(self.rate);
+        let c = self.c();
+        let hot = hot();
+        for (i, h) in c.p.hotcues.iter().enumerate() {
+            match hot.iter().find(|(n, _, _)| *n as usize == i + 1) {
+                Some((_, a, b)) => {
+                    h.position.publish(a * r * 2.0);
+                    h.endposition.publish(b.map(|b| b * r * 2.0).unwrap_or(-1.0));
+                    h.enabled.publish(1.0);
+                    h.kind.publish(if b.is_some() { 4.0 } else { 1.0 });
+                }
+                None => {
+                    h.position.publish(-1.0);
+                    h.endposition.publish(-1.0);
+                    h.enabled.publish(0.0);
+                    h.kind.publish(0.0);
+                }
+            }
+        }
+        c.cue_point.publish(cue_point_s * r * 2.0);
+    }
+
+    /// The next cue change the engine made (a controller set or cleared a hot cue, moved the
+    /// cue point), in seconds.
+    pub fn take_cue_change(&self) -> Option<CueChange> {
+        let r = f64::from(self.rate.max(1));
+        Some(match self.e().take_notice(self.ch)? {
+            rekordcraft_engine::perform::Notice::HotCue { n, at } => CueChange::HotCue { n: u32::from(n), at: at.map(|(a, b)| (a / r, b.map(|b| b / r))) },
+            rekordcraft_engine::perform::Notice::CuePoint(f) => CueChange::CuePoint(f / r),
+        })
+    }
+
     pub fn set_loop(&self, range_s: Option<(f64, f64)>) {
         let r = f64::from(self.rate);
         let l = range_s.filter(|(a, b)| b > a).map(|(a, b)| (a * r, b * r));
@@ -313,6 +361,7 @@ impl Player {
         self.frames = 0;
         self.scrub = None;
         self.grid_sig = None;
+        self.cues_sig = None;
     }
 
     #[allow(dead_code)]

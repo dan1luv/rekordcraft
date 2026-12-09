@@ -15,6 +15,7 @@ pub mod control;
 pub mod deck;
 pub mod dsp;
 mod output;
+pub mod perform;
 
 use control::{Behavior, ButtonMode, Control, ConfigKey, Registry};
 use crossbeam_queue::ArrayQueue;
@@ -171,6 +172,8 @@ struct Shared {
     /// Output pair (0 = channels 1–2) of the master and of the headphones (NO_PAIR: none).
     main_pair: AtomicU8,
     head_pair: AtomicU8,
+    /// What each channel changed that the app should keep (hot cues, cue point).
+    notices: Vec<Arc<ArrayQueue<perform::Notice>>>,
     /// Output peak per channel (post-fader) and of the master, f32 bits, held until read.
     peaks: Vec<[AtomicU32; 2]>,
 }
@@ -191,6 +194,8 @@ pub struct Core {
     master_gain_now: f32,
     master_vu: [f32; 2],
     master_peak_hold: u32,
+    /// The deck sync follows.
+    leader: Option<usize>,
 }
 
 impl Core {
@@ -199,6 +204,7 @@ impl Core {
         let t0 = std::time::Instant::now();
         self.master.samplerate.publish(f64::from(rate));
         self.drain();
+        self.sync();
         let channels = channels.max(1);
         // Output pairs: master on its pair, headphones on theirs when the device has it.
         let main_at = 2 * self.shared.main_pair.load(Relaxed) as usize;
@@ -233,6 +239,87 @@ impl Core {
         let new = 0.9 * old + 0.1 * load;
         self.shared.load.store(new.to_bits(), Relaxed);
         self.master.latency_usage.publish(f64::from(new));
+    }
+
+    /// Sync lock (Mixxx's model): synced decks follow one leader's tempo, at half or double
+    /// speed when that is closer to their own, and keep their beats in phase with it.
+    fn sync(&mut self) {
+        let n = NUM_DECKS.min(self.decks.len());
+        let synced = |d: &Deck| d.c.p.sync_enabled.get_bool() && d.bpm_now().is_some();
+        // The leader: chosen by the user, else the current one while it plays, else the first
+        // synced deck that plays, else the first synced one.
+        let explicit = (0..n).find(|&i| self.decks[i].perf.sync.explicit_leader && synced(&self.decks[i]));
+        let keep = self.leader.filter(|&i| i < n && synced(&self.decks[i]) && self.decks[i].is_playing());
+        let leader = explicit
+            .or(keep)
+            .or_else(|| (0..n).find(|&i| synced(&self.decks[i]) && self.decks[i].is_playing()))
+            .or_else(|| (0..n).find(|&i| synced(&self.decks[i])));
+        self.leader = leader;
+        for (i, d) in self.decks.iter().enumerate().take(n) {
+            let on = d.c.p.sync_enabled.get_bool();
+            let (lead, mode) = match (Some(i) == leader, on) {
+                (true, _) if explicit.is_some() => (2.0, 3.0),
+                (true, _) => (1.0, 2.0),
+                (false, true) => (0.0, 1.0),
+                (false, false) => (0.0, 0.0),
+            };
+            d.c.p.sync_leader.publish(lead);
+            d.c.p.sync_mode.publish(mode);
+        }
+        // One-shot beatsync: to the leader, else to another playing deck, else another loaded one.
+        for i in 0..n {
+            let req = std::mem::take(&mut self.decks[i].perf.sync.request);
+            if req == perform::SyncRequest::None {
+                continue;
+            }
+            let other = leader
+                .filter(|&l| l != i)
+                .or_else(|| (0..n).find(|&j| j != i && self.decks[j].is_playing() && self.decks[j].bpm_now().is_some()))
+                .or_else(|| (0..n).find(|&j| j != i && self.decks[j].bpm_now().is_some()));
+            if let Some(j) = other {
+                let (bpm, beat) = (self.decks[j].bpm_now(), self.decks[j].beat_now());
+                let d = &mut self.decks[i];
+                if req != perform::SyncRequest::Phase {
+                    follow_tempo(d, bpm.unwrap_or(0.0));
+                }
+                if req != perform::SyncRequest::Tempo {
+                    if let (Some(b), Some(m)) = (beat, tempo_multiple(d, bpm.unwrap_or(0.0))) {
+                        d.snap_phase((b * m).rem_euclid(1.0));
+                    }
+                }
+            }
+        }
+        let Some(l) = leader else {
+            for d in &mut self.decks[..n] {
+                d.perf.sync.nudge = 1.0;
+                d.perf.sync.snap = false;
+            }
+            return;
+        };
+        let (lbpm, lbeat, lplay) = (self.decks[l].bpm_now().unwrap_or(0.0), self.decks[l].beat_now(), self.decks[l].is_playing());
+        for (i, d) in self.decks.iter_mut().enumerate().take(n) {
+            if i == l || !synced(d) {
+                d.perf.sync.nudge = 1.0;
+                d.perf.sync.snap = false;
+                continue;
+            }
+            follow_tempo(d, lbpm);
+            let (Some(lb), Some(m), Some(own)) = (lbeat, tempo_multiple(d, lbpm), d.beat_now()) else { continue };
+            let target = (lb * m).rem_euclid(1.0);
+            if std::mem::take(&mut d.perf.sync.snap) && (lplay || !d.is_playing()) {
+                d.snap_phase(target);
+                d.perf.sync.nudge = 1.0;
+                continue;
+            }
+            // Keep in phase while both play: a small speed correction, at most ±3 %.
+            let mut e = target - own.rem_euclid(1.0);
+            if e > 0.5 {
+                e -= 1.0;
+            } else if e < -0.5 {
+                e += 1.0;
+            }
+            d.perf.sync.nudge = if lplay && d.is_playing() { 1.0 + (e * 0.5).clamp(-0.03, 0.03) } else { 1.0 };
+        }
     }
 
     /// Apply queued commands and control events.
@@ -351,6 +438,24 @@ impl Core {
     }
 }
 
+/// Of half, same or double the leader's tempo, the multiple closest to the deck's own tempo.
+fn tempo_multiple(d: &Deck, leader_bpm: f64) -> Option<f64> {
+    let file = d.c.file_bpm.get();
+    if file <= 0.0 || leader_bpm <= 0.0 {
+        return None;
+    }
+    [0.5, 1.0, 2.0].into_iter().min_by(|a, b| ((leader_bpm * a / file).ln().abs()).total_cmp(&(leader_bpm * b / file).ln().abs()))
+}
+
+/// Set a deck's tempo to the leader's (or a multiple of it); the rate slider follows.
+fn follow_tempo(d: &Deck, leader_bpm: f64) {
+    let Some(m) = tempo_multiple(d, leader_bpm) else { return };
+    let ratio = leader_bpm * m / d.c.file_bpm.get();
+    d.c.rate_ratio.publish(ratio);
+    let range = d.c.rate_range.get().max(1e-6);
+    d.c.rate.publish(d.c.rate_dir.get() * (ratio - 1.0) / range);
+}
+
 fn hold_peak(p: &[AtomicU32; 2], l: f32, r: f32) {
     for (a, v) in p.iter().zip([l, r]) {
         let old = f32::from_bits(a.load(Relaxed));
@@ -387,10 +492,13 @@ impl Engine {
         }
         let mut decks = Vec::new();
         let mut cores = Vec::new();
+        let mut notices = Vec::new();
         for (ch, kind, orient) in channels {
             let dc = Arc::new(DeckControls::new(&reg, &ch.group(), kind, orient));
             decks.push(dc.clone());
-            cores.push(Deck::new(dc));
+            let q = Arc::new(ArrayQueue::new(256));
+            notices.push(q.clone());
+            cores.push(Deck::new(dc, q, Some(signalsmith_stretch::Stretch::preset_default(2, 48_000))));
         }
         for (item, v) in [("num_decks", NUM_DECKS), ("num_samplers", NUM_SAMPLERS), ("num_preview_decks", NUM_PREVIEW)] {
             let c = reg.add("[App]", item, Behavior::Plain, v as f64, false);
@@ -404,6 +512,7 @@ impl Engine {
             main_pair: AtomicU8::new(0),
             head_pair: AtomicU8::new(NO_PAIR),
             peaks: (0..=cores.len()).map(|_| [AtomicU32::new(0), AtomicU32::new(0)]).collect(),
+            notices,
         });
         let core = Core {
             reg: reg.clone(),
@@ -420,6 +529,7 @@ impl Engine {
             master_gain_now: 1.0,
             master_vu: [0.0; 2],
             master_peak_hold: 0,
+            leader: None,
         };
         let engine = Engine { controls: reg, master, decks, shared, output: Mutex::new(None), error: Mutex::new(None) };
         (engine, core)
@@ -432,7 +542,16 @@ impl Engine {
         engine.set_routing(cfg.main_pair, cfg.head_pair);
         let top = cfg.head_pair.unwrap_or(0).max(cfg.main_pair);
         match output::Output::open(cfg.device.as_deref(), cfg.buffer, 2 * u16::from(top) + 2, core) {
-            Ok(o) => *engine.output.lock().unwrap() = Some(o),
+            Ok(o) => {
+                // Keylock stretchers are made for 48 kHz; remake them for another output rate.
+                if o.rate != 48_000 {
+                    for i in 0..engine.decks.len() {
+                        let st = signalsmith_stretch::Stretch::preset_default(2, o.rate);
+                        let _ = engine.shared.cmds.push((i, DeckCmd::Stretch(st)));
+                    }
+                }
+                *engine.output.lock().unwrap() = Some(o);
+            }
             Err(e) => *engine.error.lock().unwrap() = Some(e),
         }
         engine
@@ -468,6 +587,11 @@ impl Engine {
     pub fn send(&self, ch: Channel, cmd: DeckCmd) {
         self.collect();
         let _ = self.shared.cmds.push((ch.index(), cmd));
+    }
+
+    /// The next change a channel made that the app should keep, if any.
+    pub fn take_notice(&self, ch: Channel) -> Option<perform::Notice> {
+        self.shared.notices[ch.index()].pop()
     }
 
     /// Free what the audio thread let go of.

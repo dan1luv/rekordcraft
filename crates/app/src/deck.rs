@@ -516,6 +516,44 @@ impl App {
         }
     }
 
+    /// Keep the engine's hot cues and cue point (what controllers use) in step with the track,
+    /// and keep the changes a controller made there.
+    fn sync_engine_cues(&mut self, cues: &[Cue]) {
+        let mut changed = false;
+        while let Some(ch) = self.player.take_cue_change() {
+            match ch {
+                crate::audio::CueChange::HotCue { n, at } => {
+                    if let Some(list) = self.deck_cues_mut() {
+                        list.retain(|c| c.hot_cue != n);
+                        if let Some((a, b)) = at {
+                            let mut c = Cue::point(n, (a * 1000.0).round() as u32);
+                            c.loop_end_ms = b.map(|b| (b * 1000.0).round() as u32);
+                            list.push(c);
+                            list.sort_by_key(|c| (c.hot_cue == 0, c.hot_cue, c.time_ms));
+                        }
+                        changed = true;
+                    }
+                }
+                crate::audio::CueChange::CuePoint(t) => self.deck.cue_point = t,
+            }
+        }
+        if changed {
+            self.save();
+            return;
+        }
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        for c in cues.iter().filter(|c| c.hot_cue > 0) {
+            (c.hot_cue, c.time_ms, c.loop_end_ms).hash(&mut h);
+        }
+        self.deck.cue_point.to_bits().hash(&mut h);
+        let sig = h.finish();
+        let cue_point = self.deck.cue_point;
+        self.player.set_cues(sig, cue_point, || {
+            cues.iter().filter(|c| c.hot_cue > 0).map(|c| (c.hot_cue, f64::from(c.time_ms) / 1000.0, c.loop_end_ms.map(|e| f64::from(e) / 1000.0))).collect()
+        });
+    }
+
     /// Keep the metronome's click times in step with the grid.
     fn sync_metronome(&mut self, a: Option<&Analysis>) {
         // The engine keeps the grid too: beat loops, beat jumps and quantize from a controller.
@@ -560,6 +598,7 @@ impl App {
             playing: self.player.is_playing(),
         };
         self.sync_metronome(v.analysis.as_deref());
+        self.sync_engine_cues(&v.cues);
         self.player.set_speed(self.deck.tempo * self.deck.bend);
         self.active_loop(&v);
 

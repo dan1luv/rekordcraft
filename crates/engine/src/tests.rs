@@ -278,3 +278,264 @@ fn hot_master_is_limited() {
     assert_eq!(e.master.limiter_active.get(), 1.0);
     assert_eq!(e.master.peak_indicator.get(), 1.0);
 }
+
+// ---- stage 3: hot cues, sync, scratch, slip ----
+
+/// Load a deck with a tone and a grid at `bpm` (beats from 0 s).
+fn load_with_grid(e: &Engine, core: &mut Core, ch: Channel, bpm: f64) {
+    e.send(ch, DeckCmd::Load { samples: tone(60.0, 440.0), rate: RATE });
+    let beat = 60.0 / bpm * f64::from(RATE);
+    let beats: Vec<(f64, bool)> = (0..200).map(|i| (f64::from(i) * beat, i % 4 == 0)).collect();
+    e.send(ch, DeckCmd::Beats(Arc::new(beats)));
+    e.deck(ch).file_bpm.publish(bpm);
+    run(core, 64);
+}
+
+fn secs(e: &Engine, ch: Channel) -> f64 {
+    let d = e.deck(ch);
+    d.playposition.get() * d.duration.get()
+}
+
+#[test]
+fn hotcue_set_jump_preview_clear() {
+    let (e, mut core) = Engine::offline();
+    load_with_grid(&e, &mut core, Channel::Deck(1), 120.0);
+    let d = e.deck(Channel::Deck(1));
+    let h = &d.p.hotcues[2];
+    e.set(&d.playposition, 0.1); // 6 s
+    run(&mut core, 64);
+    // Empty: activate sets it here.
+    e.set(&h.activate, 1.0);
+    e.set(&h.activate, 0.0);
+    run(&mut core, 64);
+    assert_eq!(h.enabled.get(), 1.0);
+    assert!((h.position.get() / 2.0 - 6.0 * f64::from(RATE)).abs() < 1.0);
+    assert_eq!(e.take_notice(Channel::Deck(1)), Some(perform::Notice::HotCue { n: 3, at: Some((6.0 * f64::from(RATE), None)) }));
+    // Stopped elsewhere: plays while held, back to it on release.
+    e.set(&d.playposition, 0.5);
+    run(&mut core, 64);
+    e.set(&h.activate, 1.0);
+    run(&mut core, 24_000);
+    assert_eq!(d.play.get(), 1.0);
+    assert!(secs(&e, Channel::Deck(1)) > 6.4);
+    e.set(&h.activate, 0.0);
+    run(&mut core, 64);
+    assert_eq!(d.play.get(), 0.0);
+    assert!((secs(&e, Channel::Deck(1)) - 6.0).abs() < 0.01);
+    // Playing: jumps and keeps playing.
+    e.set(&d.playposition, 0.5);
+    e.set(&d.play, 1.0);
+    e.set(&h.activate, 1.0);
+    e.set(&h.activate, 0.0);
+    run(&mut core, 4800);
+    assert_eq!(d.play.get(), 1.0);
+    assert!((secs(&e, Channel::Deck(1)) - 6.1).abs() < 0.02);
+    e.set(&h.clear, 1.0);
+    run(&mut core, 64);
+    assert_eq!(h.enabled.get(), 0.0);
+    assert_eq!(e.take_notice(Channel::Deck(1)), Some(perform::Notice::HotCue { n: 3, at: None }));
+    // The app writes cues straight into the controls (no notice back).
+    h.position.publish(2.0 * 48_000.0);
+    run(&mut core, 64);
+    assert_eq!(e.take_notice(Channel::Deck(1)), None);
+}
+
+#[test]
+fn hotcue_saves_the_active_loop() {
+    let (e, mut core) = Engine::offline();
+    load_with_grid(&e, &mut core, Channel::Deck(1), 120.0);
+    let d = e.deck(Channel::Deck(1));
+    e.set(&d.quantize, 1.0);
+    e.set(&d.playposition, 0.1);
+    let four = &d.beatloops[BEAT_SIZES.iter().position(|b| *b == 4.0).unwrap()][1];
+    e.set(four, 1.0);
+    e.set(&d.p.hotcues[0].set, 1.0);
+    run(&mut core, 64);
+    assert_eq!(d.p.hotcues[0].kind.get(), 4.0);
+    e.set(&d.reloop_toggle, 1.0); // loop off
+    e.set(&d.playposition, 0.5);
+    e.set(&d.p.hotcues[0].goto, 1.0);
+    run(&mut core, 64);
+    assert_eq!(d.loop_enabled.get(), 1.0);
+    assert!((secs(&e, Channel::Deck(1)) - 6.0).abs() < 0.01);
+}
+
+#[test]
+fn sync_follows_leader_tempo_and_phase() {
+    let (e, mut core) = Engine::offline();
+    load_with_grid(&e, &mut core, Channel::Deck(1), 128.0);
+    load_with_grid(&e, &mut core, Channel::Deck(2), 124.0);
+    let (a, b) = (e.deck(Channel::Deck(1)), e.deck(Channel::Deck(2)));
+    e.set(&a.play, 1.0);
+    e.set(&a.p.sync_enabled, 1.0);
+    run(&mut core, 48_000);
+    // Deck 2 a third of a beat out, then synced and started.
+    e.set(&b.playposition, 0.0042);
+    e.set(&b.p.sync_enabled, 1.0);
+    e.set(&b.play, 1.0);
+    run(&mut core, 64);
+    assert_eq!(a.p.sync_leader.get(), 1.0);
+    assert_eq!(b.p.sync_mode.get(), 1.0);
+    assert!((b.bpm.get() - 128.0).abs() < 1e-6, "bpm {}", b.bpm.get());
+    run(&mut core, 48_000 * 3);
+    let (fa, fb) = (a.p.beat_distance.get(), b.p.beat_distance.get());
+    let err = (fa - fb).abs().min(1.0 - (fa - fb).abs());
+    assert!(err < 0.01, "phase {fa} vs {fb}");
+    // A track at half the tempo syncs at double speed's half: 64 → plays at 64, not 128.
+    load_with_grid(&e, &mut core, Channel::Deck(3), 65.0);
+    let c = e.deck(Channel::Deck(3));
+    e.set(&c.p.sync_enabled, 1.0);
+    run(&mut core, 64);
+    assert!((c.bpm.get() - 64.0).abs() < 1e-6, "bpm {}", c.bpm.get());
+    // Explicit leader.
+    e.set(&b.p.sync_leader, 1.0);
+    run(&mut core, 64);
+    assert_eq!(b.p.sync_leader.get(), 2.0);
+    assert_eq!(a.p.sync_leader.get(), 0.0);
+}
+
+#[test]
+fn beatsync_matches_the_other_deck() {
+    let (e, mut core) = Engine::offline();
+    load_with_grid(&e, &mut core, Channel::Deck(1), 126.0);
+    load_with_grid(&e, &mut core, Channel::Deck(2), 120.0);
+    let (a, b) = (e.deck(Channel::Deck(1)), e.deck(Channel::Deck(2)));
+    e.set(&a.play, 1.0);
+    run(&mut core, 30_000);
+    e.set(&b.playposition, 0.003);
+    e.set(&b.p.beatsync, 1.0);
+    run(&mut core, 64);
+    assert!((b.bpm.get() - 126.0).abs() < 1e-6);
+    let (fa, fb) = (a.p.beat_distance.get(), b.p.beat_distance.get());
+    let err = (fa - fb).abs().min(1.0 - (fa - fb).abs());
+    // Deck 2 stopped, deck 1 moved on by one buffer since: close, not exact.
+    assert!(err < 0.02, "phase {fa} vs {fb}");
+    assert_eq!(b.p.sync_enabled.get(), 0.0, "beatsync is one-shot");
+}
+
+#[test]
+fn scratch_and_jog() {
+    let (e, mut core) = Engine::offline();
+    load_with_grid(&e, &mut core, Channel::Deck(1), 120.0);
+    let d = e.deck(Channel::Deck(1));
+    e.set(&d.playposition, 0.5);
+    run(&mut core, 64);
+    // Scratching backwards at half speed from a stop: moves and sounds.
+    e.set(&d.p.scratch2_enable, 1.0);
+    e.set(&d.p.scratch2, -0.5);
+    run(&mut core, 4800);
+    let out = run(&mut core, 48_000);
+    assert!((secs(&e, Channel::Deck(1)) - (30.0 - 0.55)).abs() < 0.02, "{}", secs(&e, Channel::Deck(1)));
+    assert!(peak(&out) > 0.3);
+    // Platter held still: silent.
+    e.set(&d.p.scratch2, 0.0);
+    run(&mut core, 9600);
+    assert!(peak(&run(&mut core, 2048)) < 0.01);
+    e.set(&d.p.scratch2_enable, 0.0);
+    // Jog nudges a playing deck forward.
+    e.set(&d.play, 1.0);
+    run(&mut core, 64);
+    let t0 = secs(&e, Channel::Deck(1));
+    for _ in 0..50 {
+        e.controls.set(&d.p.jog, 1.0);
+        run(&mut core, 480);
+    }
+    let moved = secs(&e, Channel::Deck(1)) - t0;
+    assert!(moved > 0.5 + 0.01, "jog added nothing: {moved}");
+}
+
+#[test]
+fn slip_roll_returns_to_timeline() {
+    let (e, mut core) = Engine::offline();
+    load_with_grid(&e, &mut core, Channel::Deck(1), 120.0);
+    let d = e.deck(Channel::Deck(1));
+    e.set(&d.playposition, 0.1); // 6 s
+    e.set(&d.play, 1.0);
+    run(&mut core, 64);
+    // Hold a 1/2-beat roll for 2 s: the loop repeats, then playback lands where it would be.
+    let roll = &d.p.rolls[BEAT_SIZES.iter().position(|b| *b == 0.5).unwrap()];
+    e.set(roll, 1.0);
+    run(&mut core, 96_000);
+    let during = secs(&e, Channel::Deck(1));
+    assert!(during < 6.3, "looping: {during}");
+    e.set(roll, 0.0);
+    run(&mut core, 64);
+    run(&mut core, 64);
+    let after = secs(&e, Channel::Deck(1));
+    assert!((after - 8.0).abs() < 0.03, "after roll: {after}");
+    assert_eq!(d.loop_enabled.get(), 0.0);
+    // Reverse roll: backwards while held, then on the timeline.
+    e.set(&d.p.reverseroll, 1.0);
+    run(&mut core, 48_000);
+    assert!(secs(&e, Channel::Deck(1)) < 7.1);
+    e.set(&d.p.reverseroll, 0.0);
+    run(&mut core, 64);
+    run(&mut core, 64);
+    assert!((secs(&e, Channel::Deck(1)) - 9.0).abs() < 0.03, "{}", secs(&e, Channel::Deck(1)));
+}
+
+/// Frequency of a (roughly sinusoidal) signal by counting upward zero crossings of the left channel.
+fn freq(out: &[f32]) -> f64 {
+    let l: Vec<f32> = out.chunks_exact(2).map(|f| f[0]).collect();
+    let ups = l.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count();
+    ups as f64 / (l.len() as f64 / f64::from(RATE))
+}
+
+#[test]
+fn keylock_keeps_the_key() {
+    let (e, mut core) = Engine::offline();
+    load_with_grid(&e, &mut core, Channel::Deck(1), 120.0);
+    let d = e.deck(Channel::Deck(1));
+    e.set(&d.rate_ratio, 1.08);
+    e.set(&d.play, 1.0);
+    run(&mut core, 9600);
+    let f = freq(&run(&mut core, 48_000));
+    assert!((f - 475.2).abs() < 3.0, "no keylock: {f}");
+    e.set(&d.keylock, 1.0);
+    run(&mut core, 9600);
+    let t0 = secs(&e, Channel::Deck(1));
+    let out = run(&mut core, 48_000);
+    let f = freq(&out);
+    assert!((f - 440.0).abs() < 3.0, "keylock: {f}");
+    assert!(peak(&out) > 0.3, "keylock output level {}", peak(&out));
+    // Time still runs at 1.08.
+    let t = secs(&e, Channel::Deck(1)) - t0;
+    assert!((t - 1.08).abs() < 0.01, "moved {t}");
+    // A jump while locked: the stretcher restarts there.
+    e.set(&d.playposition, 0.5);
+    run(&mut core, 9600);
+    assert!((secs(&e, Channel::Deck(1)) - 30.2).abs() < 0.05, "{}", secs(&e, Channel::Deck(1)));
+    // Off again: back to plain playback, position continuous within the latency.
+    let before = secs(&e, Channel::Deck(1));
+    e.set(&d.keylock, 0.0);
+    run(&mut core, 4800);
+    let after = secs(&e, Channel::Deck(1));
+    assert!((after - before - 0.108).abs() < 0.03, "{before} -> {after}");
+}
+
+#[test]
+fn pitch_adjust_and_loop_move() {
+    let (e, mut core) = Engine::offline();
+    load_with_grid(&e, &mut core, Channel::Deck(1), 120.0);
+    let d = e.deck(Channel::Deck(1));
+    // +12 semitones at normal speed: an octave up, time unchanged.
+    e.set(&d.p.pitch_adjust, 12.0);
+    e.set(&d.play, 1.0);
+    run(&mut core, 9600);
+    let t0 = secs(&e, Channel::Deck(1));
+    let f = freq(&run(&mut core, 48_000));
+    assert!((f - 880.0).abs() < 6.0, "pitch: {f}");
+    assert!((secs(&e, Channel::Deck(1)) - t0 - 1.0).abs() < 0.01);
+    e.set(&d.p.pitch_adjust, 0.0);
+    // loop_move: the loop and the position move by 4 beats (2 s at 120).
+    e.set(&d.play, 0.0);
+    e.set(&d.playposition, 0.1);
+    let four = &d.beatloops[BEAT_SIZES.iter().position(|b| *b == 4.0).unwrap()][1];
+    e.set(four, 1.0);
+    run(&mut core, 64);
+    let a = d.loop_start.get();
+    e.set(&d.p.loop_move, 4.0);
+    run(&mut core, 64);
+    assert!((d.loop_start.get() - a - 2.0 * 2.0 * f64::from(RATE)).abs() < 2.0);
+    assert!((secs(&e, Channel::Deck(1)) - 8.0).abs() < 0.01);
+}
