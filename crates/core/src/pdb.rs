@@ -889,6 +889,113 @@ impl DeviceContents {
     }
 }
 
+/// A track as a drive's `export.pdb` lists it: every field rekordcraft writes back when it
+/// keeps a library rekordbox wrote.
+#[derive(Debug, Default, Clone)]
+pub struct TrackInfo {
+    pub id: u32,
+    pub file_path: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub album_artist: String,
+    pub genre: String,
+    pub label: String,
+    pub remixer: String,
+    pub composer: String,
+    pub original_artist: String,
+    pub key: String,
+    pub bpm: f32,
+    pub duration_s: u16,
+    pub sample_rate: u32,
+    pub sample_depth: u16,
+    pub bitrate: u32,
+    pub file_size: u32,
+    pub track_number: u32,
+    pub disc_number: u16,
+    pub year: u16,
+    pub color: u8,
+    pub rating: u8,
+    pub isrc: String,
+    pub comment: String,
+    pub date_added: String,
+    pub analyze_path: String,
+    /// Path of the cover on the drive (`/PIONEER/Artwork/…`), empty if none.
+    pub artwork: String,
+}
+
+type Names = std::collections::HashMap<u32, String>;
+
+/// id → name of an artist or album row: the name's offset is a byte at `near`, or (long rows,
+/// subtype bit 0x04) a u16 right after it.
+fn read_named(file: &[u8], kind: TableType, id_at: usize, near: usize) -> Names {
+    read_rows(file, kind as u32)
+        .into_iter()
+        .filter_map(|r| {
+            let ofs = if get_u16(r, 0)? & 0x04 != 0 { usize::from(get_u16(r, near + 1)?) } else { usize::from(*r.get(near)?) };
+            Some((get_u32(r, id_at)?, read_device_string(r, ofs)?))
+        })
+        .collect()
+}
+
+/// id → name of a table whose rows are an id and a string (genres, labels, artwork paths), or
+/// with the name at `at` (keys).
+fn read_id_names(file: &[u8], kind: TableType, at: usize) -> Names {
+    read_rows(file, kind as u32).into_iter().filter_map(|r| Some((get_u32(r, 0)?, read_device_string(r, at)?))).collect()
+}
+
+/// Every track row with its tags and names resolved.
+pub fn read_tracks(file: &[u8]) -> Vec<TrackInfo> {
+    let artists = read_named(file, TableType::Artists, 4, 9);
+    let albums = read_named(file, TableType::Albums, 12, 0x15);
+    // An album's artist is the album row's artist id.
+    let album_artists: std::collections::HashMap<u32, u32> =
+        read_rows(file, TableType::Albums as u32).into_iter().filter_map(|r| Some((get_u32(r, 12)?, get_u32(r, 8)?))).collect();
+    let genres = read_id_names(file, TableType::Genres, 4);
+    let labels = read_id_names(file, TableType::Labels, 4);
+    let keys = read_id_names(file, TableType::Keys, 8);
+    let artwork = read_id_names(file, TableType::Artwork, 4);
+    let string = |row: &[u8], i: usize| get_u16(row, 0x5e + i * 2).and_then(|o| read_device_string(row, usize::from(o))).unwrap_or_default();
+    let name = |m: &Names, id: Option<u32>| id.and_then(|i| m.get(&i).cloned()).unwrap_or_default();
+    read_rows(file, TableType::Tracks as u32)
+        .into_iter()
+        .filter_map(|r| {
+            let album_id = get_u32(r, 0x40);
+            let album_artist = album_id.and_then(|a| album_artists.get(&a).copied());
+            Some(TrackInfo {
+                id: get_u32(r, 0x48)?,
+                file_path: string(r, 20),
+                title: string(r, 17),
+                artist: name(&artists, get_u32(r, 0x44)),
+                album: name(&albums, album_id),
+                album_artist: name(&artists, album_artist),
+                genre: name(&genres, get_u32(r, 0x3c)),
+                label: name(&labels, get_u32(r, 0x28)),
+                remixer: name(&artists, get_u32(r, 0x2c)),
+                composer: name(&artists, get_u32(r, 0x0c)),
+                original_artist: name(&artists, get_u32(r, 0x24)),
+                key: name(&keys, get_u32(r, 0x20)),
+                bpm: get_u32(r, 0x38)? as f32 / 100.0,
+                duration_s: get_u16(r, 0x54)?,
+                sample_rate: get_u32(r, 0x08)?,
+                sample_depth: get_u16(r, 0x52)?,
+                bitrate: get_u32(r, 0x30)?,
+                file_size: get_u32(r, 0x10)?,
+                track_number: get_u32(r, 0x34)?,
+                disc_number: get_u16(r, 0x4c)?,
+                year: get_u16(r, 0x50)?,
+                color: *r.get(0x58)?,
+                rating: *r.get(0x59)?,
+                isrc: string(r, 0),
+                comment: string(r, 16),
+                date_added: string(r, 10),
+                analyze_path: string(r, 14),
+                artwork: name(&artwork, get_u32(r, 0x1c)),
+            })
+        })
+        .collect()
+}
+
 fn read_tree(file: &[u8], kind: TableType) -> Vec<(u32, u32, u32, bool, String)> {
     read_rows(file, kind as u32)
         .into_iter()

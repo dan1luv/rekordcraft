@@ -4,7 +4,6 @@
 
 use eframe::egui::{self, RichText, Sense};
 use egui_extras::{Column, TableBuilder};
-use rekordcraft_core::export::DeviceManifest;
 use std::path::{Path, PathBuf};
 
 use crate::{format_bpm, format_time, theme, App, Confirm, DevNode, DeviceCache, DragTracks};
@@ -34,7 +33,7 @@ impl App {
     /// The drive's contents, read once and kept until an export or removal changes them.
     pub(crate) fn device_cache(&mut self, root: &Path) -> &mut DeviceCache {
         self.devices_cache.entry(root.to_path_buf()).or_insert_with(|| {
-            let manifest = DeviceManifest::load(root);
+            let manifest = rekordcraft_core::export::device_library(root);
             let pdb = root.join("PIONEER/rekordbox/export.pdb");
             let ours = root.join("PIONEER/rekordcraft.json").exists() || root.join(rekordcraft_core::export::OLD_MANIFEST).exists();
             DeviceCache {
@@ -122,7 +121,7 @@ impl App {
         });
         if dev.has_db {
             ui.label(
-                RichText::new("⚠ This drive holds a rekordbox library that rekordcraft did not write. Exporting here replaces it with rekordcraft's tracks only.")
+                RichText::new("⚠ This drive holds a rekordbox library. Exports add rekordcraft's tracks to it; its databases are backed up on the drive before the first write.")
                     .color(egui::Color32::from_rgb(0xf0, 0xb0, 0x40)),
             );
         }
