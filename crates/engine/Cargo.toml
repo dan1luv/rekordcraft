@@ -8,3 +8,4 @@ description = "rekordcraft's audio engine: decks, mixer and a control registry w
 [dependencies]
 cpal = "0.18.2"
 crossbeam-queue = "0.3"
+signalsmith-stretch = "0.1.3"

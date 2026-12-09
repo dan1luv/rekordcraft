@@ -16,14 +16,33 @@ pub use rekordcraft_engine::{CLICK_LEVEL, CLICK_SOUND};
 /// (0: the device's default). Read when the engine starts, so at the next start.
 pub static OUTPUT_DEVICE: Mutex<Option<String>> = Mutex::new(None);
 pub static BUFFER_FRAMES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// Output pairs of the master and the headphones; changed at once on a running engine.
+static ROUTING: Mutex<(u8, Option<u8>)> = Mutex::new((0, None));
+
+/// Route the master and the headphones to output pairs (0 = channels 1–2).
+pub fn set_routing(main_pair: u8, head_pair: Option<u8>) {
+    if let Ok(mut r) = ROUTING.lock() {
+        *r = (main_pair, head_pair);
+    }
+    if let Some(e) = ENGINE.get() {
+        e.set_routing(main_pair, head_pair);
+    }
+}
+
+/// The most output channels a device offers.
+pub fn output_channels(device: Option<&str>) -> u16 {
+    rekordcraft_engine::output_channels(device)
+}
 
 static ENGINE: OnceLock<Engine> = OnceLock::new();
 
 /// The engine, started on first use with the output settings.
 pub fn engine() -> &'static Engine {
     ENGINE.get_or_init(|| {
-        let dev = OUTPUT_DEVICE.lock().ok().and_then(|g| g.clone());
-        Engine::start(dev.as_deref(), BUFFER_FRAMES.load(std::sync::atomic::Ordering::Relaxed))
+        let device = OUTPUT_DEVICE.lock().ok().and_then(|g| g.clone());
+        let (main_pair, head_pair) = ROUTING.lock().map(|r| *r).unwrap_or((0, None));
+        let buffer = BUFFER_FRAMES.load(std::sync::atomic::Ordering::Relaxed);
+        Engine::start(&rekordcraft_engine::OutputConfig { device, buffer, main_pair, head_pair })
     })
 }
 
@@ -66,6 +85,12 @@ fn set_if_changed(e: &Engine, c: &Control, v: f64) {
     }
 }
 
+/// A cue the engine changed, for the library.
+pub enum CueChange {
+    HotCue { n: u32, at: Option<(f64, Option<f64>)> },
+    CuePoint(f64),
+}
+
 pub struct Player {
     ch: Channel,
     pub error: Option<String>,
@@ -82,6 +107,30 @@ pub struct Player {
     scrub: Option<f64>,
     /// The beat grid last sent to the engine.
     grid_sig: Option<(usize, u64)>,
+    /// The cues last published to the engine.
+    cues_sig: Option<u64>,
+    /// The playhead the GUI shows, carried forward between the engine's buffers.
+    smooth: std::cell::Cell<Option<Smooth>>,
+}
+
+/// The engine publishes the position once per audio buffer. Drawn as is, the waveform moves in
+/// steps of a buffer, unevenly against the screen's frames: on Windows (WASAPI, 10–30 ms
+/// buffers that arrive in bursts) it visibly jumps. As Mixxx does, the GUI runs its own clock
+/// at the playing speed between buffers and pulls it gently toward each new engine position.
+#[derive(Clone, Copy)]
+struct Smooth {
+    /// Shown position (seconds) at `at`.
+    shown: f64,
+    at: std::time::Instant,
+    /// The engine's position last seen.
+    raw: f64,
+}
+
+impl Smooth {
+    /// A gap larger than this is a seek, a loop or a jump: shown at once.
+    const SNAP_S: f64 = 0.05;
+    /// Share of the gap to the engine's position closed at each of its buffers.
+    const PULL: f64 = 0.25;
 }
 
 impl Player {
@@ -98,7 +147,7 @@ impl Player {
 
     fn on(ch: Channel, waves: bool) -> Self {
         let e = engine();
-        Player { ch, error: e.error(), track_id: None, loading: None, wave: None, waves, rate: 0, frames: 0, scrub: None, grid_sig: None }
+        Player { ch, error: e.error(), track_id: None, loading: None, wave: None, waves, rate: 0, frames: 0, scrub: None, grid_sig: None, cues_sig: None, smooth: std::cell::Cell::new(None) }
     }
 
     fn e(&self) -> &'static Engine {
@@ -120,6 +169,7 @@ impl Player {
         self.frames = 0;
         self.scrub = None;
         self.grid_sig = None;
+        self.cues_sig = None;
         self.track_id = Some(id);
         self.wave = None;
         let (tx, rx) = channel();
@@ -185,8 +235,32 @@ impl Player {
         }
     }
 
+    /// The playhead as the GUI shows it: the engine's position, moving smoothly between its
+    /// buffers while playing (see [`Smooth`]).
     pub fn position_s(&self) -> f64 {
-        self.c().playposition.get() * self.duration_s()
+        let raw = self.c().playposition.get() * self.duration_s();
+        let now = std::time::Instant::now();
+        let c = self.c();
+        let speed = if c.reverse.get_bool() { -1.0 } else { 1.0 } * c.rate_ratio.get();
+        let moving = self.is_playing() && self.scrub.is_none() && speed != 0.0;
+        let shown = match self.smooth.get() {
+            Some(s) if moving => {
+                // Never carry forward more than a few buffers, should the engine stall.
+                let dt = now.duration_since(s.at).as_secs_f64().min(0.1);
+                let ahead = s.shown + dt * speed;
+                if raw == s.raw {
+                    ahead
+                } else if (raw - ahead).abs() > Smooth::SNAP_S {
+                    raw
+                } else {
+                    ahead + (raw - ahead) * Smooth::PULL
+                }
+            }
+            _ => raw,
+        };
+        let shown = shown.clamp(0.0, self.duration_s());
+        self.smooth.set(Some(Smooth { shown, at: now, raw }));
+        shown
     }
 
     pub fn duration_s(&self) -> f64 {
@@ -262,6 +336,45 @@ impl Player {
         self.c().file_bpm.publish(bpm);
     }
 
+    /// Publish the track's hot cues (number, start s, loop end s) and the cue point (s) to the
+    /// engine, for controllers. Built and written only when `sig` changed.
+    pub fn set_cues(&mut self, sig: u64, cue_point_s: f64, hot: impl FnOnce() -> Vec<(u32, f64, Option<f64>)>) {
+        if !self.is_ready() || self.cues_sig == Some(sig) {
+            return;
+        }
+        self.cues_sig = Some(sig);
+        let r = f64::from(self.rate);
+        let c = self.c();
+        let hot = hot();
+        for (i, h) in c.p.hotcues.iter().enumerate() {
+            match hot.iter().find(|(n, _, _)| *n as usize == i + 1) {
+                Some((_, a, b)) => {
+                    h.position.publish(a * r * 2.0);
+                    h.endposition.publish(b.map(|b| b * r * 2.0).unwrap_or(-1.0));
+                    h.enabled.publish(1.0);
+                    h.kind.publish(if b.is_some() { 4.0 } else { 1.0 });
+                }
+                None => {
+                    h.position.publish(-1.0);
+                    h.endposition.publish(-1.0);
+                    h.enabled.publish(0.0);
+                    h.kind.publish(0.0);
+                }
+            }
+        }
+        c.cue_point.publish(cue_point_s * r * 2.0);
+    }
+
+    /// The next cue change the engine made (a controller set or cleared a hot cue, moved the
+    /// cue point), in seconds.
+    pub fn take_cue_change(&self) -> Option<CueChange> {
+        let r = f64::from(self.rate.max(1));
+        Some(match self.e().take_notice(self.ch)? {
+            rekordcraft_engine::perform::Notice::HotCue { n, at } => CueChange::HotCue { n: u32::from(n), at: at.map(|(a, b)| (a / r, b.map(|b| b / r))) },
+            rekordcraft_engine::perform::Notice::CuePoint(f) => CueChange::CuePoint(f / r),
+        })
+    }
+
     pub fn set_loop(&self, range_s: Option<(f64, f64)>) {
         let r = f64::from(self.rate);
         let l = range_s.filter(|(a, b)| b > a).map(|(a, b)| (a * r, b * r));
@@ -294,6 +407,7 @@ impl Player {
         self.frames = 0;
         self.scrub = None;
         self.grid_sig = None;
+        self.cues_sig = None;
     }
 
     #[allow(dead_code)]

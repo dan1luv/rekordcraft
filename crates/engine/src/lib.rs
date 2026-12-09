@@ -13,7 +13,9 @@
 
 pub mod control;
 pub mod deck;
+pub mod dsp;
 mod output;
+pub mod perform;
 
 use control::{Behavior, ButtonMode, Control, ConfigKey, Registry};
 use crossbeam_queue::ArrayQueue;
@@ -27,6 +29,8 @@ pub use deck::BEAT_SIZES;
 pub const NUM_DECKS: usize = 4;
 pub const NUM_PREVIEW: usize = 1;
 pub const NUM_SAMPLERS: usize = 16;
+/// No output pair (headphones not routed).
+pub const NO_PAIR: u8 = u8::MAX;
 /// The longest buffer the engine renders in one go; longer device buffers are split.
 const MAX_FRAMES: usize = 4096;
 
@@ -79,6 +83,10 @@ pub struct MasterControls {
     pub xfader_reverse: Arc<Control>,
     pub samplerate: Arc<Control>,
     pub latency_usage: Arc<Control>,
+    /// Whether the headphones have an output.
+    pub head_enabled: Arc<Control>,
+    /// Whether the master limiter is reducing gain now.
+    pub limiter_active: Arc<Control>,
 }
 
 impl MasterControls {
@@ -103,6 +111,8 @@ impl MasterControls {
             xfader_calibration: ev(p, "xFaderCalibration", Behavior::pot(-2.0, 2.0), xfade_power_calibration(1.0)),
             xfader_reverse: ev(p, "xFaderReverse", Behavior::TOGGLE, 0.0),
             samplerate: out("[App]", "samplerate"),
+            head_enabled: out(m, "headEnabled"),
+            limiter_active: out(m, "limiter_active"),
             latency_usage: out("[App]", "audio_latency_usage"),
         };
         // Mixxx 2.4 renamed [Master] to [Main]; mappings use both.
@@ -159,6 +169,11 @@ struct Shared {
     trash: ArrayQueue<Garbage>,
     /// Share of each buffer's time spent rendering it (f32 bits, smoothed).
     load: AtomicU32,
+    /// Output pair (0 = channels 1–2) of the master and of the headphones (NO_PAIR: none).
+    main_pair: AtomicU8,
+    head_pair: AtomicU8,
+    /// What each channel changed that the app should keep (hot cues, cue point).
+    notices: Vec<Arc<ArrayQueue<perform::Notice>>>,
     /// Output peak per channel (post-fader) and of the master, f32 bits, held until read.
     peaks: Vec<[AtomicU32; 2]>,
 }
@@ -171,9 +186,16 @@ pub struct Core {
     master: Arc<MasterControls>,
     buf: Vec<f32>,
     mix: Vec<f32>,
+    pfl: Vec<f32>,
+    head: Vec<f32>,
+    head_mix_now: [f32; 2],
+    head_gain_now: f32,
+    limiter: dsp::Limiter,
     master_gain_now: f32,
     master_vu: [f32; 2],
     master_peak_hold: u32,
+    /// The deck sync follows.
+    leader: Option<usize>,
 }
 
 impl Core {
@@ -182,21 +204,31 @@ impl Core {
         let t0 = std::time::Instant::now();
         self.master.samplerate.publish(f64::from(rate));
         self.drain();
+        self.sync();
         let channels = channels.max(1);
+        // Output pairs: master on its pair, headphones on theirs when the device has it.
+        let main_at = 2 * self.shared.main_pair.load(Relaxed) as usize;
+        let head = self.shared.head_pair.load(Relaxed);
+        let head_at = (head != NO_PAIR && 2 * head as usize + 1 < channels).then_some(2 * head as usize);
+        let main_at = if main_at + 1 < channels { main_at } else { 0 };
+        self.master.head_enabled.publish(head_at.is_some() as u8 as f64);
         let total = out.len() / channels;
         let mut done = 0;
         while done < total {
             let n = (total - done).min(MAX_FRAMES);
-            self.render(n, rate);
+            self.render(n, rate, head_at.is_some());
             for (f, fr) in out[done * channels..(done + n) * channels].chunks_exact_mut(channels).enumerate() {
                 let (l, r) = (self.mix[f * 2], self.mix[f * 2 + 1]);
-                match channels {
-                    1 => fr[0] = 0.5 * (l + r),
-                    _ => {
-                        fr[0] = l;
-                        fr[1] = r;
-                        fr[2..].fill(0.0);
-                    }
+                if channels == 1 {
+                    fr[0] = 0.5 * (l + r);
+                    continue;
+                }
+                fr.fill(0.0);
+                fr[main_at] = l;
+                fr[main_at + 1] = r;
+                if let Some(h) = head_at {
+                    fr[h] = self.head[f * 2];
+                    fr[h + 1] = self.head[f * 2 + 1];
                 }
             }
             done += n;
@@ -207,6 +239,87 @@ impl Core {
         let new = 0.9 * old + 0.1 * load;
         self.shared.load.store(new.to_bits(), Relaxed);
         self.master.latency_usage.publish(f64::from(new));
+    }
+
+    /// Sync lock (Mixxx's model): synced decks follow one leader's tempo, at half or double
+    /// speed when that is closer to their own, and keep their beats in phase with it.
+    fn sync(&mut self) {
+        let n = NUM_DECKS.min(self.decks.len());
+        let synced = |d: &Deck| d.c.p.sync_enabled.get_bool() && d.bpm_now().is_some();
+        // The leader: chosen by the user, else the current one while it plays, else the first
+        // synced deck that plays, else the first synced one.
+        let explicit = (0..n).find(|&i| self.decks[i].perf.sync.explicit_leader && synced(&self.decks[i]));
+        let keep = self.leader.filter(|&i| i < n && synced(&self.decks[i]) && self.decks[i].is_playing());
+        let leader = explicit
+            .or(keep)
+            .or_else(|| (0..n).find(|&i| synced(&self.decks[i]) && self.decks[i].is_playing()))
+            .or_else(|| (0..n).find(|&i| synced(&self.decks[i])));
+        self.leader = leader;
+        for (i, d) in self.decks.iter().enumerate().take(n) {
+            let on = d.c.p.sync_enabled.get_bool();
+            let (lead, mode) = match (Some(i) == leader, on) {
+                (true, _) if explicit.is_some() => (2.0, 3.0),
+                (true, _) => (1.0, 2.0),
+                (false, true) => (0.0, 1.0),
+                (false, false) => (0.0, 0.0),
+            };
+            d.c.p.sync_leader.publish(lead);
+            d.c.p.sync_mode.publish(mode);
+        }
+        // One-shot beatsync: to the leader, else to another playing deck, else another loaded one.
+        for i in 0..n {
+            let req = std::mem::take(&mut self.decks[i].perf.sync.request);
+            if req == perform::SyncRequest::None {
+                continue;
+            }
+            let other = leader
+                .filter(|&l| l != i)
+                .or_else(|| (0..n).find(|&j| j != i && self.decks[j].is_playing() && self.decks[j].bpm_now().is_some()))
+                .or_else(|| (0..n).find(|&j| j != i && self.decks[j].bpm_now().is_some()));
+            if let Some(j) = other {
+                let (bpm, beat) = (self.decks[j].bpm_now(), self.decks[j].beat_now());
+                let d = &mut self.decks[i];
+                if req != perform::SyncRequest::Phase {
+                    follow_tempo(d, bpm.unwrap_or(0.0));
+                }
+                if req != perform::SyncRequest::Tempo {
+                    if let (Some(b), Some(m)) = (beat, tempo_multiple(d, bpm.unwrap_or(0.0))) {
+                        d.snap_phase((b * m).rem_euclid(1.0));
+                    }
+                }
+            }
+        }
+        let Some(l) = leader else {
+            for d in &mut self.decks[..n] {
+                d.perf.sync.nudge = 1.0;
+                d.perf.sync.snap = false;
+            }
+            return;
+        };
+        let (lbpm, lbeat, lplay) = (self.decks[l].bpm_now().unwrap_or(0.0), self.decks[l].beat_now(), self.decks[l].is_playing());
+        for (i, d) in self.decks.iter_mut().enumerate().take(n) {
+            if i == l || !synced(d) {
+                d.perf.sync.nudge = 1.0;
+                d.perf.sync.snap = false;
+                continue;
+            }
+            follow_tempo(d, lbpm);
+            let (Some(lb), Some(m), Some(own)) = (lbeat, tempo_multiple(d, lbpm), d.beat_now()) else { continue };
+            let target = (lb * m).rem_euclid(1.0);
+            if std::mem::take(&mut d.perf.sync.snap) && (lplay || !d.is_playing()) {
+                d.snap_phase(target);
+                d.perf.sync.nudge = 1.0;
+                continue;
+            }
+            // Keep in phase while both play: a small speed correction, at most ±3 %.
+            let mut e = target - own.rem_euclid(1.0);
+            if e > 0.5 {
+                e -= 1.0;
+            } else if e < -0.5 {
+                e += 1.0;
+            }
+            d.perf.sync.nudge = if lplay && d.is_playing() { 1.0 + (e * 0.5).clamp(-0.03, 0.03) } else { 1.0 };
+        }
     }
 
     /// Apply queued commands and control events.
@@ -232,14 +345,15 @@ impl Core {
         }
     }
 
-    fn render(&mut self, frames: usize, rate: u32) {
+    fn render(&mut self, frames: usize, rate: u32, headphones: bool) {
         let mix = &mut self.mix[..frames * 2];
+        let pfl = &mut self.pfl[..frames * 2];
         mix.fill(0.0);
+        pfl.fill(0.0);
         let m = &self.master;
         let constant_power = m.xfader_mode.get() >= 1.0;
         let (gl, gr) = xfade_gains(m.crossfader.get(), m.xfader_curve.get(), m.xfader_calibration.get(), constant_power, m.xfader_reverse.get_bool());
-        let sound = CLICK_SOUND.load(Relaxed);
-        let (hi, lo) = match sound {
+        let (hi, lo) = match CLICK_SOUND.load(Relaxed) {
             1 => (2_400.0, 1_800.0),
             2 => (1_000.0, 800.0),
             _ => (1_760.0, 1_320.0),
@@ -248,14 +362,21 @@ impl Core {
         for (i, d) in self.decks.iter_mut().enumerate() {
             let buf = &mut self.buf[..frames * 2];
             d.render(buf, rate, click);
+            // Channel strip (pregain, EQ, filter), meters, the PFL tap: all before the fader.
+            d.strip(buf, rate);
+            d.publish(buf, rate);
+            if headphones && d.c.pfl.get_bool() {
+                for (o, s) in pfl.chunks_exact_mut(2).zip(buf.chunks_exact(2)) {
+                    o[0] += s[0];
+                    o[1] += s[1];
+                }
+            }
             let xf = match d.c.orientation.get() as u8 {
                 0 => gl,
                 2 => gr,
                 _ => 1.0,
             };
-            let target = d.gain() * xf;
-            d.apply_gain(buf, target, rate);
-            d.publish(buf, rate);
+            d.fader(buf, xf, rate);
             let (mut pl, mut pr) = (0f32, 0f32);
             for (o, s) in mix.chunks_exact_mut(2).zip(buf.chunks_exact(2)) {
                 o[0] += s[0];
@@ -265,7 +386,7 @@ impl Core {
             }
             hold_peak(&self.shared.peaks[i], pl, pr);
         }
-        // Master: balance, gain (eased), then held inside full scale.
+        // Master: balance and gain (eased).
         let bal = m.balance.get() as f32;
         let (bl, br) = (if bal > 0.0 { 1.0 - bal } else { 1.0 }, if bal < 0.0 { 1.0 + bal } else { 1.0 });
         let target = m.gain.get() as f32;
@@ -277,9 +398,28 @@ impl Core {
             fr[1] *= self.master_gain_now * br;
             pl = pl.max(fr[0].abs());
             pr = pr.max(fr[1].abs());
-            fr[0] = fr[0].clamp(-1.0, 1.0);
-            fr[1] = fr[1].clamp(-1.0, 1.0);
         }
+        // Headphones (Mixxx's EngineMixer): headMix -1 is cue only, +1 the master only; split
+        // puts the cue (mono) left and the master (mono) right; then headGain.
+        if headphones {
+            let hm = m.head_mix.get() as f32;
+            let (cue_g, main_g) = (0.5 * (1.0 - hm), 0.5 * (1.0 + hm));
+            let split = m.head_split.get_bool();
+            let hg = m.head_gain.get() as f32;
+            let head = &mut self.head[..frames * 2];
+            for ((h, c), x) in head.chunks_exact_mut(2).zip(pfl.chunks_exact(2)).zip(mix.chunks_exact(2)) {
+                self.head_mix_now[0] += (cue_g - self.head_mix_now[0]) * ease;
+                self.head_mix_now[1] += (main_g - self.head_mix_now[1]) * ease;
+                self.head_gain_now += (hg - self.head_gain_now) * ease;
+                let (l, r) = (c[0] * self.head_mix_now[0] + x[0] * self.head_mix_now[1], c[1] * self.head_mix_now[0] + x[1] * self.head_mix_now[1]);
+                let (l, r) = if split { (0.5 * (c[0] + c[1]), 0.5 * (x[0] + x[1])) } else { (l, r) };
+                h[0] = (l * self.head_gain_now).clamp(-1.0, 1.0);
+                h[1] = (r * self.head_gain_now).clamp(-1.0, 1.0);
+            }
+        }
+        // The limiter keeps a hot master under full scale instead of clipping it.
+        self.limiter.set_rate(f64::from(rate));
+        self.limiter.process(mix);
         let last = self.shared.peaks.len() - 1;
         hold_peak(&self.shared.peaks[last], pl, pr);
         let fall = (frames as f32 / rate as f32 * 4.0).min(1.0);
@@ -294,7 +434,26 @@ impl Core {
         }
         self.master_peak_hold = self.master_peak_hold.saturating_sub(frames as u32);
         m.peak_indicator.publish((self.master_peak_hold > 0) as u8 as f64);
+        m.limiter_active.publish(self.limiter.active() as u8 as f64);
     }
+}
+
+/// Of half, same or double the leader's tempo, the multiple closest to the deck's own tempo.
+fn tempo_multiple(d: &Deck, leader_bpm: f64) -> Option<f64> {
+    let file = d.c.file_bpm.get();
+    if file <= 0.0 || leader_bpm <= 0.0 {
+        return None;
+    }
+    [0.5, 1.0, 2.0].into_iter().min_by(|a, b| ((leader_bpm * a / file).ln().abs()).total_cmp(&(leader_bpm * b / file).ln().abs()))
+}
+
+/// Set a deck's tempo to the leader's (or a multiple of it); the rate slider follows.
+fn follow_tempo(d: &Deck, leader_bpm: f64) {
+    let Some(m) = tempo_multiple(d, leader_bpm) else { return };
+    let ratio = leader_bpm * m / d.c.file_bpm.get();
+    d.c.rate_ratio.publish(ratio);
+    let range = d.c.rate_range.get().max(1e-6);
+    d.c.rate.publish(d.c.rate_dir.get() * (ratio - 1.0) / range);
 }
 
 fn hold_peak(p: &[AtomicU32; 2], l: f32, r: f32) {
@@ -333,10 +492,13 @@ impl Engine {
         }
         let mut decks = Vec::new();
         let mut cores = Vec::new();
+        let mut notices = Vec::new();
         for (ch, kind, orient) in channels {
             let dc = Arc::new(DeckControls::new(&reg, &ch.group(), kind, orient));
             decks.push(dc.clone());
-            cores.push(Deck::new(dc));
+            let q = Arc::new(ArrayQueue::new(256));
+            notices.push(q.clone());
+            cores.push(Deck::new(dc, q, Some(signalsmith_stretch::Stretch::preset_default(2, 48_000))));
         }
         for (item, v) in [("num_decks", NUM_DECKS), ("num_samplers", NUM_SAMPLERS), ("num_preview_decks", NUM_PREVIEW)] {
             let c = reg.add("[App]", item, Behavior::Plain, v as f64, false);
@@ -347,7 +509,10 @@ impl Engine {
             cmds: ArrayQueue::new(1024),
             trash: ArrayQueue::new(1024),
             load: AtomicU32::new(0),
+            main_pair: AtomicU8::new(0),
+            head_pair: AtomicU8::new(NO_PAIR),
             peaks: (0..=cores.len()).map(|_| [AtomicU32::new(0), AtomicU32::new(0)]).collect(),
+            notices,
         });
         let core = Core {
             reg: reg.clone(),
@@ -356,24 +521,52 @@ impl Engine {
             master: master.clone(),
             buf: vec![0.0; MAX_FRAMES * 2],
             mix: vec![0.0; MAX_FRAMES * 2],
+            pfl: vec![0.0; MAX_FRAMES * 2],
+            head: vec![0.0; MAX_FRAMES * 2],
+            head_mix_now: [1.0, 0.0],
+            head_gain_now: 1.0,
+            limiter: dsp::Limiter::new(48_000.0),
             master_gain_now: 1.0,
             master_vu: [0.0; 2],
             master_peak_hold: 0,
+            leader: None,
         };
         let engine = Engine { controls: reg, master, decks, shared, output: Mutex::new(None), error: Mutex::new(None) };
         (engine, core)
     }
 
-    /// Build the engine and start playing to `device` (by name; None: the system default)
-    /// with `buffer` frames (0: the device's default). A failed output is reported by
+    /// Build the engine and start playing as `cfg` says. A failed output is reported by
     /// [`Engine::error`]; the engine still works, silently.
-    pub fn start(device: Option<&str>, buffer: u32) -> Engine {
+    pub fn start(cfg: &OutputConfig) -> Engine {
         let (engine, core) = Engine::offline();
-        match output::Output::open(device, buffer, core) {
-            Ok(o) => *engine.output.lock().unwrap() = Some(o),
+        engine.set_routing(cfg.main_pair, cfg.head_pair);
+        let top = cfg.head_pair.unwrap_or(0).max(cfg.main_pair);
+        match output::Output::open(cfg.device.as_deref(), cfg.buffer, 2 * u16::from(top) + 2, core) {
+            Ok(o) => {
+                // Keylock stretchers are made for 48 kHz; remake them for another output rate.
+                if o.rate != 48_000 {
+                    for i in 0..engine.decks.len() {
+                        let st = signalsmith_stretch::Stretch::preset_default(2, o.rate);
+                        let _ = engine.shared.cmds.push((i, DeckCmd::Stretch(st)));
+                    }
+                }
+                *engine.output.lock().unwrap() = Some(o);
+            }
             Err(e) => *engine.error.lock().unwrap() = Some(e),
         }
         engine
+    }
+
+    /// Which output pairs carry the master and the headphones (0 = channels 1–2). Pairs the
+    /// open device lacks are ignored: the master falls back to 1–2, the headphones are off.
+    pub fn set_routing(&self, main_pair: u8, head_pair: Option<u8>) {
+        self.shared.main_pair.store(main_pair, Relaxed);
+        self.shared.head_pair.store(head_pair.unwrap_or(NO_PAIR), Relaxed);
+    }
+
+    /// Output channels of the open stream.
+    pub fn channels(&self) -> u16 {
+        self.output.lock().unwrap().as_ref().map(|o| o.channels).unwrap_or(0)
     }
 
     pub fn error(&self) -> Option<String> {
@@ -394,6 +587,11 @@ impl Engine {
     pub fn send(&self, ch: Channel, cmd: DeckCmd) {
         self.collect();
         let _ = self.shared.cmds.push((ch.index(), cmd));
+    }
+
+    /// The next change a channel made that the app should keep, if any.
+    pub fn take_notice(&self, ch: Channel) -> Option<perform::Notice> {
+        self.shared.notices[ch.index()].pop()
     }
 
     /// Free what the audio thread let go of.
@@ -423,7 +621,20 @@ impl Engine {
     }
 }
 
-pub use output::{output_devices, output_info};
+pub use output::{output_channels, output_devices, output_info};
+
+/// Where the engine plays.
+#[derive(Clone, Debug, Default)]
+pub struct OutputConfig {
+    /// Device by name; None: the system default.
+    pub device: Option<String>,
+    /// Buffer in frames; 0: the device's default.
+    pub buffer: u32,
+    /// Output pair of the master (0 = channels 1–2).
+    pub main_pair: u8,
+    /// Output pair of the headphones; None: no headphone output.
+    pub head_pair: Option<u8>,
+}
 
 #[cfg(test)]
 mod tests;

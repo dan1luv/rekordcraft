@@ -8,6 +8,7 @@ mod bank_ui;
 mod browser;
 mod deck;
 mod device;
+mod diag;
 mod filters;
 mod preferences;
 mod jobs;
@@ -236,6 +237,9 @@ pub struct Settings {
     pub output_device: Option<String>,
     /// Buffer size in frames (0: the device's default).
     pub buffer: u32,
+    /// Output pair of the master (0 = channels 1–2) and of the headphones (None: no phones).
+    pub main_pair: u8,
+    pub head_pair: Option<u8>,
     pub click_sound: u8,
     pub click_level: u8,
     // Analysis
@@ -292,6 +296,8 @@ impl Default for Settings {
             tree_counts: true,
             output_device: None,
             buffer: 0,
+            main_pair: 0,
+            head_pair: None,
             click_sound: 0,
             click_level: 1,
             bpm_lo: 70,
@@ -347,6 +353,7 @@ impl Settings {
             *d = self.output_device.clone();
         }
         audio::BUFFER_FRAMES.store(self.buffer, Relaxed);
+        audio::set_routing(self.main_pair, self.head_pair);
         rekordcraft_core::beat::set_bpm_range(f32::from(self.bpm_lo), f32::from(self.bpm_hi));
         rekordcraft_core::analysis::ANALYZE_KEY.store(self.analyze_key, Relaxed);
         rekordcraft_core::analysis::ANALYZE_PHRASE.store(self.analyze_phrase, Relaxed);
@@ -493,6 +500,8 @@ impl Default for SubBrowser {
 
 pub struct App {
     ctx: egui::Context,
+    /// Ctrl+Shift+D: frame rate, GPU and audio readout.
+    diag: diag::Diag,
     lib: Library,
     view: View,
     selection: BTreeSet<u32>,
@@ -629,6 +638,7 @@ impl App {
         let cli_paths: Vec<PathBuf> = std::env::args().skip(1).map(PathBuf::from).filter(|p| p.exists()).collect();
         let mut app = App {
             ctx: cc.egui_ctx.clone(),
+            diag: diag::Diag::new(cc),
             lib,
             view: View::Collection,
             selection: BTreeSet::new(),
@@ -1535,7 +1545,7 @@ pub fn format_time(s: f32) -> String {
 }
 
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.handle_messages();
         self.thumbs.poll();
         self.poll_preview();
@@ -1544,7 +1554,9 @@ impl eframe::App for App {
         let now = ctx.input(|i| i.time);
         if now - self.last_device_scan > 3.0 {
             self.last_device_scan = now;
+            let t0 = std::time::Instant::now();
             self.rescan_devices();
+            self.diag.scan_ms = t0.elapsed().as_secs_f32() * 1000.0;
         }
         if now - self.missing_checked > 30.0 {
             self.missing_checked = now;
@@ -1623,6 +1635,7 @@ impl eframe::App for App {
         self.track_editor(&ctx);
         self.confirm_dialog(&ctx);
         self.preferences_window(&ctx);
+        self.diag.frame(&ctx, frame);
 
         if self.preview.is_playing() || self.other_player.is_playing() {
             ctx.request_repaint_after(std::time::Duration::from_millis(33));

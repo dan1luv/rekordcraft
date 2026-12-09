@@ -197,8 +197,10 @@ fn color_at(a: &Analysis, t: f64, color: WaveColor) -> Color32 {
 /// fixed in track time, so nothing shimmers while the track scrolls. The colour comes from
 /// the colour waveform ([`color_at`]).
 #[allow(clippy::too_many_arguments)]
-fn signal(p: &egui::Painter, rect: Rect, mid: f32, half: f32, wd: &crate::wave::WaveData, a: &Analysis, start_t: f64, visible_s: f32, color: WaveColor) {
-    const COL: f32 = 0.5;
+fn signal(p: &egui::Painter, rect: Rect, mid: f32, half: f32, wd: &crate::wave::WaveData, a: &Analysis, start_t: f64, visible_s: f32, color: WaveColor, ppp: f32) {
+    // One physical pixel per column, each drawn on whole pixels (the caller moves the view
+    // in whole pixels too), so a column covers the same pixel every frame.
+    let col = 1.0 / ppp;
     let px_per_s = f64::from(rect.width() / visible_s);
     let r = f64::from(wd.rate);
     let n = wd.samples.len() / 2;
@@ -206,28 +208,33 @@ fn signal(p: &egui::Painter, rect: Rect, mid: f32, half: f32, wd: &crate::wave::
     let mono_at = |i: usize| 0.5 * (s[i * 2] + s[i * 2 + 1]);
     let scale = half * 0.92 / wd.loud_peak.max(1e-6);
     let y = |v: f32| mid - (v * scale).clamp(-half, half);
-    let span = f64::from(COL) / px_per_s;
+    let span = f64::from(col) / px_per_s;
     let end_t = start_t + f64::from(visible_s);
-    let x_of = |t: f64| rect.left() + ((t - start_t) * px_per_s) as f32;
+    let snap = |x: f32| (x * ppp).round() / ppp;
+    let x_of = |t: f64| snap(rect.left() + ((t - start_t) * px_per_s) as f32);
     let dur = wd.duration_s();
-    let mut mesh = egui::Mesh::default();
+    // Zoomed out, a column holds many samples and its peak alone makes a forest of
+    // one-pixel spikes; there each peak is eased with its neighbours ([1 2 1]), as rekordbox
+    // smooths its zoomed-out waveform. Zoomed in, the signal itself is drawn as before.
+    let zoomed_out = span * r > 64.0;
+    let (k0, k1) = ((start_t / span).floor() as i64 - 1, (end_t / span).ceil() as i64 + 1);
+    let mut cols: Vec<(f64, f32, f32)> = Vec::with_capacity((k1 - k0 + 1).max(0) as usize);
     let mut prev: Option<f32> = None;
-    for k in (start_t / span).floor() as i64..=(end_t / span).ceil() as i64 {
+    for k in k0..=k1 {
         let t0 = k as f64 * span;
         if t0 + span <= 0.0 || t0 >= dur {
             prev = None;
+            cols.push((t0, 0.0, 0.0));
             continue;
         }
         let (i0, i1) = (((t0.max(0.0)) * r) as usize, (((t0 + span) * r) as usize).clamp(0, n));
-        let (mut lo, mut hi);
-        if i1.saturating_sub(i0) > 64 {
-            // Many samples to a column: the envelope frames' peak, mirrored.
+        if zoomed_out || i1.saturating_sub(i0) > 64 {
             let m = wd.peak(t0, t0 + span);
-            (lo, hi) = (-m, m);
+            cols.push((t0, -m, m));
             prev = None;
         } else {
             let i1 = i1.max(i0 + 1).min(n);
-            (lo, hi) = (f32::MAX, f32::MIN);
+            let (mut lo, mut hi) = (f32::MAX, f32::MIN);
             for i in i0..i1 {
                 let v = mono_at(i);
                 lo = lo.min(v);
@@ -238,12 +245,27 @@ fn signal(p: &egui::Painter, rect: Rect, mid: f32, half: f32, wd: &crate::wave::
                 hi = hi.max(q);
             }
             prev = Some(mono_at(i1 - 1));
+            cols.push((t0, lo, hi));
+        }
+    }
+    if zoomed_out && cols.len() >= 3 {
+        let peaks: Vec<f32> = cols.iter().map(|c| c.2).collect();
+        for i in 1..cols.len() - 1 {
+            let m = 0.25 * (peaks[i - 1] + 2.0 * peaks[i] + peaks[i + 1]);
+            cols[i].1 = -m;
+            cols[i].2 = m;
+        }
+    }
+    let mut mesh = egui::Mesh::default();
+    for &(t0, lo, hi) in &cols[1..cols.len().saturating_sub(1)] {
+        if t0 + span <= 0.0 || t0 >= dur {
+            continue;
         }
         let (top, bottom) = (y(hi), y(lo));
         // The line keeps some thickness where the signal is flat.
         let (top, bottom) = if bottom - top < 1.6 { let c = 0.5 * (top + bottom); (c - 0.8, c + 0.8) } else { (top, bottom) };
         let x0 = x_of(t0);
-        mesh.add_colored_rect(Rect::from_min_max(Pos2::new(x0, top), Pos2::new(x0 + COL, bottom)), color_at(a, t0 + span / 2.0, color));
+        mesh.add_colored_rect(Rect::from_min_max(Pos2::new(x0, top), Pos2::new(x0 + col, bottom)), color_at(a, t0 + span / 2.0, color));
     }
     p.add(egui::Shape::mesh(mesh));
 }
@@ -655,6 +677,12 @@ pub fn detail(
         return DetailInput::None;
     };
     let px_per_s = rect.width() / visible_s;
+    // The view moves in whole physical pixels, as the players' screens do. Moved by fractions,
+    // the 1-pixel columns, grid lines and markers land differently on the pixels every frame and
+    // shimmer; worst at Windows' 125 % and 150 % scaling, where a point is not a whole pixel.
+    let ppp = ui.ctx().pixels_per_point();
+    let step = 1.0 / f64::from(px_per_s * ppp);
+    let position_s = (position_s / step).round() * step;
     let x_of = |t: f64| rect.center().x + ((t - position_s) as f32) * px_per_s;
     let mid = rect.center().y;
     let half = rect.height() / 2.0 - 3.0;
@@ -664,7 +692,7 @@ pub fn detail(
     let start_t = position_s - f64::from(visible_s) / 2.0;
     let tb = &a.three_band;
     if let Some(wd) = wave.filter(|_| !three_band) {
-        signal(&p, rect, mid, half, wd, a, start_t, visible_s, color);
+        signal(&p, rect, mid, half, wd, a, start_t, visible_s, color, ppp);
     } else if !three_band {
         // Until the audio is loaded: the stored 150/s waveform.
         data_columns(&p, rect, mid, half, a, start_t, visible_s, color);
