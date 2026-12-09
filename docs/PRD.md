@@ -31,7 +31,7 @@ waveforms, phrases). rekordcraft does the same with an open implementation of th
 
 ## Non-goals
 
-- Streaming services, cloud sync, DJ performance features beyond preview playback.
+- Streaming services, cloud sync. (DJ performance is now planned: see [PERFORMANCE.md](PERFORMANCE.md).)
 - Writing to rekordbox's own desktop database (`master.db`).
 
 ## Decisions and constraints

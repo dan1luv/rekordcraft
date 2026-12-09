@@ -540,6 +540,11 @@ impl App {
 
     /// Keep the metronome's click times in step with the grid.
     fn sync_metronome(&mut self, a: Option<&Analysis>) {
+        // The engine keeps the grid too: beat loops, beat jumps and quantize from a controller.
+        if let Some(a) = a.filter(|_| self.player.is_ready()) {
+            let sig = (a.beats.len(), a.beats.iter().map(|b| u64::from(b.time_ms) * 8 + u64::from(b.number)).sum());
+            self.player.set_grid(sig, || a.beats.iter().map(|b| (f64::from(b.time_ms) / 1000.0, b.number == 1)).collect());
+        }
         let sig = match (self.deck.metronome && self.player.is_ready(), self.deck.track_id, a) {
             (true, Some(id), Some(a)) => Some((id, a.beats.len(), a.beats.iter().map(|b| u64::from(b.time_ms) * u64::from(b.number)).sum())),
             _ => None,

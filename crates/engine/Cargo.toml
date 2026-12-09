@@ -1,0 +1,10 @@
+[package]
+name = "rekordcraft-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "rekordcraft's audio engine: decks, mixer and a control registry with Mixxx's control names"
+
+[dependencies]
+cpal = "0.18.2"
+crossbeam-queue = "0.3"

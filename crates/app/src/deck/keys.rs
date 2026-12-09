@@ -325,9 +325,7 @@ impl App {
             self.unmute_to = None;
         }
         self.prefs.master = k;
-        for p in [&self.player, &self.preview, &self.other_player] {
-            p.set_master(master_gain(k));
-        }
+        crate::audio::set_master(master_gain(k));
         self.save_prefs();
     }
 

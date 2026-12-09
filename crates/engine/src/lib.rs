@@ -1,0 +1,429 @@
+//! rekordcraft's audio engine.
+//!
+//! - [`control`]: the registry of named controls (Mixxx's names), shared by the GUI, controller
+//!   mappings and the audio thread.
+//! - [`Engine`]: the handle the app keeps. It owns the registry, sends commands to the audio
+//!   thread and runs the output stream.
+//! - [`Core`]: the audio-thread half. It renders every channel and the mix. It never locks or
+//!   allocates: values come in through atomics and lock-free queues, and memory it lets go of is
+//!   handed back to be freed elsewhere.
+
+// Interleaved stereo reads clearest as `chunks_exact(2)`.
+#![allow(clippy::chunks_exact_to_as_chunks)]
+
+pub mod control;
+pub mod deck;
+mod output;
+
+use control::{Behavior, ButtonMode, Control, ConfigKey, Registry};
+use crossbeam_queue::ArrayQueue;
+use deck::{Deck, DeckCmd, DeckControls, Garbage, Kind};
+use std::sync::atomic::{AtomicU32, AtomicU8, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
+
+pub use deck::BEAT_SIZES;
+
+/// Decks, preview decks and samplers the engine creates.
+pub const NUM_DECKS: usize = 4;
+pub const NUM_PREVIEW: usize = 1;
+pub const NUM_SAMPLERS: usize = 16;
+/// The longest buffer the engine renders in one go; longer device buffers are split.
+const MAX_FRAMES: usize = 4096;
+
+/// Metronome sound (0–2) and level (0 small, 1 middle, 2 large), as in rekordbox's Audio
+/// preferences.
+pub static CLICK_SOUND: AtomicU8 = AtomicU8::new(0);
+pub static CLICK_LEVEL: AtomicU8 = AtomicU8::new(1);
+
+/// A channel by its place: deck `n` (1-based), the preview deck, sampler `n`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Channel {
+    Deck(u8),
+    Preview,
+    Sampler(u8),
+}
+
+impl Channel {
+    pub fn group(self) -> String {
+        match self {
+            Channel::Deck(n) => format!("[Channel{n}]"),
+            Channel::Preview => "[PreviewDeck1]".into(),
+            Channel::Sampler(n) => format!("[Sampler{n}]"),
+        }
+    }
+
+    fn index(self) -> usize {
+        match self {
+            Channel::Deck(n) => n as usize - 1,
+            Channel::Preview => NUM_DECKS,
+            Channel::Sampler(n) => NUM_DECKS + NUM_PREVIEW + n as usize - 1,
+        }
+    }
+}
+
+/// The master section's controls.
+pub struct MasterControls {
+    pub crossfader: Arc<Control>,
+    pub gain: Arc<Control>,
+    pub balance: Arc<Control>,
+    pub head_mix: Arc<Control>,
+    pub head_gain: Arc<Control>,
+    pub head_split: Arc<Control>,
+    pub vu_meter: Arc<Control>,
+    pub vu_meter_left: Arc<Control>,
+    pub vu_meter_right: Arc<Control>,
+    pub peak_indicator: Arc<Control>,
+    pub xfader_mode: Arc<Control>,
+    pub xfader_curve: Arc<Control>,
+    pub xfader_calibration: Arc<Control>,
+    pub xfader_reverse: Arc<Control>,
+    pub samplerate: Arc<Control>,
+    pub latency_usage: Arc<Control>,
+}
+
+impl MasterControls {
+    fn new(r: &Registry) -> Self {
+        let m = "[Master]";
+        let p = "[Mixer Profile]";
+        let ev = |g: &str, item: &str, b: Behavior, d: f64| r.add(g, item, b, d, true);
+        let out = |g: &str, item: &str| r.add(g, item, Behavior::Plain, 0.0, false);
+        let c = MasterControls {
+            crossfader: ev(m, "crossfader", Behavior::pot(-1.0, 1.0), 0.0),
+            gain: ev(m, "gain", Behavior::AudioTaper { min_db: -14.0, max_db: 14.0, neutral: 0.5 }, 1.0),
+            balance: ev(m, "balance", Behavior::pot(-1.0, 1.0), 0.0),
+            head_mix: ev(m, "headMix", Behavior::pot(-1.0, 1.0), -1.0),
+            head_gain: ev(m, "headGain", Behavior::AudioTaper { min_db: -14.0, max_db: 14.0, neutral: 0.5 }, 1.0),
+            head_split: ev(m, "headSplit", Behavior::TOGGLE, 0.0),
+            vu_meter: out(m, "vu_meter"),
+            vu_meter_left: out(m, "vu_meter_left"),
+            vu_meter_right: out(m, "vu_meter_right"),
+            peak_indicator: out(m, "peak_indicator"),
+            xfader_mode: ev(p, "xFaderMode", Behavior::Button { mode: ButtonMode::Toggle, states: 2 }, 0.0),
+            xfader_curve: ev(p, "xFaderCurve", Behavior::pot(XFADE_TRANSFORM_MIN, XFADE_TRANSFORM_MAX), 1.0),
+            xfader_calibration: ev(p, "xFaderCalibration", Behavior::pot(-2.0, 2.0), xfade_power_calibration(1.0)),
+            xfader_reverse: ev(p, "xFaderReverse", Behavior::TOGGLE, 0.0),
+            samplerate: out("[App]", "samplerate"),
+            latency_usage: out("[App]", "audio_latency_usage"),
+        };
+        // Mixxx 2.4 renamed [Master] to [Main]; mappings use both.
+        for item in ["crossfader", "gain", "balance", "headMix", "headGain", "headSplit", "vu_meter", "vu_meter_left", "vu_meter_right", "peak_indicator"] {
+            r.alias(ConfigKey::new("[Main]", item), ConfigKey::new(m, item));
+        }
+        for (item, target) in [("volume", "gain"), ("headVolume", "headGain")] {
+            r.alias(ConfigKey::new(m, item), ConfigKey::new(m, target));
+            r.alias(ConfigKey::new("[Main]", item), ConfigKey::new(m, target));
+        }
+        c
+    }
+}
+
+const XFADE_TRANSFORM_MIN: f64 = 0.6;
+const XFADE_TRANSFORM_MAX: f64 = 1000.0;
+
+fn xfade_power_calibration(transform: f64) -> f64 {
+    0.5f64.powf(1.0 / transform)
+}
+
+/// Left and right gains of the crossfader (Mixxx's `EngineXfader::getXfadeGains`).
+/// `constant_power` is xFaderMode 1.
+pub fn xfade_gains(pos: f64, transform: f64, calibration: f64, constant_power: bool, reverse: bool) -> (f32, f32) {
+    let (mut l_pos, mut r_pos) = (pos, pos);
+    if constant_power {
+        let p = pos * calibration;
+        l_pos = p - calibration;
+        r_pos = p + calibration;
+    }
+    let mut g2 = if l_pos < 0.0 { 1.0 - (-l_pos).powf(transform) } else { 1.0 };
+    let mut g1 = if r_pos > 0.0 { 1.0 - r_pos.powf(transform) } else { 1.0 };
+    g1 = g1.max(0.0);
+    g2 = g2.max(0.0);
+    if constant_power {
+        if g1 > g2 {
+            g2 = 1.0 - g1;
+        } else {
+            g1 = 1.0 - g2;
+        }
+        let g = (g1 * g1 + g2 * g2).sqrt();
+        g1 /= g;
+        g2 /= g;
+    }
+    if reverse {
+        std::mem::swap(&mut g1, &mut g2);
+    }
+    (g1 as f32, g2 as f32)
+}
+
+/// What the audio thread and the handle share besides controls.
+struct Shared {
+    cmds: ArrayQueue<(usize, DeckCmd)>,
+    trash: ArrayQueue<Garbage>,
+    /// Share of each buffer's time spent rendering it (f32 bits, smoothed).
+    load: AtomicU32,
+    /// Output peak per channel (post-fader) and of the master, f32 bits, held until read.
+    peaks: Vec<[AtomicU32; 2]>,
+}
+
+/// The audio-thread half.
+pub struct Core {
+    reg: Arc<Registry>,
+    shared: Arc<Shared>,
+    decks: Vec<Deck>,
+    master: Arc<MasterControls>,
+    buf: Vec<f32>,
+    mix: Vec<f32>,
+    master_gain_now: f32,
+    master_vu: [f32; 2],
+    master_peak_hold: u32,
+}
+
+impl Core {
+    /// Render `out` (interleaved, `channels` per frame) at `rate`.
+    pub fn process(&mut self, out: &mut [f32], channels: usize, rate: u32) {
+        let t0 = std::time::Instant::now();
+        self.master.samplerate.publish(f64::from(rate));
+        self.drain();
+        let channels = channels.max(1);
+        let total = out.len() / channels;
+        let mut done = 0;
+        while done < total {
+            let n = (total - done).min(MAX_FRAMES);
+            self.render(n, rate);
+            for (f, fr) in out[done * channels..(done + n) * channels].chunks_exact_mut(channels).enumerate() {
+                let (l, r) = (self.mix[f * 2], self.mix[f * 2 + 1]);
+                match channels {
+                    1 => fr[0] = 0.5 * (l + r),
+                    _ => {
+                        fr[0] = l;
+                        fr[1] = r;
+                        fr[2..].fill(0.0);
+                    }
+                }
+            }
+            done += n;
+        }
+        let dur = total as f32 / rate.max(1) as f32;
+        let load = t0.elapsed().as_secs_f32() / dur.max(1e-6);
+        let old = f32::from_bits(self.shared.load.load(Relaxed));
+        let new = 0.9 * old + 0.1 * load;
+        self.shared.load.store(new.to_bits(), Relaxed);
+        self.master.latency_usage.publish(f64::from(new));
+    }
+
+    /// Apply queued commands and control events.
+    fn drain(&mut self) {
+        let shared = self.shared.clone();
+        let mut trash = |g: Garbage| {
+            // A full trash queue would mean the app stopped collecting; leak rather than free here.
+            if let Err(g) = shared.trash.push(g) {
+                std::mem::forget(g);
+            }
+        };
+        while let Some((i, cmd)) = self.shared.cmds.pop() {
+            if let Some(d) = self.decks.get_mut(i) {
+                d.command(cmd, &mut trash);
+            }
+        }
+        while let Some((id, v)) = self.reg.pop_event() {
+            if let Some(d) = self.decks.iter_mut().find(|d| d.c.owns(id)) {
+                d.event(id, v);
+            } else if id == self.master.xfader_curve.id {
+                self.master.xfader_calibration.publish(xfade_power_calibration(v));
+            }
+        }
+    }
+
+    fn render(&mut self, frames: usize, rate: u32) {
+        let mix = &mut self.mix[..frames * 2];
+        mix.fill(0.0);
+        let m = &self.master;
+        let constant_power = m.xfader_mode.get() >= 1.0;
+        let (gl, gr) = xfade_gains(m.crossfader.get(), m.xfader_curve.get(), m.xfader_calibration.get(), constant_power, m.xfader_reverse.get_bool());
+        let sound = CLICK_SOUND.load(Relaxed);
+        let (hi, lo) = match sound {
+            1 => (2_400.0, 1_800.0),
+            2 => (1_000.0, 800.0),
+            _ => (1_760.0, 1_320.0),
+        };
+        let click = (hi, lo, [0.25, 0.5, 0.85][CLICK_LEVEL.load(Relaxed).min(2) as usize]);
+        for (i, d) in self.decks.iter_mut().enumerate() {
+            let buf = &mut self.buf[..frames * 2];
+            d.render(buf, rate, click);
+            let xf = match d.c.orientation.get() as u8 {
+                0 => gl,
+                2 => gr,
+                _ => 1.0,
+            };
+            let target = d.gain() * xf;
+            d.apply_gain(buf, target, rate);
+            d.publish(buf, rate);
+            let (mut pl, mut pr) = (0f32, 0f32);
+            for (o, s) in mix.chunks_exact_mut(2).zip(buf.chunks_exact(2)) {
+                o[0] += s[0];
+                o[1] += s[1];
+                pl = pl.max(s[0].abs());
+                pr = pr.max(s[1].abs());
+            }
+            hold_peak(&self.shared.peaks[i], pl, pr);
+        }
+        // Master: balance, gain (eased), then held inside full scale.
+        let bal = m.balance.get() as f32;
+        let (bl, br) = (if bal > 0.0 { 1.0 - bal } else { 1.0 }, if bal < 0.0 { 1.0 + bal } else { 1.0 });
+        let target = m.gain.get() as f32;
+        let ease = 1.0 - (-1.0 / (rate as f32 * 0.01)).exp();
+        let (mut pl, mut pr) = (0f32, 0f32);
+        for fr in mix.chunks_exact_mut(2) {
+            self.master_gain_now += (target - self.master_gain_now) * ease;
+            fr[0] *= self.master_gain_now * bl;
+            fr[1] *= self.master_gain_now * br;
+            pl = pl.max(fr[0].abs());
+            pr = pr.max(fr[1].abs());
+            fr[0] = fr[0].clamp(-1.0, 1.0);
+            fr[1] = fr[1].clamp(-1.0, 1.0);
+        }
+        let last = self.shared.peaks.len() - 1;
+        hold_peak(&self.shared.peaks[last], pl, pr);
+        let fall = (frames as f32 / rate as f32 * 4.0).min(1.0);
+        for (v, p) in self.master_vu.iter_mut().zip([pl, pr]) {
+            *v = if p > *v { p } else { *v - (*v - p) * fall };
+        }
+        m.vu_meter_left.publish(f64::from(self.master_vu[0].min(1.0)));
+        m.vu_meter_right.publish(f64::from(self.master_vu[1].min(1.0)));
+        m.vu_meter.publish(f64::from(self.master_vu[0].max(self.master_vu[1]).min(1.0)));
+        if pl.max(pr) > 1.0 {
+            self.master_peak_hold = rate;
+        }
+        self.master_peak_hold = self.master_peak_hold.saturating_sub(frames as u32);
+        m.peak_indicator.publish((self.master_peak_hold > 0) as u8 as f64);
+    }
+}
+
+fn hold_peak(p: &[AtomicU32; 2], l: f32, r: f32) {
+    for (a, v) in p.iter().zip([l, r]) {
+        let old = f32::from_bits(a.load(Relaxed));
+        if v > old {
+            a.store(v.to_bits(), Relaxed);
+        }
+    }
+}
+
+/// The handle the app keeps.
+pub struct Engine {
+    pub controls: Arc<Registry>,
+    pub master: Arc<MasterControls>,
+    decks: Vec<Arc<DeckControls>>,
+    shared: Arc<Shared>,
+    output: Mutex<Option<output::Output>>,
+    error: Mutex<Option<String>>,
+}
+
+impl Engine {
+    /// Build the engine and its audio-thread half, without opening an output (tests, or to
+    /// drive [`Core::process`] yourself).
+    pub fn offline() -> (Engine, Core) {
+        let reg = Arc::new(Registry::new());
+        let master = Arc::new(MasterControls::new(&reg));
+        let mut channels = Vec::new();
+        for n in 1..=NUM_DECKS as u8 {
+            // Odd decks on the crossfader's left, even ones on its right, as in Mixxx.
+            channels.push((Channel::Deck(n), Kind::Deck, if n % 2 == 1 { 0.0 } else { 2.0 }));
+        }
+        channels.push((Channel::Preview, Kind::Preview, 1.0));
+        for n in 1..=NUM_SAMPLERS as u8 {
+            channels.push((Channel::Sampler(n), Kind::Sampler, 1.0));
+        }
+        let mut decks = Vec::new();
+        let mut cores = Vec::new();
+        for (ch, kind, orient) in channels {
+            let dc = Arc::new(DeckControls::new(&reg, &ch.group(), kind, orient));
+            decks.push(dc.clone());
+            cores.push(Deck::new(dc));
+        }
+        for (item, v) in [("num_decks", NUM_DECKS), ("num_samplers", NUM_SAMPLERS), ("num_preview_decks", NUM_PREVIEW)] {
+            let c = reg.add("[App]", item, Behavior::Plain, v as f64, false);
+            // The name before Mixxx 2.4.
+            reg.alias(ConfigKey::new("[Master]", item), c.key.clone());
+        }
+        let shared = Arc::new(Shared {
+            cmds: ArrayQueue::new(1024),
+            trash: ArrayQueue::new(1024),
+            load: AtomicU32::new(0),
+            peaks: (0..=cores.len()).map(|_| [AtomicU32::new(0), AtomicU32::new(0)]).collect(),
+        });
+        let core = Core {
+            reg: reg.clone(),
+            shared: shared.clone(),
+            decks: cores,
+            master: master.clone(),
+            buf: vec![0.0; MAX_FRAMES * 2],
+            mix: vec![0.0; MAX_FRAMES * 2],
+            master_gain_now: 1.0,
+            master_vu: [0.0; 2],
+            master_peak_hold: 0,
+        };
+        let engine = Engine { controls: reg, master, decks, shared, output: Mutex::new(None), error: Mutex::new(None) };
+        (engine, core)
+    }
+
+    /// Build the engine and start playing to `device` (by name; None: the system default)
+    /// with `buffer` frames (0: the device's default). A failed output is reported by
+    /// [`Engine::error`]; the engine still works, silently.
+    pub fn start(device: Option<&str>, buffer: u32) -> Engine {
+        let (engine, core) = Engine::offline();
+        match output::Output::open(device, buffer, core) {
+            Ok(o) => *engine.output.lock().unwrap() = Some(o),
+            Err(e) => *engine.error.lock().unwrap() = Some(e),
+        }
+        engine
+    }
+
+    pub fn error(&self) -> Option<String> {
+        self.error.lock().unwrap().clone()
+    }
+
+    /// The output's sample rate, once it runs.
+    pub fn sample_rate(&self) -> Option<u32> {
+        self.output.lock().unwrap().as_ref().map(|o| o.rate)
+    }
+
+    /// The controls of a channel.
+    pub fn deck(&self, ch: Channel) -> &DeckControls {
+        &self.decks[ch.index()]
+    }
+
+    /// Send a command to a channel.
+    pub fn send(&self, ch: Channel, cmd: DeckCmd) {
+        self.collect();
+        let _ = self.shared.cmds.push((ch.index(), cmd));
+    }
+
+    /// Free what the audio thread let go of.
+    pub fn collect(&self) {
+        while self.shared.trash.pop().is_some() {}
+    }
+
+    /// Share of the buffer time spent rendering (0–1).
+    pub fn cpu_load(&self) -> f32 {
+        f32::from_bits(self.shared.load.load(Relaxed))
+    }
+
+    /// Post-fader output peak of a channel since the last call.
+    pub fn take_peak(&self, ch: Channel) -> [f32; 2] {
+        let p = &self.shared.peaks[ch.index()];
+        [f32::from_bits(p[0].swap(0, Relaxed)), f32::from_bits(p[1].swap(0, Relaxed))]
+    }
+
+    /// Master output peak since the last call.
+    pub fn take_master_peak(&self) -> [f32; 2] {
+        let p = self.shared.peaks.last().unwrap();
+        [f32::from_bits(p[0].swap(0, Relaxed)), f32::from_bits(p[1].swap(0, Relaxed))]
+    }
+
+    pub fn set(&self, c: &Control, v: f64) {
+        self.controls.set(c, v);
+    }
+}
+
+pub use output::{output_devices, output_info};
+
+#[cfg(test)]
+mod tests;
