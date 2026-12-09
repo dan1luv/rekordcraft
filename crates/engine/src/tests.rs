@@ -539,3 +539,26 @@ fn pitch_adjust_and_loop_move() {
     assert!((d.loop_start.get() - a - 2.0 * 2.0 * f64::from(RATE)).abs() < 2.0);
     assert!((secs(&e, Channel::Deck(1)) - 8.0).abs() < 0.01);
 }
+
+#[test]
+fn records_the_master() {
+    let (e, mut core) = Engine::offline();
+    load_with_grid(&e, &mut core, Channel::Deck(1), 120.0);
+    let d = e.deck(Channel::Deck(1));
+    e.set(&d.play, 1.0);
+    run(&mut core, 4800);
+    let mut got = Vec::new();
+    e.take_recorded(&mut got);
+    assert!(got.is_empty(), "not recording yet");
+    e.set_recording(true);
+    let out = run(&mut core, 4800);
+    assert_eq!(e.take_recorded(&mut got), 0);
+    assert_eq!(got.len(), 4800);
+    // What is recorded is what the master plays.
+    assert!(got.iter().zip(out.chunks_exact(2)).all(|(r, o)| (r[0] - o[0]).abs() < 1e-6 && (r[1] - o[1]).abs() < 1e-6));
+    e.set_recording(false);
+    run(&mut core, 4800);
+    got.clear();
+    e.take_recorded(&mut got);
+    assert!(got.is_empty());
+}

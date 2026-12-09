@@ -13,6 +13,7 @@ mod filters;
 mod preferences;
 mod jobs;
 mod menubar;
+mod perform;
 mod platform;
 mod sidebar;
 mod smart_ui;
@@ -210,6 +211,12 @@ pub struct Prefs {
     /// The player layout menu: 1 PLAYER, 2 PLAYER, SIMPLE PLAYER or FULL BROWSER.
     #[serde(default)]
     pub player_layout: deck::PlayerLayout,
+    /// EXPORT or PERFORMANCE.
+    #[serde(default)]
+    pub mode: perform::Mode,
+    /// Performance mode shows four decks instead of two.
+    #[serde(default)]
+    pub perf_four: bool,
     /// The Preferences window's settings (rekordbox's categories).
     #[serde(default)]
     pub settings: Settings,
@@ -433,6 +440,8 @@ impl Default for Prefs {
             master: MASTER_UNITY,
             search_fields: browser::SearchFields::default(),
             player_layout: deck::PlayerLayout::One,
+            mode: perform::Mode::Export,
+            perf_four: false,
             settings: Settings::default(),
             sidebar_section: sidebar::Section::Playlists,
         }
@@ -539,6 +548,8 @@ pub struct App {
     active_no: u8,
     /// 2 PLAYER crossfader: 0 = A, 1 = B.
     xfader: f32,
+    /// Performance mode's decks, keys and recorder.
+    perf: perform::Perf,
     prefs: Prefs,
     last_device_scan: f64,
     /// My Tag filter: tracks must carry all of these.
@@ -667,6 +678,7 @@ impl App {
             other_player: audio::Player::deck(1),
             active_no: 1,
             xfader: 0.5,
+            perf: perform::Perf::default(),
             prefs,
             last_device_scan: 0.0,
             tag_filter: BTreeSet::new(),
@@ -1016,7 +1028,8 @@ impl App {
         let a = Arc::new(a);
         if self.waveform_cache.len() > 64 {
             let keep = self.deck.track_id;
-            self.waveform_cache.retain(|k, _| Some(*k) == keep);
+            let perf = self.perf_tracks();
+            self.waveform_cache.retain(|k, _| Some(*k) == keep || perf.contains(k));
         }
         self.waveform_cache.insert(id, a.clone());
         Some(a)
@@ -1135,23 +1148,13 @@ impl App {
         ui.spacing_mut().button_padding = egui::vec2(6.0, 1.0);
         ui.horizontal(|ui| {
             ui.set_height(21.0);
-            // "EXPORT" in bold, the chevron in the regular face (the bold one lacks it).
-            let mut job = egui::text::LayoutJob::default();
-            job.append("EXPORT", 0.0, egui::TextFormat { font_id: theme::bold(10.5), color: theme::TEXT, ..Default::default() });
-            job.append("▾", 28.0, egui::TextFormat { font_id: egui::FontId::proportional(13.0), color: theme::TEXT, ..Default::default() });
-            let mode = egui::Button::new(job).frame(false);
-            // rekordbox's mode switch: only EXPORT exists here.
-            egui::containers::menu::MenuButton::from_button(mode).ui(ui, |ui| {
-                ui.set_min_width(140.0);
-                theme::rb_menu_style(ui);
-                for (m, on) in [("EXPORT", true), ("PERFORMANCE", false), ("LIGHTING", false), ("EDIT", false)] {
-                    if theme::menu_tick(ui, on, on, m) {
-                        ui.close();
-                    }
-                }
-            });
+            self.mode_menu(ui);
             ui.add_space(14.0);
-            self.layout_menu(ui);
+            if self.performance() {
+                self.perf_layout_menu(ui);
+            } else {
+                self.layout_menu(ui);
+            }
             ui.add_space(14.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(egui::RichText::new(chrono::Local::now().format("%H:%M").to_string()).font(theme::bold(11.0)).color(theme::TEXT));
@@ -1573,9 +1576,13 @@ impl eframe::App for App {
         self.menu_bar(&ctx);
 
         self.log_status();
-        self.apply_gains();
+        if !self.performance() {
+            self.apply_gains();
+        }
         egui::Panel::top("top").frame(theme::bar_frame()).show(ui, |ui| self.top_bar(ui));
-        if self.prefs.player_layout != deck::PlayerLayout::FullBrowser {
+        if self.performance() {
+            egui::Panel::top("deck").frame(theme::deck_frame()).show(ui, |ui| self.perf_panel(ui));
+        } else if self.prefs.player_layout != deck::PlayerLayout::FullBrowser {
             egui::Panel::top("deck").frame(theme::deck_frame()).show(ui, |ui| self.decks(ui));
         }
         egui::Panel::bottom("status").frame(theme::status_frame()).show(ui, |ui| self.status_bar(ui));

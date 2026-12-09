@@ -1319,7 +1319,14 @@ impl App {
         // In rekordbox's groups: Load; analysis; playlists and tags; export; removal; the file.
         ui.menu_button("Load", |ui| {
             theme::rb_menu_style(ui);
-            if self.prefs.player_layout == crate::deck::PlayerLayout::Two {
+            if self.performance() {
+                for n in 1..=if self.perf_four() { 4u8 } else { 2 } {
+                    if ui.button(format!("Deck {n}")).clicked() {
+                        actions.push(RowAction::LoadTo(n, id));
+                        ui.close();
+                    }
+                }
+            } else if self.prefs.player_layout == crate::deck::PlayerLayout::Two {
                 for n in [1u8, 2] {
                     if ui.button(format!("Player {}", crate::deck::deck_letter(n))).clicked() {
                         actions.push(RowAction::LoadTo(n, id));
@@ -1494,6 +1501,7 @@ impl App {
                 self.anchor = Some(id);
             }
             RowAction::Load(id) => self.load_into_deck(id),
+            RowAction::LoadTo(n, id) if self.performance() => self.perf_load(n, id),
             RowAction::LoadTo(n, id) => self.with_deck(n, |s| s.load_into_deck(id)),
             RowAction::Analyze => self.analyze(sel),
             RowAction::AddTo(pid) => {
