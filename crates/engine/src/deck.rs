@@ -3,6 +3,9 @@
 
 use crate::control::{Behavior, ButtonMode, ConfigKey, Control, ControlId, Registry};
 use crate::dsp::{Filter, Isolator};
+use crate::perform::{Notice, PerfControls, PerfState, SyncState};
+use crossbeam_queue::ArrayQueue;
+use signalsmith_stretch::Stretch;
 use std::sync::Arc;
 
 /// Beat-loop and beat-jump sizes Mixxx offers as controls (`beatloop_4_toggle`).
@@ -109,6 +112,8 @@ pub struct DeckControls {
     /// `[QuickEffectRack1_[ChannelN]]`: super1 (the filter knob), enabled.
     pub filter: Arc<Control>,
     pub filter_enabled: Arc<Control>,
+    /// Hot cues, sync, scratch, slip: see [`crate::perform`].
+    pub p: PerfControls,
 }
 
 impl DeckControls {
@@ -206,6 +211,7 @@ impl DeckControls {
             eq_enabled: r.add(&eq_group, "enabled", Behavior::TOGGLE, 1.0, false),
             filter: r.add(&qfx_group, "super1", Behavior::pot(0.0, 1.0), 0.5, false),
             filter_enabled: r.add(&qfx_group, "enabled", Behavior::TOGGLE, 1.0, false),
+            p: PerfControls::new(r, group),
         };
         // Names from before effect racks (Mixxx 1.x), still used by many mappings.
         for (k, item) in ["filterLow", "filterMid", "filterHigh"].iter().enumerate() {
@@ -244,10 +250,16 @@ pub enum DeckCmd {
     Metronome(Arc<Vec<(f64, bool)>>),
     /// A loop in source frames, or none.
     Loop(Option<(f64, f64)>),
+    /// A keylock stretcher for a new output sample rate.
+    Stretch(Stretch),
 }
+
+/// Longest input the keylock reads for one buffer: 4096 frames at up to 4× speed, plus latency.
+const KEYLOCK_MAX_IN: usize = 4096 * 5;
 
 /// Memory the audio thread lets go of; dropped on another thread.
 pub enum Garbage {
+    Stretch(Stretch),
     Samples(Arc<Vec<f32>>),
     Beats(Arc<Vec<(f64, bool)>>),
 }
@@ -277,10 +289,30 @@ pub struct Deck {
     filter: Filter,
     vu: [f32; 2],
     peak_hold: u32,
+    pub(crate) perf: PerfState,
+    notices: Arc<ArrayQueue<Notice>>,
+    keylock: Keylock,
+}
+
+/// Keylock: the track is read at its own speed and stretched in time to the tempo, so the
+/// key stays. The stretcher runs ahead of what is heard by its latency (`lead`, source frames).
+struct Keylock {
+    stretch: Option<Stretch>,
+    /// Interleaved input gathered for one buffer.
+    input: Vec<f32>,
+    active: bool,
+    lead: f64,
+    /// Where the read position should be at the next buffer; anything else was a jump.
+    expect: f64,
+    /// Fractional input frames carried to the next buffer.
+    carry: f64,
+    /// Transposition now set on the stretcher, semitones.
+    key: f32,
 }
 
 impl Deck {
-    pub fn new(c: Arc<DeckControls>) -> Self {
+    /// `stretch`: the keylock stretcher for the output's sample rate (made off the audio thread).
+    pub fn new(c: Arc<DeckControls>, notices: Arc<ArrayQueue<Notice>>, stretch: Option<Stretch>) -> Self {
         Deck {
             c,
             samples: Arc::new(Vec::new()),
@@ -301,6 +333,72 @@ impl Deck {
             filter: Filter::new(48_000.0),
             vu: [0.0; 2],
             peak_hold: 0,
+            perf: PerfState { sync: SyncState { nudge: 1.0, ..SyncState::default() }, ..PerfState::default() },
+            notices,
+            keylock: Keylock { stretch, input: vec![0.0; KEYLOCK_MAX_IN * 2], active: false, lead: 0.0, expect: 0.0, carry: 0.0, key: 0.0 },
+        }
+    }
+
+    // ---- for the performance features and the mixer's sync ----
+
+    pub(crate) fn pos(&self) -> f64 {
+        self.pos
+    }
+
+    pub(crate) fn looping(&self) -> Option<(f64, f64)> {
+        self.looping
+    }
+
+    pub(crate) fn jump(&mut self, f: f64) {
+        self.pos = f.clamp(0.0, self.frames() as f64);
+    }
+
+    pub(crate) fn is_playing(&self) -> bool {
+        self.playing
+    }
+
+    pub(crate) fn set_playing(&mut self, on: bool) {
+        self.playing = on && self.loaded();
+        self.c.play.publish(self.playing as u8 as f64);
+    }
+
+    pub(crate) fn set_loop_pub(&mut self, l: Option<(f64, f64)>) {
+        self.set_loop(l, l.is_some());
+    }
+
+    pub(crate) fn beatloop_pub(&mut self, beats: f64) {
+        self.beatloop(beats, false);
+    }
+
+    pub(crate) fn notify(&self, n: Notice) {
+        let _ = self.notices.push(n);
+    }
+
+    /// Tempo now (BPM), if the track has a grid.
+    pub(crate) fn bpm_now(&self) -> Option<f64> {
+        let file = self.c.file_bpm.get();
+        (self.loaded() && file > 0.0 && self.beats.len() >= 2).then(|| file * self.c.rate_ratio.get())
+    }
+
+    /// The position as a fractional beat index.
+    pub(crate) fn beat_now(&self) -> Option<f64> {
+        self.beat_index(self.pos)
+    }
+
+    /// Move so the beat index's fraction becomes `frac`, by the shortest way.
+    pub(crate) fn snap_phase(&mut self, frac: f64) {
+        let Some(i) = self.beat_index(self.pos) else { return };
+        let mut e = frac - i.rem_euclid(1.0);
+        if e > 0.5 {
+            e -= 1.0;
+        } else if e < -0.5 {
+            e += 1.0;
+        }
+        if let Some(p) = self.beat_pos(i + e) {
+            self.jump(p);
+            if let Some(s) = self.perf.slip_pos.as_mut() {
+                *s = p;
+            }
         }
     }
 
@@ -370,6 +468,12 @@ impl Deck {
                 self.click = None;
             }
             DeckCmd::Loop(l) => self.set_loop(l, l.is_some()),
+            DeckCmd::Stretch(st) => {
+                self.keylock.active = false;
+                if let Some(old) = self.keylock.stretch.replace(st) {
+                    trash(Garbage::Stretch(old));
+                }
+            }
         }
     }
 
@@ -400,7 +504,7 @@ impl Deck {
         self.beat_index(pos).and_then(|i| self.beat_pos(i.round())).unwrap_or(pos)
     }
 
-    fn quantized(&self, pos: f64) -> f64 {
+    pub(crate) fn quantized(&self, pos: f64) -> f64 {
         if self.c.quantize.get_bool() {
             self.nearest_beat(pos)
         } else {
@@ -451,7 +555,7 @@ impl Deck {
         Some(self.beat_index(b)? - self.beat_index(a)?)
     }
 
-    fn beatjump(&mut self, beats: f64) {
+    pub(crate) fn beatjump(&mut self, beats: f64) {
         let Some(to) = self.beat_index(self.pos).and_then(|i| self.beat_pos(i + beats)) else {
             let bpm = self.c.file_bpm.get();
             if bpm > 0.0 {
@@ -471,7 +575,7 @@ impl Deck {
             return self.search;
         }
         let dir = if self.c.reverse.get_bool() { -1.0 } else { 1.0 };
-        dir * (self.c.rate_ratio.get() + self.bend)
+        dir * ((self.c.rate_ratio.get() + self.bend).max(0.0) * self.perf.sync.nudge + self.nudge_speed())
     }
 
     fn update_rate_ratio(&self) {
@@ -485,17 +589,29 @@ impl Deck {
         let c = &*c;
         let on = v != 0.0;
         let max = self.frames() as f64;
+        if self.perf_event(id, v) {
+            self.c.play.publish(self.playing as u8 as f64);
+            return;
+        }
         if id == c.play.id {
             if on && !self.loaded() {
                 c.play.publish(0.0);
             } else {
+                if on && !self.playing && c.p.sync_enabled.get_bool() {
+                    self.perf.sync.snap = true;
+                }
                 self.playing = on;
                 self.cue_held = false;
+                if let Some(i) = self.perf.hot_held.take() {
+                    c.p.hotcues[i].enabled.publish(1.0);
+                }
             }
         } else if id == c.cue_default.id {
             self.cue_cdj(on);
         } else if id == c.cue_set.id && on {
-            c.cue_point.publish(Self::to_samples(self.quantized(self.pos)));
+            let at = self.quantized(self.pos);
+            c.cue_point.publish(Self::to_samples(at));
+            self.notify(Notice::CuePoint(at));
         } else if id == c.cue_point.id {
             // Written directly: nothing more to do.
         } else if (id == c.cue_goto.id || id == c.cue_gotoandplay.id || id == c.cue_gotoandstop.id) && on {
@@ -657,6 +773,7 @@ impl Deck {
             } else {
                 let at = self.quantized(self.pos);
                 self.c.cue_point.publish(Self::to_samples(at));
+                self.notify(Notice::CuePoint(at));
                 self.pos = at;
             }
         } else if self.cue_held {
@@ -681,7 +798,8 @@ impl Deck {
         }
         let frames = self.frames();
         let step = f64::from(self.rate) / f64::from(out_rate);
-        let samples = &self.samples;
+        let samples_arc = self.samples.clone();
+        let samples = &*samples_arc;
         if let Some(mut sc) = self.scrub {
             // Follow the target like a platter under a hand: the speed eases towards the
             // one that would reach the target in ~25 ms.
@@ -700,10 +818,30 @@ impl Deck {
             self.scrub = Some(sc);
             return;
         }
-        if !self.playing {
+        let n = out.len() / 2;
+        let manual = self.manual_speed(self.playing);
+        let normal = if self.playing { step * self.c.rate_ratio.get() * n as f64 } else { 0.0 };
+        self.slip_tick(normal);
+        let speed = match manual {
+            Some(s) => s,
+            None if self.playing => self.speed(),
+            None => {
+                self.perf.motion_gain = 0.0;
+                self.keylock_off();
+                return;
+            }
+        };
+        let pitch = self.c.p.pitch_adjust.get();
+        let stretched = (self.c.keylock.get_bool() && (speed - 1.0).abs() > 1e-4) || pitch != 0.0;
+        let keylock = stretched && manual.is_none() && self.search == 0.0 && speed > 0.0 && self.keylock.stretch.is_some();
+        if keylock {
+            self.render_keylock(out, step, speed);
             return;
         }
-        let step = step * self.speed();
+        self.keylock_off();
+        let step = step * speed;
+        // Moved by hand (scratch, jog on a stopped deck): fade with the platter's speed.
+        let motion = manual.map(|s| ((s.abs() * 3.0).min(1.0)) as f32);
         let clicks = self.clicks.clone();
         let mut next_click = clicks.partition_point(|(f, _)| *f < self.pos);
         let (hi, lo, cgain) = click;
@@ -719,7 +857,7 @@ impl Deck {
                 }
             }
             if self.pos >= (frames - 3) as f64 || self.pos < 0.0 {
-                if step >= 0.0 {
+                if step >= 0.0 && manual.is_none() {
                     self.playing = false;
                     self.c.end_of_track.publish(1.0);
                 }
@@ -739,10 +877,88 @@ impl Deck {
                 r += v;
                 self.click = (g > 0.002).then_some((ph + hz * click_step, hz, g * click_decay));
             }
+            if let Some(m) = motion {
+                self.perf.motion_gain += (m - self.perf.motion_gain) * 0.01;
+                l *= self.perf.motion_gain;
+                r *= self.perf.motion_gain;
+            }
             o[0] = l;
             o[1] = r;
             self.pos += step;
         }
+    }
+
+    /// Leave keylock (stopped, or back to plain resampling): the read position, which ran
+    /// ahead by the stretcher's latency, returns to what was heard.
+    fn keylock_off(&mut self) {
+        if self.keylock.active {
+            self.keylock.active = false;
+            if self.pos == self.keylock.expect {
+                self.pos = (self.pos - self.keylock.lead).max(0.0);
+            }
+            self.keylock.lead = 0.0;
+        }
+    }
+
+    /// Render with keylock: read the track at its own speed (`step`: source frames per output
+    /// frame at speed 1), `speed` times as many frames as `out` holds, and stretch them to fit.
+    fn render_keylock(&mut self, out: &mut [f32], step: f64, speed: f64) {
+        let n = out.len() / 2;
+        let frames = self.frames();
+        let samples = self.samples.clone();
+        let mut kl = std::mem::replace(&mut self.keylock, Keylock { stretch: None, input: Vec::new(), active: false, lead: 0.0, expect: 0.0, carry: 0.0, key: 0.0 });
+        let Some(st) = kl.stretch.as_mut() else {
+            self.keylock = kl;
+            return;
+        };
+        // Gather `count` frames from the track into the input buffer, looping as playback does.
+        let gather = |deck: &mut Deck, count: usize, input: &mut [f32]| -> usize {
+            for i in 0..count {
+                if let Some((a, b)) = deck.looping {
+                    if deck.pos >= b {
+                        deck.pos = a + (deck.pos - b) % (b - a);
+                    }
+                }
+                if deck.pos >= (frames - 3) as f64 {
+                    input[i * 2..count * 2].fill(0.0);
+                    return i;
+                }
+                let (l, r) = interp(&samples, deck.pos);
+                input[i * 2] = l;
+                input[i * 2 + 1] = r;
+                deck.pos += step;
+            }
+            count
+        };
+        // Key: with keylock the stretcher keeps it; `pitch_adjust` moves it by semitones.
+        let pitch = self.c.p.pitch_adjust.get() as f32;
+        let key = if self.c.keylock.get_bool() { pitch } else { pitch + 12.0 * speed.log2() as f32 };
+        if key != kl.key {
+            st.set_transpose_factor_semitones(key, None);
+            kl.key = key;
+        }
+        if !kl.active || (self.pos - kl.expect).abs() > 1.0 {
+            // Started, or the position jumped: start the stretcher over, pre-rolled from here.
+            st.reset();
+            let latency = st.input_latency().min(KEYLOCK_MAX_IN);
+            gather(self, latency, &mut kl.input);
+            st.seek(&kl.input[..latency * 2], speed);
+            kl.lead = latency as f64 * step;
+            kl.active = true;
+            kl.carry = 0.0;
+        }
+        let want = n as f64 * speed + kl.carry;
+        let m = (want.floor() as usize).min(KEYLOCK_MAX_IN);
+        kl.carry = want - m as f64;
+        let got = gather(self, m, &mut kl.input);
+        st.process(&kl.input[..m * 2], &mut *out);
+        if got < m {
+            self.playing = false;
+            self.c.end_of_track.publish(1.0);
+            kl.active = false;
+        }
+        kl.expect = self.pos;
+        self.keylock = kl;
     }
 
     /// The channel strip before the fader: pregain, EQ, filter. What PFL hears.
@@ -790,7 +1006,8 @@ impl Deck {
     pub fn publish(&mut self, buf: &[f32], out_rate: u32) {
         let c = &self.c;
         let frames = self.frames();
-        let pos = self.scrub.map(|s| s.target).unwrap_or(self.pos);
+        let heard = if self.keylock.active { (self.pos - self.keylock.lead).max(0.0) } else { self.pos };
+        let pos = self.scrub.map(|s| s.target).unwrap_or(heard);
         c.playposition.publish(if frames > 0 { pos / frames as f64 } else { 0.0 });
         c.play.publish(self.playing as u8 as f64);
         c.play_indicator.publish(self.playing as u8 as f64);
@@ -800,6 +1017,7 @@ impl Deck {
         c.bpm.publish(file_bpm * c.rate_ratio.get());
         let beat = self.beat_index(pos).map(|i| i.rem_euclid(1.0) < 0.2).unwrap_or(false);
         c.beat_active.publish((beat && self.loaded()) as u8 as f64);
+        c.p.beat_distance.publish(self.beat_index(pos).map(|i| i.rem_euclid(1.0)).unwrap_or(0.0));
         if self.playing {
             c.end_of_track.publish(0.0);
         }
