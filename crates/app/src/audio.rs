@@ -36,6 +36,11 @@ pub fn output_channels(device: Option<&str>) -> u16 {
 
 static ENGINE: OnceLock<Engine> = OnceLock::new();
 
+/// Whether the engine has been started.
+pub fn engine_running() -> bool {
+    ENGINE.get().is_some()
+}
+
 /// The engine, started on first use with the output settings.
 pub fn engine() -> &'static Engine {
     ENGINE.get_or_init(|| {

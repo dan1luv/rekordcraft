@@ -6,7 +6,7 @@ use eframe::egui::{self, Color32, RichText, Sense};
 
 use crate::{audio, sidebar::Section, App};
 
-const CATS: [&str; 6] = ["View", "Audio", "Analysis", "DJ System", "Keyboard", "Advanced"];
+const CATS: [&str; 7] = ["View", "Audio", "Analysis", "DJ System", "Controller", "Keyboard", "Advanced"];
 
 fn tabs_of(cat: usize) -> &'static [&'static str] {
     match cat {
@@ -14,7 +14,8 @@ fn tabs_of(cat: usize) -> &'static [&'static str] {
         1 => &["Configuration"],
         2 => &["Track Analysis"],
         3 => &["General", "Category", "Device"],
-        4 => &[],
+        4 => &["MIDI / HID"],
+        5 => &[],
         _ => &["Database", "Browse", "Other"],
     }
 }
@@ -23,7 +24,7 @@ const BLUE: Color32 = Color32::from_rgb(0x2f, 0x6f, 0xe0);
 const CARD: Color32 = Color32::from_gray(0x24);
 
 /// A group of settings: a lighter card with a bold title.
-fn card(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {
+pub(crate) fn card(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::new().fill(CARD).inner_margin(egui::Margin { left: 22, right: 18, top: 14, bottom: 16 }).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.label(RichText::new(title).size(17.0).strong().color(Color32::WHITE));
@@ -33,14 +34,14 @@ fn card(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {
     ui.add_space(4.0);
 }
 
-fn sub(ui: &mut egui::Ui, title: &str) {
+pub(crate) fn sub(ui: &mut egui::Ui, title: &str) {
     ui.add_space(4.0);
     ui.label(RichText::new(title).size(14.5).strong().color(Color32::WHITE));
     ui.add_space(4.0);
 }
 
 /// rekordbox's switch: a blue pill when on, grey when off, with its label beside it.
-fn toggle(ui: &mut egui::Ui, on: &mut bool, label: &str) -> bool {
+pub(crate) fn toggle(ui: &mut egui::Ui, on: &mut bool, label: &str) -> bool {
     let mut changed = false;
     ui.horizontal(|ui| {
         ui.add_space(30.0);
@@ -102,7 +103,7 @@ fn check(ui: &mut egui::Ui, on: &mut bool, label: &str) -> bool {
 }
 
 /// A dark drop-down, full width of the card.
-fn dropdown(ui: &mut egui::Ui, id: &str, selected: &str, add: impl FnOnce(&mut egui::Ui)) {
+pub(crate) fn dropdown(ui: &mut egui::Ui, id: &str, selected: &str, add: impl FnOnce(&mut egui::Ui)) {
     ui.horizontal(|ui| {
         ui.add_space(30.0);
         ui.scope(|ui| {
@@ -246,7 +247,8 @@ impl App {
             (1, _) => self.page_audio(ui),
             (2, _) => self.page_analysis(ui),
             (3, t) => self.page_dj_system(ui, t),
-            (4, _) => self.page_keyboard(ui),
+            (4, _) => self.page_controllers(ui),
+            (5, _) => self.page_keyboard(ui),
             (_, t) => self.page_advanced(ui, t),
         }
     }
@@ -693,7 +695,7 @@ impl App {
                 s.remove_playlist_tracks = true;
                 s.auto_import_history = false;
             }
-            (5, _) => {
+            (6, _) => {
                 s.color_names = d.color_names;
                 s.tag_list_remove_on_load = false;
                 s.tag_list_clear_on_exit = false;
@@ -730,8 +732,14 @@ fn draw_cat_icon(p: &egui::Painter, c: egui::Pos2, k: usize, col: Color32) {
             p.rect_stroke(egui::Rect::from_center_size(c, egui::vec2(14.0, 10.0)), 1.0, st, egui::StrokeKind::Inside);
             p.circle_stroke(c + egui::vec2(2.0, 0.0), 2.5, st);
         }
-        // Keyboard: a key cap.
+        // Controller: a jog wheel and two faders.
         4 => {
+            p.circle_stroke(c + egui::vec2(-2.5, 0.0), 4.5, st);
+            p.line_segment([c + egui::vec2(4.5, -6.0), c + egui::vec2(4.5, 6.0)], st);
+            p.line_segment([c + egui::vec2(7.5, -6.0), c + egui::vec2(7.5, 6.0)], st);
+        }
+        // Keyboard: a key cap.
+        5 => {
             p.rect_stroke(egui::Rect::from_center_size(c, egui::vec2(12.0, 12.0)), 2.0, st, egui::StrokeKind::Inside);
             p.text(c, egui::Align2::CENTER_CENTER, "A", egui::FontId::proportional(9.0), col);
         }

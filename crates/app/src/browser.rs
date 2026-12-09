@@ -1277,6 +1277,19 @@ impl App {
     }
 
     fn keyboard(&mut self, ui: &egui::Ui, rows: &[u32], playlist: Option<u32>, actions: &mut Vec<RowAction>) {
+        // A controller's browse knob.
+        if self.ctl.moves != 0 && self.has_keys() {
+            let by = std::mem::take(&mut self.ctl.moves);
+            if !rows.is_empty() {
+                let cur = self.anchor.and_then(|a| rows.iter().position(|r| *r == a));
+                let next = match cur {
+                    None => 0,
+                    Some(p) => (p as i64 + i64::from(by)).clamp(0, rows.len() as i64 - 1) as usize,
+                };
+                actions.push(RowAction::Click { id: rows[next], cmd: false, shift: false });
+                self.list_scroll = Some(next);
+            }
+        }
         if ui.ctx().text_edit_focused() || self.editing.is_some() || self.confirm.is_some() || !self.has_keys() {
             return;
         }

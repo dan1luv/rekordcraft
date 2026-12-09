@@ -24,6 +24,8 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/rekordcraft"
 # The icon (redraw it with scripts/make-icon.py).
 cp assets/rekordcraft.icns "$APP/Contents/Resources/rekordcraft.icns"
+# Mixxx's controller mappings (scripts/sync-mixxx-controllers.sh).
+cp -R assets/controllers "$APP/Contents/Resources/controllers"
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
