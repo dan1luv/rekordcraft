@@ -1277,6 +1277,19 @@ impl App {
     }
 
     fn keyboard(&mut self, ui: &egui::Ui, rows: &[u32], playlist: Option<u32>, actions: &mut Vec<RowAction>) {
+        // A controller's browse knob.
+        if self.ctl.moves != 0 && self.has_keys() {
+            let by = std::mem::take(&mut self.ctl.moves);
+            if !rows.is_empty() {
+                let cur = self.anchor.and_then(|a| rows.iter().position(|r| *r == a));
+                let next = match cur {
+                    None => 0,
+                    Some(p) => (p as i64 + i64::from(by)).clamp(0, rows.len() as i64 - 1) as usize,
+                };
+                actions.push(RowAction::Click { id: rows[next], cmd: false, shift: false });
+                self.list_scroll = Some(next);
+            }
+        }
         if ui.ctx().text_edit_focused() || self.editing.is_some() || self.confirm.is_some() || !self.has_keys() {
             return;
         }
@@ -1319,7 +1332,14 @@ impl App {
         // In rekordbox's groups: Load; analysis; playlists and tags; export; removal; the file.
         ui.menu_button("Load", |ui| {
             theme::rb_menu_style(ui);
-            if self.prefs.player_layout == crate::deck::PlayerLayout::Two {
+            if self.performance() {
+                for n in 1..=if self.perf_four() { 4u8 } else { 2 } {
+                    if ui.button(format!("Deck {n}")).clicked() {
+                        actions.push(RowAction::LoadTo(n, id));
+                        ui.close();
+                    }
+                }
+            } else if self.prefs.player_layout == crate::deck::PlayerLayout::Two {
                 for n in [1u8, 2] {
                     if ui.button(format!("Player {}", crate::deck::deck_letter(n))).clicked() {
                         actions.push(RowAction::LoadTo(n, id));
@@ -1494,6 +1514,7 @@ impl App {
                 self.anchor = Some(id);
             }
             RowAction::Load(id) => self.load_into_deck(id),
+            RowAction::LoadTo(n, id) if self.performance() => self.perf_load(n, id),
             RowAction::LoadTo(n, id) => self.with_deck(n, |s| s.load_into_deck(id)),
             RowAction::Analyze => self.analyze(sel),
             RowAction::AddTo(pid) => {

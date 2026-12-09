@@ -223,7 +223,7 @@ pub fn player_layout_menu(ui: &mut egui::Ui, current: PlayerLayout) -> Option<Pl
 }
 
 /// Seconds after which a played track goes into the history.
-const HISTORY_AFTER_S: f64 = 5.0;
+pub(crate) const HISTORY_AFTER_S: f64 = 5.0;
 
 fn fmt_clock(s: f64) -> String {
     let s = s.max(0.0);
@@ -268,6 +268,11 @@ impl App {
     }
 
     pub fn load_into_deck(&mut self, id: u32) {
+        if self.performance() {
+            let n = self.perf.focus;
+            self.perf_load(n, id);
+            return;
+        }
         if self.lib.track(id).is_none() {
             return;
         }

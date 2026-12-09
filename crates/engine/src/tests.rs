@@ -539,3 +539,48 @@ fn pitch_adjust_and_loop_move() {
     assert!((d.loop_start.get() - a - 2.0 * 2.0 * f64::from(RATE)).abs() < 2.0);
     assert!((secs(&e, Channel::Deck(1)) - 8.0).abs() < 0.01);
 }
+
+#[test]
+fn records_the_master() {
+    let (e, mut core) = Engine::offline();
+    load_with_grid(&e, &mut core, Channel::Deck(1), 120.0);
+    let d = e.deck(Channel::Deck(1));
+    e.set(&d.play, 1.0);
+    run(&mut core, 4800);
+    let mut got = Vec::new();
+    e.take_recorded(&mut got);
+    assert!(got.is_empty(), "not recording yet");
+    e.set_recording(true);
+    let out = run(&mut core, 4800);
+    assert_eq!(e.take_recorded(&mut got), 0);
+    assert_eq!(got.len(), 4800);
+    // What is recorded is what the master plays.
+    assert!(got.iter().zip(out.chunks_exact(2)).all(|(r, o)| (r[0] - o[0]).abs() < 1e-6 && (r[1] - o[1]).abs() < 1e-6));
+    e.set_recording(false);
+    run(&mut core, 4800);
+    got.clear();
+    e.take_recorded(&mut got);
+    assert!(got.is_empty());
+}
+
+#[test]
+fn deck_goes_through_its_effect_unit() {
+    let (e, mut core) = setup();
+    let d = e.deck(Channel::Deck(1));
+    e.set(&d.play, 1.0);
+    run(&mut core, 4800);
+    let before = peak(&run(&mut core, 512));
+    // Unit 1 is on deck 1 from the start: a filter closed all the way cuts the 440 Hz tone.
+    let n = fx::EFFECTS.iter().position(|m| m.name == "Filter").unwrap() + 1;
+    let u = &e.fx.units[0];
+    e.fx.load(&e.controls, 0, 0, n);
+    e.set(&u.slots[0].enabled, 1.0);
+    e.set(&u.super1, 0.0);
+    run(&mut core, 9600);
+    let after = peak(&run(&mut core, 512));
+    assert!(after < before * 0.1, "filtered: {before} -> {after}");
+    // Routed away from deck 1: the tone is back.
+    e.set(&u.routes[0], 0.0);
+    run(&mut core, 4800);
+    assert!(peak(&run(&mut core, 512)) > before * 0.9);
+}

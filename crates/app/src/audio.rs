@@ -36,6 +36,11 @@ pub fn output_channels(device: Option<&str>) -> u16 {
 
 static ENGINE: OnceLock<Engine> = OnceLock::new();
 
+/// Whether the engine has been started.
+pub fn engine_running() -> bool {
+    ENGINE.get().is_some()
+}
+
 /// The engine, started on first use with the output settings.
 pub fn engine() -> &'static Engine {
     ENGINE.get_or_init(|| {
@@ -152,6 +157,11 @@ impl Player {
 
     fn e(&self) -> &'static Engine {
         engine()
+    }
+
+    /// The engine's controls of this player's channel.
+    pub fn controls(&self) -> &'static rekordcraft_engine::deck::DeckControls {
+        self.c()
     }
 
     fn c(&self) -> &'static rekordcraft_engine::deck::DeckControls {
@@ -420,4 +430,111 @@ impl Player {
     pub fn set_speed(&self, speed: f64) {
         set_if_changed(self.e(), &self.c().rate_ratio, speed.clamp(0.25, 4.0));
     }
+}
+
+/// Recording the mix: a thread takes the master from the engine and writes a 24-bit WAV.
+pub struct Recorder {
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<Result<(), String>>>,
+    pub path: PathBuf,
+    pub started: std::time::Instant,
+}
+
+/// Where recordings go: Music/rekordcraft/Recordings.
+pub fn recordings_dir() -> PathBuf {
+    dirs::audio_dir().or_else(dirs::home_dir).unwrap_or_else(|| PathBuf::from(".")).join("rekordcraft").join("Recordings")
+}
+
+impl Recorder {
+    /// Start recording the master into a new file in [`recordings_dir`].
+    pub fn start() -> Result<Recorder, String> {
+        let dir = recordings_dir();
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let name = chrono::Local::now().format("mix %Y-%m-%d %H-%M-%S.wav").to_string();
+        let path = dir.join(name);
+        let rate = engine().sample_rate().unwrap_or(48_000);
+        let mut file = std::io::BufWriter::new(std::fs::File::create(&path).map_err(|e| format!("{}: {e}", path.display()))?);
+        use std::io::Write;
+        file.write_all(&wav_header(rate, 0)).map_err(|e| e.to_string())?;
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop2 = stop.clone();
+        engine().set_recording(true);
+        let thread = std::thread::spawn(move || -> Result<(), String> {
+            use std::io::{Seek, SeekFrom};
+            let mut frames = Vec::with_capacity(48_000);
+            let mut bytes: u64 = 0;
+            let mut out = Vec::with_capacity(48_000 * 6);
+            loop {
+                let last = stop2.load(std::sync::atomic::Ordering::Relaxed);
+                if last {
+                    engine().set_recording(false);
+                }
+                frames.clear();
+                engine().take_recorded(&mut frames);
+                out.clear();
+                for f in &frames {
+                    for x in f {
+                        let v = (x.clamp(-1.0, 1.0) * 8_388_607.0).round() as i32;
+                        out.extend_from_slice(&v.to_le_bytes()[..3]);
+                    }
+                }
+                // A WAV file stops at 4 GiB.
+                if bytes + out.len() as u64 > u64::from(u32::MAX) - 64 {
+                    engine().set_recording(false);
+                    break;
+                }
+                file.write_all(&out).map_err(|e| e.to_string())?;
+                bytes += out.len() as u64;
+                if last {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            file.flush().map_err(|e| e.to_string())?;
+            let mut f = file.into_inner().map_err(|e| e.to_string())?;
+            f.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
+            f.write_all(&wav_header(rate, bytes as u32)).map_err(|e| e.to_string())?;
+            Ok(())
+        });
+        Ok(Recorder { stop, thread: Some(thread), path, started: std::time::Instant::now() })
+    }
+
+    /// Stop and finish the file.
+    pub fn stop(mut self) -> Result<PathBuf, String> {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        match self.thread.take().map(|t| t.join()) {
+            Some(Ok(Ok(()))) | None => Ok(self.path.clone()),
+            Some(Ok(Err(e))) => Err(e),
+            Some(Err(_)) => Err("the recording thread failed".into()),
+        }
+    }
+}
+
+impl Drop for Recorder {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+/// A 24-bit stereo PCM WAV header for `data` bytes of samples.
+fn wav_header(rate: u32, data: u32) -> [u8; 44] {
+    let mut h = [0u8; 44];
+    let block = 2 * 3;
+    h[0..4].copy_from_slice(b"RIFF");
+    h[4..8].copy_from_slice(&data.saturating_add(36).to_le_bytes());
+    h[8..12].copy_from_slice(b"WAVE");
+    h[12..16].copy_from_slice(b"fmt ");
+    h[16..20].copy_from_slice(&16u32.to_le_bytes());
+    h[20..22].copy_from_slice(&1u16.to_le_bytes());
+    h[22..24].copy_from_slice(&2u16.to_le_bytes());
+    h[24..28].copy_from_slice(&rate.to_le_bytes());
+    h[28..32].copy_from_slice(&(rate * block).to_le_bytes());
+    h[32..34].copy_from_slice(&(block as u16).to_le_bytes());
+    h[34..36].copy_from_slice(&24u16.to_le_bytes());
+    h[36..40].copy_from_slice(b"data");
+    h[40..44].copy_from_slice(&data.to_le_bytes());
+    h
 }
