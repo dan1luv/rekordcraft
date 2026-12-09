@@ -1148,6 +1148,8 @@ impl App {
             ui.add_space(14.0);
             if self.performance() {
                 self.perf_layout_menu(ui);
+                ui.add_space(14.0);
+                self.perf_panel_icons(ui);
             } else {
                 self.layout_menu(ui);
             }
@@ -1575,7 +1577,8 @@ impl eframe::App for App {
         }
         egui::Panel::top("top").frame(theme::bar_frame()).show(ui, |ui| self.top_bar(ui));
         if self.performance() {
-            egui::Panel::top("deck").frame(theme::deck_frame()).show(ui, |ui| self.perf_panel(ui));
+            let h = self.perf_height(ui.available_width());
+            egui::Panel::top("perf").resizable(false).exact_size(h).frame(theme::deck_frame()).show(ui, |ui| self.perf_panel(ui));
         } else if self.prefs.player_layout != deck::PlayerLayout::FullBrowser {
             egui::Panel::top("deck").frame(theme::deck_frame()).show(ui, |ui| self.decks(ui));
         }
