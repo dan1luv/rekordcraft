@@ -1,7 +1,8 @@
 //! One playback channel: a deck, the preview deck or a sampler. Its controls carry Mixxx's
 //! names; the audio-thread half renders the track with the tempo, loops and cue logic.
 
-use crate::control::{Behavior, ButtonMode, Control, ControlId, Registry};
+use crate::control::{Behavior, ButtonMode, ConfigKey, Control, ControlId, Registry};
+use crate::dsp::{Filter, Isolator};
 use std::sync::Arc;
 
 /// Beat-loop and beat-jump sizes Mixxx offers as controls (`beatloop_4_toggle`).
@@ -100,6 +101,14 @@ pub struct DeckControls {
     pub vu_meter_left: Arc<Control>,
     pub vu_meter_right: Arc<Control>,
     pub peak_indicator: Arc<Control>,
+    /// `[EqualizerRack1_[ChannelN]_Effect1]`: parameter1–3 (low, mid, high), button_parameter1–3
+    /// (kills), enabled.
+    pub eq: [Arc<Control>; 3],
+    pub eq_kill: [Arc<Control>; 3],
+    pub eq_enabled: Arc<Control>,
+    /// `[QuickEffectRack1_[ChannelN]]`: super1 (the filter knob), enabled.
+    pub filter: Arc<Control>,
+    pub filter_enabled: Arc<Control>,
 }
 
 impl DeckControls {
@@ -109,6 +118,10 @@ impl DeckControls {
         let out = |item: &str| r.add(group, item, Behavior::Plain, 0.0, false);
         let btn = |item: &str| ev(item, Behavior::BUTTON, 0.0);
         let tog = |item: &str| ev(item, Behavior::TOGGLE, 0.0);
+        let eq_group = format!("[EqualizerRack1_{group}_Effect1]");
+        let qfx_group = format!("[QuickEffectRack1_{group}]");
+        // EQ gains 0..4 (kill to +12 dB), unity at the knob's centre: Mixxx's EQ parameters.
+        let eq_knob = Behavior::AudioTaper { min_db: -12.0, max_db: crate::control::ratio2db(4.0), neutral: 0.5 };
         let mut beatloops = Vec::new();
         for b in BEAT_SIZES {
             let n = size_name(b);
@@ -188,7 +201,19 @@ impl DeckControls {
             vu_meter_left: out("vu_meter_left"),
             vu_meter_right: out("vu_meter_right"),
             peak_indicator: out("peak_indicator"),
+            eq: [1, 2, 3].map(|k| r.add(&eq_group, &format!("parameter{k}"), eq_knob, 1.0, false)),
+            eq_kill: [1, 2, 3].map(|k| r.add(&eq_group, &format!("button_parameter{k}"), Behavior::TOGGLE, 0.0, false)),
+            eq_enabled: r.add(&eq_group, "enabled", Behavior::TOGGLE, 1.0, false),
+            filter: r.add(&qfx_group, "super1", Behavior::pot(0.0, 1.0), 0.5, false),
+            filter_enabled: r.add(&qfx_group, "enabled", Behavior::TOGGLE, 1.0, false),
         };
+        // Names from before effect racks (Mixxx 1.x), still used by many mappings.
+        for (k, item) in ["filterLow", "filterMid", "filterHigh"].iter().enumerate() {
+            r.alias(ConfigKey::new(group, *item), c.eq[k].key.clone());
+            r.alias(ConfigKey::new(group, format!("{item}Kill")), c.eq_kill[k].key.clone());
+        }
+        r.alias(ConfigKey::new(group, "filterMed"), c.eq[1].key.clone());
+        r.alias(ConfigKey::new(format!("[QuickEffectRack1_{group}_Effect1]"), "enabled"), c.filter_enabled.key.clone());
         DeckControls { last: r.len() as ControlId - 1, ..c }
     }
 
@@ -246,7 +271,10 @@ pub struct Deck {
     /// fwd/back search speed, 0 when off.
     search: f64,
     /// Gain applied now, eased towards the target so knob moves do not click.
-    gain_now: f32,
+    pregain_now: f32,
+    fader_now: f32,
+    eq: Isolator,
+    filter: Filter,
     vu: [f32; 2],
     peak_hold: u32,
 }
@@ -267,7 +295,10 @@ impl Deck {
             cue_held: false,
             bend: 0.0,
             search: 0.0,
-            gain_now: 1.0,
+            pregain_now: 1.0,
+            fader_now: 1.0,
+            eq: Isolator::new(48_000.0),
+            filter: Filter::new(48_000.0),
             vu: [0.0; 2],
             peak_hold: 0,
         }
@@ -714,21 +745,44 @@ impl Deck {
         }
     }
 
-    /// The gain this channel wants (pregain × volume, muted), before the crossfader.
-    pub fn gain(&self) -> f32 {
-        if self.c.mute.get_bool() {
-            return 0.0;
+    /// The channel strip before the fader: pregain, EQ, filter. What PFL hears.
+    pub fn strip(&mut self, buf: &mut [f32], out_rate: u32) {
+        let rate = f64::from(out_rate);
+        let ease = 1.0 - (-1.0 / (out_rate as f32 * 0.005)).exp();
+        let pregain = self.c.pregain.get() as f32;
+        if pregain != 1.0 || self.pregain_now != 1.0 {
+            for fr in buf.chunks_exact_mut(2) {
+                self.pregain_now += (pregain - self.pregain_now) * ease;
+                if (self.pregain_now - pregain).abs() < 1e-6 {
+                    self.pregain_now = pregain;
+                }
+                fr[0] *= self.pregain_now;
+                fr[1] *= self.pregain_now;
+            }
         }
-        (self.c.pregain.get() * self.c.volume.get()) as f32
+        let gains: [f32; 3] = if self.c.eq_enabled.get_bool() {
+            std::array::from_fn(|k| if self.c.eq_kill[k].get_bool() { 0.0 } else { self.c.eq[k].get() as f32 })
+        } else {
+            [1.0; 3]
+        };
+        self.eq.configure(rate, crate::dsp::EQ_LOW_HZ, crate::dsp::EQ_HIGH_HZ);
+        if !self.eq.is_flat(gains) {
+            self.eq.process(buf, gains);
+        }
+        let knob = if self.c.filter_enabled.get_bool() { self.c.filter.get() } else { 0.5 };
+        if !self.filter.is_idle(knob) {
+            self.filter.process(buf, knob, rate);
+        }
     }
 
-    /// Apply `target` gain to the rendered buffer, eased per frame.
-    pub fn apply_gain(&mut self, buf: &mut [f32], target: f32, out_rate: u32) {
+    /// The fader's gain (volume, mute) times the crossfader's `xf`, eased per frame.
+    pub fn fader(&mut self, buf: &mut [f32], xf: f32, out_rate: u32) {
+        let target = if self.c.mute.get_bool() { 0.0 } else { self.c.volume.get() as f32 * xf };
         let ease = 1.0 - (-1.0 / (out_rate as f32 * 0.005)).exp();
         for fr in buf.chunks_exact_mut(2) {
-            self.gain_now += (target - self.gain_now) * ease;
-            fr[0] *= self.gain_now;
-            fr[1] *= self.gain_now;
+            self.fader_now += (target - self.fader_now) * ease;
+            fr[0] *= self.fader_now;
+            fr[1] *= self.fader_now;
         }
     }
 

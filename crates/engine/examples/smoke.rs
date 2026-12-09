@@ -6,7 +6,7 @@ use rekordcraft_engine::{Channel, Engine};
 use std::sync::Arc;
 
 fn main() {
-    let e = Engine::start(None, 256);
+    let e = Engine::start(&rekordcraft_engine::OutputConfig { buffer: 256, ..Default::default() });
     if let Some(err) = e.error() {
         eprintln!("output failed: {err}");
         std::process::exit(1);

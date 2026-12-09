@@ -16,14 +16,33 @@ pub use rekordcraft_engine::{CLICK_LEVEL, CLICK_SOUND};
 /// (0: the device's default). Read when the engine starts, so at the next start.
 pub static OUTPUT_DEVICE: Mutex<Option<String>> = Mutex::new(None);
 pub static BUFFER_FRAMES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// Output pairs of the master and the headphones; changed at once on a running engine.
+static ROUTING: Mutex<(u8, Option<u8>)> = Mutex::new((0, None));
+
+/// Route the master and the headphones to output pairs (0 = channels 1–2).
+pub fn set_routing(main_pair: u8, head_pair: Option<u8>) {
+    if let Ok(mut r) = ROUTING.lock() {
+        *r = (main_pair, head_pair);
+    }
+    if let Some(e) = ENGINE.get() {
+        e.set_routing(main_pair, head_pair);
+    }
+}
+
+/// The most output channels a device offers.
+pub fn output_channels(device: Option<&str>) -> u16 {
+    rekordcraft_engine::output_channels(device)
+}
 
 static ENGINE: OnceLock<Engine> = OnceLock::new();
 
 /// The engine, started on first use with the output settings.
 pub fn engine() -> &'static Engine {
     ENGINE.get_or_init(|| {
-        let dev = OUTPUT_DEVICE.lock().ok().and_then(|g| g.clone());
-        Engine::start(dev.as_deref(), BUFFER_FRAMES.load(std::sync::atomic::Ordering::Relaxed))
+        let device = OUTPUT_DEVICE.lock().ok().and_then(|g| g.clone());
+        let (main_pair, head_pair) = ROUTING.lock().map(|r| *r).unwrap_or((0, None));
+        let buffer = BUFFER_FRAMES.load(std::sync::atomic::Ordering::Relaxed);
+        Engine::start(&rekordcraft_engine::OutputConfig { device, buffer, main_pair, head_pair })
     })
 }
 

@@ -236,6 +236,9 @@ pub struct Settings {
     pub output_device: Option<String>,
     /// Buffer size in frames (0: the device's default).
     pub buffer: u32,
+    /// Output pair of the master (0 = channels 1–2) and of the headphones (None: no phones).
+    pub main_pair: u8,
+    pub head_pair: Option<u8>,
     pub click_sound: u8,
     pub click_level: u8,
     // Analysis
@@ -292,6 +295,8 @@ impl Default for Settings {
             tree_counts: true,
             output_device: None,
             buffer: 0,
+            main_pair: 0,
+            head_pair: None,
             click_sound: 0,
             click_level: 1,
             bpm_lo: 70,
@@ -347,6 +352,7 @@ impl Settings {
             *d = self.output_device.clone();
         }
         audio::BUFFER_FRAMES.store(self.buffer, Relaxed);
+        audio::set_routing(self.main_pair, self.head_pair);
         rekordcraft_core::beat::set_bpm_range(f32::from(self.bpm_lo), f32::from(self.bpm_hi));
         rekordcraft_core::analysis::ANALYZE_KEY.store(self.analyze_key, Relaxed);
         rekordcraft_core::analysis::ANALYZE_PHRASE.store(self.analyze_phrase, Relaxed);
