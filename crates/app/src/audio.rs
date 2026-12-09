@@ -109,6 +109,28 @@ pub struct Player {
     grid_sig: Option<(usize, u64)>,
     /// The cues last published to the engine.
     cues_sig: Option<u64>,
+    /// The playhead the GUI shows, carried forward between the engine's buffers.
+    smooth: std::cell::Cell<Option<Smooth>>,
+}
+
+/// The engine publishes the position once per audio buffer. Drawn as is, the waveform moves in
+/// steps of a buffer, unevenly against the screen's frames: on Windows (WASAPI, 10–30 ms
+/// buffers that arrive in bursts) it visibly jumps. As Mixxx does, the GUI runs its own clock
+/// at the playing speed between buffers and pulls it gently toward each new engine position.
+#[derive(Clone, Copy)]
+struct Smooth {
+    /// Shown position (seconds) at `at`.
+    shown: f64,
+    at: std::time::Instant,
+    /// The engine's position last seen.
+    raw: f64,
+}
+
+impl Smooth {
+    /// A gap larger than this is a seek, a loop or a jump: shown at once.
+    const SNAP_S: f64 = 0.05;
+    /// Share of the gap to the engine's position closed at each of its buffers.
+    const PULL: f64 = 0.25;
 }
 
 impl Player {
@@ -125,7 +147,7 @@ impl Player {
 
     fn on(ch: Channel, waves: bool) -> Self {
         let e = engine();
-        Player { ch, error: e.error(), track_id: None, loading: None, wave: None, waves, rate: 0, frames: 0, scrub: None, grid_sig: None, cues_sig: None }
+        Player { ch, error: e.error(), track_id: None, loading: None, wave: None, waves, rate: 0, frames: 0, scrub: None, grid_sig: None, cues_sig: None, smooth: std::cell::Cell::new(None) }
     }
 
     fn e(&self) -> &'static Engine {
@@ -213,8 +235,32 @@ impl Player {
         }
     }
 
+    /// The playhead as the GUI shows it: the engine's position, moving smoothly between its
+    /// buffers while playing (see [`Smooth`]).
     pub fn position_s(&self) -> f64 {
-        self.c().playposition.get() * self.duration_s()
+        let raw = self.c().playposition.get() * self.duration_s();
+        let now = std::time::Instant::now();
+        let c = self.c();
+        let speed = if c.reverse.get_bool() { -1.0 } else { 1.0 } * c.rate_ratio.get();
+        let moving = self.is_playing() && self.scrub.is_none() && speed != 0.0;
+        let shown = match self.smooth.get() {
+            Some(s) if moving => {
+                // Never carry forward more than a few buffers, should the engine stall.
+                let dt = now.duration_since(s.at).as_secs_f64().min(0.1);
+                let ahead = s.shown + dt * speed;
+                if raw == s.raw {
+                    ahead
+                } else if (raw - ahead).abs() > Smooth::SNAP_S {
+                    raw
+                } else {
+                    ahead + (raw - ahead) * Smooth::PULL
+                }
+            }
+            _ => raw,
+        };
+        let shown = shown.clamp(0.0, self.duration_s());
+        self.smooth.set(Some(Smooth { shown, at: now, raw }));
+        shown
     }
 
     pub fn duration_s(&self) -> f64 {

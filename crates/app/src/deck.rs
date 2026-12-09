@@ -1099,7 +1099,8 @@ impl App {
         let left = band.left() - (TAB_W + 10.0);
         let width = band.right() - left;
         let cy = band.top() + TAB_H;
-        let at = |frac: f32, w: f32, h: f32| egui::Rect::from_min_size(egui::pos2(left + frac * width, cy - h / 2.0), Vec2::new(w, h));
+        let row = RowPlacer::new(left, width, cy, band.left());
+        let at = |frac: f32, w: f32, h: f32| row.at(frac, w, h);
         let dark = Color32::from_gray(0x2a);
         let enabled = v.loaded;
         let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_min_max(egui::pos2(left, band.top()), egui::pos2(band.right(), cy + 26.0))));
@@ -1108,9 +1109,11 @@ impl App {
         // Hot cue pads A–H: a dark box; set cues light up green with a black letter. Hover a set
         // pad for its × (top right) to delete it.
         let mut delete_hot: Option<u32> = None;
+        // The eight pads are placed as one block, so what follows starts after the last.
+        let pads = at(0.313, 7.0 * 32.0 + 25.0, 25.0);
         for n in 1..=8u32 {
             let existing = v.cues.iter().find(|c| c.hot_cue == n).cloned();
-            let outer = at(0.313, 25.0, 25.0).translate(Vec2::new((n - 1) as f32 * 32.0, 0.0));
+            let outer = egui::Rect::from_min_size(pads.min, Vec2::splat(25.0)).translate(Vec2::new((n - 1) as f32 * 32.0, 0.0));
             let r = ui.interact(outer, ui.scope_id().with(("hot-pad", n)), if enabled { egui::Sense::click() } else { egui::Sense::hover() });
             let p = ui.painter();
             p.rect_filled(outer, 2.0, Color32::from_gray(0x0c));
@@ -1306,6 +1309,38 @@ const LEFT_W: f32 = 79.0;
 const SIDE_W: f32 = 208.0;
 /// Title, times and overview above the detail waveform.
 const HEADER_H: f32 = 84.0;
+/// Places the controls of the CUE/LOOP and GRID rows: each at its share of the row's width,
+/// as in rekordbox, but never left of the end of the one before it. On a narrow window
+/// (a small screen, or Windows scaling at 125% or more) the shares shrink while the controls
+/// keep their size, and they would otherwise overlap each other and the tabs.
+struct RowPlacer {
+    left: f32,
+    width: f32,
+    cy: f32,
+    next: std::cell::Cell<f32>,
+}
+
+impl RowPlacer {
+    /// Least space between two controls pushed together.
+    const GAP: f32 = 5.0;
+
+    fn new(left: f32, width: f32, cy: f32, start: f32) -> Self {
+        Self { left, width, cy, next: std::cell::Cell::new(start) }
+    }
+
+    /// Where a control at `frac` would start, without placing it.
+    fn x(&self, frac: f32) -> f32 {
+        (self.left + frac * self.width).max(self.next.get())
+    }
+
+    /// Place the next control, `w` by `h`, centred on the row; call in left-to-right order.
+    fn at(&self, frac: f32, w: f32, h: f32) -> egui::Rect {
+        let x = self.x(frac);
+        self.next.set(x + w + Self::GAP);
+        egui::Rect::from_min_size(egui::pos2(x, self.cy - h / 2.0), Vec2::new(w, h))
+    }
+}
+
 /// The CUE/LOOP | GRID tabs.
 const TAB_W: f32 = 82.0;
 const TAB_H: f32 = 24.0;
@@ -1776,7 +1811,8 @@ impl App {
         let left = band.left() - (TAB_W + 10.0);
         let width = band.right() - left;
         let cy = band.top() + TAB_H;
-        let at = |frac: f32, w: f32, h: f32| egui::Rect::from_min_size(egui::pos2(left + frac * width, cy - h / 2.0), Vec2::new(w, h));
+        let row = RowPlacer::new(left, width, cy, band.left());
+        let at = |frac: f32, w: f32, h: f32| row.at(frac, w, h);
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_min_max(egui::pos2(left, band.top()), egui::pos2(band.right(), cy + 26.0))));
         let ui = &mut child;
         let has = a.is_some();
@@ -1785,7 +1821,8 @@ impl App {
         let fine = ui.input(|i| i.modifiers.shift);
         let box_fill = Color32::from_gray(0x2a);
         let caption = |ui: &egui::Ui, frac: f32, text: &str| {
-            ui.painter().text(egui::pos2(left + frac * width, cy - 18.0), egui::Align2::LEFT_CENTER, text, theme::bold(9.5), Color32::from_gray(0xd8));
+            // Over the control that follows it, wherever that control is pushed to.
+            ui.painter().text(egui::pos2(row.x(frac), cy - 18.0), egui::Align2::LEFT_CENTER, text, theme::bold(9.5), Color32::from_gray(0xd8));
         };
         caption(ui, 0.0569, "GRID EDIT");
         let icon_color = |enabled: bool, hovered: bool| {
