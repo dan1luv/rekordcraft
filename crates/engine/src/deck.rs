@@ -1,0 +1,797 @@
+//! One playback channel: a deck, the preview deck or a sampler. Its controls carry Mixxx's
+//! names; the audio-thread half renders the track with the tempo, loops and cue logic.
+
+use crate::control::{Behavior, ButtonMode, Control, ControlId, Registry};
+use std::sync::Arc;
+
+/// Beat-loop and beat-jump sizes Mixxx offers as controls (`beatloop_4_toggle`).
+pub const BEAT_SIZES: [f64; 15] = [0.03125, 0.0625, 0.125, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0, 256.0, 512.0];
+
+/// Rate change of the temp (pitch bend) and perm buttons, in percent: coarse, fine.
+const RATE_TEMP: (f64, f64) = (4.0, 2.0);
+const RATE_PERM: (f64, f64) = (0.5, 0.05);
+/// Speed of fwd/back search.
+const SEARCH_SPEED: f64 = 4.0;
+
+pub fn size_name(b: f64) -> String {
+    // Mixxx writes 0.5 as "0.5" and 4 as "4".
+    if b.fract() == 0.0 {
+        format!("{}", b as i64)
+    } else {
+        format!("{b}")
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    Deck,
+    Preview,
+    Sampler,
+}
+
+/// The controls of one channel.
+pub struct DeckControls {
+    pub group: String,
+    pub kind: Kind,
+    pub first: ControlId,
+    pub last: ControlId,
+    pub play: Arc<Control>,
+    pub play_indicator: Arc<Control>,
+    pub play_latched: Arc<Control>,
+    pub cue_default: Arc<Control>,
+    pub cue_point: Arc<Control>,
+    pub cue_indicator: Arc<Control>,
+    pub cue_set: Arc<Control>,
+    pub cue_goto: Arc<Control>,
+    pub cue_gotoandplay: Arc<Control>,
+    pub cue_gotoandstop: Arc<Control>,
+    pub cue_preview: Arc<Control>,
+    pub start: Arc<Control>,
+    pub end: Arc<Control>,
+    pub start_play: Arc<Control>,
+    pub start_stop: Arc<Control>,
+    pub stop: Arc<Control>,
+    pub eject: Arc<Control>,
+    pub playposition: Arc<Control>,
+    pub duration: Arc<Control>,
+    pub track_loaded: Arc<Control>,
+    pub track_samplerate: Arc<Control>,
+    pub track_samples: Arc<Control>,
+    pub end_of_track: Arc<Control>,
+    pub rate: Arc<Control>,
+    pub rate_range: Arc<Control>,
+    pub rate_dir: Arc<Control>,
+    pub rate_ratio: Arc<Control>,
+    pub rate_temp: [Arc<Control>; 4],
+    pub rate_perm: [Arc<Control>; 4],
+    pub reverse: Arc<Control>,
+    pub fwd: Arc<Control>,
+    pub back: Arc<Control>,
+    pub keylock: Arc<Control>,
+    pub quantize: Arc<Control>,
+    pub bpm: Arc<Control>,
+    pub file_bpm: Arc<Control>,
+    pub beat_active: Arc<Control>,
+    pub loop_in: Arc<Control>,
+    pub loop_out: Arc<Control>,
+    pub loop_start: Arc<Control>,
+    pub loop_end: Arc<Control>,
+    pub loop_enabled: Arc<Control>,
+    pub reloop_toggle: Arc<Control>,
+    pub reloop_exit: Arc<Control>,
+    pub reloop_andstop: Arc<Control>,
+    pub loop_halve: Arc<Control>,
+    pub loop_double: Arc<Control>,
+    pub beatloop_size: Arc<Control>,
+    pub beatloop_activate: Arc<Control>,
+    pub beatloop_toggle: Arc<Control>,
+    pub beatjump_size: Arc<Control>,
+    pub beatjump_forward: Arc<Control>,
+    pub beatjump_backward: Arc<Control>,
+    /// Per size: `beatloop_N_toggle`, `beatloop_N_activate`, `beatloop_N_enabled`,
+    /// `beatjump_N_forward`, `beatjump_N_backward`.
+    pub beatloops: Vec<[Arc<Control>; 5]>,
+    pub pregain: Arc<Control>,
+    pub volume: Arc<Control>,
+    pub mute: Arc<Control>,
+    pub orientation: Arc<Control>,
+    pub pfl: Arc<Control>,
+    pub vu_meter: Arc<Control>,
+    pub vu_meter_left: Arc<Control>,
+    pub vu_meter_right: Arc<Control>,
+    pub peak_indicator: Arc<Control>,
+}
+
+impl DeckControls {
+    pub fn new(r: &Registry, group: &str, kind: Kind, orientation: f64) -> Self {
+        let first = r.len() as ControlId;
+        let ev = |item: &str, b: Behavior, d: f64| r.add(group, item, b, d, true);
+        let out = |item: &str| r.add(group, item, Behavior::Plain, 0.0, false);
+        let btn = |item: &str| ev(item, Behavior::BUTTON, 0.0);
+        let tog = |item: &str| ev(item, Behavior::TOGGLE, 0.0);
+        let mut beatloops = Vec::new();
+        for b in BEAT_SIZES {
+            let n = size_name(b);
+            beatloops.push([
+                btn(&format!("beatloop_{n}_toggle")),
+                btn(&format!("beatloop_{n}_activate")),
+                out(&format!("beatloop_{n}_enabled")),
+                btn(&format!("beatjump_{n}_forward")),
+                btn(&format!("beatjump_{n}_backward")),
+            ]);
+        }
+        let c = DeckControls {
+            group: group.to_string(),
+            kind,
+            first,
+            last: first,
+            play: tog("play"),
+            play_indicator: out("play_indicator"),
+            play_latched: out("play_latched"),
+            cue_default: btn("cue_default"),
+            cue_point: ev("cue_point", Behavior::Plain, -1.0),
+            cue_indicator: out("cue_indicator"),
+            cue_set: btn("cue_set"),
+            cue_goto: btn("cue_goto"),
+            cue_gotoandplay: btn("cue_gotoandplay"),
+            cue_gotoandstop: btn("cue_gotoandstop"),
+            cue_preview: btn("cue_preview"),
+            start: btn("start"),
+            end: btn("end"),
+            start_play: btn("start_play"),
+            start_stop: btn("start_stop"),
+            stop: btn("stop"),
+            eject: btn("eject"),
+            playposition: ev("playposition", Behavior::Pot { min: 0.0, max: 1.0, oob: true }, 0.0),
+            duration: out("duration"),
+            track_loaded: out("track_loaded"),
+            track_samplerate: out("track_samplerate"),
+            track_samples: out("track_samples"),
+            end_of_track: out("end_of_track"),
+            rate: ev("rate", Behavior::Pot { min: -1.0, max: 1.0, oob: true }, 0.0),
+            rate_range: ev("rateRange", Behavior::pot(0.01, 4.0), 0.08),
+            rate_dir: ev("rate_dir", Behavior::Plain, 1.0),
+            rate_ratio: ev("rate_ratio", Behavior::Plain, 1.0),
+            rate_temp: [btn("rate_temp_down"), btn("rate_temp_down_small"), btn("rate_temp_up"), btn("rate_temp_up_small")],
+            rate_perm: [btn("rate_perm_down"), btn("rate_perm_down_small"), btn("rate_perm_up"), btn("rate_perm_up_small")],
+            reverse: btn("reverse"),
+            fwd: btn("fwd"),
+            back: btn("back"),
+            keylock: tog("keylock"),
+            quantize: tog("quantize"),
+            bpm: ev("bpm", Behavior::pot(0.0, 300.0), 0.0),
+            file_bpm: out("file_bpm"),
+            beat_active: out("beat_active"),
+            loop_in: btn("loop_in"),
+            loop_out: btn("loop_out"),
+            loop_start: ev("loop_start_position", Behavior::Plain, -1.0),
+            loop_end: ev("loop_end_position", Behavior::Plain, -1.0),
+            loop_enabled: tog("loop_enabled"),
+            reloop_toggle: btn("reloop_toggle"),
+            reloop_exit: btn("reloop_exit"),
+            reloop_andstop: btn("reloop_andstop"),
+            loop_halve: btn("loop_halve"),
+            loop_double: btn("loop_double"),
+            beatloop_size: ev("beatloop_size", Behavior::pot(BEAT_SIZES[0], 512.0), 4.0),
+            beatloop_activate: btn("beatloop_activate"),
+            beatloop_toggle: btn("beatloop_toggle"),
+            beatjump_size: ev("beatjump_size", Behavior::pot(BEAT_SIZES[0], 512.0), 4.0),
+            beatjump_forward: btn("beatjump_forward"),
+            beatjump_backward: btn("beatjump_backward"),
+            beatloops,
+            pregain: ev("pregain", Behavior::AudioTaper { min_db: -12.0, max_db: 12.0, neutral: 0.5 }, 1.0),
+            volume: ev("volume", Behavior::AudioTaper { min_db: -20.0, max_db: 0.0, neutral: 1.0 }, 1.0),
+            mute: ev("mute", Behavior::Button { mode: ButtonMode::PowerWindow, states: 2 }, 0.0),
+            orientation: ev("orientation", Behavior::Button { mode: ButtonMode::Toggle, states: 3 }, orientation),
+            pfl: tog("pfl"),
+            vu_meter: out("vu_meter"),
+            vu_meter_left: out("vu_meter_left"),
+            vu_meter_right: out("vu_meter_right"),
+            peak_indicator: out("peak_indicator"),
+        };
+        DeckControls { last: r.len() as ControlId - 1, ..c }
+    }
+
+    pub fn owns(&self, id: ControlId) -> bool {
+        (self.first..=self.last).contains(&id)
+    }
+}
+
+#[derive(Default, Clone, Copy)]
+pub struct Scrub {
+    pub target: f64,
+    vel: f64,
+    gain: f32,
+}
+
+/// Commands from the app that are not single control values.
+pub enum DeckCmd {
+    Load { samples: Arc<Vec<f32>>, rate: u32 },
+    Unload,
+    /// Seek to a position in source frames.
+    Seek(f64),
+    BeginScrub,
+    ScrubTo(f64),
+    EndScrub { play: bool },
+    /// Beat positions in source frames (the beat grid), and which are downbeats.
+    Beats(Arc<Vec<(f64, bool)>>),
+    /// Metronome on beats in source frames; empty turns it off.
+    Metronome(Arc<Vec<(f64, bool)>>),
+    /// A loop in source frames, or none.
+    Loop(Option<(f64, f64)>),
+}
+
+/// Memory the audio thread lets go of; dropped on another thread.
+pub enum Garbage {
+    Samples(Arc<Vec<f32>>),
+    Beats(Arc<Vec<(f64, bool)>>),
+}
+
+/// The audio-thread state of a channel.
+pub struct Deck {
+    pub c: Arc<DeckControls>,
+    samples: Arc<Vec<f32>>,
+    rate: u32,
+    pos: f64,
+    playing: bool,
+    looping: Option<(f64, f64)>,
+    scrub: Option<Scrub>,
+    beats: Arc<Vec<(f64, bool)>>,
+    clicks: Arc<Vec<(f64, bool)>>,
+    click: Option<(f32, f32, f32)>,
+    /// Held cue: playing from the cue point while the button is down.
+    cue_held: bool,
+    /// Pitch bend of the temp buttons, as a speed offset.
+    bend: f64,
+    /// fwd/back search speed, 0 when off.
+    search: f64,
+    /// Gain applied now, eased towards the target so knob moves do not click.
+    gain_now: f32,
+    vu: [f32; 2],
+    peak_hold: u32,
+}
+
+impl Deck {
+    pub fn new(c: Arc<DeckControls>) -> Self {
+        Deck {
+            c,
+            samples: Arc::new(Vec::new()),
+            rate: 0,
+            pos: 0.0,
+            playing: false,
+            looping: None,
+            scrub: None,
+            beats: Arc::new(Vec::new()),
+            clicks: Arc::new(Vec::new()),
+            click: None,
+            cue_held: false,
+            bend: 0.0,
+            search: 0.0,
+            gain_now: 1.0,
+            vu: [0.0; 2],
+            peak_hold: 0,
+        }
+    }
+
+    fn frames(&self) -> usize {
+        self.samples.len() / 2
+    }
+
+    fn loaded(&self) -> bool {
+        self.frames() >= 4 && self.rate > 0
+    }
+
+    /// Mixxx counts positions in samples of an interleaved stereo stream: frames × 2.
+    fn to_samples(f: f64) -> f64 {
+        f * 2.0
+    }
+
+    pub fn command(&mut self, cmd: DeckCmd, trash: &mut dyn FnMut(Garbage)) {
+        match cmd {
+            DeckCmd::Load { samples, rate } => {
+                trash(Garbage::Samples(std::mem::replace(&mut self.samples, samples)));
+                self.rate = rate;
+                self.pos = 0.0;
+                self.playing = false;
+                self.looping = None;
+                self.scrub = None;
+                self.cue_held = false;
+                self.c.cue_point.publish(-1.0);
+                self.c.loop_start.publish(-1.0);
+                self.c.loop_end.publish(-1.0);
+                let loaded = self.loaded();
+                self.c.track_loaded.publish(loaded as u8 as f64);
+                self.c.track_samplerate.publish(f64::from(rate));
+                self.c.track_samples.publish(self.samples.len() as f64);
+                self.c.duration.publish(if loaded { self.frames() as f64 / f64::from(rate) } else { 0.0 });
+            }
+            DeckCmd::Unload => {
+                trash(Garbage::Samples(std::mem::take(&mut self.samples)));
+                trash(Garbage::Beats(std::mem::take(&mut self.beats)));
+                trash(Garbage::Beats(std::mem::take(&mut self.clicks)));
+                self.rate = 0;
+                self.pos = 0.0;
+                self.playing = false;
+                self.looping = None;
+                self.scrub = None;
+                for c in [&self.c.track_loaded, &self.c.duration, &self.c.track_samplerate, &self.c.track_samples, &self.c.file_bpm, &self.c.bpm] {
+                    c.publish(0.0);
+                }
+                self.c.cue_point.publish(-1.0);
+            }
+            DeckCmd::Seek(f) => self.pos = f.clamp(0.0, self.frames() as f64),
+            DeckCmd::BeginScrub => self.scrub = Some(Scrub { target: self.pos, vel: 0.0, gain: 0.0 }),
+            DeckCmd::ScrubTo(f) => {
+                let max = self.frames() as f64;
+                if let Some(s) = self.scrub.as_mut() {
+                    s.target = f.clamp(0.0, max);
+                }
+            }
+            DeckCmd::EndScrub { play } => {
+                if let Some(s) = self.scrub.take() {
+                    self.pos = s.target;
+                }
+                self.playing = play && self.loaded();
+            }
+            DeckCmd::Beats(b) => trash(Garbage::Beats(std::mem::replace(&mut self.beats, b))),
+            DeckCmd::Metronome(b) => {
+                trash(Garbage::Beats(std::mem::replace(&mut self.clicks, b)));
+                self.click = None;
+            }
+            DeckCmd::Loop(l) => self.set_loop(l, l.is_some()),
+        }
+    }
+
+    // ---- beat grid ----
+
+    /// The position as a fractional beat index into the grid, extrapolating past its ends.
+    fn beat_index(&self, pos: f64) -> Option<f64> {
+        let b = &self.beats;
+        if b.len() < 2 {
+            return None;
+        }
+        let i = b.partition_point(|(f, _)| *f <= pos).clamp(1, b.len() - 1);
+        let (a, z) = (b[i - 1].0, b[i].0);
+        Some((i - 1) as f64 + (pos - a) / (z - a).max(1e-9))
+    }
+
+    fn beat_pos(&self, idx: f64) -> Option<f64> {
+        let b = &self.beats;
+        if b.len() < 2 {
+            return None;
+        }
+        let i = (idx.floor().max(0.0) as usize).min(b.len() - 2);
+        let (a, z) = (b[i].0, b[i + 1].0);
+        Some(a + (idx - i as f64) * (z - a))
+    }
+
+    fn nearest_beat(&self, pos: f64) -> f64 {
+        self.beat_index(pos).and_then(|i| self.beat_pos(i.round())).unwrap_or(pos)
+    }
+
+    fn quantized(&self, pos: f64) -> f64 {
+        if self.c.quantize.get_bool() {
+            self.nearest_beat(pos)
+        } else {
+            pos
+        }
+    }
+
+    fn set_loop(&mut self, l: Option<(f64, f64)>, enable: bool) {
+        self.looping = l.filter(|(a, b)| b > a);
+        if let Some((a, b)) = self.looping {
+            self.c.loop_start.publish(Self::to_samples(a));
+            self.c.loop_end.publish(Self::to_samples(b));
+        }
+        if !enable {
+            self.looping = None;
+        }
+        self.c.loop_enabled.publish(self.looping.is_some() as u8 as f64);
+    }
+
+    /// The loop markers as frames (they stay set while the loop is off).
+    fn loop_markers(&self) -> Option<(f64, f64)> {
+        let (a, b) = (self.c.loop_start.get(), self.c.loop_end.get());
+        (a >= 0.0 && b > a).then_some((a / 2.0, b / 2.0))
+    }
+
+    fn beatloop(&mut self, beats: f64, toggle: bool) {
+        if toggle && self.looping.is_some() && self.loop_beats().is_some_and(|n| (n - beats).abs() < 1e-6) {
+            self.set_loop(None, false);
+            return;
+        }
+        let start = if self.c.quantize.get_bool() {
+            self.beat_index(self.pos).and_then(|i| self.beat_pos(i.floor())).unwrap_or(self.pos)
+        } else {
+            self.pos
+        };
+        let end = self.beat_index(start).and_then(|i| self.beat_pos(i + beats));
+        let end = end.unwrap_or_else(|| {
+            let bpm = self.c.file_bpm.get();
+            let len = if bpm > 0.0 { 60.0 / bpm * f64::from(self.rate) * beats } else { f64::from(self.rate) * beats * 0.5 };
+            start + len
+        });
+        self.c.beatloop_size.publish(beats);
+        self.set_loop(Some((start, end)), true);
+    }
+
+    fn loop_beats(&self) -> Option<f64> {
+        let (a, b) = self.looping?;
+        Some(self.beat_index(b)? - self.beat_index(a)?)
+    }
+
+    fn beatjump(&mut self, beats: f64) {
+        let Some(to) = self.beat_index(self.pos).and_then(|i| self.beat_pos(i + beats)) else {
+            let bpm = self.c.file_bpm.get();
+            if bpm > 0.0 {
+                self.pos = (self.pos + beats * 60.0 / bpm * f64::from(self.rate)).clamp(0.0, self.frames() as f64);
+            }
+            return;
+        };
+        let d = to - self.pos;
+        self.pos = to.clamp(0.0, self.frames() as f64);
+        if let Some((a, b)) = self.looping {
+            self.set_loop(Some((a + d, b + d)), true);
+        }
+    }
+
+    fn speed(&self) -> f64 {
+        if self.search != 0.0 {
+            return self.search;
+        }
+        let dir = if self.c.reverse.get_bool() { -1.0 } else { 1.0 };
+        dir * (self.c.rate_ratio.get() + self.bend)
+    }
+
+    fn update_rate_ratio(&self) {
+        let r = 1.0 + self.c.rate_dir.get() * self.c.rate_range.get() * self.c.rate.get();
+        self.c.rate_ratio.publish(r);
+    }
+
+    /// React to a control written by the GUI or a controller.
+    pub fn event(&mut self, id: ControlId, v: f64) {
+        let c = self.c.clone();
+        let c = &*c;
+        let on = v != 0.0;
+        let max = self.frames() as f64;
+        if id == c.play.id {
+            if on && !self.loaded() {
+                c.play.publish(0.0);
+            } else {
+                self.playing = on;
+                self.cue_held = false;
+            }
+        } else if id == c.cue_default.id {
+            self.cue_cdj(on);
+        } else if id == c.cue_set.id && on {
+            c.cue_point.publish(Self::to_samples(self.quantized(self.pos)));
+        } else if id == c.cue_point.id {
+            // Written directly: nothing more to do.
+        } else if (id == c.cue_goto.id || id == c.cue_gotoandplay.id || id == c.cue_gotoandstop.id) && on {
+            let cue = c.cue_point.get();
+            if cue >= 0.0 {
+                self.pos = cue / 2.0;
+            }
+            if id == c.cue_gotoandplay.id {
+                self.playing = self.loaded();
+            } else if id == c.cue_gotoandstop.id {
+                self.playing = false;
+            }
+        } else if id == c.cue_preview.id {
+            if on && !self.playing {
+                self.cue_held = true;
+                self.playing = self.loaded();
+            } else if !on && self.cue_held {
+                self.cue_held = false;
+                self.playing = false;
+                let cue = c.cue_point.get();
+                if cue >= 0.0 {
+                    self.pos = cue / 2.0;
+                }
+            }
+        } else if (id == c.start.id || id == c.start_play.id || id == c.start_stop.id) && on {
+            self.pos = 0.0;
+            if id == c.start_play.id {
+                self.playing = self.loaded();
+            } else if id == c.start_stop.id {
+                self.playing = false;
+            }
+        } else if id == c.end.id && on {
+            self.pos = (max - 1.0).max(0.0);
+        } else if id == c.stop.id && on {
+            self.playing = false;
+        } else if id == c.playposition.id {
+            self.pos = (v * max).clamp(0.0, max);
+        } else if id == c.rate.id || id == c.rate_range.id || id == c.rate_dir.id {
+            self.update_rate_ratio();
+        } else if id == c.rate_ratio.id {
+            let range = c.rate_range.get().max(1e-6);
+            c.rate.publish(c.rate_dir.get() * (v - 1.0) / range);
+        } else if let Some(i) = c.rate_temp.iter().position(|x| x.id == id) {
+            let pct = if i % 2 == 0 { RATE_TEMP.0 } else { RATE_TEMP.1 };
+            let sign = if i < 2 { -1.0 } else { 1.0 };
+            self.bend = if on { sign * pct / 100.0 } else { 0.0 };
+        } else if let Some(i) = c.rate_perm.iter().position(|x| x.id == id) {
+            if on {
+                let pct = if i % 2 == 0 { RATE_PERM.0 } else { RATE_PERM.1 };
+                let sign = if i < 2 { -1.0 } else { 1.0 };
+                let r = c.rate.get() + c.rate_dir.get() * sign * pct / (100.0 * c.rate_range.get().max(1e-6));
+                c.rate.publish(r.clamp(-1.0, 1.0));
+                self.update_rate_ratio();
+            }
+        } else if id == c.fwd.id || id == c.back.id {
+            self.search = if on { if id == c.fwd.id { SEARCH_SPEED } else { -SEARCH_SPEED } } else { 0.0 };
+        } else if id == c.bpm.id {
+            let file = c.file_bpm.get();
+            if file > 0.0 && v > 0.0 {
+                c.rate_ratio.publish(v / file);
+                let range = c.rate_range.get().max(1e-6);
+                c.rate.publish(c.rate_dir.get() * (v / file - 1.0) / range);
+            }
+        } else if id == c.loop_in.id && on {
+            let a = self.quantized(self.pos);
+            let b = self.loop_markers().map(|(_, b)| b).filter(|b| *b > a);
+            c.loop_start.publish(Self::to_samples(a));
+            if b.is_none() {
+                c.loop_end.publish(-1.0);
+                self.set_loop(None, false);
+            }
+        } else if id == c.loop_out.id && on {
+            let a = c.loop_start.get() / 2.0;
+            let b = self.quantized(self.pos);
+            if a >= 0.0 && b > a {
+                self.set_loop(Some((a, b)), true);
+            }
+        } else if id == c.loop_start.id || id == c.loop_end.id {
+            if self.looping.is_some() {
+                self.looping = self.loop_markers();
+            }
+        } else if id == c.loop_enabled.id {
+            let m = self.loop_markers();
+            self.set_loop(m, on);
+        } else if (id == c.reloop_toggle.id || id == c.reloop_exit.id || id == c.reloop_andstop.id) && on {
+            if self.looping.is_some() && id != c.reloop_andstop.id {
+                self.set_loop(None, false);
+            } else if let Some((a, b)) = self.loop_markers() {
+                self.set_loop(Some((a, b)), true);
+                if self.pos > b || id == c.reloop_andstop.id {
+                    self.pos = a;
+                }
+                if id == c.reloop_andstop.id {
+                    self.playing = false;
+                }
+            }
+        } else if (id == c.loop_halve.id || id == c.loop_double.id) && on {
+            if let Some((a, b)) = self.loop_markers() {
+                let n = self.beat_index(b).zip(self.beat_index(a)).map(|(z, s)| z - s);
+                let half = id == c.loop_halve.id;
+                let end = match n.and_then(|n| self.beat_index(a).and_then(|s| self.beat_pos(s + if half { n / 2.0 } else { n * 2.0 }))) {
+                    Some(e) => e,
+                    None => a + (b - a) * if half { 0.5 } else { 2.0 },
+                };
+                if let Some(n) = n {
+                    c.beatloop_size.publish(if half { n / 2.0 } else { n * 2.0 });
+                } else {
+                    c.beatloop_size.publish(c.beatloop_size.get() * if half { 0.5 } else { 2.0 });
+                }
+                let enable = self.looping.is_some();
+                self.set_loop(Some((a, end)), true);
+                if !enable {
+                    self.set_loop(None, false);
+                    c.loop_end.publish(Self::to_samples(end));
+                }
+            } else {
+                let s = c.beatloop_size.get() * if id == c.loop_halve.id { 0.5 } else { 2.0 };
+                c.beatloop_size.publish(s.clamp(BEAT_SIZES[0], 512.0));
+            }
+        } else if (id == c.beatloop_activate.id || id == c.beatloop_toggle.id) && on {
+            let n = c.beatloop_size.get();
+            self.beatloop(n, id == c.beatloop_toggle.id);
+        } else if id == c.beatjump_forward.id && on {
+            self.beatjump(c.beatjump_size.get());
+        } else if id == c.beatjump_backward.id && on {
+            self.beatjump(-c.beatjump_size.get());
+        } else if let Some((i, k)) = c.beatloops.iter().enumerate().find_map(|(i, a)| a.iter().position(|x| x.id == id).map(|k| (i, k))) {
+            let n = BEAT_SIZES[i];
+            match k {
+                0 if on => self.beatloop(n, true),
+                1 if on => self.beatloop(n, false),
+                3 if on => self.beatjump(n),
+                4 if on => self.beatjump(-n),
+                _ => {}
+            }
+        } else if id == c.eject.id && on {
+            // The app owns loading: it sees `eject` and unloads.
+            self.playing = false;
+        }
+        self.c.play.publish(self.playing as u8 as f64);
+    }
+
+    /// CUE as on a CDJ: while playing, back to the cue point and stop; stopped on the cue
+    /// point, play while held; stopped elsewhere, set the cue point here.
+    fn cue_cdj(&mut self, pressed: bool) {
+        let cue = self.c.cue_point.get() / 2.0;
+        if pressed {
+            if !self.loaded() {
+                return;
+            }
+            if self.playing && !self.cue_held {
+                self.playing = false;
+                if cue >= 0.0 {
+                    self.pos = cue;
+                }
+            } else if cue >= 0.0 && (self.pos - cue).abs() < f64::from(self.rate) * 0.01 {
+                self.cue_held = true;
+                self.playing = true;
+            } else {
+                let at = self.quantized(self.pos);
+                self.c.cue_point.publish(Self::to_samples(at));
+                self.pos = at;
+            }
+        } else if self.cue_held {
+            self.cue_held = false;
+            // Play was pressed while holding: keep playing.
+            if self.c.play_latched.get_bool() {
+                self.c.play_latched.publish(0.0);
+            } else {
+                self.playing = false;
+                if cue >= 0.0 {
+                    self.pos = cue;
+                }
+            }
+        }
+    }
+
+    /// Render `out.len() / 2` stereo frames at `out_rate` (pre-fader).
+    pub fn render(&mut self, out: &mut [f32], out_rate: u32, click: (f32, f32, f32)) {
+        out.fill(0.0);
+        if !self.loaded() {
+            return;
+        }
+        let frames = self.frames();
+        let step = f64::from(self.rate) / f64::from(out_rate);
+        let samples = &self.samples;
+        if let Some(mut sc) = self.scrub {
+            // Follow the target like a platter under a hand: the speed eases towards the
+            // one that would reach the target in ~25 ms.
+            let lag = f64::from(out_rate) * 0.025;
+            let ease = 1.0 - (-1.0 / (f64::from(out_rate) * 0.008)).exp();
+            for o in out.chunks_exact_mut(2) {
+                let want = ((sc.target - self.pos) / lag).clamp(-8.0 * step, 8.0 * step);
+                sc.vel += (want - sc.vel) * ease;
+                self.pos = (self.pos + sc.vel).clamp(0.0, (frames - 3) as f64);
+                let speed = (sc.vel / step).abs() as f32;
+                sc.gain += ((speed * 3.0).min(1.0) - sc.gain) * 0.01;
+                let (l, r) = interp(samples, self.pos);
+                o[0] = l * sc.gain;
+                o[1] = r * sc.gain;
+            }
+            self.scrub = Some(sc);
+            return;
+        }
+        if !self.playing {
+            return;
+        }
+        let step = step * self.speed();
+        let clicks = self.clicks.clone();
+        let mut next_click = clicks.partition_point(|(f, _)| *f < self.pos);
+        let (hi, lo, cgain) = click;
+        let click_step = std::f32::consts::TAU / out_rate as f32;
+        let click_decay = (-1.0 / (out_rate as f32 * 0.012)).exp();
+        for o in out.chunks_exact_mut(2) {
+            if let Some((a, b)) = self.looping {
+                if step > 0.0 && self.pos >= b {
+                    self.pos = a + (self.pos - b) % (b - a);
+                    next_click = clicks.partition_point(|(f0, _)| *f0 < self.pos);
+                } else if step < 0.0 && self.pos < a {
+                    self.pos = b - (a - self.pos) % (b - a);
+                }
+            }
+            if self.pos >= (frames - 3) as f64 || self.pos < 0.0 {
+                if step >= 0.0 {
+                    self.playing = false;
+                    self.c.end_of_track.publish(1.0);
+                }
+                self.pos = self.pos.clamp(0.0, (frames - 3) as f64);
+                break;
+            }
+            let (mut l, mut r) = interp(samples, self.pos);
+            if let Some((at, down)) = clicks.get(next_click) {
+                if *at < self.pos + step {
+                    self.click = Some((0.0, if *down { hi } else { lo }, cgain));
+                    next_click += 1;
+                }
+            }
+            if let Some((ph, hz, g)) = self.click {
+                let v = ph.sin() * g;
+                l += v;
+                r += v;
+                self.click = (g > 0.002).then_some((ph + hz * click_step, hz, g * click_decay));
+            }
+            o[0] = l;
+            o[1] = r;
+            self.pos += step;
+        }
+    }
+
+    /// The gain this channel wants (pregain × volume, muted), before the crossfader.
+    pub fn gain(&self) -> f32 {
+        if self.c.mute.get_bool() {
+            return 0.0;
+        }
+        (self.c.pregain.get() * self.c.volume.get()) as f32
+    }
+
+    /// Apply `target` gain to the rendered buffer, eased per frame.
+    pub fn apply_gain(&mut self, buf: &mut [f32], target: f32, out_rate: u32) {
+        let ease = 1.0 - (-1.0 / (out_rate as f32 * 0.005)).exp();
+        for fr in buf.chunks_exact_mut(2) {
+            self.gain_now += (target - self.gain_now) * ease;
+            fr[0] *= self.gain_now;
+            fr[1] *= self.gain_now;
+        }
+    }
+
+    /// Publish position, meters and indicators after a buffer.
+    pub fn publish(&mut self, buf: &[f32], out_rate: u32) {
+        let c = &self.c;
+        let frames = self.frames();
+        let pos = self.scrub.map(|s| s.target).unwrap_or(self.pos);
+        c.playposition.publish(if frames > 0 { pos / frames as f64 } else { 0.0 });
+        c.play.publish(self.playing as u8 as f64);
+        c.play_indicator.publish(self.playing as u8 as f64);
+        let cue = c.cue_point.get();
+        c.cue_indicator.publish((cue >= 0.0 && !self.playing && (pos * 2.0 - cue).abs() < f64::from(self.rate) * 0.02) as u8 as f64);
+        let file_bpm = c.file_bpm.get();
+        c.bpm.publish(file_bpm * c.rate_ratio.get());
+        let beat = self.beat_index(pos).map(|i| i.rem_euclid(1.0) < 0.2).unwrap_or(false);
+        c.beat_active.publish((beat && self.loaded()) as u8 as f64);
+        if self.playing {
+            c.end_of_track.publish(0.0);
+        }
+        let lb = self.looping.and_then(|_| self.loop_beats());
+        for (i, a) in c.beatloops.iter().enumerate() {
+            a[2].publish(lb.is_some_and(|n| (n - BEAT_SIZES[i]).abs() < 1e-6) as u8 as f64);
+        }
+        // Meters: peak with a fall-off like Mixxx's VU (about 1/4 s to drop), clip lamp held 1 s.
+        let (mut pl, mut pr) = (0f32, 0f32);
+        for fr in buf.chunks_exact(2) {
+            pl = pl.max(fr[0].abs());
+            pr = pr.max(fr[1].abs());
+        }
+        let dur = (buf.len() / 2) as f32 / out_rate as f32;
+        let fall = (dur * 4.0).min(1.0);
+        for (v, p) in self.vu.iter_mut().zip([pl, pr]) {
+            *v = if p > *v { p } else { *v - (*v - p) * fall };
+        }
+        c.vu_meter_left.publish(f64::from(self.vu[0].min(1.0)));
+        c.vu_meter_right.publish(f64::from(self.vu[1].min(1.0)));
+        c.vu_meter.publish(f64::from(self.vu[0].max(self.vu[1]).min(1.0)));
+        if pl.max(pr) > 1.0 {
+            self.peak_hold = out_rate;
+        }
+        self.peak_hold = self.peak_hold.saturating_sub((buf.len() / 2) as u32);
+        c.peak_indicator.publish((self.peak_hold > 0) as u8 as f64);
+    }
+
+    pub fn pos_frames(&self) -> f64 {
+        self.pos
+    }
+}
+
+/// Cubic (Catmull-Rom) interpolation of a stereo frame at a fractional position.
+#[inline]
+fn interp(s: &[f32], pos: f64) -> (f32, f32) {
+    let i = pos as usize;
+    let t = (pos - i as f64) as f32;
+    let n = s.len() / 2;
+    let at = |k: isize, ch: usize| -> f32 {
+        let k = (i as isize + k).clamp(0, n as isize - 1) as usize;
+        s[k * 2 + ch]
+    };
+    let cr = |ch: usize| {
+        let (p0, p1, p2, p3) = (at(-1, ch), at(0, ch), at(1, ch), at(2, ch));
+        p1 + 0.5 * t * (p2 - p0 + t * (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3 + t * (3.0 * (p1 - p2) + p3 - p0)))
+    };
+    (cr(0), cr(1))
+}

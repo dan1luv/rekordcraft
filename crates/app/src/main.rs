@@ -648,13 +648,13 @@ impl App {
             editing: None,
             confirm: None,
             status,
-            player: audio::Player::new(),
+            player: audio::Player::deck(1),
             preview: audio::Player::preview(),
             preview_start: None,
             art_preview: None,
             deck: deck::Deck::default(),
             other_deck: deck::Deck::default(),
-            other_player: audio::Player::new(),
+            other_player: audio::Player::deck(1),
             active_no: 1,
             xfader: 0.5,
             prefs,
@@ -687,9 +687,7 @@ impl App {
             dupes: Vec::new(),
             menubar: menubar::MenuBar::install(cc),
         };
-        app.player.set_master(master_gain(app.prefs.master));
-        app.preview.set_master(master_gain(app.prefs.master));
-        app.other_player.set_master(master_gain(app.prefs.master));
+        audio::set_master(master_gain(app.prefs.master));
         // Tracks analysed before key detection existed: take keys from cached analysis.
         let ids: Vec<u32> = app.lib.tracks.iter().filter(|t| t.key.is_empty() && t.analyzed).map(|t| t.id).collect();
         for id in ids {
@@ -1148,7 +1146,7 @@ impl App {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(egui::RichText::new(chrono::Local::now().format("%H:%M").to_string()).font(theme::bold(11.0)).color(theme::TEXT));
                 ui.add_space(10.0);
-                cpu_graph(ui, self.player.cpu_load().max(self.preview.cpu_load()).max(self.other_player.cpu_load()));
+                cpu_graph(ui, audio::cpu_load());
                 ui.add_space(10.0);
                 self.level_meter(ui);
                 ui.add_space(6.0);
@@ -1236,9 +1234,7 @@ impl App {
         let k = k.clamp(0.0, 1.0);
         if (k - self.prefs.master).abs() > 1e-6 {
             self.prefs.master = k;
-            self.player.set_master(master_gain(k));
-            self.preview.set_master(master_gain(k));
-            self.other_player.set_master(master_gain(k));
+            audio::set_master(master_gain(k));
         }
         if resp.drag_stopped() || resp.double_clicked() || (resp.hovered() && ui.input(|i| i.smooth_scroll_delta.y != 0.0)) {
             self.save_prefs();
@@ -1275,11 +1271,9 @@ impl App {
 
     /// The master level: two thin bars, green to red.
     fn level_meter(&mut self, ui: &mut egui::Ui) {
-        let a = self.player.take_peak();
-        let b = self.preview.take_peak();
-        let c = self.other_player.take_peak();
+        let a = audio::take_master_peak();
         for k in 0..2 {
-            let p = a[k].max(b[k]).max(c[k]).min(1.0);
+            let p = a[k].min(1.0);
             self.meter[k] = if p > self.meter[k] { p } else { self.meter[k] * 0.85 };
         }
         let (rect, resp) = ui.allocate_exact_size(egui::vec2(120.0, 10.0), egui::Sense::hover());

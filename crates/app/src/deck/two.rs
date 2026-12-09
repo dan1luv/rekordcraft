@@ -160,22 +160,11 @@ fn icon_box(ui: &mut egui::Ui, rect: egui::Rect, id: &str, icon: RowIcon, fill: 
 }
 
 impl App {
-    /// Deck gains: master knob times the crossfader (2 PLAYER only).
+    /// The engine's crossfader follows the one on screen (2 PLAYER only; centred otherwise, so
+    /// one deck plays at full level). Deck 1 is on its left, deck 2 on its right.
     pub fn apply_gains(&self) {
-        let m = crate::master_gain(self.prefs.master);
         let two = self.prefs.player_layout == PlayerLayout::Two;
-        let x = self.xfader;
-        for n in [1u8, 2] {
-            let f = if !two {
-                1.0
-            } else if n == 1 {
-                (2.0 * (1.0 - x)).min(1.0)
-            } else {
-                (2.0 * x).min(1.0)
-            };
-            let p = if n == self.active_no { &self.player } else { &self.other_player };
-            p.set_master(m * f);
-        }
+        crate::audio::set_crossfader(if two { self.xfader } else { 0.5 });
     }
 
     pub fn two_player(&mut self, ui: &mut egui::Ui) {

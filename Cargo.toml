@@ -1,11 +1,11 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/app"]
+members = ["crates/core", "crates/engine", "crates/app"]
 
 [workspace.package]
 version = "0.8.1"
 edition = "2021"
-license = "MIT"
+license = "GPL-3.0-or-later"
 
 [profile.dev.package."*"]
 opt-level = 2

@@ -12,7 +12,7 @@
   <a href="https://github.com/dan1luv/rekordcraft/releases/latest"><img src="https://img.shields.io/github/v/release/dan1luv/rekordcraft?include_prereleases&label=download" alt="Download"></a>
   <img src="https://img.shields.io/badge/macOS-11%2B-black?logo=apple" alt="macOS 11+">
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?logo=windows" alt="Windows 10/11">
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/dan1luv/rekordcraft" alt="MIT license"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/dan1luv/rekordcraft" alt="GPL-3.0 license"></a>
 </p>
 
 <p align="center">
@@ -121,6 +121,6 @@ The format work stands on the public research of [Deep Symmetry (dysentery, crat
 
 ## License
 
-MIT, see [LICENSE](LICENSE).
+GPL-3.0-or-later, see [LICENSE](LICENSE). Version 0.9 moved from MIT to the GPL so that rekordcraft can use [Mixxx](https://mixxx.org)'s controller mappings and code (GPL-2.0-or-later). Releases up to 0.8.1 stay available under MIT; that licence text is kept in [docs/LICENSE-MIT-0.8.txt](docs/LICENSE-MIT-0.8.txt).
 
 rekordcraft is an independent project. It is not made by, endorsed by or connected with AlphaTheta or Pioneer DJ; rekordbox, CDJ and XDJ are their trademarks.

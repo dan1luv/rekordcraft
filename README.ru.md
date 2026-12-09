@@ -12,7 +12,7 @@
   <a href="https://github.com/dan1luv/rekordcraft/releases/latest"><img src="https://img.shields.io/github/v/release/dan1luv/rekordcraft?include_prereleases&label=download" alt="Скачать"></a>
   <img src="https://img.shields.io/badge/macOS-11%2B-black?logo=apple" alt="macOS 11+">
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?logo=windows" alt="Windows 10/11">
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/dan1luv/rekordcraft" alt="Лицензия MIT"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/dan1luv/rekordcraft" alt="Лицензия GPL-3.0"></a>
 </p>
 
 <p align="center">
@@ -121,6 +121,6 @@ scripts/release-windows.sh                  # добавляет .zip для Win
 
 ## Лицензия
 
-MIT, см. [LICENSE](LICENSE).
+GPL-3.0-or-later, см. [LICENSE](LICENSE). С версии 0.9 проект перешёл с MIT на GPL, чтобы использовать маппинги контроллеров и код [Mixxx](https://mixxx.org) (GPL-2.0-or-later). Релизы до 0.8.1 по-прежнему доступны под MIT; текст той лицензии сохранён в [docs/LICENSE-MIT-0.8.txt](docs/LICENSE-MIT-0.8.txt).
 
 rekordcraft — независимый проект. Он не создан, не одобрен и никак не связан с AlphaTheta или Pioneer DJ; rekordbox, CDJ и XDJ — их товарные знаки.
