@@ -6,7 +6,8 @@
 # The app is ad-hoc signed, not notarized: see "Install" in the README.
 set -e
 cd "$(dirname "$0")/.."
-cargo test --release
+# CI runs the tests in a job of their own and sets SKIP_TESTS.
+[ -n "$SKIP_TESTS" ] || cargo test --release
 rustup target add aarch64-apple-darwin x86_64-apple-darwin >/dev/null
 UNIVERSAL=1 sh scripts/bundle-macos.sh
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
