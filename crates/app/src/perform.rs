@@ -1228,7 +1228,7 @@ impl App {
     pub fn perf_panel_icons(&mut self, ui: &mut egui::Ui) {
         let recording = self.perf.recorder.is_some();
         for (k, tip, on) in [
-            (0, FX_LATER, true),
+            (0, "Hiding the effects is not ready yet", true),
             (1, "The sequencer is not ready yet", false),
             (2, "The sampler is not ready yet", false),
             (3, "Hiding the mixer is not ready yet", true),
@@ -1330,80 +1330,139 @@ const PAD_LOOPS: [f64; 8] = [0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0];
 const PAD_JUMPS: [f64; 4] = [1.0, 4.0, 16.0, 32.0];
 
 /// An FX unit as drawn: x offset, name, assigned channel, three effects with their beat value.
-type FxUnit = (f32, &'static str, u8, [(&'static str, &'static str); 3]);
-
-/// Shown on the controls that wait for the effects (stage 6).
-const FX_LATER: &str = "Effects are not ready yet";
-
-/// rekordbox's FX1 and FX2 units: channel assign, three effects with their knob and beat value,
-/// the beat FX and AUTO / TAP. Drawn as rekordbox does; they work once effects are in.
+/// rekordbox's FX1 and FX2 units, on the engine's effect units 1 and 2: channel assign, three
+/// effects each with its level knob (the slot's meta) and beat value, then the release FX and
+/// AUTO / TAP. A click on an effect's name turns it on; its arrow picks the effect.
 fn fx_rows(ui: &mut egui::Ui, r: Rect, u: f32) {
-    let p = ui.painter();
+    let p = ui.painter().clone();
     p.rect_filled(r, 0.0, DECK_BG);
     p.line_segment([r.left_bottom(), r.right_bottom()], Stroke::new(1.0, Color32::BLACK));
     let g = Grid { o: r.min, sx: u, sy: u };
     let y1 = 10.0;
     let y2 = 29.0;
     let small = theme::bold(7.0 * u);
-    let units: [FxUnit; 2] = [
-        (0.0, "FX1", 1, [("REVERB", "50%"), ("FILTER", "4"), ("SPIRAL", "1/2")]),
-        (692.0, "FX2", 2, [("DELAY", "1"), ("ECHO", "1"), ("SPIRAL", "1")]),
-    ];
-    for (ox, name, assigned, slots) in units {
+    let fx = &e().fx;
+    for (n, ox, name) in [(0usize, 0.0, "FX1"), (1, 692.0, "FX2")] {
+        let unit = &fx.units[n];
         if ox > 0.0 {
             p.line_segment([g.p(ox - 2.0, 0.0), g.p(ox - 2.0, 40.0)], Stroke::new(1.0, Color32::BLACK));
         }
         p.text(g.p(ox + 8.0, y1), egui::Align2::LEFT_CENTER, name, theme::bold(8.5 * u), Color32::from_gray(0x80));
-        // Channel assign: 1 2 S over 3 4 M.
-        for (k, label) in ["1", "2", "S", "3", "4", "M"].iter().enumerate() {
+        // Channel assign: 1 2 S over 3 4 M, one at a time as on rekordbox.
+        for (k, (label, route)) in [("1", Some(0)), ("2", Some(1)), ("S", None), ("3", Some(2)), ("4", Some(3)), ("M", Some(4))].into_iter().enumerate() {
             let x = ox + 72.0 + 14.0 * (k % 3) as f32;
             let y = if k < 3 { y1 } else { y2 };
             let b = g.r(x, y - 6.5, x + 12.0, y + 6.5);
-            let lit = *label == assigned.to_string().as_str();
+            let resp = ui.interact(b, ui.scope_id().with(("fx-assign", n, k)), Sense::click());
+            let lit = route.is_some_and(|i: usize| unit.routes[i].get_bool());
+            match route {
+                None => {
+                    resp.on_hover_text("The sampler is not ready yet");
+                }
+                Some(i) => {
+                    if resp.clicked() {
+                        for (j, c) in unit.routes.iter().enumerate().take(5) {
+                            e().set(c, (j == i && !lit) as u8 as f64);
+                        }
+                    }
+                    let tip = if i == 4 { "The master output".to_string() } else { format!("Deck {}", i + 1) };
+                    resp.on_hover_text(tip);
+                }
+            }
             let fill = if lit { theme::ACCENT } else { DECK_BG };
             p.rect_filled(b, 1.0, fill);
-            let col = if *label == "M" { Color32::from_gray(0x60) } else { Color32::WHITE };
-            p.text(b.center(), egui::Align2::CENTER_CENTER, *label, small.clone(), col);
+            let col = if route.is_none() { Color32::from_gray(0x60) } else { Color32::WHITE };
+            p.text(b.center(), egui::Align2::CENTER_CENTER, label, small.clone(), col);
         }
         // Multi / single FX mode.
         let m = g.r(ox + 144.0, y1 - 7.0, ox + 166.0, y1 + 7.0);
         p.rect_filled(m, 2.0, theme::ACCENT);
         p.text(m.center(), egui::Align2::CENTER_CENTER, "•••", small.clone(), Color32::WHITE);
+        ui.interact(m, ui.scope_id().with(("fx-multi", n)), Sense::hover()).on_hover_text("Multi mode: three effects");
         let one = g.r(ox + 144.0, y2 - 7.0, ox + 166.0, y2 + 7.0);
         p.rect_stroke(one, 2.0, Stroke::new(1.0, Color32::from_gray(0x8c)), egui::StrokeKind::Inside);
         p.text(one.center(), egui::Align2::CENTER_CENTER, "•", small.clone(), Color32::WHITE);
-        // Three effects: name with a menu arrow; knob, ‹ beat ›.
-        for (k, (fx, beat)) in slots.iter().enumerate() {
+        ui.interact(one, ui.scope_id().with(("fx-single", n)), Sense::hover()).on_hover_text("Single mode is not ready yet");
+        // Three effects: name (on / off) with its menu; level knob, ‹ beat ›.
+        for (k, sc) in unit.slots.iter().enumerate() {
             let x = ox + 176.0 + 103.0 * k as f32;
+            let loaded = rekordcraft_engine::fx::effect(sc.loaded_effect.get());
+            let on = sc.enabled.get_bool();
             let name_r = g.r(x, y1 - 7.0, x + 92.0, y1 + 7.0);
-            p.rect_filled(name_r, 1.5, BTN);
-            p.text(name_r.center() - Vec2::new(6.0 * u, 0.0), egui::Align2::CENTER_CENTER, *fx, small.clone(), Color32::WHITE);
-            chevron_down(p, Pos2::new(name_r.right() - 7.0 * u, name_r.center().y), 2.5 * u, Color32::WHITE);
-            let kc = g.p(x + 10.0, y2);
-            p.circle_stroke(kc, 5.0 * u, Stroke::new(1.2, Color32::from_gray(0x50)));
-            let a = std::f32::consts::PI * 1.5;
-            p.line_segment([kc + Vec2::new(a.cos(), a.sin()) * 1.5 * u, kc + Vec2::new(a.cos(), a.sin()) * 4.5 * u], Stroke::new(1.4, Color32::WHITE));
-            chevron(p, g.p(x + 34.0, y2), 3.0 * u, false, Color32::WHITE);
-            p.text(g.p(x + 61.0, y2), egui::Align2::CENTER_CENTER, *beat, small.clone(), Color32::WHITE);
-            chevron(p, g.p(x + 82.0, y2), 3.0 * u, true, Color32::WHITE);
+            let toggle_r = Rect::from_min_max(name_r.min, Pos2::new(name_r.right() - 14.0 * u, name_r.bottom()));
+            let resp = ui.interact(toggle_r, ui.scope_id().with(("fx-on", n, k)), Sense::click());
+            if resp.clicked() && loaded.is_some() {
+                e().set(&sc.enabled, (!on) as u8 as f64);
+            }
+            let fill = if on && loaded.is_some() { theme::ACCENT } else if resp.hovered() { BTN_HOVER } else { BTN };
+            p.rect_filled(name_r, 1.5, fill);
+            let label = loaded.map(|m| m.name.to_uppercase()).unwrap_or_else(|| "—".into());
+            p.text(name_r.center() - Vec2::new(6.0 * u, 0.0), egui::Align2::CENTER_CENTER, label, small.clone(), Color32::WHITE);
+            if let Some(m) = loaded {
+                resp.on_hover_text(m.description);
+            }
+            // The effect menu, on the arrow.
+            let arrow_r = Rect::from_min_max(Pos2::new(toggle_r.right(), name_r.top()), name_r.max);
+            let mut cu = ui.new_child(egui::UiBuilder::new().max_rect(arrow_r));
+            let btn = egui::Button::new("").fill(Color32::TRANSPARENT).stroke(Stroke::NONE).min_size(arrow_r.size());
+            let mut pick = None;
+            egui::containers::menu::MenuButton::from_button(btn).ui(&mut cu, |ui| {
+                ui.set_min_width(170.0);
+                theme::rb_menu_style(ui);
+                if theme::menu_tick(ui, loaded.is_none(), true, "None") {
+                    pick = Some(0);
+                    ui.close();
+                }
+                for (i, m) in rekordcraft_engine::fx::EFFECTS.iter().enumerate() {
+                    if theme::menu_tick(ui, loaded.is_some_and(|l| l.id == m.id), true, m.name) {
+                        pick = Some(i + 1);
+                        ui.close();
+                    }
+                }
+            });
+            if let Some(i) = pick {
+                fx.load(&e().controls, n, k, i);
+            }
+            chevron_down(&p, Pos2::new(name_r.right() - 7.0 * u, name_r.center().y), 2.5 * u, Color32::WHITE);
+            ui.push_id(("fx-knob", n, k), |ui| knob(ui, g.p(x + 10.0, y2), 5.0 * u, &sc.meta, "LEVEL/DEPTH"));
+            // The beat value, for effects that keep time.
+            let beat = loaded.and_then(|m| m.beat_param());
+            let steps = rekordcraft_engine::fx::BEATS.len();
+            let idx = beat.map(|b| (sc.params[b].get() * (steps - 1) as f64).round().clamp(0.0, (steps - 1) as f64) as usize);
+            let col = if beat.is_some() { Color32::WHITE } else { Color32::from_gray(0x60) };
+            for (dx, right, by) in [(34.0, false, -1i64), (82.0, true, 1)] {
+                let c = g.p(x + dx, y2);
+                let ar = Rect::from_center_size(c, Vec2::splat(12.0 * u));
+                let resp = ui.interact(ar, ui.scope_id().with(("fx-beat", n, k, right)), Sense::click());
+                if let (true, Some(b), Some(i)) = (resp.clicked(), beat, idx) {
+                    let to = (i as i64 + by).clamp(0, steps as i64 - 1) as f64;
+                    e().set(&sc.params[b], to / (steps - 1) as f64);
+                }
+                chevron(&p, c, 3.0 * u, right, if resp.hovered() && beat.is_some() { theme::ACCENT } else { col });
+            }
+            let text = idx.map(|i| rekordcraft_engine::fx::BEAT_LABELS[i]).unwrap_or("-");
+            p.text(g.p(x + 61.0, y2), egui::Align2::CENTER_CENTER, text, small.clone(), col);
         }
-        // Beat FX, AUTO and TAP.
+        // Release FX, AUTO and TAP.
         let bx = ox + 492.0;
         let bfx = g.r(bx, y1 - 7.0, bx + 76.0, y1 + 7.0);
         p.rect_stroke(bfx, 1.5, Stroke::new(1.0, Color32::from_gray(0x8c)), egui::StrokeKind::Inside);
         p.text(bfx.center(), egui::Align2::CENTER_CENTER, "VINYL BRAKE", small.clone(), Color32::WHITE);
-        chevron_down(p, Pos2::new(bfx.right() + 8.0 * u, bfx.center().y), 2.5 * u, Color32::WHITE);
-        chevron(p, g.p(bx + 14.0, y2), 3.0 * u, false, Color32::WHITE);
+        chevron_down(&p, Pos2::new(bfx.right() + 8.0 * u, bfx.center().y), 2.5 * u, Color32::WHITE);
+        chevron(&p, g.p(bx + 14.0, y2), 3.0 * u, false, Color32::WHITE);
         p.text(g.p(bx + 38.0, y2), egui::Align2::CENTER_CENTER, "3/4", small.clone(), Color32::WHITE);
-        chevron(p, g.p(bx + 62.0, y2), 3.0 * u, true, Color32::WHITE);
+        chevron(&p, g.p(bx + 62.0, y2), 3.0 * u, true, Color32::WHITE);
+        ui.interact(g.r(bx, y1 - 7.0, bx + 90.0, y2 + 7.0), ui.scope_id().with(("fx-release", n)), Sense::hover())
+            .on_hover_text("Release FX are not ready yet");
         let auto = g.r(ox + 588.0, y1 - 7.0, ox + 685.0, y1 + 7.0);
         p.rect_filled(auto, 1.5, theme::ACCENT);
         p.text(auto.center(), egui::Align2::CENTER_CENTER, "AUTO", small.clone(), Color32::WHITE);
+        ui.interact(auto, ui.scope_id().with(("fx-auto", n)), Sense::hover()).on_hover_text("Beat values follow the tempo of the assigned deck");
         let tap = g.r(ox + 588.0, y2 - 7.0, ox + 685.0, y2 + 7.0);
         p.rect_stroke(tap, 1.5, Stroke::new(1.0, Color32::from_gray(0x8c)), egui::StrokeKind::Inside);
         p.text(tap.center(), egui::Align2::CENTER_CENTER, "TAP", small.clone(), Color32::WHITE);
+        ui.interact(tap, ui.scope_id().with(("fx-tap", n)), Sense::hover()).on_hover_text("Tap tempo is not ready yet");
     }
-    ui.interact(r, ui.scope_id().with("fx"), Sense::hover()).on_hover_text(FX_LATER);
 }
 
 /// The CFX row: the filter, and one filter knob per channel in the mixer's order.

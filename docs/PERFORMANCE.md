@@ -228,6 +228,21 @@ crates/app       egui: режимы Export и Performance
     Distortion, Glitch, Pitch shift, White noise, Compressor;
   - DSP можно переносить из Mixxx.
 - Поверх этого рисуем интерфейс Beat FX в стиле rekordbox: выбор эффекта, такт по сетке, ручка Level/Depth.
+- **Сделано** (`crates/engine/src/fx.rs`):
+  - 4 блока по 3 слота с контролами Mixxx: `super1` → `meta` → связанные `parameterK`,
+    типы связи и инверсия, `next_effect`, `prev_effect`, `effect_selector`, `loaded_effect`, `clear`.
+  - Маршрутизация на деки 1–4 и на мастер. Блок работает как шина: деки, направленные в него,
+    суммируются после фейдера, проходят цепочку и возвращаются в микс. Дека, направленная
+    в несколько блоков, проходит через первый, в котором что-то включено.
+  - 15 эффектов: Echo, Reverb (Freeverb), Filter, Moog Ladder 4 Filter, Flanger, Phaser,
+    Bitcrusher, Autopan, Tremolo, Distortion, Roll, Vinyl Brake, White Noise, Compressor,
+    Pitch Shift. Длительности задаются долями такта и следуют темпу деки.
+  - Память слотов выделяется заранее, смена эффекта в аудиопотоке ничего не выделяет.
+  - Панель FX1/FX2 в Performance mode управляет блоками 1 и 2: назначение канала, выбор
+    эффекта, включение, ручка Level/Depth (`meta`), такт.
+  - Не сделано: Release FX, TAP, режим одного эффекта, сэмплеры и микрофон как входы
+    блоков, хвосты эффектов после выключения, сохранение выбранных эффектов между запусками.
+    Параметры хранятся в диапазоне 0–1, а не в единицах эффекта, как в Mixxx.
 
 ### 7. Сэмплер
 - `[SamplerN]`: деки без своего интерфейса. Контролы `start_play`, `cue_gotoandplay`, `eject`, `pregain`, `play` и прочие.

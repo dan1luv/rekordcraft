@@ -59,7 +59,7 @@ rekordcraft под GPL-3.0-or-later, поэтому его можно включ
 - `beatjump` (без размера), `sync_key`, `cue_play`, `cue_cdj`, `cuestop`, `preplay`;
 - `[ChannelN] NextTrack/PrevTrack`, `slowfwd/slowback`, `local_bpm`, `beat_translate_curpos`;
 - сэмплеры: `[SamplerN]` с `beatjump`, `volume`, `track_loaded`, `orientation` (этап 7);
-- эффекты: смена эффекта в слоте, `parameterN_link_type` (этап 6);
+- эффекты: блоки и слоты сверх 4×3, `parameterN_link_type` у QuickEffect;
 - библиотека: `[Library] focused_widget`, `sort_column_toggle`, `AutoDjAddBottom`;
 - микрофон и AUX: `input_configured`.
 
@@ -67,8 +67,12 @@ rekordcraft под GPL-3.0-or-later, поэтому его можно включ
 ошибки самих маппингов при нажатиях не по порядку. В Mixxx они тоже ничего не делают.
 
 Заглушки в `surface.rs` дают маппингам стартовать. К ним относятся `repeat`, `bpm_tap`, `key`,
-`vinylcontrol_*`, `waveform_zoom`, `beats_translate_*`, intro и outro, `[AutoDJ]`, микрофоны
-и блоки эффектов до этапа 6.
+`vinylcontrol_*`, `waveform_zoom`, `beats_translate_*`, intro и outro, `[AutoDJ]`, микрофоны,
+пресеты цепочек эффектов и маршрутизация сэмплеров в блоки эффектов.
+
+Блоки эффектов настоящие (`rekordcraft_engine::fx`). Одно отличие от Mixxx: `parameterK`
+всегда от 0 до 1, а не в единицах эффекта. Маппинги почти всегда пишут параметры через
+`setParameter`, поэтому для них разницы нет.
 
 ### Не поддерживается
 

@@ -5,10 +5,11 @@
 //! - the library and app controls (`[Library],MoveVertical`, `[ChannelN],LoadSelectedTrack`,
 //!   `[Recording],toggle_recording`…), handed to the app as [`AppAction`]s;
 //! - old names (`[ChannelN],beatloop_4`, `hotcue_1_activatecue`, `[ChannelN],flanger`);
-//! - the effect units' controls, so mappings built on them start; they hold values only until
-//!   the effects exist (stage 6).
+//! - the effect units' controls the engine leaves out (chain presets, routing of samplers and
+//!   inputs it cannot route yet), and helpers on the knobs of its units.
 
 use rekordcraft_engine::control::{Behavior, ButtonMode, ConfigKey, Control, ControlId, Registry};
+use rekordcraft_engine::fx;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -202,22 +203,18 @@ impl Surface {
 
     /// `[EffectRack1_EffectUnitN]` and their three effect slots, as Mixxx's `EffectChain` and
     /// `EffectSlot` define them.
+    /// The engine has the effect units (`rekordcraft_engine::fx`); these are the controls
+    /// around them it leaves out, and the knob helpers on theirs.
     fn effect_units(&mut self, reg: &Registry) {
         let decks = reg.value("[App]", "num_decks").unwrap_or(4.0) as u32;
         let samplers = reg.value("[App]", "num_samplers").unwrap_or(16.0) as u32;
-        let mut routed: Vec<String> = (1..=decks).map(|n| format!("[Channel{n}]")).collect();
-        routed.extend((1..=samplers).map(|n| format!("[Sampler{n}]")));
-        routed.extend(["[Master]", "[Headphone]", "[Microphone]", "[Auxiliary1]"].map(String::from));
-        for u in 1..=4 {
+        // Inputs the engine cannot route yet: their switches do nothing.
+        let mut unrouted: Vec<String> = (1..=samplers).map(|n| format!("[Sampler{n}]")).collect();
+        unrouted.extend(["[Microphone]", "[Auxiliary1]"].map(String::from));
+        for u in 1..=fx::UNITS {
             let g = format!("[EffectRack1_EffectUnit{u}]");
-            let pot = |item: &str, d: f64| reg.add(&g, item, Behavior::pot(0.0, 1.0), d, false);
-            reg.add(&g, "clear", PUSH, 0.0, false);
-            reg.add(&g, "num_effectslots", Behavior::Plain, 3.0, false);
+            reg.add(&g, "num_effectslots", Behavior::Plain, fx::SLOTS as f64, false);
             reg.add(&g, "num_chain_presets", Behavior::Plain, 0.0, false);
-            reg.add(&g, "enabled", POWER, 1.0, false);
-            let mix = pot("mix", 1.0);
-            let sup = pot("super1", 0.0);
-            reg.add(&g, "mix_mode", Behavior::Button { mode: ButtonMode::Toggle, states: 2 }, 0.0, false);
             reg.add(&g, "loaded_chain_preset", Behavior::Plain, 0.0, false);
             reg.add(&g, "next_chain_preset", PUSH, 0.0, false);
             reg.add(&g, "prev_chain_preset", PUSH, 0.0, false);
@@ -228,42 +225,30 @@ impl Surface {
             reg.add(&g, "show_focus", TOGGLE, 0.0, false);
             reg.add(&g, "controller_input_active", TOGGLE, 0.0, false);
             reg.add(&g, "show_parameters", TOGGLE, 0.0, false);
-            reg.add(&g, "focused_effect", Behavior::Button { mode: ButtonMode::Toggle, states: 4 }, 0.0, false);
-            for r in &routed {
-                // Unit 1 starts on deck 1, unit 2 on deck 2, as in Mixxx's default.
-                let on = matches!((u, r.as_str()), (1, "[Channel1]") | (2, "[Channel2]"));
-                reg.add(&g, &format!("group_{r}_enable"), POWER, on as u8 as f64, false);
+            for r in &unrouted {
+                reg.add(&g, &format!("group_{r}_enable"), POWER, 0.0, false);
             }
-            for c in [mix, sup] {
-                self.add_helpers(reg, &c);
-            }
-            for e in 1..=3 {
-                let eg = format!("[EffectRack1_EffectUnit{u}_Effect{e}]");
-                reg.add(&eg, "loaded", Behavior::Plain, 0.0, false);
-                reg.add(&eg, "num_parameters", Behavior::Plain, 0.0, false);
-                reg.add(&eg, "num_button_parameters", Behavior::Plain, 0.0, false);
-                reg.add(&eg, "num_parameterslots", Behavior::Plain, 8.0, false);
-                reg.add(&eg, "num_button_parameterslots", Behavior::Plain, 2.0, false);
-                reg.add(&eg, "enabled", TOGGLE, 0.0, false);
-                reg.add(&eg, "next_effect", PUSH, 0.0, false);
-                reg.add(&eg, "prev_effect", PUSH, 0.0, false);
-                reg.add(&eg, "loaded_effect", Behavior::Plain, 0.0, false);
-                reg.add(&eg, "effect_selector", Behavior::Encoder, 0.0, false);
-                reg.add(&eg, "clear", PUSH, 0.0, false);
-                let meta = reg.add(&eg, "meta", Behavior::pot(0.0, 1.0), 0.0, false);
-                self.add_helpers(reg, &meta);
-                for p in 1..=8 {
-                    let k = reg.add(&eg, &format!("parameter{p}"), Behavior::pot(0.0, 1.0), 0.0, false);
-                    self.add_helpers(reg, &k);
-                    reg.add(&eg, &format!("parameter{p}_loaded"), Behavior::Plain, 0.0, false);
-                    reg.add(&eg, &format!("parameter{p}_type"), Behavior::Plain, 0.0, false);
-                    reg.add(&eg, &format!("parameter{p}_link_type"), Behavior::Button { mode: ButtonMode::Toggle, states: 5 }, 0.0, false);
-                    reg.add(&eg, &format!("parameter{p}_link_inverse"), TOGGLE, 0.0, false);
+            for item in ["mix", "super1"] {
+                if let Some(c) = reg.find(&g, item) {
+                    self.add_helpers(reg, &c);
                 }
-                for p in 1..=2 {
-                    reg.add(&eg, &format!("button_parameter{p}"), TOGGLE, 0.0, false);
-                    reg.add(&eg, &format!("button_parameter{p}_loaded"), Behavior::Plain, 0.0, false);
+            }
+            for e in 1..=fx::SLOTS {
+                let eg = format!("[EffectRack1_EffectUnit{u}_Effect{e}]");
+                reg.add(&eg, "num_parameterslots", Behavior::Plain, fx::PARAMS as f64, false);
+                reg.add(&eg, "num_button_parameterslots", Behavior::Plain, fx::BUTTONS as f64, false);
+                let mut knobs = vec!["meta".to_string()];
+                for p in 1..=fx::PARAMS {
+                    knobs.push(format!("parameter{p}"));
+                    reg.add(&eg, &format!("parameter{p}_type"), Behavior::Plain, 0.0, false);
+                }
+                for p in 1..=fx::BUTTONS {
                     reg.add(&eg, &format!("button_parameter{p}_type"), Behavior::Plain, 0.0, false);
+                }
+                for k in knobs {
+                    if let Some(c) = reg.find(&eg, &k) {
+                        self.add_helpers(reg, &c);
+                    }
                 }
             }
         }

@@ -14,6 +14,7 @@
 pub mod control;
 pub mod deck;
 pub mod dsp;
+pub mod fx;
 mod output;
 pub mod perform;
 
@@ -204,6 +205,7 @@ pub struct Core {
     master_peak_hold: u32,
     /// The deck sync follows.
     leader: Option<usize>,
+    fx: fx::FxCore,
 }
 
 impl Core {
@@ -347,6 +349,8 @@ impl Core {
         while let Some((id, v)) = self.reg.pop_event() {
             if let Some(d) = self.decks.iter_mut().find(|d| d.c.owns(id)) {
                 d.event(id, v);
+            } else if self.fx.owns(id) {
+                self.fx.event(id, v);
             } else if id == self.master.xfader_curve.id {
                 self.master.xfader_calibration.publish(xfade_power_calibration(v));
             }
@@ -367,6 +371,7 @@ impl Core {
             _ => (1_760.0, 1_320.0),
         };
         let click = (hi, lo, [0.25, 0.5, 0.85][CLICK_LEVEL.load(Relaxed).min(2) as usize]);
+        self.fx.begin(frames);
         for (i, d) in self.decks.iter_mut().enumerate() {
             let buf = &mut self.buf[..frames * 2];
             d.render(buf, rate, click);
@@ -386,7 +391,12 @@ impl Core {
             };
             d.fader(buf, xf, rate);
             let (mut pl, mut pr) = (0f32, 0f32);
-            for (o, s) in mix.chunks_exact_mut(2).zip(buf.chunks_exact(2)) {
+            // Through an effect unit, or straight to the mix.
+            let to = match self.fx.unit_for_deck(i, frames) {
+                Some(u) => &mut self.fx.bus[u][..frames * 2],
+                None => &mut *mix,
+            };
+            for (o, s) in to.chunks_exact_mut(2).zip(buf.chunks_exact(2)) {
                 o[0] += s[0];
                 o[1] += s[1];
                 pl = pl.max(s[0].abs());
@@ -394,6 +404,12 @@ impl Core {
             }
             hold_peak(&self.shared.peaks[i], pl, pr);
         }
+        // Effect units: the decks' buses, then those on the main mix.
+        let beat = |d: &Deck| d.bpm_now().filter(|b| *b > 0.0).map(|b| f64::from(rate) * 60.0 / b);
+        let decks = &self.decks;
+        self.fx.mix_buses(mix, rate, |n| decks.get(n).and_then(beat));
+        let lead = self.leader.or_else(|| (0..NUM_DECKS).find(|&i| self.decks[i].is_playing())).and_then(|i| beat(&self.decks[i]));
+        self.fx.master(mix, rate, lead);
         // Master: balance and gain (eased).
         let bal = m.balance.get() as f32;
         let (bl, br) = (if bal > 0.0 { 1.0 - bal } else { 1.0 }, if bal < 0.0 { 1.0 + bal } else { 1.0 });
@@ -484,6 +500,8 @@ fn hold_peak(p: &[AtomicU32; 2], l: f32, r: f32) {
 pub struct Engine {
     pub controls: Arc<Registry>,
     pub master: Arc<MasterControls>,
+    /// The effect units.
+    pub fx: Arc<fx::FxControls>,
     decks: Vec<Arc<DeckControls>>,
     shared: Arc<Shared>,
     output: Mutex<Option<output::Output>>,
@@ -520,6 +538,7 @@ impl Engine {
             // The name before Mixxx 2.4.
             reg.alias(ConfigKey::new("[Master]", item), c.key.clone());
         }
+        let fxc = Arc::new(fx::FxControls::new(&reg));
         let shared = Arc::new(Shared {
             cmds: ArrayQueue::new(1024),
             trash: ArrayQueue::new(1024),
@@ -548,8 +567,9 @@ impl Engine {
             master_vu: [0.0; 2],
             master_peak_hold: 0,
             leader: None,
+            fx: fx::FxCore::new(fxc.clone()),
         };
-        let engine = Engine { controls: reg, master, decks, shared, output: Mutex::new(None), error: Mutex::new(None) };
+        let engine = Engine { controls: reg, master, decks, fx: fxc, shared, output: Mutex::new(None), error: Mutex::new(None) };
         (engine, core)
     }
 
