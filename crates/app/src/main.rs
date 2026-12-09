@@ -6,6 +6,7 @@
 mod audio;
 mod bank_ui;
 mod browser;
+mod controllers;
 mod deck;
 mod device;
 mod filters;
@@ -219,6 +220,9 @@ pub struct Prefs {
     /// The Preferences window's settings (rekordbox's categories).
     #[serde(default)]
     pub settings: Settings,
+    /// MIDI / HID controllers by device: mapping, on or off, settings.
+    #[serde(default)]
+    pub controllers: std::collections::BTreeMap<String, controllers::ControllerPref>,
 }
 
 /// What the Preferences window sets, grouped as rekordbox groups it.
@@ -442,6 +446,7 @@ impl Default for Prefs {
             mode: perform::Mode::Export,
             perf_four: false,
             settings: Settings::default(),
+            controllers: Default::default(),
             sidebar_section: sidebar::Section::Playlists,
         }
     }
@@ -549,6 +554,7 @@ pub struct App {
     perf: perform::Perf,
     prefs: Prefs,
     last_device_scan: f64,
+    ctl: controllers::Ctl,
     /// My Tag filter: tracks must carry all of these.
     tag_filter: BTreeSet<u32>,
     /// The header funnel's attribute filter while open: where it opened, and the attributes
@@ -677,6 +683,7 @@ impl App {
             perf: perform::Perf::default(),
             prefs,
             last_device_scan: 0.0,
+            ctl: controllers::Ctl::default(),
             tag_filter: BTreeSet::new(),
             attr_edit: None,
             col_fit: None,
@@ -1557,6 +1564,7 @@ impl eframe::App for App {
             self.last_device_scan = now;
             self.rescan_devices();
         }
+        self.controllers_tick(now);
         if now - self.missing_checked > 30.0 {
             self.missing_checked = now;
             self.missing = self.lib.missing().into_iter().collect();

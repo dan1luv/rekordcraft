@@ -370,7 +370,7 @@ impl App {
             Cmd::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Cmd::Keyboard => {
                 self.open_preferences();
-                self.prefs_cat = 4;
+                self.prefs_cat = 5;
                 self.prefs_tab = 0;
             }
             Cmd::Website => {

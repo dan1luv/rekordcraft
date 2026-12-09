@@ -425,7 +425,7 @@ impl App {
     }
 
     /// The selected track in the browser, if any.
-    fn selected_track(&self) -> Option<u32> {
+    pub(crate) fn selected_track(&self) -> Option<u32> {
         self.anchor.filter(|a| self.selection.contains(a)).or_else(|| self.selection.iter().next().copied())
     }
 
