@@ -1,8 +1,9 @@
 #!/bin/sh
 # Cross-build the Windows download on a Mac into target/dist:
 #   rekordcraft-<version>-windows-x64.zip  (rekordcraft.exe, README, LICENSE)
-# Needs the mingw-w64 toolchain: brew install mingw-w64.
-# Run after release-macos.sh (which empties target/dist); SHA256SUMS then covers both.
+# Needs the mingw-w64 toolchain: brew install mingw-w64 (macOS) or
+# apt-get install gcc-mingw-w64-x86-64 (Linux, as in CI).
+# By hand, run it after release-macos.sh (which empties target/dist); SHA256SUMS then covers both.
 set -e
 cd "$(dirname "$0")/.."
 TARGET=x86_64-pc-windows-gnu
@@ -24,5 +25,7 @@ cp LICENSE "$STAGE/LICENSE.txt"
 cp README.md "$STAGE/README.md"
 (cd "$DIST" && zip -qr "$NAME.zip" "$NAME")
 rm -rf "$STAGE"
-(cd "$DIST" && shasum -a 256 *.dmg *.zip 2>/dev/null > SHA256SUMS)
+# Sums of what is there: the macOS files too when release-macos.sh ran first (CI builds
+# Windows on its own runner and writes the final sums later).
+(cd "$DIST" && ls *.dmg *.zip 2>/dev/null | xargs shasum -a 256 > SHA256SUMS)
 ls -l "$DIST"

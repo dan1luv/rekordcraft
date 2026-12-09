@@ -1,15 +1,22 @@
 # Releasing
 
 Releases are built by GitHub Actions ([.github/workflows/release.yml](../.github/workflows/release.yml))
-when a version tag is pushed. The workflow runs the same scripts as a manual release, on a macOS runner:
+when a version tag is pushed. The workflow runs the same scripts as a manual release, in parallel jobs:
 
-- `scripts/release-macos.sh`: runs `cargo test --release`, then builds the universal app
+- `test` (macOS runner): `cargo test --release`;
+- `macos` (macOS runner): `scripts/release-macos.sh` with `SKIP_TESTS=1` — the universal app
   (Apple silicon + Intel), `rekordcraft-<version>-macos.dmg` and `.zip`;
-- `scripts/release-windows.sh`: cross-builds `rekordcraft-<version>-windows-x64.zip` with mingw-w64;
-- `SHA256SUMS` for all three files.
+- `windows` (Linux runner): `scripts/release-windows.sh` — `rekordcraft-<version>-windows-x64.zip`,
+  cross-built with mingw-w64;
+- `release`, once all three pass: `SHA256SUMS` for the three files and a **draft pre-release** with
+  them attached. Nothing is public until you publish the draft.
 
-It then creates a **draft pre-release** with these files attached. Nothing is public until you publish
-the draft.
+**Build cache.** [.github/workflows/ci.yml](../.github/workflows/ci.yml) runs the tests on every pull
+request and push to `main`; on `main` it also builds the same targets and saves their Rust caches. A tag
+run restores those caches (it can read the default branch's caches, not another tag's). With a warm
+cache a release takes about 10 minutes of build time; from scratch about 25. Waiting for a macOS
+runner comes on top and is up to GitHub (from a minute to half an hour). Caches unused for 7 days are
+dropped, so a release long after the last push to `main` builds from scratch.
 
 ## Make a release
 
@@ -26,7 +33,7 @@ the draft.
    git tag v0.9.0
    git push origin v0.9.0
    ```
-4. **Wait for the build** (about 15–25 minutes): Actions tab › Release, or
+4. **Wait for the build** (about 10–25 minutes plus the macOS queue): Actions tab › Release, or
    `gh run watch $(gh run list --workflow release.yml --limit 1 --json databaseId -q '.[0].databaseId')`.
 5. **Edit the draft** on the Releases page: the notes are generated from merged pull requests; add what
    matters to DJs (new features, known issues, "not yet tested on a CDJ/XDJ" while that is true).
@@ -62,8 +69,8 @@ gh release create v0.9.0 target/dist/*.dmg target/dist/*.zip target/dist/SHA256S
   --draft --prerelease --title "rekordcraft 0.9.0 (pre-release)"
 ```
 
-Run `release-windows.sh` after `release-macos.sh`, not alone: on its own it finds no `.dmg` and stops
-at the `SHA256SUMS` step.
+Run `release-windows.sh` after `release-macos.sh`: `release-macos.sh` empties `target/dist`, and
+`release-windows.sh` then writes `SHA256SUMS` over both platforms' files.
 
 ## Signing
 

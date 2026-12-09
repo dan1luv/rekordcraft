@@ -3,6 +3,10 @@
 # Push a tag `vX.Y.Z` (matching the version in Cargo.toml) to make a release.
 # Run it by hand from the Actions tab for a dry run: the files are kept as a workflow
 # artifact and no release is made. See docs/RELEASING.md.
+#
+# Tests, the macOS app and the Windows .exe build in parallel; the draft is made only when all
+# three pass. The Rust builds restore caches that ci.yml saves on main (a tag run can read the
+# default branch's caches, not another tag's).
 name: Release
 
 on:
@@ -14,10 +18,8 @@ permissions:
   contents: write
 
 jobs:
-  release:
-    # The same scripts as a manual release: the universal macOS app and the Windows .exe
-    # cross-built with mingw-w64, both on one Mac.
-    runs-on: macos-latest
+  check:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
@@ -30,24 +32,100 @@ jobs:
             exit 1
           fi
 
+  test:
+    needs: check
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        run: rustup update stable --no-self-update && rustup default stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: test
+          save-if: false
+
+      - name: Test
+        run: cargo test --release
+
+  macos:
+    needs: check
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        run: |
+          rustup update stable --no-self-update && rustup default stable
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: macos
+          save-if: false
+
+      - name: Build the macOS app (universal)
+        run: SKIP_TESTS=1 sh scripts/release-macos.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: |
+            target/dist/*.dmg
+            target/dist/*.zip
+          if-no-files-found: error
+
+  windows:
+    needs: check
+    # Cross-built with mingw-w64 on Linux: the Linux queue is short and it runs beside the Mac.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
       - name: Install tools
         run: |
-          rustup update stable --no-self-update
-          rustup default stable
-          brew install mingw-w64
+          rustup update stable --no-self-update && rustup default stable
+          rustup target add x86_64-pc-windows-gnu
+          sudo apt-get update
+          sudo apt-get install -y gcc-mingw-w64-x86-64
 
-      - name: Build macOS (runs the tests first)
-        run: sh scripts/release-macos.sh
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows
+          save-if: false
 
-      - name: Build Windows
+      - name: Build the Windows .exe
         run: sh scripts/release-windows.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: target/dist/*.zip
+          if-no-files-found: error
+
+  release:
+    needs: [test, macos, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums
+        working-directory: dist
+        run: |
+          sha256sum *.dmg *.zip > SHA256SUMS
+          ls -l
 
       - name: Draft the release
         if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" target/dist/*.dmg target/dist/*.zip target/dist/SHA256SUMS \
+          gh release create "$GITHUB_REF_NAME" dist/*.dmg dist/*.zip dist/SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" \
             --draft --prerelease --generate-notes \
             --title "rekordcraft ${GITHUB_REF_NAME#v} (pre-release)"
 
@@ -56,4 +134,4 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: rekordcraft-dist
-          path: target/dist/
+          path: dist/
