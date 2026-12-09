@@ -13,6 +13,7 @@
 
 pub mod control;
 pub mod deck;
+pub mod dsp;
 mod output;
 
 use control::{Behavior, ButtonMode, Control, ConfigKey, Registry};
@@ -27,6 +28,8 @@ pub use deck::BEAT_SIZES;
 pub const NUM_DECKS: usize = 4;
 pub const NUM_PREVIEW: usize = 1;
 pub const NUM_SAMPLERS: usize = 16;
+/// No output pair (headphones not routed).
+pub const NO_PAIR: u8 = u8::MAX;
 /// The longest buffer the engine renders in one go; longer device buffers are split.
 const MAX_FRAMES: usize = 4096;
 
@@ -79,6 +82,10 @@ pub struct MasterControls {
     pub xfader_reverse: Arc<Control>,
     pub samplerate: Arc<Control>,
     pub latency_usage: Arc<Control>,
+    /// Whether the headphones have an output.
+    pub head_enabled: Arc<Control>,
+    /// Whether the master limiter is reducing gain now.
+    pub limiter_active: Arc<Control>,
 }
 
 impl MasterControls {
@@ -103,6 +110,8 @@ impl MasterControls {
             xfader_calibration: ev(p, "xFaderCalibration", Behavior::pot(-2.0, 2.0), xfade_power_calibration(1.0)),
             xfader_reverse: ev(p, "xFaderReverse", Behavior::TOGGLE, 0.0),
             samplerate: out("[App]", "samplerate"),
+            head_enabled: out(m, "headEnabled"),
+            limiter_active: out(m, "limiter_active"),
             latency_usage: out("[App]", "audio_latency_usage"),
         };
         // Mixxx 2.4 renamed [Master] to [Main]; mappings use both.
@@ -159,6 +168,9 @@ struct Shared {
     trash: ArrayQueue<Garbage>,
     /// Share of each buffer's time spent rendering it (f32 bits, smoothed).
     load: AtomicU32,
+    /// Output pair (0 = channels 1–2) of the master and of the headphones (NO_PAIR: none).
+    main_pair: AtomicU8,
+    head_pair: AtomicU8,
     /// Output peak per channel (post-fader) and of the master, f32 bits, held until read.
     peaks: Vec<[AtomicU32; 2]>,
 }
@@ -171,6 +183,11 @@ pub struct Core {
     master: Arc<MasterControls>,
     buf: Vec<f32>,
     mix: Vec<f32>,
+    pfl: Vec<f32>,
+    head: Vec<f32>,
+    head_mix_now: [f32; 2],
+    head_gain_now: f32,
+    limiter: dsp::Limiter,
     master_gain_now: f32,
     master_vu: [f32; 2],
     master_peak_hold: u32,
@@ -183,20 +200,29 @@ impl Core {
         self.master.samplerate.publish(f64::from(rate));
         self.drain();
         let channels = channels.max(1);
+        // Output pairs: master on its pair, headphones on theirs when the device has it.
+        let main_at = 2 * self.shared.main_pair.load(Relaxed) as usize;
+        let head = self.shared.head_pair.load(Relaxed);
+        let head_at = (head != NO_PAIR && 2 * head as usize + 1 < channels).then_some(2 * head as usize);
+        let main_at = if main_at + 1 < channels { main_at } else { 0 };
+        self.master.head_enabled.publish(head_at.is_some() as u8 as f64);
         let total = out.len() / channels;
         let mut done = 0;
         while done < total {
             let n = (total - done).min(MAX_FRAMES);
-            self.render(n, rate);
+            self.render(n, rate, head_at.is_some());
             for (f, fr) in out[done * channels..(done + n) * channels].chunks_exact_mut(channels).enumerate() {
                 let (l, r) = (self.mix[f * 2], self.mix[f * 2 + 1]);
-                match channels {
-                    1 => fr[0] = 0.5 * (l + r),
-                    _ => {
-                        fr[0] = l;
-                        fr[1] = r;
-                        fr[2..].fill(0.0);
-                    }
+                if channels == 1 {
+                    fr[0] = 0.5 * (l + r);
+                    continue;
+                }
+                fr.fill(0.0);
+                fr[main_at] = l;
+                fr[main_at + 1] = r;
+                if let Some(h) = head_at {
+                    fr[h] = self.head[f * 2];
+                    fr[h + 1] = self.head[f * 2 + 1];
                 }
             }
             done += n;
@@ -232,14 +258,15 @@ impl Core {
         }
     }
 
-    fn render(&mut self, frames: usize, rate: u32) {
+    fn render(&mut self, frames: usize, rate: u32, headphones: bool) {
         let mix = &mut self.mix[..frames * 2];
+        let pfl = &mut self.pfl[..frames * 2];
         mix.fill(0.0);
+        pfl.fill(0.0);
         let m = &self.master;
         let constant_power = m.xfader_mode.get() >= 1.0;
         let (gl, gr) = xfade_gains(m.crossfader.get(), m.xfader_curve.get(), m.xfader_calibration.get(), constant_power, m.xfader_reverse.get_bool());
-        let sound = CLICK_SOUND.load(Relaxed);
-        let (hi, lo) = match sound {
+        let (hi, lo) = match CLICK_SOUND.load(Relaxed) {
             1 => (2_400.0, 1_800.0),
             2 => (1_000.0, 800.0),
             _ => (1_760.0, 1_320.0),
@@ -248,14 +275,21 @@ impl Core {
         for (i, d) in self.decks.iter_mut().enumerate() {
             let buf = &mut self.buf[..frames * 2];
             d.render(buf, rate, click);
+            // Channel strip (pregain, EQ, filter), meters, the PFL tap: all before the fader.
+            d.strip(buf, rate);
+            d.publish(buf, rate);
+            if headphones && d.c.pfl.get_bool() {
+                for (o, s) in pfl.chunks_exact_mut(2).zip(buf.chunks_exact(2)) {
+                    o[0] += s[0];
+                    o[1] += s[1];
+                }
+            }
             let xf = match d.c.orientation.get() as u8 {
                 0 => gl,
                 2 => gr,
                 _ => 1.0,
             };
-            let target = d.gain() * xf;
-            d.apply_gain(buf, target, rate);
-            d.publish(buf, rate);
+            d.fader(buf, xf, rate);
             let (mut pl, mut pr) = (0f32, 0f32);
             for (o, s) in mix.chunks_exact_mut(2).zip(buf.chunks_exact(2)) {
                 o[0] += s[0];
@@ -265,7 +299,7 @@ impl Core {
             }
             hold_peak(&self.shared.peaks[i], pl, pr);
         }
-        // Master: balance, gain (eased), then held inside full scale.
+        // Master: balance and gain (eased).
         let bal = m.balance.get() as f32;
         let (bl, br) = (if bal > 0.0 { 1.0 - bal } else { 1.0 }, if bal < 0.0 { 1.0 + bal } else { 1.0 });
         let target = m.gain.get() as f32;
@@ -277,9 +311,28 @@ impl Core {
             fr[1] *= self.master_gain_now * br;
             pl = pl.max(fr[0].abs());
             pr = pr.max(fr[1].abs());
-            fr[0] = fr[0].clamp(-1.0, 1.0);
-            fr[1] = fr[1].clamp(-1.0, 1.0);
         }
+        // Headphones (Mixxx's EngineMixer): headMix -1 is cue only, +1 the master only; split
+        // puts the cue (mono) left and the master (mono) right; then headGain.
+        if headphones {
+            let hm = m.head_mix.get() as f32;
+            let (cue_g, main_g) = (0.5 * (1.0 - hm), 0.5 * (1.0 + hm));
+            let split = m.head_split.get_bool();
+            let hg = m.head_gain.get() as f32;
+            let head = &mut self.head[..frames * 2];
+            for ((h, c), x) in head.chunks_exact_mut(2).zip(pfl.chunks_exact(2)).zip(mix.chunks_exact(2)) {
+                self.head_mix_now[0] += (cue_g - self.head_mix_now[0]) * ease;
+                self.head_mix_now[1] += (main_g - self.head_mix_now[1]) * ease;
+                self.head_gain_now += (hg - self.head_gain_now) * ease;
+                let (l, r) = (c[0] * self.head_mix_now[0] + x[0] * self.head_mix_now[1], c[1] * self.head_mix_now[0] + x[1] * self.head_mix_now[1]);
+                let (l, r) = if split { (0.5 * (c[0] + c[1]), 0.5 * (x[0] + x[1])) } else { (l, r) };
+                h[0] = (l * self.head_gain_now).clamp(-1.0, 1.0);
+                h[1] = (r * self.head_gain_now).clamp(-1.0, 1.0);
+            }
+        }
+        // The limiter keeps a hot master under full scale instead of clipping it.
+        self.limiter.set_rate(f64::from(rate));
+        self.limiter.process(mix);
         let last = self.shared.peaks.len() - 1;
         hold_peak(&self.shared.peaks[last], pl, pr);
         let fall = (frames as f32 / rate as f32 * 4.0).min(1.0);
@@ -294,6 +347,7 @@ impl Core {
         }
         self.master_peak_hold = self.master_peak_hold.saturating_sub(frames as u32);
         m.peak_indicator.publish((self.master_peak_hold > 0) as u8 as f64);
+        m.limiter_active.publish(self.limiter.active() as u8 as f64);
     }
 }
 
@@ -347,6 +401,8 @@ impl Engine {
             cmds: ArrayQueue::new(1024),
             trash: ArrayQueue::new(1024),
             load: AtomicU32::new(0),
+            main_pair: AtomicU8::new(0),
+            head_pair: AtomicU8::new(NO_PAIR),
             peaks: (0..=cores.len()).map(|_| [AtomicU32::new(0), AtomicU32::new(0)]).collect(),
         });
         let core = Core {
@@ -356,6 +412,11 @@ impl Engine {
             master: master.clone(),
             buf: vec![0.0; MAX_FRAMES * 2],
             mix: vec![0.0; MAX_FRAMES * 2],
+            pfl: vec![0.0; MAX_FRAMES * 2],
+            head: vec![0.0; MAX_FRAMES * 2],
+            head_mix_now: [1.0, 0.0],
+            head_gain_now: 1.0,
+            limiter: dsp::Limiter::new(48_000.0),
             master_gain_now: 1.0,
             master_vu: [0.0; 2],
             master_peak_hold: 0,
@@ -364,16 +425,29 @@ impl Engine {
         (engine, core)
     }
 
-    /// Build the engine and start playing to `device` (by name; None: the system default)
-    /// with `buffer` frames (0: the device's default). A failed output is reported by
+    /// Build the engine and start playing as `cfg` says. A failed output is reported by
     /// [`Engine::error`]; the engine still works, silently.
-    pub fn start(device: Option<&str>, buffer: u32) -> Engine {
+    pub fn start(cfg: &OutputConfig) -> Engine {
         let (engine, core) = Engine::offline();
-        match output::Output::open(device, buffer, core) {
+        engine.set_routing(cfg.main_pair, cfg.head_pair);
+        let top = cfg.head_pair.unwrap_or(0).max(cfg.main_pair);
+        match output::Output::open(cfg.device.as_deref(), cfg.buffer, 2 * u16::from(top) + 2, core) {
             Ok(o) => *engine.output.lock().unwrap() = Some(o),
             Err(e) => *engine.error.lock().unwrap() = Some(e),
         }
         engine
+    }
+
+    /// Which output pairs carry the master and the headphones (0 = channels 1–2). Pairs the
+    /// open device lacks are ignored: the master falls back to 1–2, the headphones are off.
+    pub fn set_routing(&self, main_pair: u8, head_pair: Option<u8>) {
+        self.shared.main_pair.store(main_pair, Relaxed);
+        self.shared.head_pair.store(head_pair.unwrap_or(NO_PAIR), Relaxed);
+    }
+
+    /// Output channels of the open stream.
+    pub fn channels(&self) -> u16 {
+        self.output.lock().unwrap().as_ref().map(|o| o.channels).unwrap_or(0)
     }
 
     pub fn error(&self) -> Option<String> {
@@ -423,7 +497,20 @@ impl Engine {
     }
 }
 
-pub use output::{output_devices, output_info};
+pub use output::{output_channels, output_devices, output_info};
+
+/// Where the engine plays.
+#[derive(Clone, Debug, Default)]
+pub struct OutputConfig {
+    /// Device by name; None: the system default.
+    pub device: Option<String>,
+    /// Buffer in frames; 0: the device's default.
+    pub buffer: u32,
+    /// Output pair of the master (0 = channels 1–2).
+    pub main_pair: u8,
+    /// Output pair of the headphones; None: no headphone output.
+    pub head_pair: Option<u8>,
+}
 
 #[cfg(test)]
 mod tests;

@@ -187,3 +187,94 @@ fn unload_frees_on_handle_thread() {
     e.collect();
     assert!(e.shared.trash.is_empty());
 }
+
+/// Render `frames` into a 4-channel device buffer; returns (main L, phones L) peaks.
+fn run4(core: &mut Core, frames: usize) -> (f32, f32) {
+    let mut out = vec![0.0; frames * 4];
+    core.process(&mut out, 4, RATE);
+    let main = out.chunks_exact(4).fold(0f32, |m, f| m.max(f[0].abs()));
+    let head = out.chunks_exact(4).fold(0f32, |m, f| m.max(f[2].abs()));
+    (main, head)
+}
+
+#[test]
+fn eq_through_legacy_names() {
+    let (e, mut core) = setup();
+    let d = e.deck(Channel::Deck(1));
+    // 440 Hz sits in the mid band: killing it through the old name silences the tone.
+    assert!(e.controls.set_value("[Channel1]", "filterMidKill", 1.0));
+    assert_eq!(d.eq_kill[1].get(), 1.0);
+    e.set(&d.play, 1.0);
+    run(&mut core, 9600);
+    assert!(peak(&run(&mut core, 2048)) < 0.1);
+    e.controls.set_value("[Channel1]", "filterMidKill", 0.0);
+    // The knob at MIDI 0 is a kill too (Mixxx's EQ taper).
+    let p = d.eq[1].behavior.midi_to_param(0.0);
+    e.controls.set_param(&d.eq[1], p);
+    run(&mut core, 9600);
+    assert!(peak(&run(&mut core, 2048)) < 0.1);
+    // MIDI 64 is unity.
+    e.controls.set_param(&d.eq[1], d.eq[1].behavior.midi_to_param(64.0));
+    assert!((d.eq[1].get() - 1.0).abs() < 1e-9);
+    run(&mut core, 9600);
+    assert!(peak(&run(&mut core, 2048)) > 0.45);
+}
+
+#[test]
+fn filter_knob_cuts() {
+    let (e, mut core) = setup();
+    let d = e.deck(Channel::Deck(1));
+    e.set(&d.play, 1.0);
+    e.controls.set_value("[QuickEffectRack1_[Channel1]]", "super1", 0.02);
+    run(&mut core, 24_000);
+    assert!(peak(&run(&mut core, 2048)) < 0.05, "low pass closed");
+    e.controls.set_value("[QuickEffectRack1_[Channel1]]", "enabled", 0.0);
+    run(&mut core, 9600);
+    assert!(peak(&run(&mut core, 2048)) > 0.45, "bypassed");
+}
+
+#[test]
+fn pfl_to_headphones() {
+    let (e, mut core) = setup();
+    e.set_routing(0, Some(1));
+    let d = e.deck(Channel::Deck(1));
+    e.set(&d.play, 1.0);
+    // Fader down, PFL on, headMix at cue: heard in the phones only.
+    e.set(&d.volume, 0.0);
+    e.set(&d.pfl, 1.0);
+    run4(&mut core, 9600);
+    let (main, head) = run4(&mut core, 2048);
+    assert!(main < 0.01 && head > 0.45, "main {main} head {head}");
+    assert_eq!(e.master.head_enabled.get(), 1.0);
+    // headMix to master only: the phones follow the (silent) master.
+    e.set(&e.master.head_mix, 1.0);
+    run4(&mut core, 9600);
+    let (_, head) = run4(&mut core, 2048);
+    assert!(head < 0.01, "head {head}");
+    // Split: cue left, master right.
+    e.set(&e.master.head_mix, 0.0);
+    e.set(&e.master.head_split, 1.0);
+    e.set(&d.volume, 1.0);
+    run4(&mut core, 9600);
+    let mut out = vec![0.0; 2048 * 4];
+    core.process(&mut out, 4, RATE);
+    let l = out.chunks_exact(4).fold(0f32, |m, f| m.max(f[2].abs()));
+    let r = out.chunks_exact(4).fold(0f32, |m, f| m.max(f[3].abs()));
+    assert!(l > 0.45 && r > 0.45);
+    // On a stereo device there are no phones: the routing is ignored.
+    run(&mut core, 64);
+    assert_eq!(e.master.head_enabled.get(), 0.0);
+}
+
+#[test]
+fn hot_master_is_limited() {
+    let (e, mut core) = setup();
+    let d = e.deck(Channel::Deck(1));
+    e.set(&d.play, 1.0);
+    e.set(&d.pregain, 4.0);
+    run(&mut core, 9600);
+    let out = run(&mut core, 4096);
+    assert!(peak(&out) <= dsp::LIMIT_CEILING + 1e-6, "{}", peak(&out));
+    assert_eq!(e.master.limiter_active.get(), 1.0);
+    assert_eq!(e.master.peak_indicator.get(), 1.0);
+}

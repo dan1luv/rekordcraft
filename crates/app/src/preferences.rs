@@ -363,6 +363,36 @@ impl App {
                 ui.label(RichText::new("Takes effect the next time rekordcraft starts.").size(11.5).color(Color32::from_gray(0x90)));
             });
         });
+        card(ui, "Outputs", |ui| {
+            // A controller's sound card has 4 outputs or more: master on one pair, headphones
+            // on another.
+            let pair = |p: u8| format!("Channels {}–{}", 2 * p + 1, 2 * p + 2);
+            let channels = || audio::output_channels(s.output_device.as_deref()).max(2);
+            sub(ui, "Master");
+            dropdown(ui, "main_pair", &pair(s.main_pair), |ui| {
+                for p in 0..(channels() / 2) as u8 {
+                    if ui.selectable_label(s.main_pair == p, pair(p)).clicked() {
+                        s.main_pair = p;
+                    }
+                }
+            });
+            sub(ui, "Headphones (cue)");
+            let cur = s.head_pair.map(pair).unwrap_or_else(|| "Off".into());
+            dropdown(ui, "head_pair", &cur, |ui| {
+                if ui.selectable_label(s.head_pair.is_none(), "Off").clicked() {
+                    s.head_pair = None;
+                }
+                for p in 0..(channels() / 2) as u8 {
+                    if ui.selectable_label(s.head_pair == Some(p), pair(p)).clicked() {
+                        s.head_pair = Some(p);
+                    }
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.add_space(30.0);
+                ui.label(RichText::new("A pair the device does not have plays nothing until rekordcraft restarts with a device that has it.").size(11.5).color(Color32::from_gray(0x90)));
+            });
+        });
         card(ui, "Sample rate", |ui| {
             let rate = info.map(|r| format!("{r} Hz")).unwrap_or_else(|| "—".into());
             dropdown(ui, "rate", &rate, |ui| {
@@ -642,6 +672,8 @@ impl App {
             (1, _) => {
                 s.output_device = None;
                 s.buffer = 0;
+                s.main_pair = 0;
+                s.head_pair = None;
                 s.click_sound = 0;
                 s.click_level = 1;
             }
