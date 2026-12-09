@@ -1324,7 +1324,7 @@ impl App {
                 self.ask_sync();
             }
             Action::CheckDevice(d) => {
-                let manifest = rekordcraft_core::export::DeviceManifest::load(&d);
+                let manifest = rekordcraft_core::export::device_library(&d);
                 let c = rekordcraft_core::export::check_device(&d, &manifest);
                 let name = crate::device::device_name(&d);
                 self.status = if c.ok() {

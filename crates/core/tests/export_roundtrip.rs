@@ -300,3 +300,239 @@ fn sync_follows_the_collection() {
     // Nothing left to do.
     assert!(sync_plan(&lib, &dev, &[]).remove_tracks.is_empty());
 }
+// ---------------------------------------------------------------------------------------------
+// Drives rekordbox wrote (stage 01-keep-rekordbox-library)
+// ---------------------------------------------------------------------------------------------
+
+/// A library with two tagged tracks in Club/Warmup and a bank, exported to `USB`, then made
+/// to look like rekordbox wrote it (no rekordcraft manifest).
+fn rekordbox_drive(tmp: &Path) -> (Library, std::path::PathBuf, Vec<u32>) {
+    let music = tmp.join("music");
+    std::fs::create_dir_all(&music).unwrap();
+    for (name, bpm) in [("Kick 120", 120.0), ("Kick 128", 128.0)] {
+        write_wav(&music.join(format!("{name}.wav")), 4.0, bpm);
+    }
+    let mut lib = Library::open(&tmp.join("lib")).unwrap();
+    let ids = lib.import_paths(std::slice::from_ref(&music));
+    {
+        let t = lib.track_mut(ids[0]).unwrap();
+        t.artist = "Artist A".into();
+        t.album = "Album A".into();
+        t.album_artist = "Album Artist".into();
+        t.genre = "Techno".into();
+        t.label = "Label L".into();
+        t.remixer = "Remixer R".into();
+        t.comment = "Comment C".into();
+        t.key = "8A".into();
+        t.color = 3;
+        t.rating = 4;
+        t.year = 2021;
+    }
+    lib.track_mut(ids[1]).unwrap().cues =
+        vec![rekordcraft_core::anlz::Cue { hot_cue: 1, time_ms: 500, loop_end_ms: Some(1000), comment: "Intro".into() }];
+    let folder = lib.create_node("Club", 0, true);
+    let pl = lib.create_node("Warmup", folder, false);
+    lib.playlist_mut(pl).unwrap().track_ids = ids.clone();
+    let bank = lib.create_bank("Drops");
+    let cues = lib.hot_cue_entries(ids[1]);
+    lib.add_to_bank(bank, cues);
+    let device = tmp.join("USB");
+    std::fs::create_dir_all(&device).unwrap();
+    let req = ExportRequest { playlist_ids: vec![folder], bank_ids: vec![bank], camelot_keys: true, ..Default::default() };
+    let report = export_to_device(&lib, &device, &req, |_, _, _| {}).unwrap();
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    std::fs::remove_file(device.join("PIONEER/rekordcraft.json")).unwrap();
+    (lib, device, ids)
+}
+
+fn pdb_of(device: &Path) -> Vec<u8> {
+    std::fs::read(device.join("PIONEER/rekordbox/export.pdb")).unwrap()
+}
+
+fn backups(device: &Path) -> Vec<std::path::PathBuf> {
+    std::fs::read_dir(device.join("PIONEER/rekordbox"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.file_name().unwrap().to_string_lossy().starts_with("backup-"))
+        .collect()
+}
+
+/// Everything about a track row that must survive adoption.
+fn row_key(t: &rekordcraft_core::pdb::TrackInfo) -> String {
+    format!(
+        "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+        t.file_path, t.title, t.artist, t.album, t.album_artist, t.genre, t.label, t.remixer, t.key, t.bpm,
+        t.duration_s, t.rating, t.color, t.year, t.comment, t.analyze_path, t.artwork, t.sample_rate, t.file_size, t.date_added
+    )
+}
+
+#[test]
+fn rekordbox_drive_is_browsed_from_its_pdb() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_lib, device, _) = rekordbox_drive(tmp.path());
+    let m = rekordcraft_core::export::device_library(&device);
+    assert_eq!(m.tracks.len(), 2);
+    assert!(m.tracks.iter().all(|t| t.from_rekordbox));
+    let a = m.tracks.iter().find(|t| t.meta.artist == "Artist A").expect("artist read");
+    assert_eq!((a.meta.album.as_str(), a.meta.genre.as_str(), a.meta.label.as_str()), ("Album A", "Techno", "Label L"));
+    assert_eq!((a.meta.color, a.meta.rating), (3, 4));
+    assert!(a.bpm > 100.0, "{}", a.bpm);
+    assert_eq!(a.source, device.join(a.device_path.trim_start_matches('/')));
+    assert_eq!(m.playlists.len(), 1);
+    assert_eq!((m.playlists[0].folder.clone(), m.playlists[0].name.as_str()), (vec!["Club".to_string()], "Warmup"));
+    assert_eq!(m.playlists[0].tracks.len(), 2);
+    assert_eq!(m.hot_cue_banks.len(), 1);
+    assert_eq!(m.hot_cue_banks[0].entries.len(), 1);
+}
+
+#[test]
+fn export_adopts_rekordbox_library() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut lib, device, _) = rekordbox_drive(tmp.path());
+    let old_pdb = pdb_of(&device);
+    let mut old: Vec<String> = rekordcraft_core::pdb::read_tracks(&old_pdb).iter().map(row_key).collect();
+    old.sort();
+    let old_contents = rekordcraft_core::pdb::read_contents(&old_pdb);
+
+    let extra = tmp.path().join("extra");
+    std::fs::create_dir_all(&extra).unwrap();
+    write_wav(&extra.join("New 130.wav"), 4.0, 130.0);
+    let new_ids = lib.import_paths(&[extra]);
+    let req = ExportRequest { track_ids: new_ids, ..Default::default() };
+    let report = export_to_device(&lib, &device, &req, |_, _, _| {}).unwrap();
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    assert!(report.check.ok(), "{:?}", report.check.problems);
+    assert_eq!(report.device_tracks, 3);
+
+    // The databases as they were are kept, once.
+    let b = backups(&device);
+    assert_eq!(b.len(), 1);
+    assert_eq!(std::fs::read(b[0].join("export.pdb")).unwrap(), old_pdb);
+    assert!(b[0].join("exportExt.pdb").exists());
+
+    let new_pdb = pdb_of(&device);
+    let after = rekordcraft_core::pdb::read_tracks(&new_pdb);
+    let mut kept: Vec<String> = after.iter().filter(|t| !t.file_path.contains("New 130")).map(row_key).collect();
+    kept.sort();
+    assert_eq!(kept, old);
+    assert!(after.iter().any(|t| t.file_path.contains("New 130")));
+
+    let path_of = |c: &rekordcraft_core::pdb::DeviceContents, ids: &[u32]| ids.iter().map(|i| c.tracks[i].clone()).collect::<Vec<_>>();
+    let new_contents = rekordcraft_core::pdb::read_contents(&new_pdb);
+    let warmup = |c: &rekordcraft_core::pdb::DeviceContents| {
+        let p = c.playlists.iter().find(|p| p.3 == "Warmup").expect("Warmup kept");
+        path_of(c, &p.4)
+    };
+    assert_eq!(warmup(&new_contents), warmup(&old_contents));
+    assert_eq!(new_contents.banks.len(), 1);
+    assert_eq!(new_contents.banks[0].1.len(), 1);
+    assert_eq!(
+        new_contents.tracks[&new_contents.banks[0].1[0].0],
+        old_contents.tracks[&old_contents.banks[0].1[0].0]
+    );
+
+    // Now a rekordcraft drive: another export makes no second backup.
+    assert!(device.join("PIONEER/rekordcraft.json").exists());
+    export_to_device(&lib, &device, &ExportRequest::default(), |_, _, _| {}).unwrap();
+    assert_eq!(backups(&device).len(), 1);
+}
+
+#[test]
+fn same_song_on_rekordbox_drive_is_not_copied_again() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut lib, device, ids) = rekordbox_drive(tmp.path());
+    let fresh = lib.create_node("Fresh", 0, false);
+    lib.playlist_mut(fresh).unwrap().track_ids = vec![ids[0]];
+    let req = ExportRequest { playlist_ids: vec![fresh], ..Default::default() };
+    let report = export_to_device(&lib, &device, &req, |_, _, _| {}).unwrap();
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    assert_eq!(report.copied, 0);
+    assert_eq!(report.device_tracks, 2);
+    let m = rekordcraft_core::export::device_library(&device);
+    let p = m.playlists.iter().find(|p| p.name == "Fresh").unwrap();
+    let rb = m.tracks.iter().find(|t| t.meta.artist == "Artist A").unwrap();
+    assert_eq!(p.tracks, vec![rb.device_path.clone()]);
+    assert!(rb.from_rekordbox, "the rekordbox entry stays as it was");
+}
+
+#[test]
+fn sync_keeps_rekordbox_items() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_lib, device, _) = rekordbox_drive(tmp.path());
+    let empty = Library::open(&tmp.path().join("empty")).unwrap();
+    // Adopt with an empty export, then plan a sync with a collection that has none of it.
+    export_to_device(&empty, &device, &ExportRequest::default(), |_, _, _| {}).unwrap();
+    let plan = rekordcraft_core::export::sync_plan(&empty, &device, &[]);
+    assert!(plan.remove_playlists.is_empty(), "{:?}", plan.remove_playlists);
+    assert!(plan.remove_tracks.is_empty(), "{:?}", plan.remove_tracks);
+}
+
+#[test]
+fn remove_works_on_rekordbox_items() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_lib, device, _) = rekordbox_drive(tmp.path());
+    let m = rekordcraft_core::export::device_library(&device);
+    let t = m.tracks.iter().find(|t| t.meta.artist == "Artist A").unwrap();
+    let gone = t.device_path.clone();
+    let dat = device.join(t.analyze_path.trim_start_matches('/'));
+    // rekordbox can keep another track's analysis in the same folder.
+    let neighbour = dat.with_file_name("ANLZ0001.DAT");
+    std::fs::write(&neighbour, b"other track").unwrap();
+    let set = std::iter::once(gone.clone()).collect();
+    let after = rekordcraft_core::export::remove_from_device(&device, &set, &[]).unwrap();
+    assert_eq!(after.tracks.len(), 1);
+    assert!(!device.join(gone.trim_start_matches('/')).exists());
+    assert!(!dat.exists(), "the track's own analysis goes");
+    assert!(neighbour.exists(), "another track's analysis in the same folder stays");
+    assert_eq!(backups(&device).len(), 1);
+}
+
+#[test]
+fn check_finds_analysis_at_its_analyze_path() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_lib, device, _) = rekordbox_drive(tmp.path());
+    let mut m = rekordcraft_core::export::device_library(&device);
+    // Put one track's analysis where rekordbox would, and point the track there.
+    let t = &mut m.tracks[0];
+    let from = device.join(rekordcraft_core::anlz::anlz_dir(&t.device_path));
+    let to = device.join("PIONEER/USBANLZ/P999/0000ABCD");
+    std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+    std::fs::rename(&from, &to).unwrap();
+    // rekordbox numbers the files apart when two tracks share a folder (ANLZ0001.*).
+    for ext in ["DAT", "EXT"] {
+        std::fs::rename(to.join(format!("ANLZ0000.{ext}")), to.join(format!("ANLZ0001.{ext}"))).unwrap();
+    }
+    t.analyze_path = "/PIONEER/USBANLZ/P999/0000ABCD/ANLZ0001.DAT".into();
+    let c = rekordcraft_core::export::check_device(&device, &m);
+    assert!(c.ok(), "{:?}", c.problems);
+}
+
+#[test]
+fn new_track_in_a_rekordbox_analysis_folder_takes_the_next_number() {
+    use rekordcraft_core::anlz::anlz_dir;
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut lib, device, _) = rekordbox_drive(tmp.path());
+    let m = rekordcraft_core::export::device_library(&device);
+    let rb = &m.tracks[0];
+    let rb_dat = device.join(rb.analyze_path.trim_start_matches('/'));
+    let before = std::fs::read(&rb_dat).unwrap();
+    // A file name whose analysis folder is the rekordbox track's (the folder hash collides).
+    let target = anlz_dir(&rb.device_path);
+    let name = (0u32..)
+        .map(|n| format!("X{n}.wav"))
+        .find(|n| anlz_dir(&format!("/Contents/UnknownArtist/UnknownAlbum/{n}")) == target)
+        .unwrap();
+    let extra = tmp.path().join("extra");
+    std::fs::create_dir_all(&extra).unwrap();
+    write_wav(&extra.join(&name), 4.0, 130.0);
+    let new_ids = lib.import_paths(&[extra]);
+    let report = export_to_device(&lib, &device, &ExportRequest { track_ids: new_ids, ..Default::default() }, |_, _, _| {}).unwrap();
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    assert!(report.check.ok(), "{:?}", report.check.problems);
+    assert_eq!(std::fs::read(&rb_dat).unwrap(), before, "rekordbox's analysis is not overwritten");
+    let m = rekordcraft_core::export::device_library(&device);
+    let new = m.tracks.iter().find(|t| t.device_path.ends_with(&name)).unwrap();
+    assert_eq!(new.analyze_path, format!("/{target}/ANLZ0001.DAT"));
+    assert!(device.join(&target).join("ANLZ0001.EXT").exists());
+}
