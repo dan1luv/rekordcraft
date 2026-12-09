@@ -2185,8 +2185,9 @@ impl App {
     /// rekordbox's playlist palette: four tabs above the list that hold playlists. Click a tab
     /// to open its playlist; drop tracks on it to add them; pick its playlist with ⊟ or drop a
     /// playlist from the tree onto it.
-    /// The bar over the list, as the sidebar toolbar sets it: the Tag List, the Request
-    /// Catalog or a bank of four palette playlists; ☰ opens it to show their tracks.
+    /// The bar over the list, as the sidebar toolbar sets it: the Tag List or a bank of four
+    /// palette playlists; ☰ opens it to show their tracks. A saved 1 (0.8.x's Request
+    /// Catalog) shows the Tag List.
     fn palette_area(&mut self, ui: &mut egui::Ui) {
         let src = self.prefs.palette_src;
         if src >= 2 {
@@ -2196,33 +2197,23 @@ impl App {
             let p = ui.painter();
             p.rect_filled(bar, 0.0, theme::BG);
             let ic = egui::pos2(bar.left() + 10.0, bar.center().y);
-            // A list page with a tick (Tag List) or with a plus (Request Catalog).
+            // A list page: the Tag List.
             p.rect_stroke(egui::Rect::from_center_size(ic, egui::vec2(9.0, 11.0)), 1.0, egui::Stroke::new(1.1, theme::DIM), egui::StrokeKind::Inside);
             for k in 0..3 {
                 let y = ic.y - 2.5 + k as f32 * 2.5;
                 p.line_segment([egui::pos2(ic.x - 2.5, y), egui::pos2(ic.x + 2.5, y)], egui::Stroke::new(1.0, theme::DIM));
             }
-            let (text, col) = if src == 0 {
-                (format!("Tag List  ({}/100)", self.prefs.tag_list.len()), theme::TEXT)
-            } else {
-                ("Request Catalog (0/200 Tracks added)".to_string(), theme::DIM)
-            };
-            p.text(egui::pos2(bar.left() + 22.0, bar.center().y), egui::Align2::LEFT_CENTER, text, egui::FontId::proportional(14.0), col);
-            if src == 0 {
-                if resp.on_hover_text("Open the Tag List").clicked() {
-                    self.set_view(View::TagList);
-                }
-            } else {
-                resp.on_hover_text("Request Catalog: a rekordbox online service, not available in rekordcraft");
+            let text = format!("Tag List  ({}/100)", self.prefs.tag_list.len());
+            p.text(egui::pos2(bar.left() + 22.0, bar.center().y), egui::Align2::LEFT_CENTER, text, egui::FontId::proportional(14.0), theme::TEXT);
+            if resp.on_hover_text("Open the Tag List").clicked() {
+                self.set_view(View::TagList);
             }
-            if src == 0 {
-                let hover = egui::DragAndDrop::has_payload_of_type::<DragTracks>(ui.ctx()) && ui.rect_contains_pointer(bar);
-                if hover {
-                    ui.painter().rect_stroke(bar, 0.0, egui::Stroke::new(1.0, theme::ACCENT), egui::StrokeKind::Inside);
-                    if ui.input(|i| i.pointer.any_released()) {
-                        if let Some(d) = egui::DragAndDrop::take_payload::<DragTracks>(ui.ctx()) {
-                            self.add_to_tag_list(&d.0);
-                        }
+            let hover = egui::DragAndDrop::has_payload_of_type::<DragTracks>(ui.ctx()) && ui.rect_contains_pointer(bar);
+            if hover {
+                ui.painter().rect_stroke(bar, 0.0, egui::Stroke::new(1.0, theme::ACCENT), egui::StrokeKind::Inside);
+                if ui.input(|i| i.pointer.any_released()) {
+                    if let Some(d) = egui::DragAndDrop::take_payload::<DragTracks>(ui.ctx()) {
+                        self.add_to_tag_list(&d.0);
                     }
                 }
             }
@@ -2233,15 +2224,10 @@ impl App {
         ui.add_space(1.0);
         let h = 128.0;
         match src {
-            0 => {
+            0 | 1 => {
                 let ids: Vec<u32> = self.prefs.tag_list.iter().copied().filter(|id| self.lib.track(*id).is_some()).collect();
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), h), Sense::hover());
                 self.mini_list(ui, rect, "tag-list", &ids, MiniTarget::TagList, false);
-            }
-            1 => {
-                let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), h), Sense::hover());
-                ui.painter().rect_filled(rect, 0.0, egui::Color32::BLACK);
-                ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "Request Catalog is not available in rekordcraft", egui::FontId::proportional(12.0), theme::DIM);
             }
             _ => {
                 let bank = src.clamp(2, 4) as usize * 4 - 8;

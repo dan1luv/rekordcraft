@@ -159,7 +159,7 @@ pub struct Prefs {
     #[serde(default)]
     pub tree_search: bool,
     /// What the bar over the list shows, picked in the sidebar toolbar: 0 Tag List,
-    /// 1 Request Catalog, 2–4 palette banks 1–3.
+    /// 2–4 palette banks 1–3 (1, the Request Catalog of 0.8.x, now shows the Tag List).
     #[serde(default = "bank_one")]
     pub palette_src: u8,
     /// The bar is opened to show its tracks (the toolbar's ☰ button).

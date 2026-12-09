@@ -162,9 +162,6 @@ impl MenuBar {
         view.append(&PredefinedMenuItem::fullscreen(Some("Full Screen"))).ok()?;
         #[cfg(not(target_os = "macos"))]
         view.append(&item("Full Screen", Cmd::FullScreen, Some(Accelerator::new(None, Code::F11)))).ok()?;
-        // Only the dark look exists, as the Preferences say.
-        let appearance = Submenu::with_items("Appearance", true, &[&CheckMenuItem::new("Dark", true, true, None), &CheckMenuItem::new("Light", false, false, None)]).ok()?;
-        view.append(&appearance).ok()?;
         view.append(&PredefinedMenuItem::separator()).ok()?;
         let mut layouts = Vec::new();
         for (l, name) in LAYOUTS {

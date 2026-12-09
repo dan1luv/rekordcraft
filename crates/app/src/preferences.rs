@@ -1,27 +1,26 @@
 //! The Preferences window, laid out as rekordbox's: a category list on the left (with a
-//! search field), tabs along the top, and each group of settings in its own card. Settings
-//! rekordcraft does not have are shown locked.
+//! search field), tabs along the top, and each group of settings in its own card. Only the
+//! settings rekordcraft has are shown.
 
 use eframe::egui::{self, Color32, RichText, Sense};
 
 use crate::{audio, sidebar::Section, App};
 
-const CATS: [&str; 8] = ["View", "Audio", "Analysis", "DJ System", "Keyboard", "Advanced", "PLAN", "CLOUD"];
+const CATS: [&str; 6] = ["View", "Audio", "Analysis", "DJ System", "Keyboard", "Advanced"];
 
 fn tabs_of(cat: usize) -> &'static [&'static str] {
     match cat {
         0 => &["Display Type", "Layout", "Color"],
-        1 => &["Configuration", "Input/Output"],
-        2 => &["Track Analysis", "CUE Analysis"],
-        3 => &["General", "Category", "Sort", "Column", "My Settings", "Device", "Other"],
-        4 | 6 | 7 => &[],
-        _ => &["Database", "Browse", "Recordings", "Other"],
+        1 => &["Configuration"],
+        2 => &["Track Analysis"],
+        3 => &["General", "Category", "Device"],
+        4 => &[],
+        _ => &["Database", "Browse", "Other"],
     }
 }
 
 const BLUE: Color32 = Color32::from_rgb(0x2f, 0x6f, 0xe0);
 const CARD: Color32 = Color32::from_gray(0x24);
-const LOCKED: &str = "Not available in rekordcraft";
 
 /// A group of settings: a lighter card with a bold title.
 fn card(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {
@@ -100,18 +99,6 @@ fn check(ui: &mut egui::Ui, on: &mut bool, label: &str) -> bool {
         }
     });
     changed
-}
-
-/// A setting rekordcraft does not have: dimmed, with a lock.
-fn locked(ui: &mut egui::Ui, label: &str) {
-    ui.horizontal(|ui| {
-        ui.add_space(30.0);
-        let (r, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), Sense::hover());
-        let c = Color32::from_gray(0x70);
-        ui.painter().rect_filled(egui::Rect::from_center_size(r.center() + egui::vec2(0.0, 2.0), egui::vec2(9.0, 7.0)), 1.0, c);
-        ui.painter().circle_stroke(r.center() + egui::vec2(0.0, -2.0), 3.0, egui::Stroke::new(1.4, c));
-        ui.label(RichText::new(label).size(13.0).color(Color32::from_gray(0x80))).on_hover_text(LOCKED);
-    });
 }
 
 /// A dark drop-down, full width of the card.
@@ -256,42 +243,15 @@ impl App {
             (0, 0) => self.page_display(ui),
             (0, 1) => self.page_layout(ui),
             (0, _) => self.page_color(ui),
-            (1, 0) => self.page_audio(ui),
-            (1, _) => {
-                card(ui, "Input channels", |ui| locked(ui, "Setup utility, input record"));
-                card(ui, "Output channels", |ui| {
-                    ui.label(RichText::new("      L  Output 1      R  Output 2").color(Color32::from_gray(0xc0)));
-                    locked(ui, "Routing to other outputs");
-                });
-            }
-            (2, 0) => self.page_analysis(ui),
-            (2, _) => {
-                card(ui, "Intelligent Cue Creation", |ui| {
-                    locked(ui, "Set CUE during analysis (Auto / Manual)");
-                    locked(ui, "CUE Type: HOT CUE / MEMORY CUE, upper limit");
-                    locked(ui, "CUE Setting: set to 1.1Bars, repeat per bars, prohibit overwriting, add a comment");
-                });
-            }
+            (1, _) => self.page_audio(ui),
+            (2, _) => self.page_analysis(ui),
             (3, t) => self.page_dj_system(ui, t),
             (4, _) => self.page_keyboard(ui),
-            // rekordbox's subscription and cloud pages: nothing of the kind in rekordcraft.
-            (6, _) => card(ui, "Plan", |ui| {
-                locked(ui, "Subscription plan and the features it unlocks");
-                locked(ui, "Sign in with an AlphaTheta account");
-            }),
-            (7, _) => card(ui, "Cloud", |ui| {
-                locked(ui, "Cloud Library Sync");
-                locked(ui, "Cloud Export and CloudDirectPlay");
-                locked(ui, "Cloud Analysis");
-            }),
             (_, t) => self.page_advanced(ui, t),
         }
     }
 
     fn page_display(&mut self, ui: &mut egui::Ui) {
-        card(ui, "Language", |ui| dropdown(ui, "lang", "English", |ui| {
-            let _ = ui.selectable_label(true, "English");
-        }));
         let s = &mut self.prefs.settings;
         card(ui, "Tooltips", |ui| {
             toggle(ui, &mut s.tooltips, "Show tooltips");
@@ -352,20 +312,14 @@ impl App {
             };
             ui.columns(2, |c| {
                 section(&mut c[0], Section::Related, "Related Tracks");
-                section(&mut c[0], Section::Suggestion, "Track Suggestion");
                 section(&mut c[0], Section::Explorer, "Explorer");
-                section(&mut c[0], Section::Histories, "Histories");
+                section(&mut c[1], Section::Histories, "Histories");
                 section(&mut c[1], Section::RekordboxXml, "rekordbox xml");
-                section(&mut c[1], Section::AppleMusic, "Apple Music");
-                section(&mut c[1], Section::Streaming, "Streaming services");
-                section(&mut c[1], Section::Recordings, "Recordings");
             });
             check(ui, &mut s.hot_cue_bank_lists, "Hot Cue Bank Lists (Devices)");
             ui.separator();
             sub(ui, "Browser panel");
-            locked(ui, "CUE Analysis Playlist");
             check(ui, &mut self.prefs.show_palette, "Playlist Palette");
-            locked(ui, "Show cue markers in the Preview column");
             check(ui, &mut s.playlist_search, "Playlist search filter");
             check(ui, &mut s.all_tracks_in_playlists, "Display All Tracks in the Playlists");
             check(ui, &mut s.tree_counts, "Display the number of tracks in a playlist on the Tree View");
@@ -373,17 +327,10 @@ impl App {
             sub(ui, "Phrases");
             check(ui, &mut s.phrase_enlarged, "Phrase on the enlarged waveform");
             check(ui, &mut s.phrase_overview, "Phrase on the full waveform");
-            sub(ui, "Vocal");
-            locked(ui, "Vocal on the enlarged / full waveform");
         });
     }
 
     fn page_color(&mut self, ui: &mut egui::Ui) {
-        card(ui, "Appearance", |ui| {
-            let mut dark = true;
-            radio(ui, &mut dark, true, "Dark");
-            locked(ui, "Light");
-        });
         card(ui, "Waveform color", |ui| {
             let mut c = self.prefs.wave_color();
             for v in crate::waveform::WaveColor::ALL {
@@ -393,7 +340,6 @@ impl App {
                 self.prefs.set_wave_color(c);
             }
         });
-        card(ui, "HOT CUE color", |ui| locked(ui, "CDJ colors (rekordcraft uses its own hot cue colors)"));
     }
 
     fn page_audio(&mut self, ui: &mut egui::Ui) {
@@ -462,10 +408,7 @@ impl App {
     fn page_analysis(&mut self, ui: &mut egui::Ui) {
         let s = &mut self.prefs.settings;
         card(ui, "Track Analysis", |ui| {
-            locked(ui, "Use high precision BeatGrid analysis");
-            ui.separator();
             sub(ui, "Track Analysis Mode");
-            locked(ui, "Analysis Mode: Normal / Dynamic");
             ui.horizontal(|ui| {
                 ui.add_space(30.0);
                 ui.label(RichText::new("BPM Range").size(13.0).color(Color32::WHITE));
@@ -480,26 +423,17 @@ impl App {
             });
             ui.separator();
             sub(ui, "Track Analysis Setting");
-            let mut always = true;
-            check(ui, &mut always, "BPM / Grid");
             check(ui, &mut s.analyze_key, "Key");
             check(ui, &mut s.analyze_phrase, "Phrase");
-            locked(ui, "Vocal");
             ui.separator();
             sub(ui, "Auto Analysis");
             toggle(ui, &mut s.auto_analyze, "Analyze tracks when they are added");
-            ui.separator();
-            locked(ui, "Cloud Analysis");
-            locked(ui, "Radar Analysis");
         });
-        card(ui, "Key detection", |ui| locked(ui, "Write value to the ID3 tag"));
     }
 
     fn page_dj_system(&mut self, ui: &mut egui::Ui, tab: usize) {
         match tab {
             0 => {
-                card(ui, "Display username on-screen", |ui| locked(ui, "Display the account nickname on CDJ/XDJ"));
-                card(ui, "Background color", |ui| locked(ui, "Color of the device displayed on CDJ/XDJ"));
                 let st = &mut self.prefs.settings;
                 card(ui, "Waveform color", |ui| {
                     sub(ui, "Waveform color displayed on CDJ/XDJ");
@@ -528,31 +462,15 @@ impl App {
                     ui.add_space(30.0);
                     ui.label(RichText::new("Active on the players: ARTIST, ALBUM, KEY, PLAYLIST, HISTORY, DATE ADDED").size(12.5).color(Color32::from_gray(0xc0)));
                 });
-                locked(ui, "Choose and order the categories");
             }),
-            2 => card(ui, "Sort", |ui| locked(ui, "Choose and order the sort options")),
-            3 => card(ui, "Column", |ui| locked(ui, "Information shown next to the track title on CDJ/XDJ")),
-            4 => card(ui, "My Settings", |ui| {
-                locked(ui, "Player: DJ SETTING, DISPLAY (LCD), DISPLAY (INDICATOR)");
-                locked(ui, "Mixer: DJ SETTING, BRIGHTNESS");
-                ui.horizontal(|ui| {
-                    ui.add_space(30.0);
-                    ui.label(RichText::new("The drive keeps the settings files rekordbox put there.").size(11.5).color(Color32::from_gray(0x90)));
-                });
-            }),
-            5 => {
+            _ => {
                 let s = &mut self.prefs.settings;
                 card(ui, "Delete tracks", |ui| {
                     toggle(ui, &mut s.remove_playlist_tracks, "Delete a playlist's tracks from the device when deleting the playlist");
                 });
                 card(ui, "History", |ui| {
                     toggle(ui, &mut s.auto_import_history, "Import the play history automatically");
-                    locked(ui, "Delete from the device after importing the play history");
                 });
-            }
-            _ => {
-                card(ui, "HOT CUE AUTO LOAD", |ui| locked(ui, "Turn on hot cue auto load on CDJ/XDJ when importing"));
-                card(ui, "LINK MONITOR", |ui| locked(ui, "Use the function"));
             }
         }
     }
@@ -598,7 +516,6 @@ impl App {
     fn page_advanced(&mut self, ui: &mut egui::Ui, tab: usize) {
         match tab {
             0 => {
-                card(ui, "iTunes", |ui| locked(ui, "Load method, iTunes Library XML, convert Collections to Labels"));
                 let mut import: Option<std::path::PathBuf> = None;
                 let xml_grid = &mut self.prefs.settings.xml_grid;
                 card(ui, "rekordbox xml", |ui| {
@@ -659,7 +576,6 @@ impl App {
             }
             1 => {
                 let s = &mut self.prefs.settings;
-                card(ui, "My Tag", |ui| locked(ui, "Add My Tag to Comments"));
                 card(ui, "Color", |ui| {
                     if s.color_names.len() < 8 {
                         s.color_names.resize(8, String::new());
@@ -685,9 +601,7 @@ impl App {
                 card(ui, "Tags", |ui| {
                     check(ui, &mut s.write_tags, "Write Track Information edits to the audio files' tags");
                 });
-                card(ui, "Library protection", |ui| locked(ui, "Protect the library from editing"));
             }
-            2 => card(ui, "Recordings", |ui| locked(ui, "File location, silence level, start and stop conditions")),
             _ => {
                 card(ui, "Computer name", |ui| {
                     let host = crate::platform::computer_name();
@@ -696,9 +610,6 @@ impl App {
                         ui.label(RichText::new(host).monospace().color(Color32::WHITE));
                     });
                 });
-                card(ui, "BEAT/BPM SYNC", |ui| locked(ui, "Sync type: BEAT SYNC / BPM SYNC"));
-                card(ui, "HOT CUE", |ui| locked(ui, "Smart Cue, Gate Cue"));
-                card(ui, "Save this loop as a WAV file", |ui| locked(ui, "48 kHz / 44.1 kHz"));
             }
         }
     }
@@ -791,17 +702,6 @@ fn draw_cat_icon(p: &egui::Painter, c: egui::Pos2, k: usize, col: Color32) {
         4 => {
             p.rect_stroke(egui::Rect::from_center_size(c, egui::vec2(12.0, 12.0)), 2.0, st, egui::StrokeKind::Inside);
             p.text(c, egui::Align2::CENTER_CENTER, "A", egui::FontId::proportional(9.0), col);
-        }
-        // PLAN: a card.
-        6 => {
-            p.rect_stroke(egui::Rect::from_center_size(c, egui::vec2(14.0, 10.0)), 2.0, st, egui::StrokeKind::Inside);
-            p.line_segment([c + egui::vec2(-7.0, -1.5), c + egui::vec2(7.0, -1.5)], st);
-        }
-        // CLOUD: a cloud.
-        7 => {
-            p.circle_stroke(c + egui::vec2(-3.0, 1.5), 3.0, st);
-            p.circle_stroke(c + egui::vec2(1.0, -1.5), 4.0, st);
-            p.circle_stroke(c + egui::vec2(4.5, 2.0), 2.5, st);
         }
         // Advanced: three lines.
         _ => {
