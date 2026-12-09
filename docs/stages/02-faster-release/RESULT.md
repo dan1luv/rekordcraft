@@ -1,6 +1,6 @@
 # Stage 02 — Faster release — RESULT
 
-Status: written and checked locally; **waiting for the first dry run on GitHub** (needs a push).
+Status: done; dry run passed on GitHub (no cache yet). The cached speed-up shows after merge.
 
 ## What was done
 
@@ -30,8 +30,21 @@ Status: written and checked locally; **waiting for the first dry run on GitHub**
 - `SKIP_TESTS=1 sh scripts/release-macos.sh` locally: the `.dmg` and `.zip` built, tests
   skipped (2.5 min on an M-series Mac with a warm local cache).
 - `cargo test --workspace` passes.
-- **Not yet**: the Windows build on Linux and the whole workflow — only a run on GitHub can
-  check them.
+- **Dry run** from the branch (run 48295776061, 2026-12-09, empty caches): all jobs passed,
+  **9 min** from start to the artifact (v0.8.1: 1 h 18 min, of which 28 min queue).
+
+  | Job | Runner | Time |
+  |---|---|---|
+  | check | Linux | 3 s |
+  | test | macOS | 2 min 42 s |
+  | macos | macOS | 5 min 14 s |
+  | windows | Linux | 8 min 37 s |
+  | release | Linux | 11 s |
+
+  No queue for the macOS runners this time. The artifact holds the same three files as
+  v0.8.1 (sizes within 0.4 %), `SHA256SUMS` checks out, the app is universal
+  (`x86_64 arm64`), and `rekordcraft.exe` is a PE32+ GUI binary that names only Windows'
+  own DLLs (no mingw runtime DLLs).
 
 ## Known issues and debt
 
@@ -40,6 +53,6 @@ Status: written and checked locally; **waiting for the first dry run on GitHub**
 
 ## Next steps
 
-1. Push the branch and run the dry run: `gh workflow run release.yml --ref feat/faster-release`.
-2. Compare the `rekordcraft-dist` artifact with v0.8.1's files; record the job times here.
-3. After merge to `main`, the first CI run fills the caches; the next tag shows the cached time.
+1. After merge to `main`, the first CI run fills the caches; the next tag shows the cached
+   time (the Windows job is now the longest, so it gains most).
+2. Start the Windows `.exe` once on a real Windows machine before publishing the next release.
