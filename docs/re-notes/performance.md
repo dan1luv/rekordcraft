@@ -75,5 +75,36 @@ One Shot / Loop / Gate, Q сэмплера, SEQUENCE CALL / SEQUENCE LOAD.
 `fxType`, `numerator/denominator` — доля такта, `leveldepth`, `roomSize`, `pitchShift`, `color`, `holdType`
 (2 — действует, пока пэд нажат; 1 — release, срабатывает при отпускании), `colorTableIndex` — цвет пэда.
 PAD FX2 по умолчанию: пэды 1–4 — fxGroup 2 type 28 (1/16…1/2), 5–8 — type 11, 9–12 — type 4, 13–16 — type 12,
-каждый ряд — доли 1/16, 1/8, 1/4, 1/2. Соответствие `fxType` → названию эффекта ещё не снято (искать таблицу
-Beat FX в бинарнике rekordbox или в `FxUnitSettings7.xml`).
+каждый ряд — доли 1/16, 1/8, 1/4, 1/2. Соответствие `fxType` → подпись пэда (снято с экрана rekordbox 7, PAD FX1/2 деки 1 по умолчанию):
+1 ECHO, 3 REVERB (число — roomSize), 4 TRANS, 5 FILTER LFO, 6 FLANGER, 10 ROLL, 11 REV ROLL, 12 MT DELAY,
+19 CRUSH, 20 SPACE, 21 DUB ECHO, 25 SWEEP (fxGroup 1: число — `color`), 28 SLIP LOOP (fxGroup 2),
+29 V.BRAKE, 30 ECHO, 31 BACKSPIN (fxGroup 3: release FX, на пэде белый квадрат «R» перед названием).
+Справа на пэде число: доля такта (1/16…16, целые без «/1»), `color` для fxGroup 1, `roomSize` для REVERB.
+Пэды идут по столбцам: пэды 1–4 — левый столбец сверху вниз, 5–8 — правый; 9–16 — после прокрутки.
+Слева квадратик цвета `colorTableIndex`. Под пэдами: шестерёнка (редактор PAD FX) и кнопки банков 1 / 2.
+
+SLICER: пэды 1–8 с номером по центру (серый, пока дека пуста), снизу ряд: ⟲ (возврат к Slicer Loop),
+◀ ▶ (сдвиг диапазона), «⋯ 8 ⋯» (длина домена в тактах), «< 1/2 ⟲>» (длина ролла слайса).
+SEQ. CALL: 8 пустых пэдов, на них имена сохранённых последовательностей сэмплера.
+ACTIVE CENSOR: левый столбец REV ROLL, TRANS 1/4, ECHO, V.BRAKE 3/4 (выбор эффекта цензора, выбранный
+в синей рамке), правый — IN, OUT, CLEAR, ON/OFF (серые без трека); снизу ◀ ▶ и < >.
+
+## Режимы пэдов в rekordcraft (сделано 2026-12-10)
+
+- **PAD FX**: банки 1/2 с раскладкой rekordbox по умолчанию (`crates/app/src/perform/padfx.rs`). Эффект
+  включён, пока пэд нажат. Работает на отдельном блоке эффектов деки (`fx::PAD_UNITS`,
+  `[EffectRack1_EffectUnit5…8]`), после фейдера и до FX1/FX2, поэтому PAD FX и Beat FX звучат вместе.
+  Release FX: V.BRAKE и BACKSPIN — тормоз; ECHO — дека затухает за долю, остаётся хвост эха
+  (`rekordcraft_release`). Ближайшие замены: FILTER LFO — фейзер, SWEEP — фильтр, SPACE — реверб,
+  MT DELAY и DUB ECHO — эхо, BACKSPIN — тормоз. SLIP LOOP — ролл деки, REV ROLL — ролл задом наперёд.
+  Шестерёнка (редактор PAD FX) — «not ready yet».
+- **SLICER**: диапазон 8/16/32/64 доли от сетки, восемь слайсов, текущий подсвечен. Нажатый пэд
+  роллит свой слайс со SLIP (`rekordcraft_slice`, `rekordcraft_slice_size` в движке); по отпусканию трек
+  идёт оттуда, где был бы. ◀ ▶ прыгают на диапазон, «⋯ 8 ⋯» и «1/2 ⟲»: клик — больше, правый клик —
+  меньше. Slicer Loop (⟲) — «not ready yet».
+- **SEQ. CALL**: пэды 1–8 — сохранённые последовательности сэмплера. Клик загружает и запускает,
+  повторный клик по играющей — стоп. Во время записи запрещено (сообщение rekordbox).
+- **ACT. CENSR**: участки IN/OUT по треку (`prefs.perf_censors`). При ON/OFF на участке играет
+  выбранный эффект (REV ROLL — `reverseroll`, TRANS 1/4, ECHO, V.BRAKE 3/4), потом трек идёт
+  оттуда, где был бы. ◀ ▶ — к предыдущему или следующему участку. < > (доля эффекта) — «not ready
+  yet». Участки на волне не рисуются.

@@ -258,6 +258,9 @@ pub struct Prefs {
     /// The saved sequences, eight at most: their bars and (slot, beat) hits.
     #[serde(default)]
     pub perf_sampler_seqs: Vec<SavedSeq>,
+    /// ACTIVE CENSOR's sections per track: (in, out) in seconds.
+    #[serde(default)]
+    pub perf_censors: std::collections::HashMap<u32, Vec<(f64, f64)>>,
     /// The Preferences window's settings (rekordbox's categories).
     #[serde(default)]
     pub settings: Settings,
@@ -519,6 +522,7 @@ impl Default for Prefs {
             perf_sampler_bars: 1,
             perf_sampler_pattern: 0,
             perf_sampler_seqs: Vec::new(),
+            perf_censors: Default::default(),
             settings: Settings::default(),
             controllers: Default::default(),
             sidebar_section: sidebar::Section::Playlists,

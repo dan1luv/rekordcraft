@@ -20,6 +20,11 @@ use std::f64::consts::PI;
 use std::sync::Arc;
 
 pub const UNITS: usize = 4;
+/// rekordcraft's PAD FX units, one per deck (`[EffectRack1_EffectUnit5]`–`8`), after Mixxx's four.
+/// They are not buses: each runs on its own deck's sound, after the fader and before the deck goes
+/// to a Beat FX unit, so a pad effect and FX1/FX2 can be on together, as in rekordbox.
+pub const PAD_UNITS: usize = 4;
+const ALL_UNITS: usize = UNITS + PAD_UNITS;
 pub const SLOTS: usize = 3;
 pub const PARAMS: usize = 8;
 pub const BUTTONS: usize = 2;
@@ -307,6 +312,9 @@ pub struct UnitControls {
     pub mix_mode: Arc<Control>,
     pub clear: Arc<Control>,
     pub focused: Arc<Control>,
+    /// PAD FX units only: a release echo is on. The deck's own sound fades out over a beat and
+    /// only the echo goes on (rekordbox's release FX ECHO).
+    pub release: Arc<Control>,
     /// `group_X_enable` for each of [`ROUTES`].
     pub routes: Vec<Arc<Control>>,
     pub slots: Vec<SlotControls>,
@@ -326,7 +334,7 @@ impl FxControls {
     pub fn new(r: &Registry) -> Self {
         let first = r.len() as ControlId;
         let pot = |g: &str, item: &str, d: f64, ev: bool| r.add(g, item, Behavior::pot(0.0, 1.0), d, ev);
-        let units = (1..=UNITS)
+        let units = (1..=ALL_UNITS)
             .map(|u| {
                 let g = format!("[EffectRack1_EffectUnit{u}]");
                 let slots = (1..=SLOTS)
@@ -365,11 +373,12 @@ impl FxControls {
                     mix_mode: r.add(&g, "mix_mode", TOGGLE, 0.0, false),
                     clear: r.add(&g, "clear", PUSH, 0.0, true),
                     focused: r.add(&g, "focused_effect", Behavior::Button { mode: ButtonMode::Toggle, states: 4 }, 0.0, false),
+                    release: r.add(&g, "rekordcraft_release", TOGGLE, 0.0, false),
                     // Unit 1 starts on deck 1 and unit 2 on deck 2, as in Mixxx.
                     routes: ROUTES
                         .iter()
                         .enumerate()
-                        .map(|(i, route)| r.add(&g, &format!("group_{route}_enable"), POWER, (i + 1 == u && u <= 2) as u8 as f64, false))
+                        .map(|(i, route)| r.add(&g, &format!("group_{route}_enable"), POWER, (i + 1 == u && u <= 2 || u > UNITS && i + 1 + UNITS == u) as u8 as f64, false))
                         .collect(),
                     group: g,
                     slots,
@@ -894,22 +903,25 @@ pub struct FxCore {
     slots: Vec<Slot>,
     /// A unit's input (its decks, summed) and work buffers.
     pub(crate) bus: Vec<Vec<f32>>,
-    used: [bool; UNITS],
+    used: [bool; ALL_UNITS],
     dry: Vec<f32>,
     tmp: Vec<f32>,
-    mix_now: [f32; UNITS],
+    mix_now: [f32; ALL_UNITS],
+    /// Frames since a PAD FX unit's release echo started.
+    released: [f64; ALL_UNITS],
 }
 
 impl FxCore {
     pub fn new(c: Arc<FxControls>) -> Self {
         let mut fx = FxCore {
             c,
-            slots: (0..UNITS * SLOTS).map(|_| Slot::new()).collect(),
+            slots: (0..ALL_UNITS * SLOTS).map(|_| Slot::new()).collect(),
             bus: (0..UNITS).map(|_| vec![0.0; crate::MAX_FRAMES * 2]).collect(),
-            used: [false; UNITS],
+            used: [false; ALL_UNITS],
             dry: vec![0.0; crate::MAX_FRAMES * 2],
             tmp: vec![0.0; crate::MAX_FRAMES * 2],
-            mix_now: [1.0; UNITS],
+            mix_now: [1.0; ALL_UNITS],
+            released: [0.0; ALL_UNITS],
         };
         for (u, names) in DEFAULTS.iter().enumerate() {
             for (s, name) in names.iter().enumerate() {
@@ -927,7 +939,7 @@ impl FxCore {
     /// A control of ours changed.
     pub fn event(&mut self, id: ControlId, v: f64) {
         let c = self.c.clone();
-        for u in 0..UNITS {
+        for u in 0..ALL_UNITS {
             let uc = &c.units[u];
             if id == uc.super1.id {
                 for (s, sc) in uc.slots.iter().enumerate() {
@@ -995,6 +1007,17 @@ impl FxCore {
         let buttons = m.map(|m| m.buttons).unwrap_or(&[]);
         sc.num_params.publish(params.len() as f64);
         sc.num_buttons.publish(buttons.len() as f64);
+        // A PAD FX unit keeps the parameters the pad set before loading its effect.
+        if u >= UNITS {
+            for k in 0..PARAMS {
+                sc.params_loaded[k].publish((k < params.len()) as u8 as f64);
+                sc.link_type[k].publish(0.0);
+            }
+            for (k, b) in sc.buttons_loaded.iter().enumerate() {
+                b.publish((k < buttons.len()) as u8 as f64);
+            }
+            return;
+        }
         for k in 0..PARAMS {
             let pm = params.get(k);
             sc.params_loaded[k].publish(pm.is_some() as u8 as f64);
@@ -1071,6 +1094,30 @@ impl FxCore {
             }
             self.bus[u] = bus;
         }
+    }
+
+    /// Run deck `n`'s PAD FX unit on its sound, if a pad effect is on; `beat` is the deck's frames
+    /// per beat.
+    pub(crate) fn pad(&mut self, n: usize, buf: &mut [f32], rate: u32, beat: Option<f64>) {
+        let u = UNITS + n;
+        if n >= PAD_UNITS || !self.active(u) {
+            if n < PAD_UNITS {
+                self.released[u] = 0.0;
+            }
+            return;
+        }
+        if self.c.units[u].release.get_bool() {
+            let len = beat.unwrap_or(f64::from(rate) * 0.5).max(1.0);
+            for fr in buf.chunks_exact_mut(2) {
+                let g = (1.0 - self.released[u] / len).max(0.0) as f32;
+                fr[0] *= g;
+                fr[1] *= g;
+                self.released[u] += 1.0;
+            }
+        } else {
+            self.released[u] = 0.0;
+        }
+        self.run(u, buf, rate, beat);
     }
 
     /// Run the units routed to the main mix on it.
@@ -1246,6 +1293,35 @@ mod tests {
         fx.run(0, &mut io, 48_000, Some(1000.0));
         assert!((io[1000] - 1.0).abs() < 1e-3 && (io[1001] - 1.0).abs() < 1e-3, "{}", io[1000]);
         assert!(io[2..1000].iter().all(|x| x.abs() < 1e-6));
+    }
+
+    #[test]
+    fn a_pad_fx_unit_works_on_its_deck_beside_fx1() {
+        let (engine, mut core) = crate::Engine::offline();
+        // FX1 on deck 1 with its filter on (no tail), then deck 1's PAD FX unit with noise.
+        let fx1 = &engine.fx.units[0];
+        engine.set(&fx1.slots[1].enabled, 1.0);
+        let pad = &engine.fx.units[UNITS];
+        assert!(pad.routes[0].get_bool() && !pad.routes[1].get_bool(), "on deck 1 only");
+        let s = &pad.slots[0];
+        let noise = by_name("White Noise");
+        engine.set(&s.params[0], 1.0);
+        engine.set(&s.loaded_effect, noise as f64);
+        let mut out = vec![0.0f32; 1024];
+        core.process(&mut out, 2, 48_000);
+        assert!(out.iter().all(|x| *x == 0.0), "silent while off");
+        // The pad's level stays: loading a PAD FX unit keeps what the pad set.
+        assert_eq!(s.params[0].get(), 1.0);
+        engine.set(&s.enabled, 1.0);
+        for _ in 0..5 {
+            core.process(&mut out, 2, 48_000);
+        }
+        assert!(out.iter().any(|x| x.abs() > 0.01), "noise from deck 1's pad");
+        engine.set(&s.enabled, 0.0);
+        for _ in 0..20 {
+            core.process(&mut out, 2, 48_000);
+        }
+        assert!(out.iter().all(|x| x.abs() < 1e-3), "off when the pad is let go");
     }
 
     #[test]

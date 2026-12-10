@@ -91,7 +91,7 @@ impl App {
     }
 
     /// Show a pattern: the saved one (or an empty one) goes to the engine.
-    fn load_pattern(&mut self, n: u8) {
+    pub(super) fn load_pattern(&mut self, n: u8) {
         self.prefs.perf_sampler_pattern = n;
         let saved = self.saved_seq().cloned().unwrap_or_default();
         if saved.bars != 0 {

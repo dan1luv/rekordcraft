@@ -56,6 +56,11 @@ pub struct PerfControls {
     pub loop_move: Arc<Control>,
     /// Key shift in semitones, kept whatever the tempo.
     pub pitch_adjust: Arc<Control>,
+    /// rekordcraft's SLICER: a frame to roll from with slip on, as a slice pad held; −1 lets go
+    /// and the track goes on where it would have been.
+    pub slice: Arc<Control>,
+    /// The slice roll's length in beats.
+    pub slice_size: Arc<Control>,
 }
 
 impl PerfControls {
@@ -106,6 +111,8 @@ impl PerfControls {
             beatlooproll_activate: btn("beatlooproll_activate"),
             loop_move: ev("loop_move", Behavior::Plain, 0.0),
             pitch_adjust: r.add(group, "pitch_adjust", Behavior::pot(-12.0, 12.0), 0.0, false),
+            slice: ev("rekordcraft_slice", Behavior::Plain, -1.0),
+            slice_size: r.add(group, "rekordcraft_slice_size", Behavior::Plain, 0.5, false),
         };
         // Old names (Mixxx < 2.4).
         r.alias(ConfigKey::new(group, "sync_master"), p.sync_leader.key.clone());
@@ -319,6 +326,20 @@ impl Deck {
             self.set_playing(true);
         } else if let Some(i) = p.rolls.iter().position(|x| x.id == id) {
             self.roll(BEAT_SIZES[i], on);
+        } else if id == p.slice.id {
+            if v >= 0.0 {
+                // The shadow keeps going from here, not from the slice.
+                if self.perf.slip_pos.is_none() {
+                    self.perf.slip_pos = Some(self.pos());
+                    self.perf.slip_moved = 0.0;
+                }
+                self.perf.slip_temp = true;
+                self.jump(v);
+                self.beatloop_pub(p.slice_size.get());
+            } else {
+                self.set_loop_pub(None);
+                self.perf.slip_temp = false;
+            }
         } else if id == p.loop_move.id {
             if on && self.looping().is_some() {
                 self.beatjump(v);

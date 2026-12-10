@@ -831,3 +831,24 @@ fn a_sampler_master_leads_synced_decks() {
     let err = (fa - fs).abs().min(1.0 - (fa - fs).abs());
     assert!(err < 0.02, "phase {fa} vs {fs}");
 }
+
+#[test]
+fn a_slice_rolls_and_the_track_goes_on_where_it_would_be() {
+    let (e, mut core) = Engine::offline();
+    load_with_grid(&e, &mut core, Channel::Deck(1), 120.0);
+    let d = e.deck(Channel::Deck(1));
+    e.set(&d.play, 1.0);
+    run(&mut core, 48_000);
+    // Slice at 0 s, rolling half a beat (0.25 s), held for a second.
+    e.set(&d.p.slice_size, 0.5);
+    e.set(&d.p.slice, 0.0);
+    for _ in 0..8 {
+        run(&mut core, 6_000);
+        assert!(secs(&e, Channel::Deck(1)) < 0.26, "in the slice: {}", secs(&e, Channel::Deck(1)));
+    }
+    e.set(&d.p.slice, -1.0);
+    run(&mut core, 64);
+    run(&mut core, 64);
+    let t = secs(&e, Channel::Deck(1));
+    assert!((t - 2.0).abs() < 0.02, "back where it would be: {t}");
+}

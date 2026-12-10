@@ -5,6 +5,7 @@
 //! Export mode keeps its own players: switching modes unloads the other mode's decks and
 //! loads this mode's tracks again.
 
+mod padfx;
 mod sampler;
 
 use crate::audio::{self, CueChange, Player};
@@ -75,6 +76,10 @@ pub struct PerfDeck {
     recorded: bool,
     /// The pads' sideways scroll, in columns of four (0 shows A–H, 2 shows I–P).
     pad_scroll: f32,
+    /// PAD FX: bank 1 or 2.
+    padfx_bank: u8,
+    slicer: Slicer,
+    censor: Censor,
     pad_mode: PadMode,
     /// KEYBOARD: the hot cue (0–15) the pads play at their keys.
     key_cue: Option<usize>,
@@ -112,7 +117,7 @@ pub(crate) struct GridState {
 
 impl PerfDeck {
     fn new(n: u8) -> Self {
-        PerfDeck { player: Player::deck(n), track: None, cue_point: 0.0, visible_s: 8.0, scrub: None, jog_vel: 0.0, coast: None, clone_from: None, played_s: 0.0, recorded: false, pad_scroll: 0.0, pad_mode: PadMode::HotCue, key_cue: None, key_scroll: 0.0, key_edit: false, mem_top: 0, mem_edit: None, bpm_edit: None, bpm_notice: None, key_sync: false, manual_loop: false, grid_tab: false, grid: GridState::default() }
+        PerfDeck { player: Player::deck(n), track: None, cue_point: 0.0, visible_s: 8.0, scrub: None, jog_vel: 0.0, coast: None, clone_from: None, played_s: 0.0, recorded: false, pad_scroll: 0.0, pad_mode: PadMode::HotCue, padfx_bank: 1, slicer: Slicer::default(), censor: Censor::default(), key_cue: None, key_scroll: 0.0, key_edit: false, mem_top: 0, mem_edit: None, bpm_edit: None, bpm_notice: None, key_sync: false, manual_loop: false, grid_tab: false, grid: GridState::default() }
     }
 
     pub(crate) fn c(&self) -> &'static DeckControls {
@@ -1203,6 +1208,31 @@ impl App {
             }
             return;
         }
+        // ACTIVE CENSOR runs whatever the pads show: from an IN, for as long as the section
+        // lasts at the deck's speed, the effect plays over the track.
+        {
+            let sections = id.and_then(|t| self.prefs.perf_censors.get(&t)).cloned().unwrap_or_default();
+            let now = ui.input(|inp| inp.time);
+            let cs = self.perf.decks[i].censor;
+            let playing = self.perf.decks[i].player.is_playing();
+            let fx_pad = &padfx::CENSOR[cs.fx];
+            match cs.until {
+                Some(t) if !cs.on || !playing || now >= t => {
+                    padfx::set(i, c, fx_pad, false);
+                    self.perf.decks[i].censor.until = None;
+                }
+                Some(_) => ui.ctx().request_repaint(),
+                None if cs.on && playing && loaded => {
+                    if let Some((_, b)) = sections.iter().find(|(a, b)| pos >= *a && pos < *b) {
+                        let speed = (c.bpm.get() / c.file_bpm.get()).clamp(0.1, 4.0);
+                        let speed = if speed.is_finite() { speed } else { 1.0 };
+                        padfx::set(i, c, fx_pad, true);
+                        self.perf.decks[i].censor.until = Some(now + (b - pos) / speed);
+                    }
+                }
+                None => {}
+            }
+        }
         // Pads.
         let (pads_x0, pads_x1) = if right { (506.0, 1366.0) } else { (64.0, 925.0) };
         let mode = self.perf.decks[i].pad_mode;
@@ -1229,11 +1259,28 @@ impl App {
                 *sc = (*sc + px / step_px).clamp(0.0, 2.0);
             }
         }
-        let scroll = self.perf.decks[i].pad_scroll;
+        let scroll = if matches!(mode, PadMode::Slicer | PadMode::SeqCall | PadMode::Censor) { 0.0 } else { self.perf.decks[i].pad_scroll };
         let first = scroll.floor() as usize;
+        // SLICER: the beats in seconds, the range's first beat (it follows the playhead from one
+        // range to the next) and the slice playing now.
+        let beat_s: Vec<f64> = if mode == PadMode::Slicer { a.as_ref().map(|a| a.beats.iter().map(|b| f64::from(b.time_ms) / 1000.0).collect()).unwrap_or_default() } else { Vec::new() };
+        let slicer_now = if mode == PadMode::Slicer && loaded && beat_s.len() > 8 {
+            let sl = &mut self.perf.decks[i].slicer;
+            let at = beat_s.partition_point(|b| *b <= pos).saturating_sub(1);
+            let held = ui.data(|d| d.get_temp::<bool>(ui.scope_id().with("slice-held"))).unwrap_or(false);
+            match sl.start {
+                Some(st) if held || (st..st + sl.beats).contains(&at) => {}
+                _ => sl.start = Some(at / sl.beats * sl.beats),
+            }
+            let st = sl.start.unwrap_or(0);
+            let per = sl.beats / 8;
+            Some((st, per, (at >= st).then(|| (at - st) / per).filter(|k| *k < 8)))
+        } else {
+            None
+        };
         // Hot cue names (their comments), for HOT CUE's pads.
         let names: Vec<String> = (1..=16u32).map(|n| track.as_ref().and_then(|t| t.cues.iter().find(|c| c.hot_cue == n)).map(|c| c.comment.clone()).unwrap_or_default()).collect();
-        let visible: Vec<usize> = if pad_mode { (first..(first + 3).min(4)).flat_map(|col| (0..4).map(move |row| col * 4 + row)).collect() } else { Vec::new() };
+        let visible: Vec<usize> = if matches!(mode, PadMode::Slicer | PadMode::SeqCall | PadMode::Censor) { (0..8).collect() } else if pad_mode { (first..(first + 3).min(4)).flat_map(|col| (0..4).map(move |row| col * 4 + row)).collect() } else { Vec::new() };
         for k in visible {
             let (col, row) = ((k / 4) as f32, (k % 4) as f32);
             let x0 = pads_x0 + (col - scroll) * (col_w + 4.0);
@@ -1318,6 +1365,115 @@ impl App {
                     (letter.to_string(), set, waveform::hot_cue_color(h as u32 + 1))
                 }
                 PadMode::Keyboard => break 'pad (String::new(), false, PAD_BG),
+                PadMode::PadFx => {
+                    // On while held, as rekordbox's.
+                    let pf = padfx::pad(self.perf.decks[i].padfx_bank, k);
+                    let down = resp.is_pointer_button_down_on();
+                    let was = ui.data(|d| d.get_temp::<bool>(pid)).unwrap_or(false);
+                    if down != was {
+                        ui.data_mut(|d| d.insert_temp(pid, down));
+                        padfx::set(i, c, pf, down);
+                    }
+                    (String::new(), down, pf.color)
+                }
+                PadMode::Censor => {
+                    let cs = self.perf.decks[i].censor;
+                    let clicked = resp.clicked() && loaded;
+                    if k < 4 {
+                        // The effect.
+                        if clicked && cs.fx != k {
+                            if cs.until.is_some() {
+                                padfx::set(i, c, &padfx::CENSOR[cs.fx], false);
+                                padfx::set(i, c, &padfx::CENSOR[k], true);
+                            }
+                            self.perf.decks[i].censor.fx = k;
+                        }
+                        break 'pad (padfx::CENSOR[k].name.to_string(), cs.fx == k, theme::ACCENT);
+                    }
+                    let tid = id.unwrap_or(0);
+                    match k {
+                        4 => {
+                            if clicked {
+                                self.perf.decks[i].censor.pending = Some(pos);
+                            }
+                            ("IN".to_string(), cs.pending.is_some(), theme::ACCENT)
+                        }
+                        5 => {
+                            if clicked {
+                                if let Some(a) = cs.pending.filter(|a| pos > *a) {
+                                    let v = self.prefs.perf_censors.entry(tid).or_default();
+                                    v.push((a, pos));
+                                    v.sort_by(|x, y| x.0.total_cmp(&y.0));
+                                    self.perf.decks[i].censor.pending = None;
+                                    self.save_prefs();
+                                }
+                            }
+                            ("OUT".to_string(), false, theme::ACCENT)
+                        }
+                        6 => {
+                            if clicked {
+                                // The section the deck is in, else the nearest.
+                                if let Some(v) = self.prefs.perf_censors.get_mut(&tid) {
+                                    let at = v.iter().position(|(a, b)| pos >= *a && pos < *b).or_else(|| {
+                                        (0..v.len()).min_by(|x, y| (v[*x].0 - pos).abs().total_cmp(&(v[*y].0 - pos).abs()))
+                                    });
+                                    if let Some(at) = at {
+                                        v.remove(at);
+                                    }
+                                    self.perf.decks[i].censor.pending = None;
+                                    self.save_prefs();
+                                }
+                            }
+                            ("CLEAR".to_string(), false, theme::ACCENT)
+                        }
+                        _ => {
+                            if clicked {
+                                self.perf.decks[i].censor.on = !cs.on;
+                            }
+                            ("ON/OFF".to_string(), cs.on, theme::ACCENT)
+                        }
+                    }
+                }
+                PadMode::SeqCall => {
+                    // The sampler's saved sequences: a pad loads its one and plays it; the one
+                    // playing stops.
+                    let saved = self.prefs.perf_sampler_seqs.get(k).is_some_and(|s| !s.hits.is_empty());
+                    let q = &e().seq;
+                    let playing = q.play.get_bool() && usize::from(self.prefs.perf_sampler_pattern) == k;
+                    if saved {
+                        resp.clone().on_hover_text("Call this sequence and play it");
+                    }
+                    if resp.clicked() && saved {
+                        if q.rec.get_bool() {
+                            self.status = "Invalid operation. Not available during sequencer playback/recording.".into();
+                        } else if playing {
+                            e().set(&q.play, 0.0);
+                        } else {
+                            self.load_pattern(k as u8);
+                            e().set(&q.play, 1.0);
+                        }
+                    }
+                    let label = if saved { format!("SEQUENCE {}", k + 1) } else { String::new() };
+                    (label, playing, theme::ACCENT)
+                }
+                PadMode::Slicer => {
+                    let Some((st, per, now)) = slicer_now else { break 'pad ((k + 1).to_string(), false, PAD_BG) };
+                    let down = resp.is_pointer_button_down_on();
+                    let was = ui.data(|d| d.get_temp::<bool>(pid)).unwrap_or(false);
+                    if down != was {
+                        ui.data_mut(|d| d.insert_temp(pid, down));
+                        ui.data_mut(|d| d.insert_temp(ui.scope_id().with("slice-held"), down));
+                        if down {
+                            let t = beat_s.get(st + k * per).copied().unwrap_or(0.0);
+                            let size = per as f64 * self.perf.decks[i].slicer.roll;
+                            e().set(&c.p.slice_size, size);
+                            e().set(&c.p.slice, t * c.track_samplerate.get());
+                        } else {
+                            e().set(&c.p.slice, -1.0);
+                        }
+                    }
+                    ((k + 1).to_string(), down || now == Some(k), theme::ACCENT)
+                }
                 PadMode::KeyShift => {
                     let semis = PAD_KEYS[k];
                     let lit = (c.p.pitch_adjust.get() - semis).abs() < 1e-6;
@@ -1355,6 +1511,53 @@ impl App {
                 } else {
                     p.text(Pos2::new(b.left() + 12.0 * ls, b.center().y), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(16.0 * ls), Color32::from_gray(0x5a));
                 }
+            } else if mode == PadMode::Censor {
+                // Left: the effects, the chosen one framed in blue, with its beat on the right.
+                // Right: IN, OUT, CLEAR, ON/OFF in the middle, lit when on.
+                p.rect_filled(b, 1.5, if resp.hovered() && loaded { Color32::from_gray(0x1e) } else { PAD_BG });
+                let font = egui::FontId::proportional(16.0 * ls);
+                if k < 4 {
+                    let pf = &padfx::CENSOR[k];
+                    p.text(Pos2::new(b.left() + 6.0 * ls, b.top() + 10.0 * ls), egui::Align2::LEFT_CENTER, pf.name, font.clone(), Color32::WHITE);
+                    p.text(Pos2::new(b.right() - 6.0 * ls, b.bottom() - 9.0 * ls), egui::Align2::RIGHT_CENTER, padfx::value_label(pf), egui::FontId::proportional(13.0 * ls), Color32::WHITE);
+                    if lit {
+                        p.rect_stroke(b, 1.5, Stroke::new(1.5, fill), egui::StrokeKind::Inside);
+                    }
+                } else {
+                    let col = if !loaded { Color32::from_gray(0x5a) } else if lit { fill } else { Color32::WHITE };
+                    p.text(b.center(), egui::Align2::CENTER_CENTER, &label, font, col);
+                }
+            } else if mode == PadMode::SeqCall {
+                // A sequence pad: its name, and its length on the right; lit while it plays.
+                p.rect_filled(b, 1.5, if lit { Color32::from_gray(0x34) } else if resp.hovered() && !label.is_empty() { Color32::from_gray(0x1e) } else { PAD_BG });
+                if let Some(sq) = self.prefs.perf_sampler_seqs.get(k).filter(|_| !label.is_empty()) {
+                    let font = egui::FontId::proportional(16.0 * ls);
+                    p.text(Pos2::new(b.left() + 12.0 * ls, b.center().y), egui::Align2::LEFT_CENTER, &label, font.clone(), if lit { fill } else { Color32::WHITE });
+                    let bars = if sq.bars <= 1 { "1Bar".to_string() } else { format!("{}Bars", sq.bars) };
+                    p.text(Pos2::new(b.right() - 10.0 * ls, b.center().y), egui::Align2::RIGHT_CENTER, bars, font, Color32::from_gray(0xa0));
+                }
+            } else if mode == PadMode::Slicer {
+                // A slice pad: its number in the middle; the slice playing is lit.
+                p.rect_filled(b, 1.5, if lit { fill } else if resp.hovered() { Color32::from_gray(0x1e) } else { PAD_BG });
+                let col = if lit { Color32::WHITE } else if slicer_now.is_some() { Color32::from_gray(0xc8) } else { Color32::from_gray(0x5a) };
+                p.text(b.center(), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(16.0 * ls), col);
+            } else if mode == PadMode::PadFx {
+                // rekordbox's PAD FX pad: the colour chip, a white R box for release FX, the
+                // name, and its beat or level on the right; brighter while held.
+                let pf = padfx::pad(self.perf.decks[i].padfx_bank, k);
+                p.rect_filled(b, 1.5, if lit { Color32::from_gray(0x34) } else if resp.hovered() { Color32::from_gray(0x1e) } else { PAD_BG });
+                let chip = Rect::from_center_size(Pos2::new(b.left() + 12.0 * ls, b.center().y), Vec2::splat(11.0 * ls));
+                p.rect_filled(chip, 0.0, fill);
+                let font = egui::FontId::proportional(16.0 * ls);
+                let mut x = chip.right() + 8.0 * ls;
+                if pf.release {
+                    let rb = Rect::from_min_size(Pos2::new(x, b.center().y - 8.0 * ls), Vec2::splat(16.0 * ls));
+                    p.rect_filled(rb, 1.0, Color32::WHITE);
+                    p.text(rb.center(), egui::Align2::CENTER_CENTER, "R", theme::bold(13.0 * ls), Color32::BLACK);
+                    x = rb.right() + 4.0 * ls;
+                }
+                p.text(Pos2::new(x, b.center().y), egui::Align2::LEFT_CENTER, pf.name, font.clone(), Color32::WHITE);
+                p.text(Pos2::new(b.right() - 10.0 * ls, b.center().y), egui::Align2::RIGHT_CENTER, padfx::value_label(pf), font, Color32::WHITE);
             } else {
                 let hover = resp.hovered() && !lit;
                 p.rect_filled(b, 1.5, if lit { fill } else if hover { Color32::from_gray(0x1e) } else { PAD_BG });
@@ -1363,7 +1566,7 @@ impl App {
             }
         }
         // The page bar under the pads: A–H or I–P.
-        if mode != PadMode::MemoryCue {
+        if !matches!(mode, PadMode::MemoryCue | PadMode::Slicer | PadMode::SeqCall | PadMode::Censor) {
             let bar = low.r(pads_x0, 158.0, pads_x1, 162.0);
             let p = ui.painter();
             p.rect_filled(bar, 0.0, Color32::from_gray(0x30));
@@ -1420,6 +1623,95 @@ impl App {
             });
             if let Some(m) = pick {
                 self.perf.decks[i].pad_mode = m;
+            }
+        }
+        // ACTIVE CENSOR's row: to the previous or next section, and the effect's beat.
+        if mode == PadMode::Censor {
+            let total = 2.0 * 48.0 + 8.0 + 2.0 * 30.0 + 6.0;
+            let mut x = if right { pads_x0 } else { pads_x1 - total };
+            let tid = id.unwrap_or(0);
+            for n in 0..4 {
+                let w = if n < 2 { 48.0 } else { 30.0 };
+                let r = low.r(x, 174.0, x + w, 202.0);
+                x += w + if n == 1 { 8.0 } else { 3.0 };
+                let (label, tip) = match n {
+                    0 => ("◀", "Go to the previous censor section"),
+                    1 => ("▶", "Go to the next censor section"),
+                    2 => ("<", "The censor effect's beat is not ready yet"),
+                    _ => (">", "The censor effect's beat is not ready yet"),
+                };
+                let resp = flat(ui, r, ui.scope_id().with(("censor-row", n)), &[label], false, Look::Fill, 13.0 * ls).on_hover_text(tip);
+                if resp.clicked() && n < 2 {
+                    let v = self.prefs.perf_censors.get(&tid).cloned().unwrap_or_default();
+                    let to = if n == 0 { v.iter().rev().find(|(a, _)| *a < pos - 0.5).map(|(a, _)| *a) } else { v.iter().find(|(a, _)| *a > pos + 0.05).map(|(a, _)| *a) };
+                    if let Some(t) = to {
+                        self.perf.decks[i].player.seek(t);
+                    }
+                }
+            }
+        }
+        // SLICER's row at the far end: Slicer Loop, the range back and on, its length in beats
+        // and the roll's length.
+        if mode == PadMode::Slicer {
+            let ws = [34.0, 30.0, 30.0, 96.0, 84.0];
+            let total: f32 = ws.iter().sum::<f32>() + 6.0 * (ws.len() - 1) as f32;
+            let mut x = if right { pads_x0 } else { pads_x1 - total };
+            let sl = self.perf.decks[i].slicer;
+            for (n, w) in ws.into_iter().enumerate() {
+                let r = low.r(x, 174.0, x + w, 202.0);
+                x += w + 6.0;
+                let id = ui.scope_id().with(("slicer", n));
+                let range = format!("⋯ {} ⋯", sl.beats);
+                let roll = format!("{} ⟲", beats_label(sl.roll));
+                let (label, tip): (&str, &str) = match n {
+                    0 => ("⟲", "Slicer Loop is not ready yet"),
+                    1 => ("◀", "Jump back by the slicer range"),
+                    2 => ("▶", "Jump on by the slicer range"),
+                    3 => (&range, "The slicer range in beats: click for longer, right-click for shorter"),
+                    _ => (&roll, "The slice roll's length: click for longer, right-click for shorter"),
+                };
+                let resp = flat(ui, r, id, &[label], false, Look::Fill, 13.0 * ls).on_hover_text(tip);
+                let up = resp.clicked();
+                let down = resp.secondary_clicked();
+                let d = &mut self.perf.decks[i].slicer;
+                match n {
+                    // The track jumps by the range, and the range with it.
+                    1 | 2 if up => {
+                        let at = beat_s.partition_point(|b| *b <= pos).saturating_sub(1);
+                        let to = if n == 1 { at.checked_sub(d.beats) } else { Some(at + d.beats).filter(|t| *t < beat_s.len()) };
+                        if let (Some(to), Some(from)) = (to, beat_s.get(at)) {
+                            d.start = None;
+                            self.perf.decks[i].player.seek(beat_s[to] + (pos - from));
+                        }
+                    }
+                    3 if up || down => {
+                        let k = SLICER_RANGES.iter().position(|v| *v == d.beats).unwrap_or(0);
+                        d.beats = SLICER_RANGES[if up { (k + 1).min(3) } else { k.saturating_sub(1) }];
+                        d.start = None;
+                    }
+                    4 if up || down => {
+                        let k = SLICER_ROLLS.iter().position(|v| *v == d.roll).unwrap_or(2);
+                        d.roll = SLICER_ROLLS[if up { (k + 1).min(3) } else { k.saturating_sub(1) }];
+                    }
+                    _ => {}
+                }
+            }
+        }
+        // PAD FX: the settings gear beside the pad mode, and the banks 1 and 2 at the far end.
+        if mode == PadMode::PadFx {
+            let x = if right { pads_x1 - 150.0 - 8.0 - 30.0 } else { pads_x0 + 150.0 + 8.0 };
+            let gear = low.r(x, 172.0, x + 30.0, 204.0);
+            flat(ui, gear, ui.scope_id().with("padfx-gear"), &[""], false, Look::Fill, 12.0 * ls).on_hover_text("PAD FX settings are not ready yet");
+            draw_gear(ui.painter(), gear.center(), 7.0 * ls, Color32::WHITE);
+            let x0 = if right { pads_x0 } else { pads_x1 - 2.0 * 54.0 - 4.0 };
+            for (n, bank) in [1u8, 2].into_iter().enumerate() {
+                let bx = x0 + n as f32 * 58.0;
+                let r = low.r(bx, 174.0, bx + 54.0, 202.0);
+                let on = self.perf.decks[i].padfx_bank == bank;
+                let resp = flat(ui, r, ui.scope_id().with(("padfx-bank", bank)), &[&bank.to_string()], on, Look::Fill, 13.0 * ls).on_hover_text(format!("PAD FX{bank}"));
+                if resp.clicked() {
+                    self.perf.decks[i].padfx_bank = bank;
+                }
             }
         }
         // KEYBOARD: the Edit button (the pads then pick or set the hot cue) and the hot cue the
@@ -2350,19 +2642,23 @@ pub enum PadMode {
     KeyShift,
     Keyboard,
     MemoryCue,
+    PadFx,
+    Slicer,
+    SeqCall,
+    Censor,
 }
 
 /// rekordbox's pad mode menu, in its order; `None` for the modes rekordcraft lacks.
 const PAD_MENU: [(&str, Option<PadMode>); 11] = [
     ("HOT CUE", Some(PadMode::HotCue)),
-    ("PAD FX", None),
-    ("SLICER", None),
+    ("PAD FX", Some(PadMode::PadFx)),
+    ("SLICER", Some(PadMode::Slicer)),
     ("BEAT JUMP", Some(PadMode::BeatJump)),
     ("BEAT LOOP", Some(PadMode::BeatLoop)),
     ("KEYBOARD", Some(PadMode::Keyboard)),
     ("KEY SHIFT", Some(PadMode::KeyShift)),
-    ("SEQ. CALL", None),
-    ("ACT. CENSR", None),
+    ("SEQ. CALL", Some(PadMode::SeqCall)),
+    ("ACT. CENSR", Some(PadMode::Censor)),
     ("STEMS", None),
     ("MEMORY CUE", Some(PadMode::MemoryCue)),
 ];
@@ -2377,9 +2673,47 @@ impl PadMode {
             PadMode::KeyShift => "KEY SHIFT",
             PadMode::Keyboard => "KEYBOARD",
             PadMode::MemoryCue => "MEMORY CUE",
+            PadMode::PadFx => "PAD FX",
+            PadMode::Slicer => "SLICER",
+            PadMode::SeqCall => "SEQ. CALL",
+            PadMode::Censor => "ACT. CENSR",
         }
     }
 }
+
+/// SLICER, as rekordbox's: the beats from `start` (a beat of the grid) split into eight slices;
+/// a pad held rolls its slice with slip on.
+#[derive(Clone, Copy)]
+struct Slicer {
+    /// The first beat of the range, once the deck plays in it.
+    start: Option<usize>,
+    /// The range in beats: 8, 16, 32 or 64.
+    beats: usize,
+    /// The roll's length, a part of a slice.
+    roll: f64,
+}
+
+impl Default for Slicer {
+    fn default() -> Self {
+        Slicer { start: None, beats: 8, roll: 0.5 }
+    }
+}
+
+/// ACTIVE CENSOR, as rekordbox's: sections of the track (IN to OUT) where, while it is on, the
+/// chosen effect replaces the sound; the track goes on where it would have been after.
+#[derive(Clone, Copy, Default)]
+struct Censor {
+    /// Which of the four effects ([`padfx::CENSOR`]).
+    fx: usize,
+    on: bool,
+    /// IN set, OUT not yet.
+    pending: Option<f64>,
+    /// While applied: when it ends (the UI's clock, seconds).
+    until: Option<f64>,
+}
+
+const SLICER_RANGES: [usize; 4] = [8, 16, 32, 64];
+const SLICER_ROLLS: [f64; 4] = [0.125, 0.25, 0.5, 1.0];
 
 /// Loop sizes (beats) of pads A–H in BEAT LOOP mode.
 // The pads of each mode, A to P (two banks of eight), as rekordbox's pad tables

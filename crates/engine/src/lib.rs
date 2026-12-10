@@ -444,6 +444,11 @@ impl Core {
                 _ => 1.0,
             };
             d.fader(buf, xf, rate);
+            // PAD FX, on this deck alone.
+            if i < NUM_DECKS {
+                let beat = d.bpm_now().filter(|b| *b > 0.0).map(|b| f64::from(rate) * 60.0 / b);
+                self.fx.pad(i, buf, rate, beat);
+            }
             let (mut pl, mut pr) = (0f32, 0f32);
             // Through an effect unit, or straight to the mix.
             let to = match self.fx.unit_for_deck(i, frames) {
