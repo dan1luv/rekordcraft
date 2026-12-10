@@ -21,9 +21,19 @@ else
   SRC=$TMP/mixxx
 fi
 
+# rekordcraft's own mappings (listed in REKORDCRAFT_OWN) survive the refresh.
+KEEP=$(mktemp -d)
+if [ -f "$DEST/REKORDCRAFT_OWN" ]; then
+  cp "$DEST/REKORDCRAFT_OWN" "$KEEP/"
+  while IFS= read -r f; do
+    [ -n "$f" ] && [ -f "$DEST/$f" ] && cp "$DEST/$f" "$KEEP/"
+  done < "$DEST/REKORDCRAFT_OWN"
+fi
 rm -rf "$DEST"
 mkdir -p "$DEST"
 cp -R "$SRC/res/controllers/." "$DEST/"
+cp -R "$KEEP/." "$DEST/"
+rm -rf "$KEEP"
 echo "$TAG" > "$DEST/MIXXX_VERSION"
 cat > "$DEST/ORIGIN.md" <<EOF
 # Controller mappings from Mixxx

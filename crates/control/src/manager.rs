@@ -64,7 +64,8 @@ pub struct Controllers {
     pub broken: Vec<String>,
     tx: Sender<Cmd>,
     status: Arc<Mutex<BTreeMap<String, Status>>>,
-    hid: Option<hidapi::HidApi>,
+    /// What the controller thread last found plugged in.
+    found: Arc<Mutex<Option<Vec<Device>>>>,
 }
 
 /// Where the bundled mappings are: next to the app (`Contents/Resources/controllers` on macOS,
@@ -101,53 +102,28 @@ impl Controllers {
         let status = Arc::new(Mutex::new(BTreeMap::new()));
         let st = status.clone();
         let sf = surface.clone();
+        let found = Arc::new(Mutex::new(None));
+        let fd = found.clone();
+        let hid_maps: Vec<Mapping> = mappings.iter().filter(|m| m.protocol == Protocol::Hid).cloned().collect();
         std::thread::Builder::new()
             .name("controllers".into())
-            .spawn(move || run(rx, reg, sf, st))
+            .spawn(move || run(rx, reg, sf, st, fd, hid_maps))
             .expect("controller thread");
-        Controllers { surface, mappings, broken, tx, status, hid: hidapi::HidApi::new().ok() }
+        Controllers { surface, mappings, broken, tx, status, found }
     }
 
-    /// Controllers plugged in now: every MIDI input port, and HID devices some mapping is for.
+    /// Controllers plugged in, as the controller thread last found them (every two seconds):
+    /// every MIDI input port, and HID devices some mapping is for. Empty until the first look.
+    ///
+    /// The looking is done on the controller thread: on macOS hidapi runs the run loop while
+    /// it enumerates, which must not happen on the UI thread inside a frame.
     pub fn devices(&mut self) -> Vec<Device> {
-        let mut out = Vec::new();
-        if let Ok(input) = midir::MidiInput::new(CLIENT) {
-            for p in input.ports() {
-                if let Ok(name) = input.port_name(&p) {
-                    out.push(Device {
-                        kind: Kind::Midi,
-                        key: name.clone(),
-                        name,
-                        vendor_id: 0,
-                        product_id: 0,
-                        usage_page: 0,
-                        usage: 0,
-                        interface: -1,
-                        path: None,
-                    });
-                }
-            }
-        }
-        if let Some(api) = &mut self.hid {
-            let _ = api.refresh_devices();
-            for d in api.device_list() {
-                let dev = Device {
-                    kind: Kind::Hid,
-                    name: [d.manufacturer_string(), d.product_string()].into_iter().flatten().collect::<Vec<_>>().join(" "),
-                    key: format!("{:04x}:{:04x}:{}:{:04x}:{:04x}", d.vendor_id(), d.product_id(), d.interface_number(), d.usage_page(), d.usage()),
-                    vendor_id: d.vendor_id(),
-                    product_id: d.product_id(),
-                    usage_page: d.usage_page(),
-                    usage: d.usage(),
-                    interface: d.interface_number(),
-                    path: Some(d.path().to_owned()),
-                };
-                if self.mappings.iter().any(|m| hid_matches(m, &dev)) && !out.iter().any(|o: &Device| o.key == dev.key) {
-                    out.push(dev);
-                }
-            }
-        }
-        out
+        self.found.lock().unwrap().clone().unwrap_or_default()
+    }
+
+    /// Whether the controller thread has looked for devices yet.
+    pub fn scanned(&self) -> bool {
+        self.found.lock().unwrap().is_some()
     }
 
     /// The mappings that can drive a device: HID mappings made for it, or every MIDI mapping.
@@ -204,6 +180,11 @@ impl Controllers {
     }
 
     /// Open controllers by device key.
+    /// Whether some controller is open and working (no copy of the logs, for every frame).
+    pub fn any_open(&self) -> bool {
+        self.status.lock().unwrap().values().any(|s| s.error.is_none())
+    }
+
     pub fn status(&self) -> BTreeMap<String, Status> {
         self.status.lock().unwrap().clone()
     }
@@ -259,10 +240,65 @@ struct Live {
     io: Io,
 }
 
-fn run(rx: Receiver<Cmd>, reg: Arc<Registry>, surface: Arc<Surface>, status: Arc<Mutex<BTreeMap<String, Status>>>) {
+/// Every MIDI input port, and the HID devices one of `hid_maps` is for.
+fn scan(hid: Option<&mut hidapi::HidApi>, hid_maps: &[Mapping]) -> Vec<Device> {
+    let mut out = Vec::new();
+    if let Ok(input) = midir::MidiInput::new(CLIENT) {
+        for p in input.ports() {
+            if let Ok(name) = input.port_name(&p) {
+                out.push(Device {
+                    kind: Kind::Midi,
+                    key: name.clone(),
+                    name,
+                    vendor_id: 0,
+                    product_id: 0,
+                    usage_page: 0,
+                    usage: 0,
+                    interface: -1,
+                    path: None,
+                });
+            }
+        }
+    }
+    if let Some(api) = hid {
+        let _ = api.refresh_devices();
+        for d in api.device_list() {
+            let dev = Device {
+                kind: Kind::Hid,
+                name: [d.manufacturer_string(), d.product_string()].into_iter().flatten().collect::<Vec<_>>().join(" "),
+                key: format!("{:04x}:{:04x}:{}:{:04x}:{:04x}", d.vendor_id(), d.product_id(), d.interface_number(), d.usage_page(), d.usage()),
+                vendor_id: d.vendor_id(),
+                product_id: d.product_id(),
+                usage_page: d.usage_page(),
+                usage: d.usage(),
+                interface: d.interface_number(),
+                path: Some(d.path().to_owned()),
+            };
+            if hid_maps.iter().any(|m| hid_matches(m, &dev)) && !out.iter().any(|o: &Device| o.key == dev.key) {
+                out.push(dev);
+            }
+        }
+    }
+    out
+}
+
+fn run(
+    rx: Receiver<Cmd>,
+    reg: Arc<Registry>,
+    surface: Arc<Surface>,
+    status: Arc<Mutex<BTreeMap<String, Status>>>,
+    found: Arc<Mutex<Option<Vec<Device>>>>,
+    hid_maps: Vec<Mapping>,
+) {
     let mut live: BTreeMap<String, Live> = BTreeMap::new();
-    let hid = hidapi::HidApi::new().ok();
+    let mut hid = hidapi::HidApi::new().ok();
+    let mut last_scan: Option<Instant> = None;
     loop {
+        if last_scan.is_none_or(|t| t.elapsed() >= Duration::from_secs(2)) {
+            last_scan = Some(Instant::now());
+            let devices = scan(hid.as_mut(), &hid_maps);
+            *found.lock().unwrap() = Some(devices);
+        }
         loop {
             match rx.try_recv() {
                 Ok(Cmd::Open { device, mapping, settings }) => {
@@ -466,6 +502,8 @@ mod tests {
         for (port, want) in [
             ("DDJ-400", "Pioneer DDJ-400"),
             ("DDJ-FLX4", "Pioneer DDJ-FLX4"),
+            ("PIONEER DDJ-RB", "Pioneer DDJ-RB"),
+            ("DDJ-SB2", "Pioneer DDJ-SB2"),
             ("Mixtrack Platinum FX", "Numark Mixtrack Platinum FX"),
             ("DJControl Inpulse 500", "Hercules DJControl Inpulse 500"),
             ("DENON DJ MC7000", "Denon MC7000"),

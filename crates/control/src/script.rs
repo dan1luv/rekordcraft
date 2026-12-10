@@ -38,6 +38,18 @@ pub struct LogLine {
     pub text: String,
 }
 
+/// One step of `dt` seconds of a released platter going from speed `v` to `goal` (1 = the
+/// track's normal speed, negative backwards): fast while far from it, slowing as it gets near,
+/// as friction and the motor bring a spun record back; it lands on `goal` exactly.
+/// `tau`: seconds for the gap to shrink by e.
+pub fn spin_down(v: f64, goal: f64, dt: f64, tau: f64) -> f64 {
+    /// The gap shrinks by e every `tau` seconds, and by at least MIN per second.
+    const MIN: f64 = 1.2;
+    let gap = goal - v;
+    let step = (gap.abs() * (1.0 - (-dt / tau).exp())).max(MIN * dt);
+    if gap.abs() <= step { goal } else { v + step * gap.signum() }
+}
+
 /// Mixxx's `AlphaBetaFilter`: smooths jog wheel ticks into a velocity.
 #[derive(Clone, Copy, Debug, Default)]
 struct AlphaBeta {
@@ -81,7 +93,16 @@ struct ScratchDeck {
     brake: bool,
     spinback: bool,
     soft_start: bool,
+    /// Let go after scratching (`scratchDisable` with a ramp): while the platter still turns
+    /// on its own the track follows it, then it goes back to the deck's speed.
+    release: bool,
 }
+
+/// After letting go, the platter counts as still turning while its ticks come this often (ms).
+const FREE_SPIN_MS: f64 = 40.0;
+/// How fast the track gets back to the deck's speed once the platter stops (rekordbox's
+/// RELEASE/START at its default is close to at once).
+const RELEASE_TAU: f64 = 0.08;
 
 /// Reads a HID input (false) or feature (true) report by ID, without the ID.
 pub type Reader = Box<dyn FnMut(bool, u8) -> Vec<u8>>;
@@ -223,6 +244,7 @@ impl State {
         s.ramp = false;
         s.ramp_factor = 0.001;
         s.brake = false;
+        s.release = false;
         if alpha != 0.0 && beta != 0.0 {
             s.filter.init(SCRATCH_DT, init_v, alpha, beta);
         } else {
@@ -251,6 +273,7 @@ impl State {
         }
         self.decks[d].last_movement = self.now();
         self.decks[d].ramp = true;
+        self.decks[d].release = ramp;
     }
 
     fn brake(&mut self, deck: f64, activate: bool, mut factor: f64, rate: f64) {
@@ -302,6 +325,7 @@ impl State {
         let s = &mut self.decks[d];
         s.filter.init(SCRATCH_DT, init_rate, 1.0 / 512.0, 1.0 / 512.0 / 1024.0 * factor);
         s.ramp = true;
+        s.release = false;
     }
 
     fn soft_start(&mut self, deck: f64, activate: bool, mut factor: f64) {
@@ -332,6 +356,7 @@ impl State {
         let s = &mut self.decks[d];
         s.filter.init(SCRATCH_DT, init_rate, 1.0 / 512.0, 1.0 / 512.0 / 1024.0 * factor);
         s.ramp = true;
+        s.release = false;
     }
 
     /// Mixxx's scratch timer: every millisecond, feed the filter and set `scratch2`.
@@ -357,7 +382,22 @@ impl State {
     fn scratch_step(&mut self, d: usize, now: f64) -> bool {
         let g = Self::deck_group(d);
         let s = &mut self.decks[d];
-        if s.ramp && !s.soft_start && now - s.last_movement >= 1.0 {
+        if s.ramp && s.release && !s.soft_start && !s.brake && !s.spinback {
+            if now - s.last_movement < FREE_SPIN_MS {
+                // Let go while it turns (a backspin, or a push forward): the track follows the
+                // platter as it slows down by itself, until it is down to the deck's speed;
+                // there the deck takes over and plays on.
+                let before = s.filter.v - s.ramp_to;
+                s.filter.observation(s.dx * s.acc);
+                let after = s.filter.v - s.ramp_to;
+                if before * after <= 0.0 {
+                    s.filter.v = s.ramp_to;
+                }
+            } else {
+                // Stopped: back to the deck's speed.
+                s.filter.v = spin_down(s.filter.v, s.ramp_to, SCRATCH_DT, RELEASE_TAU);
+            }
+        } else if s.ramp && !s.soft_start && now - s.last_movement >= 1.0 {
             s.filter.observation(s.ramp_to * s.ramp_factor);
         } else if s.soft_start {
             s.filter.observation(s.ramp_to * SCRATCH_DT);
@@ -391,6 +431,7 @@ impl State {
             s.brake = false;
             s.spinback = false;
             s.soft_start = false;
+            s.release = false;
             return false;
         }
         true

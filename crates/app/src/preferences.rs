@@ -345,6 +345,8 @@ impl App {
     }
 
     fn page_audio(&mut self, ui: &mut egui::Ui) {
+        let pc_was = self.prefs.settings.pc_master_out;
+        let mut pc = pc_was;
         let s = &mut self.prefs.settings;
         let devices = audio::output_devices();
         let info = audio::output_info().map(|(_, r)| r);
@@ -364,7 +366,13 @@ impl App {
                 ui.add_space(30.0);
                 ui.label(RichText::new("Takes effect the next time rekordcraft starts.").size(11.5).color(Color32::from_gray(0x90)));
             });
+            ui.add_space(6.0);
+            toggle(ui, &mut pc, "Output audio through the computer's speakers and the DJ equipment (PC MASTER OUT)");
         });
+        if pc != pc_was {
+            self.set_pc_master_out(pc);
+        }
+        let s = &mut self.prefs.settings;
         card(ui, "Outputs", |ui| {
             // A controller's sound card has 4 outputs or more: master on one pair, headphones
             // on another.

@@ -58,7 +58,7 @@ pub struct Deck {
     /// Shift-dragging the grid on the waveform (in memory until released).
     pub grid_drag: bool,
     /// What the metronome was last set up from.
-    metro_sig: Option<(u32, usize, u64)>,
+    pub(crate) metro_sig: Option<(u32, usize, u64)>,
     /// Beat jump size in beats.
     pub jump_beats: f32,
     /// Playhead at the previous frame, to see playback cross the active loop's start.
@@ -430,7 +430,7 @@ impl App {
         }
     }
 
-    fn grid_locked(&self) -> bool {
+    pub(crate) fn grid_locked(&self) -> bool {
         self.deck.track_id.and_then(|id| self.lib.track(id)).is_some_and(|t| t.grid_locked)
     }
 
@@ -478,7 +478,7 @@ impl App {
     /// A grid edit on tempo sections: the section is the one from the "grid from here" marker
     /// if set, else the one under the playhead. `op` gets the sections, that index and the
     /// playhead in ms.
-    fn grid_op(&mut self, pos: f64, op: impl FnOnce(&mut Vec<GridSection>, usize, f64)) {
+    pub(crate) fn grid_op(&mut self, pos: f64, op: impl FnOnce(&mut Vec<GridSection>, usize, f64)) {
         let marker = self.deck.grid_marker;
         self.edit_grid(|a| {
             a.edit_sections(|s| {
@@ -564,7 +564,7 @@ impl App {
         // The engine keeps the grid too: beat loops, beat jumps and quantize from a controller.
         if let Some(a) = a.filter(|_| self.player.is_ready()) {
             let sig = (a.beats.len(), a.beats.iter().map(|b| u64::from(b.time_ms) * 8 + u64::from(b.number)).sum());
-            self.player.set_grid(sig, || a.beats.iter().map(|b| (f64::from(b.time_ms) / 1000.0, b.number == 1)).collect());
+            self.player.set_grid(sig, a.grid_bpm(), || a.beats.iter().map(|b| (f64::from(b.time_ms) / 1000.0, b.number == 1)).collect());
         }
         let sig = match (self.deck.metronome && self.player.is_ready(), self.deck.track_id, a) {
             (true, Some(id), Some(a)) => Some((id, a.beats.len(), a.beats.iter().map(|b| u64::from(b.time_ms) * u64::from(b.number)).sum())),
@@ -600,6 +600,7 @@ impl App {
             pos,
             dur,
             looping: self.player.looping(),
+            loop_marks: self.player.loop_marks(),
             playing: self.player.is_playing(),
         };
         self.sync_metronome(v.analysis.as_deref());
@@ -803,7 +804,7 @@ impl App {
         let ov = egui::Rect::from_min_max(egui::pos2(l + 120.0, top + 27.0), egui::pos2(r - 223.0, top + 55.0));
         let mut c = ui.new_child(egui::UiBuilder::new().max_rect(ov));
         let wave = self.player.wave.clone().filter(|_| self.player.track_id == self.deck.track_id);
-        if let Some(t) = waveform::overview(&mut c, ov.size(), v.analysis.as_deref(), v.pos, &v.cues, v.looping, self.prefs.wave_color(), wave.as_deref()) {
+        if let Some(t) = waveform::overview(&mut c, ov.size(), v.analysis.as_deref(), v.pos, &v.cues, v.loop_marks, self.prefs.wave_color(), wave.as_deref()) {
             self.overview_clicked(t, v.playing);
         }
 
@@ -967,7 +968,7 @@ impl App {
         let ov = egui::Rect::from_min_max(egui::pos2(cl + 83.0, top + 21.0), egui::pos2(cr - 14.0, top + 57.0));
         let mut ov_ui = ui.new_child(egui::UiBuilder::new().max_rect(ov));
         let wave = self.player.wave.clone().filter(|_| self.player.track_id == self.deck.track_id);
-        if let Some(t) = waveform::overview(&mut ov_ui, ov.size(), v.analysis.as_deref(), v.pos, &v.cues, v.looping, self.prefs.wave_color(), wave.as_deref()) {
+        if let Some(t) = waveform::overview(&mut ov_ui, ov.size(), v.analysis.as_deref(), v.pos, &v.cues, v.loop_marks, self.prefs.wave_color(), wave.as_deref()) {
             self.overview_clicked(t, v.playing);
         }
         // Phrases under the overview (Preferences › View › Layout › Phrase on the full waveform).
@@ -1010,9 +1011,9 @@ impl App {
                 self.deck.visible_s,
                 &v.cues,
                 v.track.as_ref().map(|_| self.deck.cue_point),
-                v.looping,
+                v.loop_marks,
                 self.prefs.wave_color(),
-                &waveform::GridView { editing: self.deck.mode == DeckMode::Grid, marker: self.deck.grid_marker, area: None, count: self.prefs.beat_count, phrases: self.prefs.settings.phrase_enlarged },
+                &waveform::GridView { editing: self.deck.mode == DeckMode::Grid, marker: self.deck.grid_marker, area: None, count: self.prefs.beat_count, phrases: self.prefs.settings.phrase_enlarged, perf: false },
                 self.player.wave.clone().filter(|_| self.player.track_id == self.deck.track_id).as_deref(),
             );
             self.detail_input(input, v);
@@ -1299,15 +1300,74 @@ impl App {
 }
 
 /// What the deck shows this frame.
-struct View {
-    track: Option<rekordcraft_core::library::Track>,
-    analysis: Option<Arc<Analysis>>,
-    cues: Vec<Cue>,
-    pos: f64,
-    dur: f64,
-    looping: Option<(f64, f64)>,
-    playing: bool,
-    loaded: bool,
+pub(crate) struct View {
+    pub(crate) track: Option<rekordcraft_core::library::Track>,
+    pub(crate) analysis: Option<Arc<Analysis>>,
+    pub(crate) cues: Vec<Cue>,
+    pub(crate) pos: f64,
+    pub(crate) dur: f64,
+    pub(crate) looping: Option<(f64, f64)>,
+    /// The loop's points and whether it plays, for the waveforms.
+    pub(crate) loop_marks: Option<(f64, f64, bool)>,
+    pub(crate) playing: bool,
+    pub(crate) loaded: bool,
+}
+
+/// Where the GRID EDIT / PHRASE EDIT controls go in Performance mode: rekordbox's 3-row block
+/// rather than Export mode's one row. Cells are `cell` wide and `row` high, columns from `o`.
+#[derive(Clone, Copy)]
+pub(crate) struct GridCells {
+    pub(crate) o: egui::Pos2,
+    pub(crate) cell: f32,
+    pub(crate) row: f32,
+    pub(crate) gap: f32,
+    pub(crate) font: f32,
+}
+
+impl GridCells {
+    /// A cell's rect: column, row, and which half (0 whole, 1 left, 2 right).
+    pub(crate) fn rect(&self, col: f32, row: f32, half: u8) -> egui::Rect {
+        let x = self.o.x + col * (self.cell + self.gap);
+        let y = self.o.y + row * (self.row + self.gap);
+        let r = egui::Rect::from_min_size(egui::pos2(x, y), Vec2::new(self.cell, self.row));
+        match half {
+            1 => egui::Rect::from_min_max(r.min, egui::pos2(r.center().x - self.gap / 2.0, r.max.y)),
+            2 => egui::Rect::from_min_max(egui::pos2(r.center().x + self.gap / 2.0, r.min.y), r.max),
+            _ => r,
+        }
+    }
+
+    /// The Export mode row's controls, by their place on that row, to their Performance cells.
+    fn place(&self, frac: f32) -> egui::Rect {
+        let (c, r, h) = match (frac * 10_000.0).round() as i32 {
+            569 => (1.0, 0.0, 0),   // beat 1 here
+            800 => (1.0, 1.0, 0),   // BPM
+            1170 => (1.0, 2.0, 0),  // TAP
+            1378 => (3.0, 0.0, 0),  // shift left
+            1584 => (4.0, 0.0, 0),  // shift right
+            1790 => (4.0, 1.0, 0),  // wider
+            1988 => (3.0, 1.0, 0),  // narrower
+            2219 => (2.0, 2.0, 0),  // x2
+            2409 => (3.0, 2.0, 0),  // x½
+            2640 => (4.0, 2.0, 0),  // from here
+            2847 => (5.0, 2.0, 0),  // remove after
+            3094 => (6.0, 0.0, 1),  // undo
+            3276 => (6.0, 0.0, 2),  // redo
+            3440 => (6.0, 2.0, 1),  // metronome
+            3639 => (6.0, 2.0, 2),  // metronome volume
+            3837 => (6.0, 1.0, 0),  // lock
+            6230 => (7.3, 0.0, 0),  // CUT
+            6600 => (7.3, 1.0, 0),  // phrase kind
+            _ => (7.3, 2.0, 0),     // CLEAR
+        };
+        let rect = self.rect(c, r, h);
+        // PHRASE EDIT's column is wider: the phrase kind's menu holds names like "Verse 2b".
+        if c > 7.0 {
+            egui::Rect::from_min_size(rect.min, Vec2::new(self.cell * 1.4, rect.height()))
+        } else {
+            rect
+        }
+    }
 }
 
 const LEFT_W: f32 = 79.0;
@@ -1512,7 +1572,7 @@ fn draw_icon(p: &egui::Painter, rect: egui::Rect, icon: Icon, c: Color32) {
 }
 
 /// A clickable box at a fixed place of the CUE/LOOP row: dark grey, lighter on hover.
-fn row_box(ui: &mut egui::Ui, rect: egui::Rect, id: &str, fill: Color32, enabled: bool) -> egui::Response {
+pub(crate) fn row_box(ui: &mut egui::Ui, rect: egui::Rect, id: &str, fill: Color32, enabled: bool) -> egui::Response {
     let sense = if enabled { egui::Sense::click() } else { egui::Sense::hover() };
     let r = ui.interact(rect, ui.scope_id().with(id), sense);
     let f = if r.hovered() && enabled { fill.lerp_to_gamma(Color32::WHITE, 0.08) } else { fill };
@@ -1537,7 +1597,7 @@ fn fmt_cue_time(ms: u32) -> String {
 
 /// Icons of the GRID EDIT row, drawn: the fonts lack rekordbox's symbols.
 #[derive(Clone, Copy)]
-enum GridIcon {
+pub(crate) enum GridIcon {
     Downbeat,
     ShiftLeft,
     ShiftRight,
@@ -1556,7 +1616,7 @@ enum GridIcon {
     Lock(bool),
 }
 
-fn draw_grid_icon(p: &egui::Painter, rect: egui::Rect, icon: GridIcon, c: Color32) {
+pub(crate) fn draw_grid_icon(p: &egui::Painter, rect: egui::Rect, icon: GridIcon, c: Color32) {
     let o = rect.center();
     let v = |x: f32, y: f32| o + Vec2::new(x, y);
     let st = egui::Stroke::new(1.2, c);
@@ -1809,7 +1869,7 @@ impl App {
     /// interval, ×2 / ½, grid from here, remove after, undo / redo, undo all, metronome, lock)
     /// and PHRASE EDIT (CUT, the phrase kind, CLEAR), each control at the same share of the
     /// waveform's width.
-    fn grid_panel(&mut self, ui: &mut egui::Ui, v: &View) {
+    pub(crate) fn grid_panel(&mut self, ui: &mut egui::Ui, v: &View) {
         let a = v.analysis.as_deref();
         let pos = v.pos;
         let band = ui.max_rect();
@@ -1817,8 +1877,13 @@ impl App {
         let width = band.right() - left;
         let cy = band.top() + TAB_H;
         let row = RowPlacer::new(left, width, cy, band.left());
-        let at = |frac: f32, w: f32, h: f32| row.at(frac, w, h);
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_min_max(egui::pos2(left, band.top()), egui::pos2(band.right(), cy + 26.0))));
+        let cells = self.grid_cells;
+        let at = |frac: f32, w: f32, h: f32| match cells {
+            Some(c) => c.place(frac),
+            None => row.at(frac, w, h),
+        };
+        let child_rect = if cells.is_some() { band } else { egui::Rect::from_min_max(egui::pos2(left, band.top()), egui::pos2(band.right(), cy + 26.0)) };
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(child_rect));
         let ui = &mut child;
         let has = a.is_some();
         let locked = self.grid_locked();
@@ -1827,7 +1892,17 @@ impl App {
         let box_fill = Color32::from_gray(0x2a);
         let caption = |ui: &egui::Ui, frac: f32, text: &str| {
             // Over the control that follows it, wherever that control is pushed to.
-            ui.painter().text(egui::pos2(row.x(frac), cy - 18.0), egui::Align2::LEFT_CENTER, text, theme::bold(9.5), Color32::from_gray(0xd8));
+            match cells {
+                Some(c) => {
+                    let col = if frac > 0.5 { 7.3 } else { 0.0 };
+                    let x = c.rect(col, 0.0, 0).left();
+                    let col_c = if frac > 0.5 { Color32::from_gray(0x80) } else { Color32::from_gray(0xd8) };
+                    ui.painter().text(egui::pos2(x, c.o.y - c.row * 0.55), egui::Align2::LEFT_CENTER, text, theme::bold(c.font), col_c);
+                }
+                None => {
+                    ui.painter().text(egui::pos2(row.x(frac), cy - 18.0), egui::Align2::LEFT_CENTER, text, theme::bold(9.5), Color32::from_gray(0xd8));
+                }
+            }
         };
         caption(ui, 0.0569, "GRID EDIT");
         let icon_color = |enabled: bool, hovered: bool| {
@@ -2090,7 +2165,9 @@ impl App {
             });
         }
 
-        self.q_and_menu(ui, band.right(), cy);
+        if cells.is_none() {
+            self.q_and_menu(ui, band.right(), cy);
+        }
     }
 }
 
@@ -2123,7 +2200,7 @@ impl App {
 
 /// True in the frame the primary button goes down on `r` (deck buttons act on press, like
 /// hardware, not on release).
-fn pressed(ui: &egui::Ui, r: &egui::Response) -> bool {
+pub(crate) fn pressed(ui: &egui::Ui, r: &egui::Response) -> bool {
     let down = r.is_pointer_button_down_on();
     let key = r.id.with("was-down");
     let was = ui.ctx().data_mut(|d| std::mem::replace(d.get_temp_mut_or(key, false), down));

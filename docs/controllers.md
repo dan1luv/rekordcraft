@@ -5,6 +5,13 @@ rekordcraft исполняет маппинги Mixxx (XML и JS) без изм�
 скриптом `scripts/sync-mixxx-controllers.sh`. Код Mixxx распространяется под GPL-2.0-or-later,
 rekordcraft под GPL-3.0-or-later, поэтому его можно включать.
 
+Маппинг Pioneer DDJ-RB (`Pioneer-DDJ-RB.midi.xml`) написан для rekordcraft. Это маппинг
+DDJ-SB2 (у контроллеров общие MIDI-сообщения) плюс LOOP IN / OUT, MASTER LEVEL, громкость
+наушников и ручки FX LEVEL/DEPTH. Номера сообщений взяты из списка
+github.com/jbramsden/DDJ-RB-MIXXX. Свои файлы перечислены в `REKORDCRAFT_OWN`, и скрипт
+обновления их сохраняет. Пэды, LOOP IN, FX BEAT и LOAD приведены к таблице rekordbox, джоги
+стартуют в режиме винила (см. `docs/re-notes/controller.md`).
+
 Свои маппинги кладутся в папку `controllers` внутри папки библиотеки. Маппинг с тем же именем
 файла заменяет встроенный.
 

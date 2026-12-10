@@ -5,6 +5,8 @@
 //! Export mode keeps its own players: switching modes unloads the other mode's decks and
 //! loads this mode's tracks again.
 
+mod sampler;
+
 use crate::audio::{self, CueChange, Player};
 use crate::waveform::{self, DetailInput};
 use crate::{theme, App};
@@ -24,9 +26,6 @@ pub enum Mode {
 
 /// Hot cues the library keeps (rekordbox's A–P); higher ones live in the engine only.
 const LIBRARY_HOT_CUES: u8 = 16;
-/// Pads shown per deck.
-const PADS: usize = 8;
-
 /// Colours measured on rekordbox's Performance screen.
 const DECK_BG: Color32 = Color32::from_rgb(0x23, 0x23, 0x23);
 const SIDE_BG: Color32 = Color32::from_rgb(0x16, 0x16, 0x16);
@@ -42,6 +41,18 @@ const RANGE: Color32 = Color32::from_rgb(0x4c, 0xc0, 0x5a);
 const LOOP: Color32 = Color32::from_rgb(0xf0, 0x8c, 0x1e);
 const RED: Color32 = Color32::from_rgb(0xe0, 0x30, 0x30);
 
+/// The tempo range's colour under the BPM, as rekordbox's: ±6 green, ±10 and WIDE red, ±16 grey.
+fn range_color(range: f64) -> Color32 {
+    if range < 0.09 {
+        // ±6, and Mixxx's ±8 a deck starts with.
+        RANGE
+    } else if (range - 0.16).abs() < 1e-3 {
+        Color32::from_gray(0xc8)
+    } else {
+        RED
+    }
+}
+
 pub struct PerfDeck {
     pub player: Player,
     /// The track of this deck, loaded again when Performance mode is entered.
@@ -52,23 +63,59 @@ pub struct PerfDeck {
     visible_s: f32,
     /// Scrubbing the enlarged waveform; holds whether it was playing.
     scrub: Option<bool>,
+    /// The jog's speed while held (track seconds per second), smoothed.
+    jog_vel: f64,
+    /// Instant double: the deck (index) whose position and play state this one takes once
+    /// its copy of the track is loaded.
+    pub clone_from: Option<usize>,
+    /// The jog let go while turning: it spins on at this speed and the motor brings it back
+    /// to the track's speed (a backspin), as a turntable.
+    coast: Option<f64>,
     played_s: f64,
     recorded: bool,
-    /// Pads show hot cues 1–8 or 9–16.
-    bank: u8,
+    /// The pads' sideways scroll, in columns of four (0 shows A–H, 2 shows I–P).
+    pad_scroll: f32,
     pad_mode: PadMode,
+    /// KEYBOARD: the hot cue (0–15) the pads play at their keys.
+    key_cue: Option<usize>,
+    /// KEYBOARD: the first key column shown (of `KEY_COLS`), and the Edit button's state
+    /// (the pads pick or set the hot cue).
+    key_scroll: f32,
+    key_edit: bool,
+    /// MEMORY CUE: the first memory cue shown, and the comment being written (its cue's time).
+    mem_top: usize,
+    mem_edit: Option<(u32, String)>,
+    /// The BPM typed after a double-click on the header's BPM.
+    bpm_edit: Option<String>,
+    /// A refused BPM: the message, shown over the jog until the time given.
+    bpm_notice: Option<(String, f64)>,
     /// KEY SYNC: the key follows the tempo leader's (or the other playing deck's).
     key_sync: bool,
     /// The loop block in manual mode (IN, OUT, RELOOP) rather than auto beat loops.
     manual_loop: bool,
+    /// The side tab: pads, or GRID EDIT / PHRASE EDIT.
+    grid_tab: bool,
+    /// GRID EDIT's state, as Export mode's deck keeps it.
+    grid: GridState,
+}
+
+/// What GRID EDIT keeps per deck: "grid from here", TAP times, undo / redo and the metronome.
+#[derive(Default)]
+pub(crate) struct GridState {
+    marker: Option<f64>,
+    taps: Vec<f64>,
+    undo: Vec<Vec<rekordcraft_core::analysis::Beat>>,
+    redo: Vec<Vec<rekordcraft_core::analysis::Beat>>,
+    metronome: bool,
+    metro_sig: Option<(u32, usize, u64)>,
 }
 
 impl PerfDeck {
     fn new(n: u8) -> Self {
-        PerfDeck { player: Player::deck(n), track: None, cue_point: 0.0, visible_s: 8.0, scrub: None, played_s: 0.0, recorded: false, bank: 0, pad_mode: PadMode::HotCue, key_sync: false, manual_loop: false }
+        PerfDeck { player: Player::deck(n), track: None, cue_point: 0.0, visible_s: 8.0, scrub: None, jog_vel: 0.0, coast: None, clone_from: None, played_s: 0.0, recorded: false, pad_scroll: 0.0, pad_mode: PadMode::HotCue, key_cue: None, key_scroll: 0.0, key_edit: false, mem_top: 0, mem_edit: None, bpm_edit: None, bpm_notice: None, key_sync: false, manual_loop: false, grid_tab: false, grid: GridState::default() }
     }
 
-    fn c(&self) -> &'static DeckControls {
+    pub(crate) fn c(&self) -> &'static DeckControls {
         self.player.controls()
     }
 }
@@ -92,6 +139,7 @@ pub struct Perf {
     /// Keys held down, with what they hold, to let go when the key comes up.
     held: Vec<(egui::Key, Arc<Control>)>,
     pub recorder: Option<audio::Recorder>,
+    pub sampler: sampler::Sampler,
 }
 
 /// The built-in keyboard mapping (see the file's header).
@@ -101,7 +149,7 @@ impl Default for Perf {
     fn default() -> Self {
         let user = rekordcraft_core::library::Library::default_root().join("keyboard.cfg");
         let text = std::fs::read_to_string(user).unwrap_or_else(|_| DEFAULT_KEYS.to_string());
-        Perf { decks: (1..=4).map(PerfDeck::new).collect(), focus: 1, keys: parse_keys(&text), held: Vec::new(), recorder: None }
+        Perf { decks: (1..=4).map(PerfDeck::new).collect(), focus: 1, keys: parse_keys(&text), held: Vec::new(), recorder: None, sampler: sampler::Sampler::default() }
     }
 }
 
@@ -297,6 +345,274 @@ impl App {
         }
     }
 
+    /// KEYBOARD's keys, +12 … −12 in columns of four, two columns wide and scrolled smoothly
+    /// sideways (the wheel or a swipe over them). A key sets the deck's key and starts the
+    /// track from the chosen hot cue; it plays on when let go, as in rekordbox.
+    fn keyboard_keys(&mut self, ui: &mut egui::Ui, low: &Grid, i: usize, (x0, x1): (f32, f32)) {
+        let ls = low.s();
+        let c = self.perf.decks[i].c();
+        let col_w = (x1 - x0 - 4.0) / 2.0;
+        let step = col_w + 4.0;
+        let area = low.r(x0, 20.0, x1, 150.0);
+        let max = (KEY_COLS - 2) as f32;
+        // The wheel or a swipe, in pixels, moves the columns by as much.
+        if ui.rect_contains_pointer(area) {
+            let d = ui.input(|inp| inp.smooth_scroll_delta);
+            let px = -(d.x + d.y);
+            if px != 0.0 {
+                let step_px = low.r(0.0, 0.0, step, 1.0).width();
+                let s = &mut self.perf.decks[i].key_scroll;
+                *s = (*s + px / step_px).clamp(0.0, max);
+            }
+        }
+        let scroll = self.perf.decks[i].key_scroll;
+        let cue = keyboard_cue(self.perf.decks[i].key_cue, c);
+        let fill = cue.map_or(theme::ACCENT, |h| waveform::hot_cue_color(h as u32 + 1));
+        let p = ui.painter().with_clip_rect(area);
+        let first = scroll.floor() as usize;
+        for col in first..(first + 3).min(KEY_COLS) {
+            let cx = x0 + (col as f32 - scroll) * step;
+            for row in 0..4 {
+                let Some(&semis) = KEY_VALUES.get(col * 4 + row) else { continue };
+                let y0 = 20.0 + row as f32 * 35.0;
+                let b = low.r(cx, y0, cx + col_w, y0 + 30.0);
+                let hit = b.intersect(area);
+                if hit.width() < 1.0 {
+                    continue;
+                }
+                let tip = match semis {
+                    0.0 => "Set the key to the original key",
+                    s if s > 0.0 => "Raise the key in a unit of semitone",
+                    _ => "Lower the key in a unit of semitone",
+                };
+                let resp = ui.interact(hit, ui.scope_id().with(("key", col * 4 + row)), Sense::click()).on_hover_text(tip);
+                let down = resp.is_pointer_button_down_on();
+                if let Some(h) = cue {
+                    if resp.hovered() && ui.input(|inp| inp.pointer.primary_pressed()) {
+                        self.perf.decks[i].key_sync = false;
+                        e().set(&c.p.pitch_adjust, semis);
+                        press(&c.p.hotcues[h].gotoandplay, true);
+                        press(&c.p.hotcues[h].gotoandplay, false);
+                    }
+                }
+                let lit = cue.is_some() && down;
+                p.rect_filled(b, 1.5, if lit { fill } else if resp.hovered() { Color32::from_gray(0x1e) } else { PAD_BG });
+                let label = if semis == 0.0 { "0".to_string() } else { format!("{semis:+}") };
+                p.text(b.center(), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(15.0 * ls), if lit { Color32::BLACK } else { Color32::WHITE });
+            }
+        }
+    }
+
+    /// The memory cues (and memory loops) of deck `i`'s track, by time.
+    fn memory_cues(&self, i: usize) -> Vec<Cue> {
+        let mut v: Vec<Cue> = self.perf.decks[i].track.and_then(|id| self.lib.track(id)).map(|t| t.cues.iter().filter(|c| c.hot_cue == 0).cloned().collect()).unwrap_or_default();
+        v.sort_by_key(|c| c.time_ms);
+        v
+    }
+
+    /// MEMORY: a memory cue at the position (on the beat with quantize), or a memory loop of
+    /// the loop that plays.
+    fn set_memory_cue(&mut self, i: usize) {
+        let d = &self.perf.decks[i];
+        let (Some(id), true) = (d.track, d.player.is_ready()) else { return };
+        let c = d.c();
+        let mut at = d.player.position_s();
+        if c.quantize.get_bool() {
+            if let Some(a) = self.analysis_for(id) {
+                at = a.snap_to_beat(at * 1000.0) / 1000.0;
+            }
+        }
+        let mut cue = Cue::point(0, (at * 1000.0).round() as u32);
+        if let Some((a, b, true)) = self.perf.decks[i].player.loop_marks() {
+            cue.time_ms = (a * 1000.0).round() as u32;
+            cue.loop_end_ms = Some((b * 1000.0).round() as u32);
+        }
+        if let Some(t) = self.lib.track_mut(id) {
+            if t.cues.iter().any(|x| x.hot_cue == 0 && x.time_ms == cue.time_ms) {
+                return;
+            }
+            t.cues.push(cue);
+            t.cues.sort_by_key(|c| (c.hot_cue == 0, c.hot_cue, c.time_ms));
+        }
+        self.save();
+    }
+
+    /// CALL: the memory cue becomes the cue point and the deck goes there; a memory loop is
+    /// set and plays.
+    fn call_memory_cue(&mut self, i: usize, cue: &Cue) {
+        let d = &mut self.perf.decks[i];
+        let t = f64::from(cue.time_ms) / 1000.0;
+        d.cue_point = t;
+        d.player.seek(t);
+        if let Some(e) = cue.loop_end_ms {
+            d.player.set_loop(Some((t, f64::from(e) / 1000.0)));
+        }
+    }
+
+    /// CALL ‹ / ›: the memory cue before or after the position.
+    fn call_memory_step(&mut self, i: usize, forward: bool) {
+        let pos = self.perf.decks[i].player.position_s() * 1000.0;
+        let cues = self.memory_cues(i);
+        let pick = if forward {
+            cues.iter().find(|c| f64::from(c.time_ms) > pos + 50.0)
+        } else {
+            cues.iter().rev().find(|c| f64::from(c.time_ms) < pos - 50.0)
+        };
+        if let Some(c) = pick.cloned() {
+            self.call_memory_cue(i, &c);
+            // Keep the called one in view.
+            if let Some(k) = cues.iter().position(|x| x.time_ms == c.time_ms) {
+                let d = &mut self.perf.decks[i];
+                if k < d.mem_top {
+                    d.mem_top = k;
+                } else if k >= d.mem_top + MEM_ROWS {
+                    d.mem_top = k + 1 - MEM_ROWS;
+                }
+            }
+        }
+    }
+
+    fn edit_memory_cue(&mut self, i: usize, f: impl FnOnce(&mut Vec<Cue>)) {
+        let Some(id) = self.perf.decks[i].track else { return };
+        if let Some(t) = self.lib.track_mut(id) {
+            f(&mut t.cues);
+        }
+        self.save();
+    }
+
+    /// rekordbox's MEMORY CUE panel in place of the pads: the track's memory cues and loops,
+    /// four rows at a time, each with its time, comment, CALL and delete; MEMORY and CALL ‹ ›
+    /// beside the pad mode.
+    fn memory_panel(&mut self, ui: &mut egui::Ui, low: &Grid, i: usize, (x0, x1): (f32, f32), right: bool) {
+        let ls = low.s();
+        let cues = self.memory_cues(i);
+        let n = cues.len();
+        let top = self.perf.decks[i].mem_top.min(n.saturating_sub(MEM_ROWS));
+        self.perf.decks[i].mem_top = top;
+        let cue_point = self.perf.decks[i].cue_point;
+        let list = low.r(x0, 20.0, x1, 150.0);
+        // The wheel scrolls the list.
+        if ui.rect_contains_pointer(list) {
+            let dy: f32 = ui.input(|inp| inp.raw.events.iter().map(|e| if let egui::Event::MouseWheel { delta, .. } = e { delta.y } else { 0.0 }).sum());
+            if dy != 0.0 {
+                let d = &mut self.perf.decks[i];
+                d.mem_top = if dy < 0.0 { (d.mem_top + 1).min(n.saturating_sub(MEM_ROWS)) } else { d.mem_top.saturating_sub(1) };
+            }
+        }
+        if n == 0 {
+            ui.painter().text(list.center(), egui::Align2::CENTER_CENTER, "No memory cues. MEMORY sets one at the position.", egui::FontId::proportional(13.0 * ls), Color32::from_gray(0x70));
+        }
+        let mut call = None;
+        let mut delete = None;
+        let mut comment: Option<(u32, String)> = None;
+        for (row, cue) in cues.iter().enumerate().skip(top).take(MEM_ROWS) {
+            let y0 = 20.0 + (row - top) as f32 * 35.0;
+            let b = low.r(x0, y0, x1, y0 + 30.0);
+            let current = (f64::from(cue.time_ms) / 1000.0 - cue_point).abs() < 0.005;
+            let is_loop = cue.loop_end_ms.is_some();
+            let col = if is_loop { LOOP } else { RED };
+            let p = ui.painter();
+            p.rect_filled(b, 1.5, if current { Color32::from_gray(0x2c) } else { PAD_BG });
+            if current {
+                p.rect_stroke(b, 1.5, Stroke::new(1.0, col), egui::StrokeKind::Inside);
+            }
+            // The marker: ▼ for a cue, a bar for a loop.
+            let m = Pos2::new(b.left() + 14.0 * ls, b.center().y);
+            if is_loop {
+                p.rect_filled(Rect::from_center_size(m, Vec2::new(12.0 * ls, 8.0 * ls)), 1.0, col);
+            } else {
+                p.add(egui::Shape::convex_polygon(vec![m + Vec2::new(-6.0, -4.5) * ls, m + Vec2::new(6.0, -4.5) * ls, m + Vec2::new(0.0, 5.0) * ls], col, Stroke::NONE));
+            }
+            let fmt = |ms: u32| format!("{:02}:{:02}.{}", ms / 60_000, ms / 1000 % 60, ms / 100 % 10);
+            let time = match cue.loop_end_ms {
+                Some(e) => format!("{} – {}", fmt(cue.time_ms), fmt(e)),
+                None => fmt(cue.time_ms),
+            };
+            let tc = if current { Color32::WHITE } else { Color32::from_gray(0xc8) };
+            p.text(Pos2::new(b.left() + 30.0 * ls, b.center().y), egui::Align2::LEFT_CENTER, time, egui::FontId::monospace(13.0 * ls), tc);
+            // The buttons at the right: CALL and ✕.
+            let del = Rect::from_min_max(Pos2::new(b.right() - 30.0 * ls, b.top() + 3.0), Pos2::new(b.right() - 4.0, b.bottom() - 3.0));
+            let callr = Rect::from_min_max(Pos2::new(del.left() - 64.0 * ls, del.top()), Pos2::new(del.left() - 4.0, del.bottom()));
+            let tip = if is_loop { "Call Memory Cue(Loop)" } else { "Call Memory Cue" };
+            if flat(ui, callr, ui.scope_id().with(("mem-call", cue.time_ms)), &["CALL"], false, Look::Outline(col), 11.0 * ls).on_hover_text(tip).clicked() {
+                call = Some(cue.clone());
+            }
+            let dresp = flat(ui, del, ui.scope_id().with(("mem-del", cue.time_ms)), &[""], false, Look::Fill, 12.0 * ls).on_hover_text("Delete Memory Cue(Loop)");
+            let (o, k) = (del.center(), 4.0 * ls);
+            let st = Stroke::new(1.5, if dresp.hovered() { Color32::WHITE } else { Color32::from_gray(0xa0) });
+            ui.painter().line_segment([o + Vec2::new(-k, -k), o + Vec2::new(k, k)], st);
+            ui.painter().line_segment([o + Vec2::new(-k, k), o + Vec2::new(k, -k)], st);
+            if dresp.clicked() {
+                delete = Some(cue.time_ms);
+            }
+            // The comment: a click writes it.
+            let cr = Rect::from_min_max(Pos2::new(b.left() + (if is_loop { 190.0 } else { 110.0 }) * ls, b.top() + 3.0), Pos2::new(callr.left() - 8.0, b.bottom() - 3.0));
+            let editing = self.perf.decks[i].mem_edit.as_ref().is_some_and(|(t, _)| *t == cue.time_ms);
+            if editing {
+                let mut text = self.perf.decks[i].mem_edit.as_ref().map(|(_, s)| s.clone()).unwrap_or_default();
+                let mut cu = ui.new_child(egui::UiBuilder::new().max_rect(cr));
+                let resp = cu.add(egui::TextEdit::singleline(&mut text).desired_width(cr.width()).hint_text("Add comments").background_color(Color32::BLACK));
+                resp.request_focus();
+                if resp.lost_focus() {
+                    if !ui.input(|inp| inp.key_pressed(egui::Key::Escape)) {
+                        comment = Some((cue.time_ms, text.trim().to_string()));
+                    }
+                    self.perf.decks[i].mem_edit = None;
+                } else if let Some(e) = self.perf.decks[i].mem_edit.as_mut() {
+                    e.1 = text;
+                }
+            } else {
+                let resp = ui.interact(cr, ui.scope_id().with(("mem-comment", cue.time_ms)), Sense::click()).on_hover_text("Add comments to the memory cue (loop)");
+                let (txt, tcol) = if cue.comment.is_empty() {
+                    ("Add comments".to_string(), if resp.hovered() { Color32::from_gray(0x90) } else { Color32::TRANSPARENT })
+                } else {
+                    (cue.comment.clone(), Color32::WHITE)
+                };
+                ui.painter().with_clip_rect(cr).text(Pos2::new(cr.left(), cr.center().y), egui::Align2::LEFT_CENTER, txt, egui::FontId::proportional(13.0 * ls), tcol);
+                if resp.clicked() {
+                    self.perf.decks[i].mem_edit = Some((cue.time_ms, cue.comment.clone()));
+                }
+            }
+        }
+        // The scroll bar, where the pads have their page bar.
+        {
+            let bar = low.r(x0, 158.0, x1, 162.0);
+            let p = ui.painter();
+            p.rect_filled(bar, 0.0, Color32::from_gray(0x30));
+            if n > MEM_ROWS {
+                let w = bar.width() * MEM_ROWS as f32 / n as f32;
+                let x = bar.left() + (bar.width() - w) * top as f32 / (n - MEM_ROWS) as f32;
+                p.rect_filled(Rect::from_min_size(Pos2::new(x, bar.top()), Vec2::new(w, bar.height())), 0.0, Color32::from_gray(0x70));
+            }
+        }
+        // MEMORY and CALL ‹ ›, beside the pad mode.
+        let (bx0, bx1) = if right { (x0, x1 - 162.0) } else { (x0 + 162.0, x1) };
+        let bw = ((bx1 - bx0) - 2.0 * 6.0) / 3.0;
+        let btn = |k: f32| low.r(bx0 + k * (bw + 6.0), 176.0, bx0 + k * (bw + 6.0) + bw, 200.0);
+        if flat(ui, btn(0.0), ui.scope_id().with("mem-set"), &["MEMORY"], false, Look::Outline(RED), 12.0 * ls).on_hover_text("Set Memory Cue(Loop)").clicked() {
+            self.set_memory_cue(i);
+        }
+        if flat(ui, btn(1.0), ui.scope_id().with("mem-prev"), &["‹  CALL"], false, Look::Outline(RED), 12.0 * ls).on_hover_text("Call Previous Memory Cue").clicked() {
+            self.call_memory_step(i, false);
+        }
+        if flat(ui, btn(2.0), ui.scope_id().with("mem-next"), &["CALL  ›"], false, Look::Outline(RED), 12.0 * ls).on_hover_text("Call Next Memory Cue").clicked() {
+            self.call_memory_step(i, true);
+        }
+        if let Some(c) = call {
+            self.call_memory_cue(i, &c);
+        }
+        if let Some(t) = delete {
+            self.edit_memory_cue(i, |cues| cues.retain(|c| !(c.hot_cue == 0 && c.time_ms == t)));
+        }
+        if let Some((t, text)) = comment {
+            self.edit_memory_cue(i, |cues| {
+                if let Some(c) = cues.iter_mut().find(|c| c.hot_cue == 0 && c.time_ms == t) {
+                    c.comment = text;
+                }
+            });
+        }
+    }
+
     /// Load a track into Performance deck `n` (1–4).
     pub fn perf_load(&mut self, n: u8, id: u32) {
         let Some(t) = self.lib.track(id) else { return };
@@ -307,13 +623,15 @@ impl App {
         let ctx = self.ctx.clone();
         let a = self.analysis_for(id);
         let d = &mut self.perf.decks[i];
-        // Loading over a playing deck is refused, as on a CDJ.
-        if d.player.is_playing() {
-            self.status = format!("Deck {n} is playing");
-            return;
-        }
+        // Loading over a playing deck replaces its track, as in rekordbox.
+        d.coast = None;
+        d.scrub = None;
         d.player.load(id, path.clone(), ctx);
         d.track = Some(id);
+        d.key_cue = None;
+        d.key_edit = false;
+        d.mem_top = 0;
+        d.mem_edit = None;
         d.scrub = None;
         d.played_s = 0.0;
         d.recorded = false;
@@ -337,6 +655,7 @@ impl App {
     /// Per frame, for each deck: finished loads, the grid and cues to the engine, cue
     /// changes back to the library, play history.
     fn perf_tick(&mut self, ui: &egui::Ui) {
+        self.sampler_tick(ui.ctx());
         let dt = f64::from(ui.input(|i| i.stable_dt).min(0.1));
         for i in 0..4 {
             if let Some(err) = self.perf.decks[i].player.poll() {
@@ -347,7 +666,20 @@ impl App {
             let d = &mut self.perf.decks[i];
             if let Some(a) = a.as_ref().filter(|_| d.player.is_ready()) {
                 let sig = (a.beats.len(), a.beats.iter().map(|b| u64::from(b.time_ms) * 8 + u64::from(b.number)).sum());
-                d.player.set_grid(sig, || a.beats.iter().map(|b| (f64::from(b.time_ms) / 1000.0, b.number == 1)).collect());
+                d.player.set_grid(sig, a.grid_bpm(), || a.beats.iter().map(|b| (f64::from(b.time_ms) / 1000.0, b.number == 1)).collect());
+            }
+            // GRID EDIT's metronome clicks on this deck's beats.
+            let msig = match (d.grid.metronome && d.player.is_ready(), a.as_ref()) {
+                (true, Some(a)) => Some((id, a.beats.len(), a.beats.iter().map(|b| u64::from(b.time_ms) * u64::from(b.number)).sum())),
+                _ => None,
+            };
+            if msig != d.grid.metro_sig {
+                let beats: Vec<(f64, bool)> = match (msig, a.as_ref()) {
+                    (Some(_), Some(a)) => a.beats.iter().map(|b| (f64::from(b.time_ms) / 1000.0, b.number == 1)).collect(),
+                    _ => Vec::new(),
+                };
+                d.player.set_metronome(&beats);
+                d.grid.metro_sig = msig;
             }
             // What the engine changed: into the library.
             let mut changed = false;
@@ -396,6 +728,21 @@ impl App {
                     self.save();
                 }
             }
+        }
+        // Instant doubles that are loaded take their source's place, now, so they play in step.
+        for i in 0..4 {
+            let Some(src) = self.perf.decks[i].clone_from else { continue };
+            if !self.perf.decks[i].player.is_ready() {
+                continue;
+            }
+            self.perf.decks[i].clone_from = None;
+            if self.perf.decks[src].track != self.perf.decks[i].track {
+                continue;
+            }
+            let (at, playing) = (self.perf.decks[src].player.position_s(), self.perf.decks[src].player.is_playing());
+            let d = &self.perf.decks[i];
+            d.player.seek(at);
+            d.player.set_playing(playing);
         }
         // A controller (or key) asking to record.
         let rec = e().controls.find("[Recording]", "toggle_recording");
@@ -484,20 +831,18 @@ impl App {
         let order: &[u8] = if four { &[1, 2, 3, 4] } else { &[1, 2] };
         let w = ui.available_width();
         let u = w / 1383.0;
-        let fx_h = 40.0 * u;
-        let cfx_h = 18.0 * u;
-        let wave_h = if four { 106.0 } else { 110.0 } * u;
-        let bottom_h = 30.0 * u;
-        let mixer_w = if four { 141.0 } else { 85.0 } * u;
-        let deck_w = (w - mixer_w) / 2.0;
-        let deck_h = if four { deck_w * 297.0 / 1258.0 } else { deck_w * 383.0 / 1430.0 };
+        let sz = self.perf_sizes(w);
+        let (fx_h, cfx_h, wave_h, bottom_h, mixer_w, deck_w, deck_h) = (sz.fx_h, sz.cfx_h, sz.wave_h, sz.bottom_h, sz.mixer_w, sz.deck_w, sz.deck_h);
         let rows = if four { 2.0 } else { 1.0 };
-        let total = fx_h + cfx_h + wave_h + deck_h * rows + bottom_h;
+        let sampler_h = sz.sampler_h;
+        let total = fx_h + cfx_h + wave_h + deck_h * rows + bottom_h + sampler_h;
         let (rect, _) = ui.allocate_exact_size(Vec2::new(w, total), Sense::hover());
         ui.painter().rect_filled(rect, 0.0, Color32::BLACK);
 
         let fx = Rect::from_min_size(rect.min, Vec2::new(w, fx_h));
-        ui.push_id("perf-fx", |ui| fx_rows(ui, fx, u));
+        if fx_h > 0.0 {
+            ui.push_id("perf-fx", |ui| fx_rows(ui, fx, u));
+        }
         let cfx = Rect::from_min_size(Pos2::new(rect.left(), fx.bottom()), Vec2::new(w, cfx_h));
         ui.push_id("perf-cfx", |ui| cfx_bar(ui, cfx, u, four));
 
@@ -520,9 +865,17 @@ impl App {
             let r = Rect::from_min_size(Pos2::new(x, y), Vec2::new(deck_w, deck_h));
             ui.push_id(("perf-deck", n), |ui| self.perf_deck(ui, r, n));
         }
-        ui.push_id("perf-mixer", |ui| perf_mixer(ui, mixer, four));
-        let bottom = Rect::from_min_max(Pos2::new(rect.left(), mixer.bottom()), rect.max);
-        ui.push_id("perf-bottom", |ui| self.bottom_bar(ui, bottom, mixer, u));
+        let show_mixer = mixer_w > 0.0;
+        if show_mixer {
+            ui.push_id("perf-mixer", |ui| perf_mixer(ui, mixer, four));
+        }
+        let bottom = Rect::from_min_size(Pos2::new(rect.left(), mixer.bottom()), Vec2::new(w, bottom_h));
+        if sampler_h > 0.0 {
+            let sr = Rect::from_min_max(Pos2::new(rect.left(), bottom.bottom()), rect.max);
+            ui.push_id("perf-sampler", |ui| self.sampler_panel(ui, sr, u));
+        }
+        let rec = !self.prefs.perf_hide_rec;
+        ui.push_id("perf-bottom", |ui| self.bottom_bar(ui, bottom, show_mixer.then_some(mixer), rec, u));
         for d in &self.perf.decks {
             if d.player.is_playing() || d.player.is_loading() {
                 ui.ctx().request_repaint();
@@ -534,12 +887,31 @@ impl App {
     /// The Performance panel's height for a window width (rekordbox's window is 1383 units wide
     /// in these measurements).
     pub fn perf_height(&self, w: f32) -> f32 {
+        let s = self.perf_sizes(w);
+        let rows = if self.perf_four() { 2.0 } else { 1.0 };
+        s.fx_h + s.cfx_h + s.wave_h + s.deck_h * rows + s.bottom_h + s.sampler_h
+    }
+
+    /// The Performance panel's parts for a window width; hidden panels take no room, and the
+    /// decks widen into the mixer's place.
+    fn perf_sizes(&self, w: f32) -> PerfSizes {
         let four = self.perf_four();
         let u = w / 1383.0;
-        let mixer_w = if four { 141.0 } else { 85.0 } * u;
+        let mixer_w = if self.prefs.perf_hide_mixer { 0.0 } else if four { 141.0 * u } else { 85.0 * u };
         let deck_w = (w - mixer_w) / 2.0;
-        let deck_h = if four { deck_w * 297.0 / 1258.0 * 2.0 } else { deck_w * 383.0 / 1430.0 };
-        40.0 * u + 18.0 * u + if four { 106.0 } else { 110.0 } * u + deck_h + 30.0 * u
+        // The deck keeps the height it has beside the mixer.
+        let full_w = (w - if four { 141.0 } else { 85.0 } * u) / 2.0;
+        let deck_h = if four { full_w * 297.0 / 1258.0 } else { full_w * 383.0 / 1430.0 };
+        PerfSizes {
+            fx_h: if self.prefs.perf_hide_fx { 0.0 } else { 40.0 * u },
+            cfx_h: 18.0 * u,
+            wave_h: if four { 106.0 } else { 110.0 } * u,
+            bottom_h: 30.0 * u,
+            sampler_h: if self.prefs.perf_show_sampler { sampler::HEIGHT * u } else { 0.0 },
+            mixer_w,
+            deck_w,
+            deck_h,
+        }
     }
 
     /// Zoom in, reset and zoom out for all enlarged waveforms.
@@ -547,6 +919,25 @@ impl App {
         let p = ui.painter();
         p.rect_filled(r, 0.0, Color32::BLACK);
         let cx = r.center().x;
+        // rekordbox's ^ and v at the ends and < by RST.
+        for (y, up) in [(8.0, true), (r.height() / u - 8.0, false)] {
+            let c = Pos2::new(cx, r.top() + y * u);
+            let resp = ui.interact(Rect::from_center_size(c, Vec2::splat(14.0 * u)), ui.scope_id().with(("wave-arrow", up)), Sense::hover());
+            let col = if resp.hovered() { Color32::WHITE } else { DIM_TEXT };
+            let h = 3.0 * u;
+            let d = if up { -1.0 } else { 1.0 };
+            ui.painter().line_segment([c + Vec2::new(-h, -d * h * 0.5), c + Vec2::new(0.0, d * h * 0.5)], Stroke::new(1.2, col));
+            ui.painter().line_segment([c + Vec2::new(0.0, d * h * 0.5), c + Vec2::new(h, -d * h * 0.5)], Stroke::new(1.2, col));
+            resp.on_hover_text("Not ready yet");
+        }
+        {
+            let c = Pos2::new(r.right() - 3.0 * u, r.top() + 52.0 * u);
+            let b = Rect::from_center_size(c, Vec2::new(5.5 * u, 12.0 * u));
+            let resp = ui.interact(b, ui.scope_id().with("wave-side"), Sense::hover());
+            ui.painter().rect_filled(b, 1.0, Color32::from_gray(0x2a));
+            chevron(ui.painter(), c, 2.5 * u, false, if resp.hovered() { Color32::WHITE } else { DIM_TEXT });
+            resp.on_hover_text("Not ready yet");
+        }
         let items: [(f32, &str, f32); 3] = [(30.0, "+", 0.5), (52.0, "RST", 0.0), (75.0, "-", 2.0)];
         for (y, label, factor) in items {
             let c = Pos2::new(cx, r.top() + y * u);
@@ -554,7 +945,7 @@ impl App {
             let resp = ui.interact(hit, ui.scope_id().with(("zoom", label)), Sense::click());
             let col = if resp.hovered() { Color32::WHITE } else { DIM_TEXT };
             if label == "RST" {
-                ui.painter().text(c, egui::Align2::CENTER_CENTER, label, theme::bold(6.5 * u), col);
+                ui.painter().text(c - Vec2::new(4.0 * u, 0.0), egui::Align2::CENTER_CENTER, label, theme::bold(6.5 * u), col);
             } else {
                 // A magnifier with + or −.
                 let p = ui.painter();
@@ -583,7 +974,7 @@ impl App {
         let count = self.prefs.beat_count;
         let d = &mut self.perf.decks[i];
         let pos = d.player.scrub_target().unwrap_or_else(|| d.player.position_s());
-        let looping = d.player.looping();
+        let looping = d.player.loop_marks();
         let cue_point = id.map(|_| d.cue_point);
         let wave = d.player.wave.clone().filter(|_| d.player.track_id == id);
         let mut c = ui.new_child(egui::UiBuilder::new().max_rect(area));
@@ -597,7 +988,7 @@ impl App {
             cue_point,
             looping,
             color,
-            &waveform::GridView { editing: false, marker: None, area: None, count, phrases: false },
+            &waveform::GridView { editing: false, marker: None, area: None, count, phrases: false, perf: true },
             wave.as_deref(),
         );
         let dur = d.player.duration_s();
@@ -685,7 +1076,7 @@ impl App {
 
         // ---- header
         {
-            let p = ui.painter();
+            let p = ui.painter().clone();
             p.text(head.p(14.0, 8.0), egui::Align2::LEFT_TOP, n.to_string(), theme::bold(20.0 * hs), if focus { theme::ACCENT } else { Color32::WHITE });
             let art_r = head.r(42.0, 14.0, 100.0, 72.0);
             match &art {
@@ -762,7 +1153,7 @@ impl App {
         {
             let d = &self.perf.decks[i];
             let cues = track.as_ref().map(|t| t.cues.clone()).unwrap_or_default();
-            let looping = d.player.looping();
+            let looping = d.player.loop_marks();
             let wave = d.player.wave.clone().filter(|_| d.player.track_id == id);
             let mut cu = ui.new_child(egui::UiBuilder::new().max_rect(ov));
             if let Some(t) = waveform::overview(&mut cu, ov.size(), a.as_deref(), pos, &cues, looping, color, wave.as_deref()) {
@@ -774,49 +1165,116 @@ impl App {
         // ---- lower part. Positions for the left-hand decks; right-hand decks mirror the pads,
         // the loop block and the side column.
         let mx = |x0: f32, x1: f32| if right { (1430.0 - x1, 1430.0 - x0) } else { (x0, x1) };
-        // Side column: the pads view icon, then the tempo slider.
+        // Side column, as rekordbox's: two tabs, the pads (and the deck's controls) and GRID
+        // EDIT / PHRASE EDIT. The tempo is changed with − / + on the jog.
         {
             let (x0, x1) = if right { (1384.0, 1430.0) } else { (0.0, 46.0) };
             let side = low.r(x0, 0.0, x1, 220.0);
-            let p = ui.painter();
-            p.rect_filled(side, 0.0, SIDE_BG);
-            p.rect_filled(low.r(x0, 0.0, x1, 70.0), 0.0, Color32::from_gray(0x1e));
-            let ic = low.p((x0 + x1) / 2.0, 35.0);
-            let s = 4.5 * ls;
-            for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
-                p.rect_filled(Rect::from_center_size(ic + Vec2::new(dx, dy) * s * 0.65, Vec2::splat(s)), 1.0, Color32::WHITE);
+            ui.painter().rect_filled(side, 0.0, SIDE_BG);
+            let grid_tab = self.perf.decks[i].grid_tab;
+            for (k, tip) in [(0, "Pads"), (1, "Grid edit / phrase edit")] {
+                let t = low.r(x0, 70.0 * k as f32, x1, 70.0 * (k + 1) as f32);
+                let on = grid_tab == (k == 1);
+                let resp = ui.interact(t, ui.scope_id().with(("side-tab", k)), Sense::click()).on_hover_text(tip);
+                if resp.clicked() {
+                    self.perf.decks[i].grid_tab = k == 1;
+                }
+                let p = ui.painter();
+                p.rect_filled(t, 0.0, if on { Color32::from_gray(0x1e) } else { SIDE_BG });
+                let col = if on || resp.hovered() { Color32::WHITE } else { Color32::from_gray(0x80) };
+                let ic = t.center();
+                if k == 0 {
+                    let s = 4.5 * ls;
+                    for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+                        p.rect_filled(Rect::from_center_size(ic + Vec2::new(dx, dy) * s * 0.65, Vec2::splat(s)), 1.0, col);
+                    }
+                } else {
+                    // Beat lines, the second one thicker, as rekordbox's icon.
+                    for (dx, w) in [(-6.0, 1.2), (-2.5, 2.6), (1.5, 1.2), (4.5, 1.2), (7.5, 2.6)] {
+                        p.line_segment([ic + Vec2::new(dx * ls, -8.0 * ls), ic + Vec2::new(dx * ls, 8.0 * ls)], Stroke::new(w * ls, col));
+                    }
+                }
             }
-            // Tempo slider (CDJ style: up is slower); double-click resets.
-            let sl = low.r(x0 + 12.0, 84.0, x1 - 12.0, 212.0);
-            vfader(ui, sl, &c.rate, false, true);
+        }
+        if self.perf.decks[i].grid_tab {
+            self.perf_grid(ui, &low, right, i, pos, dur, loaded, track.as_ref(), a.clone());
+            if let Some(id) = dropped {
+                self.perf_load(n, id);
+            }
+            return;
         }
         // Pads.
         let (pads_x0, pads_x1) = if right { (506.0, 1366.0) } else { (64.0, 925.0) };
         let mode = self.perf.decks[i].pad_mode;
-        let bank = usize::from(self.perf.decks[i].bank);
         let shift_key = ui.input(|i| i.modifiers.shift);
         let col_w = (pads_x1 - pads_x0 - 4.0) / 2.0;
-        for k in 0..PADS {
+        if mode == PadMode::MemoryCue {
+            self.memory_panel(ui, &low, i, (pads_x0, pads_x1), right);
+        }
+        // MEMORY CUE has its list in place of the pads.
+        let keys = mode == PadMode::Keyboard && !self.perf.decks[i].key_edit;
+        if keys {
+            self.keyboard_keys(ui, &low, i, (pads_x0, pads_x1));
+        }
+        // The 16 pads, A–P in four columns, two shown; they scroll sideways smoothly (the wheel,
+        // a swipe or the bar under them), as rekordbox's.
+        let area = low.r(pads_x0, 20.0, pads_x1, 150.0);
+        let pad_mode = mode != PadMode::MemoryCue && !keys;
+        if pad_mode && ui.rect_contains_pointer(area) {
+            let d = ui.input(|inp| inp.smooth_scroll_delta);
+            let px = -(d.x + d.y);
+            if px != 0.0 {
+                let step_px = low.r(0.0, 0.0, col_w + 4.0, 1.0).width();
+                let sc = &mut self.perf.decks[i].pad_scroll;
+                *sc = (*sc + px / step_px).clamp(0.0, 2.0);
+            }
+        }
+        let scroll = self.perf.decks[i].pad_scroll;
+        let first = scroll.floor() as usize;
+        // Hot cue names (their comments), for HOT CUE's pads.
+        let names: Vec<String> = (1..=16u32).map(|n| track.as_ref().and_then(|t| t.cues.iter().find(|c| c.hot_cue == n)).map(|c| c.comment.clone()).unwrap_or_default()).collect();
+        let visible: Vec<usize> = if pad_mode { (first..(first + 3).min(4)).flat_map(|col| (0..4).map(move |row| col * 4 + row)).collect() } else { Vec::new() };
+        for k in visible {
             let (col, row) = ((k / 4) as f32, (k % 4) as f32);
-            let x0 = pads_x0 + col * (col_w + 4.0);
+            let x0 = pads_x0 + (col - scroll) * (col_w + 4.0);
             let y0 = 20.0 + row * 35.0;
             let b = low.r(x0, y0, x0 + col_w, y0 + 30.0);
+            let hit = b.intersect(area);
+            if hit.width() < 1.0 {
+                continue;
+            }
             let pid = ui.scope_id().with(("pad", k));
-            let resp = ui.interact(b, pid, Sense::click_and_drag());
-            let (label, lit, fill) = match mode {
+            let resp = ui.interact(hit, pid, Sense::click_and_drag());
+            let (label, lit, fill) = 'pad: {
+                match mode {
+                PadMode::MemoryCue => break 'pad (String::new(), false, PAD_BG),
                 PadMode::HotCue => {
-                    let h = &c.p.hotcues[bank * PADS + k];
-                    let num = (bank * PADS + k + 1) as u32;
+                    let h = &c.p.hotcues[k];
+                    let num = (k + 1) as u32;
+                    let set = h.enabled.get() > 0.0;
+                    // A click on the screen pad plays from the hot cue and goes on playing, as
+                    // rekordbox's (a controller's pad keeps the CDJ's play-while-held); an
+                    // empty pad sets it. The ✕ shown on a set pad under the pointer clears it.
+                    let over_x = set && resp.hover_pos().is_some_and(|pt| pad_clear_rect(b, ls).contains(pt));
+                    let down = resp.is_pointer_button_down_on();
+                    let was = ui.data(|d| d.get_temp::<bool>(pid)).unwrap_or(false);
                     if (resp.clicked() && shift_key) || resp.secondary_clicked() {
                         press(&h.clear, true);
                         press(&h.clear, false);
-                    } else if !shift_key {
-                        held(ui, &resp, pid, &h.activate);
+                    } else if !shift_key && down != was {
+                        ui.data_mut(|d| d.insert_temp(pid, down));
+                        if down {
+                            let ctrl = if over_x { &h.clear } else if set { &h.gotoandplay } else { &h.activate };
+                            press(ctrl, true);
+                            press(ctrl, false);
+                        }
                     }
-                    let set = h.enabled.get() > 0.0;
+                    if over_x {
+                        resp.clone().on_hover_text(format!("Delete Hot Cue {}", (b'A' + k as u8) as char));
+                    }
                     let col = if h.kind.get() == 4.0 { LOOP } else { waveform::hot_cue_color(num) };
-                    let letter = (b'A' + (bank * PADS + k) as u8) as char;
-                    (letter.to_string(), set, col.gamma_multiply(if h.enabled.get() >= 2.0 { 1.0 } else { 0.8 }))
+                    let letter = (b'A' + (k) as u8) as char;
+                    (letter.to_string(), set, col)
                 }
                 PadMode::BeatLoop => {
                     let size = PAD_LOOPS[k];
@@ -828,48 +1286,115 @@ impl App {
                     (beats_label(size), lit, LOOP)
                 }
                 PadMode::BeatJump => {
-                    let size = PAD_JUMPS[k % 4];
-                    let fwd = k >= 4;
+                    let jump = PAD_JUMPS[k];
+                    let (size, fwd) = (jump.abs(), jump > 0.0);
                     if let Some(a) = BEAT_SIZES.iter().position(|s| (*s - size).abs() < 1e-9).map(|j| &c.beatloops[j]) {
                         held(ui, &resp, pid, &a[if fwd { 3 } else { 4 }]);
                     }
                     let label = if fwd { format!("+{}", beats_label(size)) } else { format!("-{}", beats_label(size)) };
                     (label, resp.is_pointer_button_down_on(), theme::ACCENT)
                 }
+                PadMode::Keyboard if self.perf.decks[i].key_edit => {
+                    // KEYBOARD Edit: the pads are hot cues; a set one is picked, an empty one
+                    // is set here and picked.
+                    let h = k;
+                    let hc = &c.p.hotcues[h];
+                    let set = hc.enabled.get() > 0.0;
+                    // On the press, and the press is marked held so the key pad that takes this
+                    // place does not play it.
+                    let pressed = resp.hovered() && ui.input(|inp| inp.pointer.primary_pressed());
+                    resp.clone().on_hover_text("Set or select a Hot Cue to use in a KEYBOARD function");
+                    if pressed && loaded {
+                        ui.data_mut(|d| d.insert_temp(pid, true));
+                        if !set {
+                            press(&hc.set, true);
+                            press(&hc.set, false);
+                        }
+                        let d = &mut self.perf.decks[i];
+                        d.key_cue = Some(h);
+                        d.key_edit = false;
+                    }
+                    let letter = (b'A' + h as u8) as char;
+                    (letter.to_string(), set, waveform::hot_cue_color(h as u32 + 1))
+                }
+                PadMode::Keyboard => break 'pad (String::new(), false, PAD_BG),
                 PadMode::KeyShift => {
-                    let semis = if k < 4 { k as f64 + 1.0 } else { -(k as f64 - 3.0) };
+                    let semis = PAD_KEYS[k];
                     let lit = (c.p.pitch_adjust.get() - semis).abs() < 1e-6;
                     if resp.clicked() {
                         self.perf.decks[i].key_sync = false;
                         e().set(&c.p.pitch_adjust, if lit { 0.0 } else { semis });
                     }
-                    (format!("{semis:+}"), lit, theme::ACCENT)
+                    (if semis == 0.0 { "0".to_string() } else { format!("{semis:+}") }, lit, theme::ACCENT)
                 }
+            }
             };
-            let p = ui.painter();
-            let hover = resp.hovered() && !lit;
-            p.rect_filled(b, 1.5, if lit { fill } else if hover { Color32::from_gray(0x1e) } else { PAD_BG });
-            let text_col = if lit { Color32::BLACK } else { Color32::from_gray(0x5a) };
-            p.text(Pos2::new(b.left() + 9.0 * ls, b.center().y), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(17.0 * ls), text_col);
+            let p = ui.painter().with_clip_rect(area);
+            if mode == PadMode::HotCue || (mode == PadMode::Keyboard && self.perf.decks[i].key_edit) {
+                // A hot cue pad as rekordbox's: dark, with the cue's colour chip and letter, then
+                // its name; brighter while it plays from it. An empty one shows a grey letter.
+                let held_on = c.p.hotcues[k].enabled.get() >= 2.0;
+                p.rect_filled(b, 1.5, if held_on { Color32::from_gray(0x34) } else if resp.hovered() { Color32::from_gray(0x1e) } else { PAD_BG });
+                if lit {
+                    let chip = Rect::from_center_size(Pos2::new(b.left() + 17.0 * ls, b.center().y), Vec2::splat(19.0 * ls));
+                    p.rect_filled(chip, 1.0, fill);
+                    p.text(chip.center(), egui::Align2::CENTER_CENTER, &label, egui::FontId::proportional(16.0 * ls), Color32::BLACK);
+                    let name = &names[k];
+                    let hovered = resp.hovered() && mode == PadMode::HotCue;
+                    let x = pad_clear_rect(b, ls);
+                    let text_end = if hovered { x.left() } else { b.right() - 2.0 };
+                    let p2 = p.with_clip_rect(Rect::from_min_max(b.min, Pos2::new(text_end, b.bottom())).intersect(area));
+                    p2.text(Pos2::new(chip.right() + 8.0 * ls, b.center().y), egui::Align2::LEFT_CENTER, name, egui::FontId::proportional(16.0 * ls), Color32::WHITE);
+                    if hovered {
+                        // The ✕ that clears it (drawn: the font has no such glyph).
+                        let (cx, h) = (x.center(), 6.0 * ls);
+                        let st = Stroke::new(1.6 * ls, Color32::WHITE);
+                        p.line_segment([cx - Vec2::splat(h), cx + Vec2::splat(h)], st);
+                        p.line_segment([cx + Vec2::new(-h, h), cx + Vec2::new(h, -h)], st);
+                    }
+                } else {
+                    p.text(Pos2::new(b.left() + 12.0 * ls, b.center().y), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(16.0 * ls), Color32::from_gray(0x5a));
+                }
+            } else {
+                let hover = resp.hovered() && !lit;
+                p.rect_filled(b, 1.5, if lit { fill } else if hover { Color32::from_gray(0x1e) } else { PAD_BG });
+                let text_col = if lit { Color32::BLACK } else { Color32::from_gray(0x5a) };
+                p.text(Pos2::new(b.left() + 9.0 * ls, b.center().y), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(17.0 * ls), text_col);
+            }
         }
-        // The page bar under the pads: hot cues A–H or I–P.
-        {
+        // The page bar under the pads: A–H or I–P.
+        if mode != PadMode::MemoryCue {
             let bar = low.r(pads_x0, 158.0, pads_x1, 162.0);
             let p = ui.painter();
             p.rect_filled(bar, 0.0, Color32::from_gray(0x30));
-            if mode == PadMode::HotCue {
-                let half = bar.width() / 2.0;
-                let thumb = Rect::from_min_size(Pos2::new(bar.left() + half * bank as f32, bar.top()), Vec2::new(half, bar.height()));
-                p.rect_filled(thumb, 0.0, Color32::from_gray(0x70));
+            if keys {
+                // KEYBOARD's scroll bar: a click or a drag moves the keys there.
+                let max = (KEY_COLS - 2) as f32;
+                let w = bar.width() * 2.0 / KEY_COLS as f32;
+                let x = bar.left() + (bar.width() - w) * self.perf.decks[i].key_scroll / max;
+                p.rect_filled(Rect::from_min_size(Pos2::new(x, bar.top()), Vec2::new(w, bar.height())), 0.0, Color32::from_gray(0x70));
                 let hit = bar.expand2(Vec2::new(0.0, 4.0 * ls));
-                if ui.interact(hit, ui.scope_id().with("bank"), Sense::click()).on_hover_text("Hot cues A–H / I–P").clicked() {
-                    self.perf.decks[i].bank ^= 1;
+                let resp = ui.interact(hit, ui.scope_id().with("key-scroll"), Sense::click_and_drag());
+                if let Some(pt) = resp.interact_pointer_pos().filter(|_| resp.clicked() || resp.dragged()) {
+                    let f = ((pt.x - bar.left() - w / 2.0) / (bar.width() - w)).clamp(0.0, 1.0);
+                    self.perf.decks[i].key_scroll = f * max;
+                }
+            } else {
+                // The pads' scroll bar (A–H … I–P): a click or a drag moves them there.
+                let w = bar.width() / 2.0;
+                let x = bar.left() + (bar.width() - w) * self.perf.decks[i].pad_scroll / 2.0;
+                p.rect_filled(Rect::from_min_size(Pos2::new(x, bar.top()), Vec2::new(w, bar.height())), 0.0, Color32::from_gray(0x70));
+                let hit = bar.expand2(Vec2::new(0.0, 4.0 * ls));
+                let resp = ui.interact(hit, ui.scope_id().with("bank"), Sense::click_and_drag()).on_hover_text("Pads A–H / I–P");
+                if let Some(pt) = resp.interact_pointer_pos().filter(|_| resp.clicked() || resp.dragged()) {
+                    let f = ((pt.x - bar.left() - w / 2.0) / (bar.width() - w)).clamp(0.0, 1.0);
+                    self.perf.decks[i].pad_scroll = f * 2.0;
                 }
             }
         }
         // Pad mode.
         {
-            let (x0, x1) = if right { (pads_x1 - 116.0, pads_x1) } else { (pads_x0, pads_x0 + 116.0) };
+            let (x0, x1) = if right { (pads_x1 - 150.0, pads_x1) } else { (pads_x0, pads_x0 + 150.0) };
             let dd = low.r(x0, 172.0, x1, 204.0);
             let mut cu = ui.new_child(egui::UiBuilder::new().max_rect(dd));
             let mut job = egui::text::LayoutJob::default();
@@ -880,15 +1405,71 @@ impl App {
             egui::containers::menu::MenuButton::from_button(btn).ui(&mut cu, |ui| {
                 ui.set_min_width(130.0);
                 theme::rb_menu_style(ui);
-                for m in PadMode::ALL {
-                    if theme::menu_tick(ui, m == mode, true, m.label()) {
-                        pick = Some(m);
+                // rekordbox's list; the modes rekordcraft lacks are there, greyed.
+                for (label, m) in PAD_MENU {
+                    let top = ui.cursor().top();
+                    if theme::menu_tick(ui, m == Some(mode), m.is_some(), label) {
+                        pick = m;
                         ui.close();
+                    }
+                    if m.is_none() {
+                        let r = Rect::from_min_max(Pos2::new(ui.min_rect().left(), top), Pos2::new(ui.min_rect().right(), ui.cursor().top()));
+                        ui.interact(r, ui.scope_id().with(("pad-mode-nr", label)), Sense::hover()).on_hover_text(format!("{label} is not ready yet"));
                     }
                 }
             });
             if let Some(m) = pick {
                 self.perf.decks[i].pad_mode = m;
+            }
+        }
+        // KEYBOARD: the Edit button (the pads then pick or set the hot cue) and the hot cue the
+        // pads play, beside the pad mode, as rekordbox's.
+        if mode == PadMode::Keyboard {
+            let x = if right { pads_x1 - 150.0 - 8.0 - 30.0 } else { pads_x0 + 150.0 + 8.0 };
+            let gear = low.r(x, 172.0, x + 30.0, 204.0);
+            let editing = self.perf.decks[i].key_edit;
+            let gresp = flat(ui, gear, ui.scope_id().with("key-edit"), &[""], editing, Look::Fill, 12.0 * ls).on_hover_text("KEYBOARD Edit button: Set or select a Hot Cue to use in a KEYBOARD function");
+            draw_gear(ui.painter(), gear.center(), 7.0 * ls, if editing { Color32::BLACK } else { Color32::WHITE });
+            if gresp.clicked() {
+                self.perf.decks[i].key_edit = !editing;
+            }
+            let x2 = if right { x - 12.0 - 70.0 } else { x + 30.0 + 12.0 };
+            let dd = low.r(x2, 172.0, x2 + 70.0, 204.0);
+            let cue = keyboard_cue(self.perf.decks[i].key_cue, c);
+            let resp = ui.interact(dd, ui.scope_id().with("key-cue"), Sense::click()).on_hover_text("Select a Hot Cue used in a KEYBOARD function");
+            let p = ui.painter();
+            p.rect_filled(dd, 2.0, if resp.hovered() { Color32::from_gray(0x3a) } else { BTN });
+            let chip = Rect::from_center_size(Pos2::new(dd.left() + 22.0 * ls, dd.center().y), Vec2::splat(18.0 * ls));
+            match cue {
+                Some(h) => {
+                    p.rect_filled(chip, 1.5, waveform::hot_cue_color(h as u32 + 1));
+                    p.text(chip.center(), egui::Align2::CENTER_CENTER, ((b'A' + h as u8) as char).to_string(), theme::bold(13.0 * ls), Color32::BLACK);
+                }
+                None => {
+                    p.text(chip.center(), egui::Align2::CENTER_CENTER, "–", theme::bold(13.0 * ls), Color32::from_gray(0x90));
+                }
+            }
+            let o = Pos2::new(dd.right() - 18.0 * ls, dd.center().y);
+            let st = Stroke::new(1.5, Color32::WHITE);
+            p.line_segment([o + Vec2::new(-5.0, -2.5) * ls, o + Vec2::new(0.0, 2.5) * ls], st);
+            p.line_segment([o + Vec2::new(0.0, 2.5) * ls, o + Vec2::new(5.0, -2.5) * ls], st);
+            let mut pick = None;
+            egui::Popup::menu(&resp).show(|ui| {
+                theme::rb_menu_style(ui);
+                let set: Vec<usize> = (0..16).filter(|&h| c.p.hotcues[h].enabled.get() > 0.0).collect();
+                if set.is_empty() {
+                    ui.label("If no Hot Cues are displayed, click a KEYBOARD Edit button to set a Hot Cue.");
+                }
+                for h in set {
+                    let letter = ((b'A' + h as u8) as char).to_string();
+                    if theme::menu_tick(ui, cue == Some(h), true, &letter) {
+                        pick = Some(h);
+                        ui.close();
+                    }
+                }
+            });
+            if let Some(h) = pick {
+                self.perf.decks[i].key_cue = Some(h);
             }
         }
         // Loop block: size (click: loop that many beats), halve / double, AUTO / MANUAL.
@@ -909,8 +1490,10 @@ impl App {
             let a = low.r(lx0, 77.0, lx0 + half, 129.0);
             let b = low.r(lx1 - half, 77.0, lx1, 129.0);
             if manual {
-                hold(ui, a, &c.loop_in, "IN", false, LOOP, 13.0 * ls);
-                hold(ui, b, &c.loop_out, "OUT", false, LOOP, 13.0 * ls);
+                // Lit while adjusting that point with the jog (pressed during a loop).
+                let adjust = c.loop_adjust.get();
+                hold(ui, a, &c.loop_in, "IN", adjust == 1.0, LOOP, 13.0 * ls);
+                hold(ui, b, &c.loop_out, "OUT", adjust == 2.0, LOOP, 13.0 * ls);
             } else {
                 for (rr, ctrl, fwd) in [(a, &c.loop_halve, false), (b, &c.loop_double, true)] {
                     let id = ui.scope_id().with(("hold", ctrl.id));
@@ -931,7 +1514,6 @@ impl App {
         // CUE and PLAY.
         let (cue_x, jog_x, slip_x) = if right { (50.0, 194.0, (305.0, 355.0)) } else { (1110.0, 1255.0, (1366.0, 1415.0)) };
         let playing = c.play.get_bool();
-        let cue_lit = loaded && !playing && (c.cue_point.get() / 2.0 - pos * c.track_samplerate.get().max(1.0)).abs() < 64.0;
         {
             let rr = 30.0 * ls;
             let cue_c = low.p(cue_x, 96.0);
@@ -939,13 +1521,11 @@ impl App {
             held(ui, &resp, ui.scope_id().with("cue"), &c.cue_default);
             let p = ui.painter();
             let ring = if !loaded { CUE_DIM } else { CUE_ON };
-            if cue_lit || resp.is_pointer_button_down_on() {
-                p.circle_filled(cue_c, rr, CUE_ON);
-            } else {
-                p.circle_filled(cue_c, rr, Color32::from_gray(0x1c));
-            }
+            // As rekordbox: an orange ring, never filled; pressed, a little lighter inside.
+            let down = resp.is_pointer_button_down_on();
+            p.circle_filled(cue_c, rr, Color32::from_gray(if down { 0x33 } else { 0x1c }));
             p.circle_stroke(cue_c, rr - 1.0 * ls, Stroke::new(2.5 * ls, ring));
-            let tc = if cue_lit { Color32::BLACK } else if loaded { Color32::WHITE } else { CUE_DIM };
+            let tc = if loaded { Color32::WHITE } else { CUE_DIM };
             p.text(cue_c, egui::Align2::CENTER_CENTER, "CUE", theme::bold(13.0 * ls), tc);
 
             let play_c = low.p(cue_x, 175.0);
@@ -959,14 +1539,53 @@ impl App {
             p.circle_stroke(play_c, rr - 1.0 * ls, Stroke::new(2.5 * ls, ring));
             let tri = if playing { theme::PLAY } else { Color32::from_gray(if loaded { 0x90 } else { 0x55 }) };
             let h = 7.0 * ls;
-            p.add(egui::Shape::convex_polygon(vec![play_c + Vec2::new(-h * 0.6, -h), play_c + Vec2::new(h, 0.0), play_c + Vec2::new(-h * 0.6, h)], tri, Stroke::NONE));
+            play_icon(p, play_c, h, playing, tri);
+        }
+        // INT: the deck's control mode. Only INTERNAL here (no DVS): ABSOLUTE and RELATIVE are
+        // locked, as rekordbox shows them without a DVS licence.
+        {
+            let ir = low.r(cue_x - 37.0, 20.0, cue_x + 37.0, 47.0);
+            let mut cu = ui.new_child(egui::UiBuilder::new().max_rect(ir));
+            let mut job = egui::text::LayoutJob::default();
+            job.append("INT", 0.0, egui::TextFormat { font_id: theme::bold(13.0 * ls), color: Color32::WHITE, ..Default::default() });
+            job.append("⌄", 8.0 * ls, egui::TextFormat { font_id: egui::FontId::proportional(15.0 * ls), color: Color32::WHITE, ..Default::default() });
+            let btn = egui::Button::new(job).fill(BTN).corner_radius(2.0).min_size(ir.size());
+            egui::containers::menu::MenuButton::from_button(btn).ui(&mut cu, |ui| {
+                ui.set_min_width(110.0);
+                theme::rb_menu_style(ui);
+                for label in ["ABSOLUTE", "RELATIVE"] {
+                    let top = ui.cursor().top();
+                    theme::menu_tick(ui, false, false, label);
+                    let r = Rect::from_min_max(Pos2::new(ui.min_rect().left(), top), Pos2::new(ui.min_rect().right(), ui.cursor().top()));
+                    ui.interact(r, ui.scope_id().with(("int-nr", label)), Sense::hover()).on_hover_text("DVS is not ready yet");
+                }
+                if theme::menu_tick(ui, true, true, "INTERNAL") {
+                    ui.close();
+                }
+            });
         }
         // Jog: platter ring with the rotation marker, BPM, tempo and range in the centre.
         self.jog(ui, low.p(jog_x, 112.0), 92.0 * ls, i, loaded, pos, dur, ls);
         // SLIP, Q and MT.
         {
             let (x0, x1) = slip_x;
-            for (y0, y1, label, ctrl) in [(20.0, 47.0, "SLIP", &c.p.slip_enabled), (66.0, 96.0, "Q", &c.quantize), (175.0, 205.0, "MT", &c.keylock)] {
+            // With the key shifted, MT's place holds KEY RESET (rekordbox's VirtualDeckPanel
+            // KeyResetButton): plain text; a click takes the key back to the track's.
+            let shifted = loaded && c.p.pitch_adjust.get().round() != 0.0;
+            if shifted {
+                let r = low.r(x0, 168.0, x1, 210.0);
+                let resp = ui.interact(r, ui.scope_id().with("key-reset"), Sense::click()).on_hover_text("KEY RESET: back to the track's own key");
+                let col = if resp.hovered() { Color32::WHITE } else { Color32::from_gray(0xe0) };
+                let p = ui.painter();
+                p.text(Pos2::new(r.center().x, r.center().y - 8.0 * ls), egui::Align2::CENTER_CENTER, "KEY", egui::FontId::proportional(14.0 * ls), col);
+                p.text(Pos2::new(r.center().x, r.center().y + 8.0 * ls), egui::Align2::CENTER_CENTER, "RESET", egui::FontId::proportional(14.0 * ls), col);
+                if resp.clicked() {
+                    self.perf.decks[i].key_sync = false;
+                    e().set(&c.p.pitch_adjust, 0.0);
+                }
+            }
+            let rows: &[(f32, f32, &str, &Control)] = &[(20.0, 47.0, "SLIP", &c.p.slip_enabled), (66.0, 96.0, "Q", &c.quantize), (175.0, 205.0, "MT", &c.keylock)];
+            for &(y0, y1, label, ctrl) in rows.iter().filter(|r| !(shifted && r.2 == "MT")) {
                 let tip = match label {
                     "SLIP" => "Slip: the track runs on underneath loops, scratches and hot cues",
                     "Q" => "Quantize: cues, loops and jumps snap to the beat",
@@ -982,6 +1601,101 @@ impl App {
         }
     }
 
+    /// GRID EDIT and PHRASE EDIT in rekordbox's 3-row block. The controls are Export mode's
+    /// (`grid_panel`), run on this deck's track and grid state; the extra ones (the bar count,
+    /// coarse shift and interval, PLAY) are here.
+    #[allow(clippy::too_many_arguments)]
+    fn perf_grid(&mut self, ui: &mut egui::Ui, low: &Grid, right: bool, i: usize, pos: f64, dur: f64, loaded: bool, track: Option<&rekordcraft_core::library::Track>, a: Option<Arc<rekordcraft_core::analysis::Analysis>>) {
+        let ls = low.s();
+        let x0 = if right { 20.0 } else { 67.0 };
+        let cells = crate::deck::GridCells { o: low.p(x0, 42.0), cell: 80.0 * low.sx, row: 45.0 * low.sy, gap: 8.0 * low.sx, font: 13.0 * ls };
+        let area = Rect::from_min_max(low.p(x0 - 10.0, 0.0), low.p(x0 + 9.0 * 88.0, 220.0));
+        let c = self.perf.decks[i].c();
+        let playing = c.play.get_bool();
+        // This deck's track and grid state stand in for Export mode's while the panel runs.
+        let view = crate::deck::View {
+            track: track.cloned(),
+            analysis: a.clone(),
+            cues: track.map(|t| t.cues.clone()).unwrap_or_default(),
+            pos,
+            dur,
+            looping: self.perf.decks[i].player.looping(),
+            loop_marks: self.perf.decks[i].player.loop_marks(),
+            playing,
+            loaded,
+        };
+        self.swap_grid_state(i);
+        self.grid_cells = Some(cells);
+        let mut cu = ui.new_child(egui::UiBuilder::new().max_rect(area));
+        self.grid_panel(&mut cu, &view);
+        // Coarse shift and interval, beside the fine ones the panel has.
+        let can_edit = a.is_some() && !self.grid_locked();
+        let box_fill = Color32::from_gray(0x2a);
+        for (col, row, label, tip) in [(2.0, 0.0, "◀◀◀", "Shift the beat grid well to the left"), (5.0, 0.0, "▶▶▶", "Shift the beat grid well to the right"), (2.0, 1.0, "▶▶◀◀", "Narrow the beat interval a lot"), (5.0, 1.0, "◀◀▶▶", "Widen the beat interval a lot")] {
+            let rect = cells.rect(col, row, 0);
+            let r = crate::deck::row_box(&mut cu, rect, label, box_fill, can_edit);
+            let fg = if !can_edit { Color32::from_gray(0x55) } else if r.hovered() { Color32::WHITE } else { Color32::from_gray(0xe0) };
+            grid_glyph(cu.painter(), rect, label, fg, ls);
+            let hit = can_edit && crate::deck::pressed(&cu, &r);
+            r.on_hover_text(tip);
+            if hit {
+                match label {
+                    "◀◀◀" => self.grid_op(pos, |s, k, _| rekordcraft_core::analysis::shift_sections(s, k, -20.0)),
+                    "▶▶▶" => self.grid_op(pos, |s, k, _| rekordcraft_core::analysis::shift_sections(s, k, 20.0)),
+                    "▶▶◀◀" => self.grid_op(pos, |s, k, t| {
+                        let b = s[k].bpm + 0.1;
+                        rekordcraft_core::analysis::set_section_bpm(s, k, t, b)
+                    }),
+                    _ => self.grid_op(pos, |s, k, t| {
+                        let b = s[k].bpm - 0.1;
+                        rekordcraft_core::analysis::set_section_bpm(s, k, t, b)
+                    }),
+                }
+            }
+        }
+        self.grid_cells = None;
+        self.swap_grid_state(i);
+        // The bar and beat at the playhead.
+        let bars = a.as_ref().and_then(|a| a.bar_beat_at(pos * 1000.0)).map(|(b, k)| format!("{b}.{k}Bars")).unwrap_or_default();
+        let br = cells.rect(0.0, 0.0, 0);
+        let p = ui.painter();
+        p.rect_filled(br, 2.0, Color32::from_gray(0x2a));
+        p.text(br.center(), egui::Align2::CENTER_CENTER, bars, theme::bold(13.0 * ls), Color32::WHITE);
+        // rekordbox's knob under it.
+        let kr = cells.rect(0.0, 1.0, 0);
+        let kc = kr.center();
+        let p = ui.painter();
+        p.circle_stroke(kc, kr.height() * 0.32, Stroke::new(3.0 * ls, Color32::from_gray(0x33)));
+        p.line_segment([kc + Vec2::new(-0.3, -1.0) * kr.height() * 0.22, kc + Vec2::new(-0.3, -1.0) * kr.height() * 0.40], Stroke::new(2.5 * ls, Color32::WHITE));
+        ui.interact(kr, ui.scope_id().with("grid-knob"), Sense::hover()).on_hover_text("Not ready yet");
+        // PLAY, small, as the panel has it.
+        let pc = cells.rect(0.0, 2.0, 0).center();
+        let pr = cells.row * 0.42;
+        let resp = ui.interact(Rect::from_center_size(pc, Vec2::splat(pr * 2.0)), ui.scope_id().with("grid-play"), Sense::click());
+        if resp.clicked() && loaded {
+            e().set(&c.play, if playing { 0.0 } else { 1.0 });
+        }
+        let p = ui.painter();
+        let ring = if playing { theme::PLAY } else if loaded { PLAY_DIM.gamma_multiply(1.4) } else { PLAY_DIM };
+        p.circle_stroke(pc, pr, Stroke::new(1.8 * ls, ring));
+        let h = 5.0 * ls;
+        let tri = if playing { theme::PLAY } else { Color32::from_gray(if loaded { 0x90 } else { 0x55 }) };
+        play_icon(p, pc, h, playing, tri);
+    }
+
+    /// Trade this deck's track and GRID EDIT state with Export mode's deck (twice: back again).
+    fn swap_grid_state(&mut self, i: usize) {
+        let d = &mut self.perf.decks[i];
+        let x = &mut self.deck;
+        std::mem::swap(&mut x.track_id, &mut d.track);
+        std::mem::swap(&mut x.grid_marker, &mut d.grid.marker);
+        std::mem::swap(&mut x.taps, &mut d.grid.taps);
+        std::mem::swap(&mut x.undo, &mut d.grid.undo);
+        std::mem::swap(&mut x.redo, &mut d.grid.redo);
+        std::mem::swap(&mut x.metronome, &mut d.grid.metronome);
+        std::mem::swap(&mut x.metro_sig, &mut d.grid.metro_sig);
+    }
+
     /// The jog: drag it to scratch; the ring turns with the track (33⅓ rpm). The centre shows
     /// the BPM, the tempo change and the tempo range (click the range for the next one).
     #[allow(clippy::too_many_arguments)]
@@ -991,9 +1705,14 @@ impl App {
         let id = ui.scope_id().with("jog");
         let resp = ui.interact(Rect::from_center_size(c0, Vec2::splat(r * 2.0)), id, Sense::click_and_drag());
         if loaded {
+            let frame = f64::from(ui.input(|i| i.stable_dt).clamp(1.0 / 240.0, 0.1));
             if resp.drag_started() {
-                d.scrub = Some(d.player.is_playing());
-                d.player.begin_scrub();
+                if d.coast.take().is_none() {
+                    // Caught while coasting, the scrub (and what it resumes to) goes on.
+                    d.scrub = Some(d.player.is_playing());
+                    d.player.begin_scrub();
+                }
+                d.jog_vel = 0.0;
             }
             if resp.dragged() && d.scrub.is_some() {
                 // Around the platter: the tangential part of the drag, one turn = 1.8 s.
@@ -1005,24 +1724,87 @@ impl App {
                 let from = d.player.scrub_target().unwrap_or(pos);
                 d.player.scrub_to((from + dt).clamp(0.0, dur));
             }
+            if resp.dragged() || resp.drag_stopped() {
+                // The hand's speed around the platter, from the pointer's recent movement (the
+                // last frames before letting go often have no movement at all).
+                let v = ui.input(|i| i.pointer.velocity());
+                let at = resp.interact_pointer_pos().unwrap_or(c0) - c0;
+                let tangential = if at.length() > 1.0 { (at.x * v.y - at.y * v.x) / at.length() } else { v.x };
+                let turn = std::f32::consts::TAU * r * 0.8;
+                d.jog_vel = f64::from(tangential / turn) * 1.8;
+            }
             if resp.drag_stopped() {
-                if let Some(was) = d.scrub.take() {
+                if let Some(was) = d.scrub {
+                    let goal = if was { c.rate_ratio.get() } else { 0.0 };
+                    if (d.jog_vel - goal).abs() > 0.3 {
+                        // The engine follows a scrub at up to 8× the normal speed.
+                        d.coast = Some(d.jog_vel.clamp(-8.0, 8.0));
+                    } else {
+                        d.scrub = None;
+                        d.player.end_scrub(was);
+                    }
+                }
+            }
+            // Coasting: the platter turns on; the motor pulls it to the track's speed (or to a
+            // stop when the deck was paused) at a turntable's torque, then the scrub ends.
+            if let (Some(v), Some(was)) = (d.coast, d.scrub) {
+                let goal = if was { c.rate_ratio.get() } else { 0.0 };
+                let v = rekordcraft_control::script::spin_down(v, goal, frame, 0.45);
+                let from = d.player.scrub_target().unwrap_or(pos);
+                let to = (from + v * frame).clamp(0.0, dur);
+                d.player.scrub_to(to);
+                let stuck = (to <= 0.0 && v < 0.0) || (to >= dur && v > 0.0);
+                if (v - goal).abs() < 1e-9 || stuck {
+                    d.coast = None;
+                    d.scrub = None;
                     d.player.end_scrub(was);
+                } else {
+                    d.coast = Some(v);
+                    ui.ctx().request_repaint();
                 }
             }
         }
         let p = ui.painter();
         p.circle_filled(c0, r, Color32::from_gray(0x16));
-        p.circle_stroke(c0, r - 3.5 * s, Stroke::new(7.0 * s, if loaded { Color32::WHITE } else { Color32::from_gray(0x33) }));
+        // As rekordbox: the white ring turns at 33⅓ rpm with a gap that marks the position, and a
+        // red tick on the ring marks the cue point at the angle the position would have there.
+        // Paused on the cue point, the gap starts at the tick.
+        let ring_r = r - 3.5 * s;
+        let ring_w = 7.0 * s;
+        let angle = |t: f64| ((t * 200.0).rem_euclid(360.0) as f32).to_radians();
+        if loaded {
+            const GAP: f32 = 0.75; // radians, about 43°
+            let a0 = angle(pos) + GAP;
+            let n = 72;
+            let pts: Vec<Pos2> = (0..=n).map(|k| {
+                // Clockwise from 3 o'clock, as egui's y points down.
+                let a = a0 + (std::f32::consts::TAU - GAP) * k as f32 / n as f32;
+                c0 + Vec2::new(a.cos(), a.sin()) * ring_r
+            }).collect();
+            p.add(egui::Shape::line(pts, Stroke::new(ring_w, Color32::WHITE)));
+            let cue = c.cue_point.get();
+            let rate = c.track_samplerate.get();
+            if cue >= 0.0 && rate > 0.0 {
+                let a = angle(cue / 2.0 / rate);
+                let dir = Vec2::new(a.cos(), a.sin());
+                let tan = Vec2::new(-dir.y, dir.x);
+                // A square in the gap between the blue circle and the white ring, as rekordbox's.
+                let (inner, outer) = (r * 0.78 + 1.5 * s, ring_r - ring_w / 2.0);
+                let m = c0 + dir * (inner + outer) / 2.0;
+                let h = (outer - inner) * 0.42;
+                p.add(egui::Shape::convex_polygon(
+                    vec![m - dir * h - tan * h, m - dir * h + tan * h, m + dir * h + tan * h, m + dir * h - tan * h],
+                    RED,
+                    Stroke::NONE,
+                ));
+            }
+        } else {
+            p.circle_stroke(c0, ring_r, Stroke::new(ring_w, Color32::from_gray(0x33)));
+        }
         p.circle_filled(c0, r * 0.78, Color32::from_gray(0x0c));
         p.circle_stroke(c0, r * 0.78, Stroke::new(3.0 * s, Color32::from_rgb(0x1f, 0x5f, 0xd0).gamma_multiply(if loaded { 1.0 } else { 0.6 })));
-        if loaded {
-            let turns = pos * 100.0 / 3.0 / 60.0;
-            let a = (turns.fract() as f32) * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
-            let m = c0 + Vec2::new(a.cos(), a.sin()) * (r - 3.5 * s);
-            p.rect_filled(Rect::from_center_size(m, Vec2::splat(9.0 * s)), 1.0, RED);
-        }
-        let bpm = c.bpm.get();
+        // The tempo heard, pitch bend included.
+        let bpm = c.visual_bpm.get();
         let dim = Color32::from_gray(0x55);
         let (whole, frac) = if loaded && bpm > 0.0 {
             let b = (bpm * 100.0).round() / 100.0;
@@ -1037,10 +1819,119 @@ impl App {
         let fg = ui.fonts_mut(|f| f.layout_no_wrap(frac.clone(), small.clone(), col).size().x);
         let x = c0.x - (wg + fg) / 2.0;
         let y = c0.y - 4.0 * s;
+        // A double-click on the BPM types a tempo, as rekordbox's: the tempo slider moves there,
+        // within its range.
+        let bpm_r = Rect::from_min_max(Pos2::new(x - 4.0 * s, y - 32.0 * s), Pos2::new(x + wg + fg + 4.0 * s, y + 2.0 * s));
+        let editing = self.perf.decks[i].bpm_edit.is_some();
+        if loaded {
+            // A second click on the number within half a second (the Mac's own double-click
+            // time is longer than egui's). It opens on the release, as the field must not see
+            // the press that opened it.
+            let resp = ui.interact(bpm_r, egui::Id::unique(("bpm-edit", i)), Sense::click())
+                .on_hover_text("Double-click to directly enter the BPM value (a value within the tempo range).");
+            if resp.clicked() {
+                let now = ui.input(|inp| inp.time);
+                let last = egui::Id::unique(("bpm-last-click", i));
+                if ui.data(|d| d.get_temp::<f64>(last)).is_some_and(|t| now - t < 0.5) {
+                    ui.data_mut(|d| d.remove::<f64>(last));
+                    if !editing {
+                        // As rekordbox's: the tempo opens selected, so the first key replaces it.
+                        self.perf.decks[i].bpm_edit = Some(format!("{:.2}", c.bpm.get()));
+                    }
+                } else {
+                    ui.data_mut(|d| d.insert_temp(last, now));
+                }
+            }
+        } else {
+            self.perf.decks[i].bpm_edit = None;
+        }
+        if let Some(mut text) = self.perf.decks[i].bpm_edit.take() {
+            // rekordbox's field: a blue box, the selection light grey under dark text, typed
+            // text white from the left.
+            let fid = egui::Id::unique(("bpm-field", i));
+            // As rekordbox's, the box is as wide as the tempo it opened with, a little margin
+            // around it, and keeps that width while typing.
+            let font = theme::bold(17.0 * s);
+            let value_w = ui.fonts_mut(|fo| fo.layout_no_wrap(format!("{:.2}", c.bpm.get()), font.clone(), Color32::WHITE).size().x);
+            let field = Rect::from_center_size(bpm_r.center(), Vec2::new(value_w + 8.0 * s, 24.0 * s));
+            let blue = Color32::from_rgb(0x2b, 0x6c, 0xd9);
+            // The box goes under the field where the field really stands (egui may make it wider
+            // than asked, for the text, and centre it), so the two always line up.
+            let under = ui.painter().add(egui::Shape::Noop);
+            let out = ui
+                .scope(|ui| {
+                    let v = &mut ui.style_mut().visuals;
+                    v.selection.bg_fill = Color32::from_gray(0xc8);
+                    v.selection.stroke.color = Color32::from_gray(0x20);
+                    v.text_cursor.stroke.color = Color32::WHITE;
+                    let te = egui::TextEdit::singleline(&mut text)
+                        .id(fid)
+                        .frame(egui::Frame::NONE)
+                        .text_color(Color32::WHITE)
+                        .font(font)
+                        .align(egui::Align2::LEFT_CENTER)
+                        .margin(Vec2::new(3.0 * s, 1.0))
+                        // The box's own width: wider (egui's default), the field would stand
+                        // centred over it and its text start left of the blue.
+                        .desired_width(field.width() - 6.0 * s);
+                    ui.put(field, te)
+                })
+                .inner;
+            ui.painter().set(under, egui::Shape::rect_filled(out.rect, 1.0, blue));
+            if !out.has_focus() && !out.lost_focus() {
+                out.request_focus();
+            }
+            // Opened (or the focus just come): everything selected. egui places the caret at the
+            // end when the field takes the focus, so this is set after it.
+            if out.gained_focus() {
+                if let Some(mut st) = egui::text_edit::TextEditState::load(ui.ctx(), fid) {
+                    let all = egui::text_selection::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(text.chars().count()));
+                    st.cursor.set_char_range(Some(all));
+                    st.store(ui.ctx(), fid);
+                    ui.ctx().request_repaint();
+                }
+            }
+            // Enter (or a click away) sets it; Esc cancels. The field has taken the Enter key by
+            // the time it lets go of the focus, so only Esc is looked for.
+            if out.lost_focus() {
+                // The Enter is the field's: the track list drawn after must not load the
+                // selected track with it.
+                ui.input_mut(|inp| inp.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+                if !ui.input(|inp| inp.key_pressed(egui::Key::Escape)) {
+                    let res = self.type_bpm(i, &text);
+                    if let Some(msg) = res {
+                        let until = ui.input(|inp| inp.time) + 4.0;
+                        self.status = msg.clone();
+                        self.perf.decks[i].bpm_notice = Some((msg, until));
+                    }
+                }
+            } else {
+                self.perf.decks[i].bpm_edit = Some(text);
+            }
+        }
+        // A refused BPM, said over the deck for a few seconds.
+        if let Some((msg, until)) = self.perf.decks[i].bpm_notice.clone() {
+            let now = ui.input(|inp| inp.time);
+            if now < until {
+                let f = egui::FontId::proportional(12.0 * s);
+                let g = ui.fonts_mut(|fo| fo.layout_no_wrap(msg, f, Color32::WHITE));
+                let at = Pos2::new(c0.x, c0.y - r - 14.0 * s);
+                let br = Rect::from_center_size(at, g.size() + Vec2::new(16.0 * s, 8.0 * s));
+                let p = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, ui.scope_id().with("bpm-notice")));
+                p.rect_filled(br, 3.0, Color32::from_rgb(0xb0, 0x20, 0x20));
+                p.galley(br.center() - g.size() / 2.0, g, Color32::WHITE);
+                ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(until - now));
+            } else {
+                self.perf.decks[i].bpm_notice = None;
+            }
+        }
         let p = ui.painter();
-        p.text(Pos2::new(x, y), egui::Align2::LEFT_BOTTOM, whole, big, col);
-        p.text(Pos2::new(x + wg, y - 2.0 * s), egui::Align2::LEFT_BOTTOM, frac, small, col);
-        let pct = (c.rate_ratio.get() - 1.0) * 100.0;
+        if !editing {
+            p.text(Pos2::new(x, y), egui::Align2::LEFT_BOTTOM, whole, big, col);
+            p.text(Pos2::new(x + wg, y - 2.0 * s), egui::Align2::LEFT_BOTTOM, frac, small, col);
+        }
+        let file = c.file_bpm.get();
+        let pct = if file > 0.0 { (bpm / file - 1.0) * 100.0 } else { (c.rate_ratio.get() - 1.0) * 100.0 };
         let range = c.rate_range.get();
         let range_t = if range >= 0.99 { "WIDE".to_string() } else { format!("±{:.0}", range * 100.0) };
         let pct_t = format!("{pct:.1}% ");
@@ -1050,23 +1941,97 @@ impl App {
         let ty = c0.y + 14.0 * s;
         let x = c0.x - (pw + rw) / 2.0;
         p.text(Pos2::new(x, ty), egui::Align2::LEFT_CENTER, pct_t, f.clone(), col);
-        let rr = p.text(Pos2::new(x + pw, ty), egui::Align2::LEFT_CENTER, range_t, f, if loaded { RANGE } else { dim });
+        let rr = p.text(Pos2::new(x + pw, ty), egui::Align2::LEFT_CENTER, range_t, f, if loaded { range_color(range) } else { dim });
         let hit = rr.expand(4.0 * s);
         if ui.interact(hit, ui.scope_id().with("range"), Sense::click()).on_hover_text("Tempo range").clicked() {
             const RANGES: [f64; 4] = [0.06, 0.10, 0.16, 1.0];
             let k = RANGES.iter().position(|x| (x - range).abs() < 1e-3).map(|k| (k + 1) % RANGES.len()).unwrap_or(0);
             e().set(&c.rate_range, RANGES[k]);
         }
+        // With the pointer over it, as rekordbox: the "BPM" label, − / + to change the tempo
+        // by 0.1 BPM (held: repeating), and the pitch bend arrows on the ring at the lower left.
+        let over = ui.rect_contains_pointer(Rect::from_center_size(c0, Vec2::splat(r * 2.0 + 24.0 * s)));
+        let p = ui.painter();
+        if over {
+            p.text(Pos2::new(c0.x, c0.y - 44.0 * s), egui::Align2::CENTER_CENTER, "BPM", egui::FontId::proportional(12.0 * s), Color32::from_gray(0x9a));
+        }
+        for (k, (dx, tip, step)) in [(-16.0, "Tempo −0.1 BPM", -0.1), (16.0, "Tempo +0.1 BPM", 0.1)].into_iter().enumerate() {
+            let b = Rect::from_center_size(Pos2::new(c0.x + dx * s, c0.y + 38.0 * s), Vec2::splat(22.0 * s));
+            let resp = ui.interact(b, ui.scope_id().with(("bpm-step", k)), Sense::click_and_drag());
+            // A press steps once; held, it repeats after 0.4 s, every 0.08 s.
+            let down = resp.is_pointer_button_down_on();
+            let rid = ui.scope_id().with(("bpm-repeat", k));
+            let now = ui.input(|i| i.time);
+            let fire = if down {
+                match ui.data(|d| d.get_temp::<f64>(rid)) {
+                    None => {
+                        ui.data_mut(|d| d.insert_temp(rid, now + 0.4));
+                        true
+                    }
+                    Some(next) if now >= next => {
+                        ui.data_mut(|d| d.insert_temp(rid, now + 0.08));
+                        true
+                    }
+                    Some(_) => false,
+                }
+            } else {
+                ui.data_mut(|d| d.remove::<f64>(rid));
+                false
+            };
+            if down {
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(20));
+            }
+            let file = c.file_bpm.get();
+            if fire && loaded && file > 0.0 {
+                let range = c.rate_range.get().max(1e-6);
+                let bpm = ((c.bpm.get() + step) * 10.0).round() / 10.0;
+                let ratio = (bpm / file).clamp(1.0 - range, 1.0 + range);
+                e().set(&c.bpm, file * ratio);
+            }
+            if over {
+                let p = ui.painter();
+                p.rect_filled(b, 2.0, if down { Color32::from_gray(0x60) } else if resp.hovered() { Color32::from_gray(0x48) } else { Color32::from_gray(0x33) });
+                let w = Stroke::new(2.2 * s, Color32::WHITE);
+                p.line_segment([b.center() - Vec2::new(6.0 * s, 0.0), b.center() + Vec2::new(6.0 * s, 0.0)], w);
+                if k == 1 {
+                    p.line_segment([b.center() - Vec2::new(0.0, 6.0 * s), b.center() + Vec2::new(0.0, 6.0 * s)], w);
+                }
+                resp.on_hover_text(tip);
+            }
+        }
+        // Pitch bend: two small arrows on the ring at the lower left, held. The one turning
+        // back (counter-clockwise) slows down, the one turning on speeds up.
+        for (k, (deg, ctl, forward)) in [(112.0f32, &c.rate_temp[0], false), (158.0, &c.rate_temp[2], true)].into_iter().enumerate() {
+            let a = deg.to_radians();
+            let at = c0 + Vec2::new(a.cos(), a.sin()) * (r + 4.0 * s);
+            let resp = ui.interact(Rect::from_center_size(at, Vec2::splat(28.0 * s)), ui.scope_id().with(("bend", k)), Sense::click_and_drag());
+            held(ui, &resp, ui.scope_id().with(("bend-held", k)), ctl);
+            if over || resp.is_pointer_button_down_on() {
+                let down = resp.is_pointer_button_down_on();
+                let col = if down { theme::ACCENT } else if resp.hovered() { Color32::WHITE } else { Color32::from_gray(0xd0) };
+                // An arrowhead along the ring: clockwise is increasing angle on screen.
+                let tangent = Vec2::new(-a.sin(), a.cos()) * if forward { 1.0 } else { -1.0 };
+                let normal = Vec2::new(a.cos(), a.sin());
+                let tip = at + tangent * 10.0 * s;
+                let base = at;
+                let p = ui.painter();
+                p.add(egui::Shape::convex_polygon(vec![tip, base + normal * 8.0 * s, base - normal * 8.0 * s], col, Stroke::NONE));
+                p.line_segment([base - tangent * 9.0 * s, base], Stroke::new(3.0 * s, col));
+                resp.on_hover_text(if forward { "Pitch bend: faster while held" } else { "Pitch bend: slower while held" });
+            }
+        }
     }
 
     /// Under the decks: headphones mix and level left of the mixer, the crossfader under it,
     /// the master level, meters and recording on the right.
-    fn bottom_bar(&mut self, ui: &mut egui::Ui, r: Rect, mixer: Rect, u: f32) {
+    fn bottom_bar(&mut self, ui: &mut egui::Ui, r: Rect, mixer: Option<Rect>, rec: bool, u: f32) {
         let m = &e().master;
         ui.painter().rect_filled(r, 0.0, DECK_BG);
         let cy = r.center().y;
         let kr = 7.5 * u;
         let lab = egui::FontId::proportional(8.5 * u);
+        // Headphones and the crossfader belong to the mixer panel.
+        if let Some(mixer) = mixer {
         let x = mixer.left();
         let dim = Color32::from_gray(0x80);
         headphones(ui.painter(), Pos2::new(x - 194.0 * u, cy), 6.5 * u, dim);
@@ -1079,14 +2044,42 @@ impl App {
         // Crossfader under the mixer.
         let xf = Rect::from_center_size(Pos2::new(mixer.center().x, cy), Vec2::new(mixer.width().min(160.0 * u) - 8.0 * u, 20.0 * u));
         hfader(ui, xf, &m.crossfader);
-        // Master: level knob, L/R meters, record button and time.
+        // Crossfader assign, as rekordbox: decks 1–4 to the left of the crossfader, 1–4 to its
+        // right; a lit deck is on that side (neither: through, not on the crossfader).
+        for (side, x0) in [(0.0, xf.left() - 64.0 * u), (2.0, xf.right() + 6.0 * u)] {
+            for n in 1..=4u8 {
+                let c = e().deck(rekordcraft_engine::Channel::Deck(n));
+                let (col, row) = (f32::from((n - 1) % 2), f32::from((n - 1) / 2));
+                let b = Rect::from_min_size(Pos2::new(x0 + col * 29.0 * u, cy - 11.0 * u + row * 11.5 * u), Vec2::new(28.0 * u, 10.5 * u));
+                let on = (c.orientation.get() - side).abs() < 0.5;
+                let resp = flat(ui, b, ui.scope_id().with(("xf-assign", n, side as u8)), &[&n.to_string()], on, Look::Fill, 7.5 * u);
+                if resp.on_hover_text(if side == 0.0 { "Crossfader assign: left" } else { "Crossfader assign: right" }).clicked() {
+                    e().set(&c.orientation, if on { 1.0 } else { side });
+                }
+            }
+        }
+        }
+        // The Rec panel: output, level knob, L/R meters, record button and time.
+        if !rec {
+            return;
+        }
         let rx = r.right();
-        knob(ui, Pos2::new(rx - 188.0 * u, cy), kr, &m.gain, "Master level");
+        // rekordbox shows Master Out only with a controller connected
+        // (MasterLevelComp::showMasterOut).
+        if self.ctl.manager.as_ref().is_some_and(|m| m.any_open()) {
+            let mo = Rect::from_min_max(Pos2::new(rx - 320.0 * u, cy - 9.0 * u), Pos2::new(rx - 226.0 * u, cy + 9.0 * u));
+            let resp = ui.interact(mo, ui.scope_id().with("master-out"), Sense::hover());
+            let p = ui.painter();
+            p.text(Pos2::new(mo.right() - 16.0 * u, cy), egui::Align2::RIGHT_CENTER, "Master Out", theme::bold(9.5 * u), Color32::WHITE);
+            chevron_down(p, Pos2::new(mo.right() - 6.0 * u, cy), 3.0 * u, Color32::WHITE);
+            resp.on_hover_text("Recording other outputs is not ready yet");
+        }
+        knob(ui, Pos2::new(rx - 208.0 * u, cy), kr, &m.gain, "Master level");
         let mw = 74.0 * u;
-        let m0 = Rect::from_min_size(Pos2::new(rx - 175.0 * u, cy - 4.0 * u), Vec2::new(mw, 2.5 * u));
+        let m0 = Rect::from_min_size(Pos2::new(rx - 195.0 * u, cy - 4.0 * u), Vec2::new(mw, 2.5 * u));
         hmeter(ui.painter(), m0, m.vu_meter_left.get() as f32);
         hmeter(ui.painter(), m0.translate(Vec2::new(0.0, 5.0 * u)), m.vu_meter_right.get() as f32);
-        let rec_c = Pos2::new(rx - 90.0 * u, cy);
+        let rec_c = Pos2::new(rx - 108.0 * u, cy);
         let recording = self.perf.recorder.is_some();
         let hit = Rect::from_center_size(rec_c, Vec2::splat(16.0 * u));
         let resp = ui.interact(hit, ui.scope_id().with("rec"), Sense::click());
@@ -1097,13 +2090,36 @@ impl App {
             Some(r) => clock_hms(r.started.elapsed().as_secs_f64()),
             None => "00:00:00".into(),
         };
-        p.text(Pos2::new(rx - 10.0 * u, cy), egui::Align2::RIGHT_CENTER, t, egui::FontId::proportional(9.5 * u), if recording { Color32::WHITE } else { Color32::from_gray(0x90) });
+        // Elapsed / the longest recording rekordbox makes in one file.
+        let lim = p.text(Pos2::new(rx - 10.0 * u, cy), egui::Align2::RIGHT_CENTER, "03:00:00", egui::FontId::proportional(9.5 * u), Color32::from_gray(0x70));
+        let sl = p.text(Pos2::new(lim.left() - 4.0 * u, cy), egui::Align2::RIGHT_CENTER, "/", egui::FontId::proportional(9.5 * u), Color32::from_gray(0x70));
+        p.text(Pos2::new(sl.left() - 4.0 * u, cy), egui::Align2::RIGHT_CENTER, t, egui::FontId::proportional(9.5 * u), if recording { Color32::WHITE } else { Color32::from_gray(0x90) });
         if resp.on_hover_text("Record the mix to a WAV file in Music/rekordcraft/Recordings").clicked() {
             self.toggle_recording();
         }
         if recording {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
         }
+    }
+
+    /// Set a deck's tempo to a typed BPM, as rekordbox's: 40–499, and within the tempo slider's
+    /// range. Returns the message for a refusal.
+    fn type_bpm(&mut self, i: usize, text: &str) -> Option<String> {
+        let v: f64 = text.trim().replace(',', ".").parse().ok()?;
+        if !(40.0..=499.0).contains(&v) {
+            return Some("Invalid operation. BPM should be between 40 to 499.".into());
+        }
+        let c = self.perf.decks[i].c();
+        let file = c.file_bpm.get();
+        if file <= 0.0 {
+            return None;
+        }
+        if (v / file - 1.0).abs() > c.rate_range.get() + 1e-9 {
+            return Some("Invalid Operation. Enter a BPM value within the Tempo Range.".into());
+        }
+        self.perf.decks[i].key_sync = false;
+        e().set(&c.bpm, v);
+        None
     }
 
     /// The deck's key after a key shift, in the library's notation.
@@ -1222,21 +2238,34 @@ impl App {
     }
 }
 
+/// Heights and widths of the Performance panel's parts.
+struct PerfSizes {
+    fx_h: f32,
+    cfx_h: f32,
+    wave_h: f32,
+    bottom_h: f32,
+    sampler_h: f32,
+    mixer_w: f32,
+    deck_w: f32,
+    deck_h: f32,
+}
+
 impl App {
-    /// rekordbox's panel icons after the layout menu: FX, sequencer, sampler, mixer and
-    /// recording. Recording works; the others wait for their stages.
+    /// rekordbox's panel icons after the layout menu: Show/Hide the FX, MIX POINT LINK,
+    /// Sampler, Mixer and Rec panels. A lit icon's panel is shown; MIX POINT LINK and the
+    /// sampler have no panel yet.
     pub fn perf_panel_icons(&mut self, ui: &mut egui::Ui) {
-        let recording = self.perf.recorder.is_some();
+        let pr = &self.prefs;
         for (k, tip, on) in [
-            (0, "Hiding the effects is not ready yet", true),
-            (1, "The sequencer is not ready yet", false),
-            (2, "The sampler is not ready yet", false),
-            (3, "Hiding the mixer is not ready yet", true),
-            (4, "Record the mix to a WAV file in Music/rekordcraft/Recordings", true),
+            (0, "Show/Hide FX panel", !pr.perf_hide_fx),
+            (1, "Show/Hide MIX POINT LINK panel (not ready yet)", false),
+            (2, "Show/Hide Sampler panel", pr.perf_show_sampler),
+            (3, "Show/Hide Mixer panel", !pr.perf_hide_mixer),
+            (4, "Show/Hide Rec panel", !pr.perf_hide_rec),
         ] {
             let (resp, p) = ui.allocate_painter(Vec2::new(15.0, 15.0), Sense::click());
             let r = resp.rect;
-            let fill = if k == 4 && recording { RED } else if on { theme::ACCENT } else { Color32::TRANSPARENT };
+            let fill = if on { theme::ACCENT } else if resp.hovered() { Color32::from_gray(0x3a) } else { Color32::from_gray(0x2a) };
             p.rect_filled(r, 2.0, fill);
             let w = Color32::WHITE;
             let c = r.center();
@@ -1269,12 +2298,22 @@ impl App {
                     p.circle_filled(c, 2.8, w);
                 }
             }
-            let resp = resp.on_hover_text(tip);
-            if k == 4 && resp.clicked() {
-                self.toggle_recording();
+            if resp.on_hover_text(tip).clicked() {
+                let p = &mut self.prefs;
+                match k {
+                    0 => p.perf_hide_fx ^= true,
+                    3 => p.perf_hide_mixer ^= true,
+                    2 => p.perf_show_sampler ^= true,
+                    4 => p.perf_hide_rec ^= true,
+                    _ => {}
+                }
+                self.save_prefs();
             }
             ui.add_space(9.0);
         }
+        // LINK, as rekordbox: Ableton Link and PRO DJ LINK.
+        ui.add_space(20.0);
+        ui.label(egui::RichText::new("LINK").font(theme::bold(10.5)).color(theme::TEXT)).on_hover_text("LINK is not ready yet");
     }
 }
 
@@ -1309,10 +2348,26 @@ pub enum PadMode {
     BeatLoop,
     BeatJump,
     KeyShift,
+    Keyboard,
+    MemoryCue,
 }
 
+/// rekordbox's pad mode menu, in its order; `None` for the modes rekordcraft lacks.
+const PAD_MENU: [(&str, Option<PadMode>); 11] = [
+    ("HOT CUE", Some(PadMode::HotCue)),
+    ("PAD FX", None),
+    ("SLICER", None),
+    ("BEAT JUMP", Some(PadMode::BeatJump)),
+    ("BEAT LOOP", Some(PadMode::BeatLoop)),
+    ("KEYBOARD", Some(PadMode::Keyboard)),
+    ("KEY SHIFT", Some(PadMode::KeyShift)),
+    ("SEQ. CALL", None),
+    ("ACT. CENSR", None),
+    ("STEMS", None),
+    ("MEMORY CUE", Some(PadMode::MemoryCue)),
+];
+
 impl PadMode {
-    const ALL: [PadMode; 4] = [PadMode::HotCue, PadMode::BeatLoop, PadMode::BeatJump, PadMode::KeyShift];
 
     fn label(self) -> &'static str {
         match self {
@@ -1320,14 +2375,44 @@ impl PadMode {
             PadMode::BeatLoop => "BEAT LOOP",
             PadMode::BeatJump => "BEAT JUMP",
             PadMode::KeyShift => "KEY SHIFT",
+            PadMode::Keyboard => "KEYBOARD",
+            PadMode::MemoryCue => "MEMORY CUE",
         }
     }
 }
 
 /// Loop sizes (beats) of pads A–H in BEAT LOOP mode.
-const PAD_LOOPS: [f64; 8] = [0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0];
-/// Jump sizes of each pad row in BEAT JUMP mode: the left pads jump back, the right forward.
-const PAD_JUMPS: [f64; 4] = [1.0, 4.0, 16.0, 32.0];
+// The pads of each mode, A to P (two banks of eight), as rekordbox's pad tables
+// (Resources/pad/*.pad.csv).
+/// BEAT LOOP: loop sizes in beats.
+const PAD_LOOPS: [f64; 16] = [1.0 / 64.0, 1.0 / 32.0, 1.0 / 16.0, 0.125, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0, 256.0, 512.0];
+/// BEAT JUMP: beats, negative backwards.
+const PAD_JUMPS: [f64; 16] = [-1.0, 1.0, -2.0, 2.0, -4.0, 4.0, -8.0, 8.0, -16.0, 16.0, -32.0, 32.0, -64.0, 64.0, -128.0, 128.0];
+/// KEYBOARD's keys on screen: +12 down to −12 in columns of four (rekordbox's KeyboardView),
+/// two columns shown at a time.
+const KEY_VALUES: [f64; 25] = [12.0, 11.0, 10.0, 9.0, 8.0, 7.0, 6.0, 5.0, 4.0, 3.0, 2.0, 1.0, 0.0, -1.0, -2.0, -3.0, -4.0, -5.0, -6.0, -7.0, -8.0, -9.0, -10.0, -11.0, -12.0];
+const KEY_COLS: usize = KEY_VALUES.len().div_ceil(4);
+
+/// The hot cue KEYBOARD plays: the one picked if it is set, else the first set one.
+fn keyboard_cue(picked: Option<usize>, c: &DeckControls) -> Option<usize> {
+    let set = |h: usize| c.p.hotcues.get(h).is_some_and(|x| x.enabled.get() > 0.0);
+    picked.filter(|&h| set(h)).or_else(|| (0..16).find(|&h| set(h)))
+}
+
+/// A gear (settings) icon.
+fn draw_gear(p: &egui::Painter, o: Pos2, r: f32, col: Color32) {
+    for k in 0..8 {
+        let a = k as f32 * std::f32::consts::TAU / 8.0;
+        let d = Vec2::new(a.cos(), a.sin());
+        p.line_segment([o + d * r * 0.7, o + d * r * 1.05], Stroke::new(r * 0.38, col));
+    }
+    p.circle_stroke(o, r * 0.62, Stroke::new(r * 0.3, col));
+}
+
+/// MEMORY CUE: rows of the memory cue list shown at once (rekordbox's MemoryCuePanel1–4).
+const MEM_ROWS: usize = 4;
+/// KEY SHIFT and KEYBOARD: semitones.
+const PAD_KEYS: [f64; 16] = [4.0, 5.0, 6.0, 7.0, 0.0, 1.0, 2.0, 3.0, -4.0, -3.0, -2.0, -1.0, -8.0, -7.0, -6.0, -5.0];
 
 /// An FX unit as drawn: x offset, name, assigned channel, three effects with their beat value.
 /// rekordbox's FX1 and FX2 units, on the engine's effect units 1 and 2: channel assign, three
@@ -1429,7 +2514,9 @@ fn fx_rows(ui: &mut egui::Ui, r: Rect, u: f32) {
             let beat = loaded.and_then(|m| m.beat_param());
             let steps = rekordcraft_engine::fx::BEATS.len();
             let idx = beat.map(|b| (sc.params[b].get() * (steps - 1) as f64).round().clamp(0.0, (steps - 1) as f64) as usize);
-            let col = if beat.is_some() { Color32::WHITE } else { Color32::from_gray(0x60) };
+            // Effects that don't keep time show their level in percent, as rekordbox's REVERB.
+            let pct = loaded.is_some() && beat.is_none();
+            let col = if beat.is_some() || pct { Color32::WHITE } else { Color32::from_gray(0x60) };
             for (dx, right, by) in [(34.0, false, -1i64), (82.0, true, 1)] {
                 let c = g.p(x + dx, y2);
                 let ar = Rect::from_center_size(c, Vec2::splat(12.0 * u));
@@ -1437,10 +2524,18 @@ fn fx_rows(ui: &mut egui::Ui, r: Rect, u: f32) {
                 if let (true, Some(b), Some(i)) = (resp.clicked(), beat, idx) {
                     let to = (i as i64 + by).clamp(0, steps as i64 - 1) as f64;
                     e().set(&sc.params[b], to / (steps - 1) as f64);
+                } else if resp.clicked() && pct {
+                    let v = ((sc.meta.get() * 10.0).round() + by as f64).clamp(0.0, 10.0) / 10.0;
+                    e().set(&sc.meta, v);
                 }
-                chevron(&p, c, 3.0 * u, right, if resp.hovered() && beat.is_some() { theme::ACCENT } else { col });
+                chevron(&p, c, 3.0 * u, right, if resp.hovered() && (beat.is_some() || pct) { theme::ACCENT } else { col });
             }
-            let text = idx.map(|i| rekordcraft_engine::fx::BEAT_LABELS[i]).unwrap_or("-");
+            let level = format!("{:.0}%", sc.meta.get() * 100.0);
+            let text = match idx {
+                Some(i) => rekordcraft_engine::fx::BEAT_LABELS[i],
+                None if pct => level.as_str(),
+                None => "-",
+            };
             p.text(g.p(x + 61.0, y2), egui::Align2::CENTER_CENTER, text, small.clone(), col);
         }
         // Release FX, AUTO and TAP.
@@ -1466,28 +2561,57 @@ fn fx_rows(ui: &mut egui::Ui, r: Rect, u: f32) {
 }
 
 /// The CFX row: the filter, and one filter knob per channel in the mixer's order.
-fn cfx_bar(ui: &mut egui::Ui, r: Rect, u: f32, four: bool) {
+fn cfx_bar(ui: &mut egui::Ui, r: Rect, u: f32, _four: bool) {
     let p = ui.painter();
     p.rect_filled(r, 0.0, DECK_BG);
     p.line_segment([r.left_bottom(), r.right_bottom()], Stroke::new(1.0, Color32::BLACK));
     let cy = r.center().y;
-    p.text(Pos2::new(r.left() + 8.0 * u, cy), egui::Align2::LEFT_CENTER, "CFX", theme::bold(8.5 * u), Color32::from_gray(0x80));
-    let decks: &[u8] = if four { &[3, 1, 2, 4] } else { &[1, 2] };
+    let x = |v: f32| r.left() + v * u;
+    let row = |x0: f32, x1: f32| Rect::from_min_max(Pos2::new(x(x0), r.top() + 3.0 * u), Pos2::new(x(x1), r.bottom() - 3.0 * u));
+    p.text(Pos2::new(x(8.0), cy), egui::Align2::LEFT_CENTER, "CFX", theme::bold(8.5 * u), Color32::from_gray(0x80));
+    // As rekordbox: the settings (•••) and the CFX mode (•), the DEFAULT / USER banks, the
+    // effect, its PARAM, then a knob per channel: sampler, 3, 1, 2, 4, master. rekordcraft has
+    // the filter of the DEFAULT bank, on decks 1–4.
+    let more = row(76.0, 95.0);
+    flat(ui, more, ui.scope_id().with("cfx-more"), &["•••"], false, Look::Fill, 7.0 * u).on_hover_text("CFX settings are not ready yet");
+    let mode = row(100.0, 117.0);
+    flat(ui, mode, ui.scope_id().with("cfx-mode"), &["•"], true, Look::Fill, 8.0 * u).on_hover_text("Single CFX mode");
+    flat(ui, row(164.0, 237.0), ui.scope_id().with("cfx-default"), &["DEFAULT"], true, Look::Fill, 7.0 * u).on_hover_text("CFX bank: default");
+    flat(ui, row(240.0, 310.0), ui.scope_id().with("cfx-user"), &["USER"], false, Look::Outline(Color32::from_gray(0x60)), 7.0 * u).on_hover_text("The USER bank is not ready yet");
+    let decks: [u8; 4] = [3, 1, 2, 4];
     // The filter on or off for every channel at once.
     let on = decks.iter().all(|&n| e().deck(rekordcraft_engine::Channel::Deck(n)).filter_enabled.get_bool());
-    let b = Rect::from_min_max(Pos2::new(r.left() + 60.0 * u, r.top() + 3.0 * u), Pos2::new(r.left() + 122.0 * u, r.bottom() - 3.0 * u));
-    if flat(ui, b, ui.scope_id().with("filter"), &["FILTER"], on, Look::Outline(theme::ACCENT), 7.0 * u).on_hover_text("Filter on the channels").clicked() {
-        for &n in decks {
+    if flat(ui, row(351.0, 412.0), ui.scope_id().with("filter"), &["FILTER"], on, Look::Outline(theme::ACCENT), 7.0 * u).on_hover_text("Filter on the channels").clicked() {
+        for &n in &decks {
             e().set(&e().deck(rekordcraft_engine::Channel::Deck(n)).filter_enabled, if on { 0.0 } else { 1.0 });
         }
     }
+    let painter = ui.painter().clone();
+    let label = |t: &str, at: f32, lit: bool| {
+        painter.text(Pos2::new(x(at), cy), egui::Align2::RIGHT_CENTER, t, theme::bold(8.0 * u), Color32::from_gray(if lit { 0xff } else { 0x70 }));
+    };
+    // PARAM, sampler and master: drawn, not ready.
+    let dummy = |ui: &mut egui::Ui, at: f32, tip: &str| {
+        let c = Pos2::new(x(at + 14.0), cy);
+        let rr = 5.5 * u;
+        let p = ui.painter();
+        p.circle_filled(c, rr, Color32::from_gray(0x1a));
+        p.circle_stroke(c, rr - 1.0, Stroke::new((rr * 0.16).max(1.2), Color32::from_gray(0x33)));
+        ui.interact(Rect::from_center_size(c, Vec2::splat(rr * 2.0 + 4.0)), ui.scope_id().with(("cfx-dummy", tip)), Sense::hover()).on_hover_text(tip.to_string());
+    };
+    label("PARAM", 515.0, true);
+    dummy(ui, 520.0, "The CFX parameter is not ready yet");
+    label("S", 595.0, true);
+    dummy(ui, 595.0, "The sampler is not ready yet");
     // rekordbox's positions for channels 3, 1, 2, 4.
-    for &n in decks {
-        let x = r.left() + [0.0, 765.0, 851.0, 678.0, 938.0][usize::from(n)] * u;
+    for &n in &decks {
+        let at = [0.0, 765.0, 851.0, 678.0, 938.0][usize::from(n)];
         let c = e().deck(rekordcraft_engine::Channel::Deck(n));
-        ui.painter().text(Pos2::new(x, cy), egui::Align2::RIGHT_CENTER, n.to_string(), theme::bold(8.0 * u), Color32::WHITE);
-        knob(ui, Pos2::new(x + 14.0 * u, cy), 5.5 * u, &c.filter, "Filter (left: low pass, right: high pass)");
+        label(&n.to_string(), at, true);
+        knob(ui, Pos2::new(x(at + 14.0), cy), 5.5 * u, &c.filter, "Filter (left: low pass, right: high pass)");
     }
+    label("M", 1028.0, true);
+    dummy(ui, 1028.0, "CFX on the master is not ready yet");
 }
 
 /// The mixer: per channel TRIM, HIGH, MID, LOW, headphone cue, level meter and fader, in the
@@ -1501,12 +2625,18 @@ fn perf_mixer(ui: &mut egui::Ui, r: Rect, four: bool) {
     let g = Grid { o: r.min, sx: r.width() / uw, sy: r.height() / uh };
     let s = g.s();
     let pitch = uw / strips.len() as f32;
+    // Two channels measured again on rekordbox 7 at 1440 points: knobs 29 units across, the
+    // labels 17 units high in white, CUE 52 × 26, the fader cap 48 wide.
     let (knobs, cue_y, fader) = if four {
         ([60.0, 120.0, 177.0, 235.0], 296.0, (335.0, 575.0))
     } else {
-        ([22.0, 76.0, 132.0, 186.0], 240.0, (272.0, 372.0))
+        ([31.0, 79.0, 128.0, 177.0], 244.0, (272.0, 376.0))
     };
-    let label_dy = if four { 21.0 } else { 30.0 };
+    let label_dy = if four { 21.0 } else { 23.0 };
+    // Sizes follow the width: our two-channel mixer is shorter than rekordbox's (the decks are),
+    // and with the smaller scale its parts came out too small.
+    let s = if four { s } else { g.sx };
+    let (knob_r, label_size, cue_size, cue_font, fader_half) = if four { (11.0, 10.5, (34.0, 22.0), 11.0, 16.0) } else { (14.5, 14.0, (52.0, 26.0), 14.0, 24.0) };
     for (k, &n) in strips.iter().enumerate() {
         let c = e().deck(rekordcraft_engine::Channel::Deck(n));
         let cx = pitch * (k as f32 + 0.5);
@@ -1516,23 +2646,22 @@ fn perf_mixer(ui: &mut egui::Ui, r: Rect, four: bool) {
         let controls: [(&Arc<Control>, &str); 4] = [(&c.pregain, "TRIM"), (&c.eq[2], "HIGH"), (&c.eq[1], "MID"), (&c.eq[0], "LOW")];
         for (j, (ctrl, label)) in controls.iter().enumerate() {
             let kc = g.p(cx, knobs[j]);
-            knob(ui, kc, 11.0 * s, ctrl, label);
-            let col = if j == 0 { Color32::WHITE } else { Color32::from_gray(0x80) };
-            ui.painter().text(g.p(cx, knobs[j] + label_dy), egui::Align2::CENTER_CENTER, *label, theme::bold(10.5 * s), col);
+            knob(ui, kc, knob_r * s, ctrl, label);
+            let col = if j == 0 || !four { Color32::WHITE } else { Color32::from_gray(0x80) };
+            ui.painter().text(g.p(cx, knobs[j] + label_dy), egui::Align2::CENTER_CENTER, *label, theme::bold(label_size * s), col);
         }
         // Level meter along the channel's inner edge.
         let mxp = if four { cx - 28.0 } else if k == 0 { cx + 27.0 } else { cx - 27.0 };
         let vu = g.r(mxp - 1.5, knobs[0] - 9.0, mxp + 1.5, knobs[3] + label_dy + 7.0);
         meter(ui.painter(), vu, c.vu_meter.get() as f32);
         // Headphone cue.
-        let cue = Rect::from_center_size(g.p(cx, cue_y), Vec2::new(34.0 * s, 22.0 * s));
+        let cue = Rect::from_center_size(g.p(cx, cue_y), Vec2::new(cue_size.0 * s, cue_size.1 * s));
         let on = c.pfl.get_bool();
-        let resp = flat(ui, cue, ui.scope_id().with(("pfl", n)), &[""], on, Look::Fill, 1.0);
-        headphones(ui.painter(), cue.center(), 6.5 * s, if on { Color32::WHITE } else { Color32::from_gray(0xa0) });
+        let resp = flat(ui, cue, ui.scope_id().with(("pfl", n)), &["CUE"], on, Look::Fill, cue_font * s);
         if resp.on_hover_text("Headphone cue").clicked() {
             press(&c.pfl, true);
         }
-        vfader(ui, g.r(cx - 16.0, fader.0, cx + 16.0, fader.1), &c.volume, true, false);
+        vfader(ui, g.r(cx - fader_half, fader.0, cx + fader_half, fader.1), &c.volume, true, false);
     }
 }
 
@@ -1595,6 +2724,66 @@ fn flat(ui: &mut egui::Ui, r: Rect, id: egui::Id, lines: &[&str], lit: bool, loo
 }
 
 /// Press and release a control with the pointer (cue, hot cue, loop in…).
+/// The coarse GRID EDIT icons: triangles and beat lines, as rekordbox's (`◀◀◀|||` and so on).
+fn grid_glyph(p: &egui::Painter, r: Rect, which: &str, c: Color32, s: f32) {
+    let o = r.center();
+    let tri = |x: f32, right: bool| {
+        let d = if right { 1.0 } else { -1.0 };
+        p.add(egui::Shape::convex_polygon(vec![o + Vec2::new(x - 2.5 * d, -3.5) * s, o + Vec2::new(x + 2.5 * d, 0.0) * s, o + Vec2::new(x - 2.5 * d, 3.5) * s], c, Stroke::NONE));
+    };
+    let bars = |x: f32| {
+        for k in -1..=1 {
+            let bx = x + k as f32 * 2.5;
+            p.line_segment([o + Vec2::new(bx, -5.0) * s, o + Vec2::new(bx, 5.0) * s], Stroke::new(1.0 * s, c));
+        }
+    };
+    match which {
+        "◀◀◀" => {
+            for x in [-13.0, -8.0, -3.0] {
+                tri(x, false);
+            }
+            bars(6.0);
+        }
+        "▶▶▶" => {
+            bars(-6.0);
+            for x in [3.0, 8.0, 13.0] {
+                tri(x, true);
+            }
+        }
+        "▶▶◀◀" => {
+            tri(-14.0, true);
+            tri(-9.0, true);
+            bars(0.0);
+            tri(9.0, false);
+            tri(14.0, false);
+        }
+        _ => {
+            tri(-14.0, false);
+            tri(-9.0, false);
+            bars(0.0);
+            tri(9.0, true);
+            tri(14.0, true);
+        }
+    }
+}
+
+/// PLAY's icon: a triangle, or two bars (pause) while the deck plays, as rekordbox.
+fn play_icon(p: &egui::Painter, c: Pos2, h: f32, playing: bool, col: Color32) {
+    if playing {
+        let w = h * 0.45;
+        for dx in [-h * 0.5, h * 0.5] {
+            p.rect_filled(Rect::from_center_size(c + Vec2::new(dx, 0.0), Vec2::new(w, h * 1.8)), 0.5, col);
+        }
+    } else {
+        p.add(egui::Shape::convex_polygon(vec![c + Vec2::new(-h * 0.6, -h), c + Vec2::new(h, 0.0), c + Vec2::new(-h * 0.6, h)], col, Stroke::NONE));
+    }
+}
+
+/// The ✕ at a hot cue pad's right end.
+fn pad_clear_rect(b: Rect, ls: f32) -> Rect {
+    Rect::from_center_size(Pos2::new(b.right() - 18.0 * ls, b.center().y), Vec2::splat(22.0 * ls))
+}
+
 fn held(ui: &egui::Ui, resp: &egui::Response, id: egui::Id, c: &Control) {
     let down = resp.is_pointer_button_down_on();
     let was = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
@@ -1658,9 +2847,25 @@ fn knob(ui: &mut egui::Ui, center: Pos2, r: f32, c: &Control, tip: &str) {
     }
     let painter = ui.painter();
     let changed = (c.get() - c.default).abs() > 1e-6;
-    let ring = Color32::from_gray(if resp.hovered() { 0x5a } else { 0x40 });
-    painter.circle_filled(center, r, Color32::from_gray(0x1a));
-    painter.circle_stroke(center, r - 1.0, Stroke::new((r * 0.16).max(1.2), ring));
+    // rekordbox's knob: a wide grey ring round a black centre.
+    let ring = Color32::from_gray(if resp.hovered() { 0x5a } else { 0x44 });
+    painter.circle_filled(center, r, Color32::from_gray(0x10));
+    let ring_w = (r * 0.3).max(1.2);
+    painter.circle_stroke(center, r - ring_w / 2.0, Stroke::new(ring_w, ring));
+    // rekordbox's value arc: blue, from the default (centre or minimum) to the value.
+    let p0 = c.behavior.value_to_param(c.default) as f32;
+    if (p as f32 - p0).abs() > 0.005 {
+        let (a0, a1) = (p0.min(p as f32), p0.max(p as f32));
+        let n = ((a1 - a0) * 40.0).ceil().max(2.0) as usize;
+        let pts: Vec<Pos2> = (0..=n)
+            .map(|k| {
+                let t = a0 + (a1 - a0) * k as f32 / n as f32;
+                let a = std::f32::consts::PI * (0.75 + 1.5 * t);
+                center + Vec2::new(a.cos(), a.sin()) * (r - 1.0)
+            })
+            .collect();
+        painter.add(egui::Shape::line(pts, Stroke::new((r * 0.18).max(1.4), theme::ACCENT)));
+    }
     // Pointer: from 7 o'clock (0) round to 5 o'clock (1).
     let a = std::f32::consts::PI * (0.75 + 1.5 * p as f32);
     let dir = Vec2::new(a.cos(), a.sin());
@@ -1709,6 +2914,10 @@ fn vfader(ui: &mut egui::Ui, r: Rect, c: &Control, up_raises: bool, center_mark:
     }
     let frac = if up_raises { 1.0 - p as f32 } else { p as f32 };
     let y = top + span * frac;
+    if up_raises {
+        // rekordbox fills a channel fader blue below its cap.
+        painter.line_segment([Pos2::new(x, y), Pos2::new(x, top + span)], Stroke::new(3.0, theme::ACCENT));
+    }
     let cap = Rect::from_center_size(Pos2::new(x, y), Vec2::new(r.width() * 1.1, 3.0));
     painter.rect_filled(cap, 0.5, Color32::from_gray(if resp.dragged() { 0xff } else if resp.hovered() { 0xe0 } else { 0xc8 }));
 }

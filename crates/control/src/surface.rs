@@ -39,6 +39,11 @@ pub enum AppAction {
     ToggleSidebarItem,
     ToggleRecording,
     MaximizeLibrary(bool),
+    /// Instant double: load into `group` the track of deck `from` (1-based), at its position.
+    Clone { group: String, from: u8 },
+    /// Sort the track list by a Mixxx column id (1 artist, 2 title, 15 BPM…); the same column
+    /// again flips the order.
+    SortColumn(i32),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -77,6 +82,8 @@ enum AppKind {
     ToggleItem,
     Recording,
     Maximize,
+    Clone,
+    Sort,
 }
 
 /// Writes that need more than a stored value, noted as they happen so none is lost between
@@ -111,6 +118,7 @@ impl Surface {
         for g in &players {
             s.app_control(reg, g, "LoadSelectedTrack", PUSH, AppKind::Load { play: false });
             s.app_control(reg, g, "LoadSelectedTrackAndPlay", PUSH, AppKind::Load { play: true });
+            s.app_control(reg, g, "CloneFromDeck", Behavior::Plain, AppKind::Clone);
             // Old names of loops and hot cues.
             for size in ["0.03125", "0.0625", "0.125", "0.25", "0.5", "1", "2", "4", "8", "16", "32", "64", "128", "256", "512"] {
                 alias(reg, g, &format!("beatloop_{size}"), &format!("beatloop_{size}_activate"));
@@ -161,6 +169,7 @@ impl Surface {
         ] {
             s.app_control(reg, "[Playlist]", item, b, kind);
         }
+        s.app_control(reg, "[Library]", "sort_column_toggle", Behavior::Plain, AppKind::Sort);
         s.app_control(reg, "[Recording]", "toggle_recording", PUSH, AppKind::Recording);
         reg.add("[Recording]", "status", Behavior::Plain, 0.0, false);
         s.app_control(reg, "[Skin]", "show_maximized_library", TOGGLE, AppKind::Maximize);
@@ -327,6 +336,8 @@ fn app_action(kind: AppKind, group: &str, v: f64) -> Option<AppAction> {
         AppKind::ToggleItem if pressed => AppAction::ToggleSidebarItem,
         AppKind::Recording if pressed => AppAction::ToggleRecording,
         AppKind::Maximize => AppAction::MaximizeLibrary(pressed),
+        AppKind::Clone if steps > 0 => AppAction::Clone { group: group.to_string(), from: steps.min(255) as u8 },
+        AppKind::Sort if steps != 0 => AppAction::SortColumn(steps),
         _ => return None,
     })
 }

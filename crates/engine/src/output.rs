@@ -1,6 +1,8 @@
 //! The output stream: cpal calls [`Core::process`] for every device buffer.
 
 use crate::Core;
+use crossbeam_queue::ArrayQueue;
+use std::sync::{Arc, Mutex};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
 pub(crate) struct Output {
@@ -12,7 +14,7 @@ pub(crate) struct Output {
 impl Output {
     /// Open `device` with at least `channels` output channels (the default config when it has
     /// enough, else the widest one at the default sample rate).
-    pub fn open(device: Option<&str>, buffer: u32, channels: u16, mut core: Core) -> Result<Output, String> {
+    pub fn open(device: Option<&str>, buffer: u32, channels: u16, core: Arc<Mutex<Core>>) -> Result<Output, String> {
         let device = pick_device(device).ok_or("no audio output device")?;
         let config = device.default_output_config().map_err(|e| e.to_string())?;
         let mut cfg = config.config();
@@ -32,7 +34,16 @@ impl Output {
         let n_channels = cfg.channels;
         cfg.buffer_size = if buffer > 0 { cpal::BufferSize::Fixed(buffer) } else { cpal::BufferSize::Default };
         let stream = device
-            .build_output_stream::<f32, _, _>(cfg, move |out: &mut [f32], _| core.process(out, channels, rate), |e| eprintln!("audio stream error: {e}"), None)
+            .build_output_stream::<f32, _, _>(
+                cfg,
+                // Only a reopen holds the lock, and only between two streams: never waited on.
+                move |out: &mut [f32], _| match core.try_lock() {
+                    Ok(mut c) => c.process(out, channels, rate),
+                    Err(_) => out.fill(0.0),
+                },
+                |e| eprintln!("audio stream error: {e}"),
+                None,
+            )
             .map_err(|e| e.to_string())?;
         stream.play().map_err(|e| e.to_string())?;
         Ok(Output { _stream: stream, rate, channels: n_channels })
@@ -68,4 +79,79 @@ fn pick_device(want: Option<&str>) -> Option<cpal::Device> {
         }
     }
     host.default_output_device()
+}
+
+/// Frames PC MASTER OUT's queue holds: 0.5 s at 48 kHz.
+pub(crate) const MIRROR_FRAMES: usize = 24_000;
+
+/// PC MASTER OUT: a second stream that plays the master the main output renders, resampled
+/// to its own rate. The two devices' clocks drift apart; the queue is kept short by dropping
+/// frames when it grows and filled with silence when it runs dry.
+pub(crate) struct Mirror {
+    _stream: cpal::Stream,
+}
+
+impl Mirror {
+    pub fn open(device: Option<&str>, q: Arc<ArrayQueue<[f32; 2]>>, src_rate: impl Fn() -> u32 + Send + 'static) -> Result<Mirror, String> {
+        let device = pick_device(device).ok_or("no audio output device")?;
+        let cfg = device.default_output_config().map_err(|e| e.to_string())?.config();
+        let rate = cfg.sample_rate;
+        let channels = usize::from(cfg.channels.max(1));
+        // Reading position between `a` and `b` (the last two frames taken).
+        let (mut a, mut b, mut frac) = ([0.0f32; 2], [0.0f32; 2], 0.0f64);
+        let mut primed = false;
+        let stream = device
+            .build_output_stream::<f32, _, _>(
+                cfg,
+                move |out: &mut [f32], _| {
+                    let frames = out.len() / channels;
+                    // Keep about 3 buffers queued: drop what is beyond 6, wait for 2 to start.
+                    let keep = (frames * 6).max(1024);
+                    while q.len() > keep {
+                        let _ = q.pop();
+                    }
+                    if !primed {
+                        primed = q.len() >= frames * 2;
+                    }
+                    let step = f64::from(src_rate()) / f64::from(rate.max(1));
+                    for fr in out.chunks_exact_mut(channels) {
+                        let (l, r) = if primed {
+                            frac += step;
+                            while frac >= 1.0 {
+                                frac -= 1.0;
+                                a = b;
+                                match q.pop() {
+                                    Some(f) => b = f,
+                                    None => {
+                                        primed = false;
+                                        b = [0.0; 2];
+                                    }
+                                }
+                            }
+                            let t = frac as f32;
+                            (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)
+                        } else {
+                            (0.0, 0.0)
+                        };
+                        fr.fill(0.0);
+                        if channels == 1 {
+                            fr[0] = 0.5 * (l + r);
+                        } else {
+                            fr[0] = l;
+                            fr[1] = r;
+                        }
+                    }
+                },
+                |e| eprintln!("PC master out stream error: {e}"),
+                None,
+            )
+            .map_err(|e| e.to_string())?;
+        stream.play().map_err(|e| e.to_string())?;
+        Ok(Mirror { _stream: stream })
+    }
+}
+
+/// The system's default output's name.
+pub fn default_output() -> Option<String> {
+    cpal::default_host().default_output_device()?.description().ok().map(|x| x.name().to_string())
 }

@@ -197,6 +197,9 @@ pub struct Prefs {
     /// player, 1 = player A, 2 = player B).
     #[serde(default = "player_a")]
     pub traffic: u8,
+    /// Traffic Light in Performance mode: 0 = the MASTER deck, 1–4 = that deck.
+    #[serde(default)]
+    pub perf_traffic: u8,
     /// The tree's Column View tab: browse by Date Added, Genre, Artist, Album.
     #[serde(default)]
     pub column_view: bool,
@@ -218,6 +221,43 @@ pub struct Prefs {
     /// Performance mode shows four decks instead of two.
     #[serde(default)]
     pub perf_four: bool,
+    /// Performance panels hidden with the top bar's icons (rekordbox's Show/Hide FX, Mixer
+    /// and Rec panel).
+    #[serde(default)]
+    pub perf_hide_fx: bool,
+    #[serde(default)]
+    pub perf_hide_mixer: bool,
+    #[serde(default)]
+    pub perf_hide_rec: bool,
+    /// The SAMPLER panel is shown (rekordbox's Show/Hide Sampler panel; hidden at first).
+    #[serde(default)]
+    pub perf_show_sampler: bool,
+    /// The sampler's four banks of 16 slots: track ids, 0 for an empty slot.
+    #[serde(default)]
+    pub perf_sampler: Vec<u32>,
+    /// The sampler bank shown (0–3).
+    #[serde(default)]
+    pub perf_sampler_bank: u8,
+    /// The sampler deck's tempo (rekordbox starts at 120).
+    #[serde(default = "sampler_bpm")]
+    pub perf_sampler_bpm: f64,
+    /// BPM SYNC: the sampler's tempo follows the master deck.
+    #[serde(default)]
+    pub perf_sampler_sync: bool,
+    /// Slot SYNC, one bit per slot of the four banks: the sample plays at the sampler's tempo.
+    #[serde(default)]
+    pub perf_sampler_slot_sync: u64,
+    /// MASTER: the sampler deck leads the decks' sync.
+    #[serde(default)]
+    pub perf_sampler_master: bool,
+    /// The sequencer's length in bars (1, 2 or 4) and the pattern shown (0–7).
+    #[serde(default = "one_bar")]
+    pub perf_sampler_bars: u8,
+    #[serde(default)]
+    pub perf_sampler_pattern: u8,
+    /// The saved sequences, eight at most: their bars and (slot, beat) hits.
+    #[serde(default)]
+    pub perf_sampler_seqs: Vec<SavedSeq>,
     /// The Preferences window's settings (rekordbox's categories).
     #[serde(default)]
     pub settings: Settings,
@@ -253,6 +293,8 @@ pub struct Settings {
     pub head_pair: Option<u8>,
     pub click_sound: u8,
     pub click_level: u8,
+    /// PC MASTER OUT: the master on the computer's speakers too.
+    pub pc_master_out: bool,
     // Analysis
     pub bpm_lo: u16,
     pub bpm_hi: u16,
@@ -311,6 +353,7 @@ impl Default for Settings {
             head_pair: None,
             click_sound: 0,
             click_level: 1,
+            pc_master_out: false,
             bpm_lo: 70,
             bpm_hi: 180,
             analyze_key: true,
@@ -365,6 +408,7 @@ impl Settings {
         }
         audio::BUFFER_FRAMES.store(self.buffer, Relaxed);
         audio::set_routing(self.main_pair, self.head_pair);
+        audio::PC_MASTER_OUT.store(self.pc_master_out, Relaxed);
         rekordcraft_core::beat::set_bpm_range(f32::from(self.bpm_lo), f32::from(self.bpm_hi));
         rekordcraft_core::analysis::ANALYZE_KEY.store(self.analyze_key, Relaxed);
         rekordcraft_core::analysis::ANALYZE_PHRASE.store(self.analyze_phrase, Relaxed);
@@ -375,6 +419,21 @@ impl Settings {
     pub fn color_name(&self, i: usize) -> String {
         self.color_names.get(i).filter(|s| !s.is_empty()).cloned().unwrap_or_else(|| browser::COLOR_NAMES[i].to_string())
     }
+}
+
+fn one_bar() -> u8 {
+    1
+}
+
+/// A sampler sequence the user saved.
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize, PartialEq)]
+pub struct SavedSeq {
+    pub bars: u8,
+    pub hits: Vec<(u8, f64)>,
+}
+
+fn sampler_bpm() -> f64 {
+    120.0
 }
 
 fn yes() -> bool {
@@ -440,12 +499,26 @@ impl Default for Prefs {
             category_filter: false,
             track_filter: false,
             traffic: 1,
+            perf_traffic: 0,
             column_view: false,
             master: MASTER_UNITY,
             search_fields: browser::SearchFields::default(),
             player_layout: deck::PlayerLayout::One,
             mode: perform::Mode::Export,
             perf_four: false,
+            perf_hide_fx: false,
+            perf_hide_mixer: false,
+            perf_hide_rec: false,
+            perf_show_sampler: false,
+            perf_sampler: Vec::new(),
+            perf_sampler_bank: 0,
+            perf_sampler_bpm: 120.0,
+            perf_sampler_sync: false,
+            perf_sampler_slot_sync: 0,
+            perf_sampler_master: false,
+            perf_sampler_bars: 1,
+            perf_sampler_pattern: 0,
+            perf_sampler_seqs: Vec::new(),
             settings: Settings::default(),
             controllers: Default::default(),
             sidebar_section: sidebar::Section::Playlists,
@@ -555,6 +628,8 @@ pub struct App {
     xfader: f32,
     /// Performance mode's decks, keys and recorder.
     perf: perform::Perf,
+    /// Set while Performance mode draws a deck's GRID EDIT panel (see `GridCells`).
+    grid_cells: Option<deck::GridCells>,
     prefs: Prefs,
     last_device_scan: f64,
     ctl: controllers::Ctl,
@@ -685,6 +760,7 @@ impl App {
             active_no: 1,
             xfader: 0.5,
             perf: perform::Perf::default(),
+            grid_cells: None,
             prefs,
             last_device_scan: 0.0,
             ctl: controllers::Ctl::default(),
@@ -1174,6 +1250,8 @@ impl App {
                 ui.add_space(6.0);
                 self.master_knob(ui);
                 ui.add_space(10.0);
+                self.pc_master_out_icon(ui);
+                ui.add_space(10.0);
                 let gear = egui::Button::new(egui::RichText::new("⚙").size(15.0).color(theme::TEXT)).frame(false);
                 if ui.add(gear).on_hover_text("Preferences").clicked() {
                     self.open_preferences();
@@ -1195,8 +1273,51 @@ impl App {
                         }
                     });
                 });
+                if self.performance() {
+                    // rekordbox's MIDI and PAD (controller learn and the pad editor), dim.
+                    ui.add_space(14.0);
+                    for (label, tip) in [("MIDI", "MIDI learn is not ready yet: Preferences › Controller has the mappings"), ("PAD", "The pad editor is not ready yet")] {
+                        ui.label(egui::RichText::new(label).font(theme::bold(9.5)).color(egui::Color32::from_gray(0x55))).on_hover_text(tip);
+                        ui.add_space(8.0);
+                    }
+                }
             });
         });
+    }
+
+    /// PC MASTER OUT in the top bar: a laptop with a speaker, lit while the master plays on
+    /// the computer too.
+    fn pc_master_out_icon(&mut self, ui: &mut egui::Ui) {
+        let on = self.prefs.settings.pc_master_out;
+        let (r, resp) = ui.allocate_exact_size(egui::vec2(22.0, 18.0), egui::Sense::click());
+        let col = if on { theme::TEXT } else if resp.hovered() { egui::Color32::from_gray(0xb0) } else { egui::Color32::from_gray(0x70) };
+        let p = ui.painter();
+        let st = egui::Stroke::new(1.3, col);
+        // Screen, base, and a speaker in front.
+        let scr = egui::Rect::from_min_max(r.min + egui::vec2(3.0, 2.0), r.min + egui::vec2(19.0, 12.0));
+        p.rect_stroke(scr, 1.0, st, egui::StrokeKind::Inside);
+        p.line_segment([r.min + egui::vec2(1.0, 15.0), r.min + egui::vec2(21.0, 15.0)], st);
+        let c = scr.center() + egui::vec2(-1.0, 0.0);
+        p.add(egui::Shape::convex_polygon(
+            vec![c + egui::vec2(-4.0, -1.5), c + egui::vec2(-2.0, -1.5), c + egui::vec2(1.0, -4.0), c + egui::vec2(1.0, 4.0), c + egui::vec2(-2.0, 1.5), c + egui::vec2(-4.0, 1.5)],
+            col,
+            egui::Stroke::NONE,
+        ));
+        p.line_segment([c + egui::vec2(3.0, -2.0), c + egui::vec2(3.0, 2.0)], st);
+        let tip = if on { "PC MASTER OUT: the master also plays on the computer's speakers (on)" } else { "PC MASTER OUT: also play the master on the computer's speakers (off)" };
+        if resp.on_hover_text(tip).clicked() {
+            self.set_pc_master_out(!on);
+        }
+    }
+
+    /// Turn PC MASTER OUT on or off, now and in the settings.
+    pub(crate) fn set_pc_master_out(&mut self, on: bool) {
+        self.prefs.settings.pc_master_out = on;
+        audio::PC_MASTER_OUT.store(on, std::sync::atomic::Ordering::Relaxed);
+        if let Err(e) = audio::apply_pc_master_out() {
+            self.status = format!("PC MASTER OUT: {e}");
+        }
+        self.save_prefs();
     }
 
     /// rekordbox's layout menu: which parts of the window are shown.
