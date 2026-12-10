@@ -276,6 +276,10 @@ pub fn effect(n: f64) -> Option<&'static Manifest> {
 }
 
 pub struct SlotControls {
+    /// rekordcraft's beat − / + (rekordbox's FX BEAT buttons): step the beat value, or the
+    /// level by 10 % for effects that don't keep time.
+    pub beats_down: Arc<Control>,
+    pub beats_up: Arc<Control>,
     pub group: String,
     pub enabled: Arc<Control>,
     pub loaded: Arc<Control>,
@@ -337,6 +341,8 @@ impl FxControls {
                             next: r.add(&eg, "next_effect", PUSH, 0.0, true),
                             prev: r.add(&eg, "prev_effect", PUSH, 0.0, true),
                             clear: r.add(&eg, "clear", PUSH, 0.0, true),
+                            beats_down: r.add(&eg, "beats_down", PUSH, 0.0, true),
+                            beats_up: r.add(&eg, "beats_up", PUSH, 0.0, true),
                             meta: pot(&eg, "meta", 0.5, true),
                             num_params: plain("num_parameters"),
                             num_buttons: plain("num_button_parameters"),
@@ -953,6 +959,21 @@ impl FxCore {
                     self.load(u, s, step(v.signum() as i64));
                 } else if id == sc.clear.id && v > 0.0 {
                     self.load(u, s, 0);
+                } else if (id == sc.beats_down.id || id == sc.beats_up.id) && v > 0.0 {
+                    let by = if id == sc.beats_up.id { 1.0 } else { -1.0 };
+                    let m = (cur >= 1).then(|| EFFECTS.get(cur as usize - 1)).flatten();
+                    match m.and_then(|m| m.beat_param()) {
+                        Some(b) => {
+                            let steps = (BEATS.len() - 1) as f64;
+                            let i = (sc.params[b].get() * steps).round();
+                            sc.params[b].publish((i + by).clamp(0.0, steps) / steps);
+                        }
+                        None if m.is_some() => {
+                            sc.meta.publish((((sc.meta.get() * 10.0).round() + by).clamp(0.0, 10.0)) / 10.0);
+                            self.apply_links(u, s);
+                        }
+                        None => {}
+                    }
                 } else {
                     continue;
                 }
@@ -1242,5 +1263,28 @@ mod tests {
             core.process(&mut out, 2, 48_000);
         }
         assert!(out.iter().any(|x| x.abs() > 0.01), "noise on the master");
+    }
+}
+
+#[cfg(test)]
+mod beat_button_tests {
+    use super::*;
+
+    #[test]
+    fn beat_buttons_step_the_beat_value() {
+        let r = Registry::new();
+        let c = Arc::new(FxControls::new(&r));
+        let mut fx = FxCore::new(c.clone());
+        let s = &c.units[0].slots[0];
+        let echo = EFFECTS.iter().position(|e| e.name == "Echo").unwrap() + 1;
+        fx.event(s.loaded_effect.id, echo as f64);
+        let b = EFFECTS[echo - 1].beat_param().unwrap();
+        let steps = (BEATS.len() - 1) as f64;
+        let before = (s.params[b].get() * steps).round();
+        fx.event(s.beats_up.id, 1.0);
+        assert_eq!((s.params[b].get() * steps).round(), before + 1.0);
+        fx.event(s.beats_down.id, 1.0);
+        fx.event(s.beats_down.id, 1.0);
+        assert_eq!((s.params[b].get() * steps).round(), before - 1.0);
     }
 }

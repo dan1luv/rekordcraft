@@ -80,6 +80,23 @@ pub const THUMB_COLS: usize = 100;
 pub const THUMB_STRIDE: usize = 9;
 
 impl Analysis {
+    /// The grid's tempo as rekordbox shows it: the tempo stored with the beats (the most
+    /// common one), else the average over the grid, else the analysed BPM. Not the beat
+    /// spacing, whose whole milliseconds would show 151.13 for a 151.00 grid.
+    pub fn grid_bpm(&self) -> f64 {
+        let mut count = std::collections::HashMap::<u16, usize>::new();
+        for b in self.beats.iter().filter(|b| b.tempo > 0) {
+            *count.entry(b.tempo).or_default() += 1;
+        }
+        if let Some((t, _)) = count.into_iter().max_by_key(|(t, n)| (*n, *t)) {
+            return f64::from(t) / 100.0;
+        }
+        match (self.beats.first(), self.beats.last()) {
+            (Some(a), Some(b)) if b.time_ms > a.time_ms => 60_000.0 * (self.beats.len() - 1) as f64 / f64::from(b.time_ms - a.time_ms),
+            _ => f64::from(self.bpm),
+        }
+    }
+
     /// Time of the first downbeat (beat number 1), or the first beat.
     /// Move the waveforms of an analysis made on the old timeline `lead_s` seconds later.
     /// The grid stays: grids from rekordbox were on its timeline already, and a detected

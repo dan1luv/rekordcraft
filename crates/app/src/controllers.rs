@@ -38,7 +38,11 @@ pub struct Ctl {
     /// Rows the track list's selection is to move.
     pub moves: i32,
     /// The mapping's navigation moves through the playlists rather than the tracks.
-    tree_focus: bool,
+    pub tree_focus: bool,
+    /// The tree row the controller's cursor stands on, when it is in the tree.
+    pub tree_cursor: Option<TreeItem>,
+    /// Scroll the tree to the cursor's row on the next frame.
+    pub tree_scroll: bool,
     /// The controller chosen in Preferences › Controller.
     pub chosen: Option<String>,
 }
@@ -122,6 +126,28 @@ impl App {
         if added {
             self.save_prefs();
         }
+        // A controller with its own sound card (as the DDJ-RB): play through it, master on
+        // channels 1–2 and headphones on 3–4, as rekordbox does, unless an output was chosen.
+        if self.prefs.settings.output_device.is_none() && !devices.is_empty() {
+            let outputs = audio::output_devices();
+            let card = devices.iter().find_map(|d| {
+                let want = d.name.to_lowercase();
+                outputs.iter().find(|name| {
+                    let o = name.to_lowercase();
+                    !want.is_empty() && (o.contains(&want) || want.contains(&o)) && audio::output_channels(Some(name.as_str())) >= 4
+                })
+            });
+            if let Some(card) = card.cloned() {
+                let s = &mut self.prefs.settings;
+                s.output_device = Some(card.clone());
+                s.main_pair = 0;
+                s.head_pair = Some(1);
+                s.apply(&self.ctx);
+                audio::reopen_output();
+                self.save_prefs();
+                self.status = format!("Audio through {card}: master on channels 1–2, headphones on 3–4");
+            }
+        }
         self.ctl.devices = devices;
         let keys: Vec<String> = self.ctl.devices.iter().map(|d| d.key.clone()).collect();
         for k in keys {
@@ -162,7 +188,10 @@ impl App {
             AppAction::MoveVertical(n) if !self.ctl.tree_focus => self.ctl.moves += n,
             AppAction::MoveVertical(n) | AppAction::SelectPlaylist(n) => self.step_playlist(n),
             AppAction::ScrollVertical(n) => self.ctl.moves += n * 10,
-            AppAction::MoveFocus(_) | AppAction::MoveHorizontal(_) => self.ctl.tree_focus = !self.ctl.tree_focus,
+            AppAction::MoveFocus(_) | AppAction::MoveHorizontal(_) => self.tree_press(),
+            AppAction::ToggleSidebarItem => {
+                self.toggle_tree_item();
+            }
             AppAction::GoToItem => {
                 if self.ctl.tree_focus {
                     self.ctl.tree_focus = false;
@@ -171,7 +200,25 @@ impl App {
                 }
             }
             AppAction::ToggleRecording => self.toggle_recording(),
-            AppAction::ToggleSidebarItem | AppAction::MaximizeLibrary(_) => {}
+            AppAction::Clone { group, from } => {
+                let n = group.strip_prefix("[Channel").and_then(|g| g.strip_suffix(']')).and_then(|n| n.parse::<u8>().ok());
+                if let Some(n) = n.filter(|_| self.performance()) {
+                    self.instant_double(n, from);
+                }
+            }
+            AppAction::SortColumn(col) => {
+                // Mixxx's column ids.
+                let c = match col {
+                    1 => crate::browser::Col::Artist,
+                    2 => crate::browser::Col::Title,
+                    3 => crate::browser::Col::Album,
+                    15 => crate::browser::Col::Bpm,
+                    20 => crate::browser::Col::Key,
+                    _ => return,
+                };
+                self.sort = if self.sort.0 == c { (c, !self.sort.1) } else { (c, true) };
+            }
+            AppAction::MaximizeLibrary(_) => {}
         }
     }
 
@@ -191,6 +238,21 @@ impl App {
         }
     }
 
+    /// rekordbox's INSTANT DOUBLES: deck `n` gets deck `from`'s track, at its position and
+    /// playing if it plays.
+    fn instant_double(&mut self, n: u8, from: u8) {
+        let decks = if self.perf_four() { 4 } else { 2 };
+        if n == from || n == 0 || from == 0 || n > decks || from > decks {
+            return;
+        }
+        let (i, src) = (usize::from(n - 1), usize::from(from - 1));
+        let Some(id) = self.perf.decks[src].track else { return };
+        self.perf_load(n, id);
+        if self.perf.decks[i].track == Some(id) {
+            self.perf.decks[i].clone_from = Some(src);
+        }
+    }
+
     fn load_first_stopped(&mut self) {
         let Some(id) = self.selected_track() else { return };
         if !self.performance() {
@@ -204,23 +266,63 @@ impl App {
     }
 
     /// Collection, then the playlists in the order of the tree.
+    /// The browse knob in the tree: the cursor moves over the rows as they are shown (All
+    /// Tracks, Playlists, folders, playlists); a playlist it reaches opens in the track list.
     fn step_playlist(&mut self, by: i32) {
-        fn walk(lib: &rekordcraft_core::library::Library, parent: u32, out: &mut Vec<View>) {
-            for p in lib.children(parent) {
-                if p.is_folder {
-                    walk(lib, p.id, out);
-                } else {
-                    out.push(View::Playlist(p.id));
-                }
-            }
+        let items = self.tree_items(&self.ctx.clone());
+        if items.is_empty() {
+            return;
         }
-        let mut views = vec![View::Collection];
-        walk(&self.lib, 0, &mut views);
-        let cur = views.iter().position(|v| *v == self.view).unwrap_or(0) as i32;
-        let next = (cur + by).clamp(0, views.len() as i32 - 1) as usize;
+        // From the tracks (SHIFT + turn), start at the playlist they show.
+        let from = if self.ctl.tree_focus { self.ctl.tree_cursor } else { None };
         self.ctl.tree_focus = true;
-        let v = views.swap_remove(next);
-        self.set_view(v);
+        let cur = from.or_else(|| self.view_item()).and_then(|c| items.iter().position(|x| x.0 == c)).unwrap_or(0) as i32;
+        let (item, folder) = items[(cur + by).clamp(0, items.len() as i32 - 1) as usize];
+        self.ctl.tree_cursor = Some(item);
+        self.ctl.tree_scroll = true;
+        match item {
+            TreeItem::All => self.set_view(View::Collection),
+            TreeItem::Node(id) if !folder => self.set_view(View::Playlist(id)),
+            _ => {}
+        }
+    }
+
+    /// The tree row of what the track list shows.
+    fn view_item(&self) -> Option<TreeItem> {
+        match self.view {
+            View::Collection => Some(TreeItem::All),
+            View::Playlist(id) => Some(TreeItem::Node(id)),
+            _ => None,
+        }
+    }
+
+    /// The browse knob pressed: from the tracks into the tree; in the tree, a folder (or the
+    /// Playlists row) opens or closes, and a playlist takes the cursor to its tracks.
+    fn tree_press(&mut self) {
+        if !self.ctl.tree_focus {
+            self.ctl.tree_focus = true;
+            self.ctl.tree_cursor = self.view_item().or(Some(TreeItem::Playlists));
+            self.ctl.tree_scroll = true;
+            return;
+        }
+        if !self.toggle_tree_item() {
+            self.ctl.tree_focus = false;
+        }
+    }
+
+    /// Open or close the folder (or the Playlists row) under the tree cursor; false when the
+    /// cursor is not on one.
+    fn toggle_tree_item(&mut self) -> bool {
+        let id = match self.ctl.tree_cursor {
+            Some(TreeItem::Playlists) => super::sidebar::section_open_id("playlists"),
+            Some(TreeItem::Node(n)) if self.lib.playlists.iter().any(|p| p.id == n && p.is_folder) => super::sidebar::open_id(n),
+            _ => return false,
+        };
+        self.ctx.data_mut(|d| {
+            let open = *d.get_persisted_mut_or(id, true);
+            d.insert_persisted(id, !open);
+        });
+        true
     }
 
     /// Preferences › Controller.
@@ -384,4 +486,14 @@ impl App {
             self.ctl.reopen.insert(k);
         }
     }
+}
+
+/// A row of the playlist tree that the controller's browse cursor can stand on.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TreeItem {
+    All,
+    /// The Playlists section row.
+    Playlists,
+    /// A folder or playlist.
+    Node(u32),
 }

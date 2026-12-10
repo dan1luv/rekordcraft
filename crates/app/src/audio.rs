@@ -43,12 +43,51 @@ pub fn engine_running() -> bool {
 
 /// The engine, started on first use with the output settings.
 pub fn engine() -> &'static Engine {
-    ENGINE.get_or_init(|| {
+    let e = ENGINE.get_or_init(|| {
         let device = OUTPUT_DEVICE.lock().ok().and_then(|g| g.clone());
         let (main_pair, head_pair) = ROUTING.lock().map(|r| *r).unwrap_or((0, None));
         let buffer = BUFFER_FRAMES.load(std::sync::atomic::Ordering::Relaxed);
         Engine::start(&rekordcraft_engine::OutputConfig { device, buffer, main_pair, head_pair })
-    })
+    });
+    if !PC_STARTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        let _ = apply_pc_master_out();
+    }
+    e
+}
+
+static PC_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// PC MASTER OUT: the master also on the computer's own output while the main output is
+/// another device (a controller's sound card).
+pub static PC_MASTER_OUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Open or close PC MASTER OUT as the setting says, if the engine runs. The computer's output
+/// is the system's default when that is not the main output, else the first other output
+/// that is not an aggregate. None when on: no such output (the error, if one).
+pub fn apply_pc_master_out() -> Result<(), String> {
+    let Some(e) = ENGINE.get() else { return Ok(()) };
+    let on = PC_MASTER_OUT.load(std::sync::atomic::Ordering::Relaxed);
+    let main = OUTPUT_DEVICE.lock().ok().and_then(|g| g.clone());
+    let pc = main.as_ref().and_then(|main| {
+        rekordcraft_engine::default_output().filter(|d| d != main).or_else(|| {
+            output_devices().into_iter().find(|d| d != main && !d.to_lowercase().contains("aggregate"))
+        })
+    });
+    match pc {
+        Some(pc) if on => e.set_pc_master_out(true, Some(&pc)),
+        _ => e.set_pc_master_out(false, None),
+    }
+}
+
+/// Open the output again with the current settings (device, buffer, routing), if the
+/// engine runs; the decks play on.
+pub fn reopen_output() {
+    let Some(e) = ENGINE.get() else { return };
+    let device = OUTPUT_DEVICE.lock().ok().and_then(|g| g.clone());
+    let (main_pair, head_pair) = ROUTING.lock().map(|r| *r).unwrap_or((0, None));
+    let buffer = BUFFER_FRAMES.load(std::sync::atomic::Ordering::Relaxed);
+    e.reopen(&rekordcraft_engine::OutputConfig { device, buffer, main_pair, head_pair });
+    let _ = apply_pc_master_out();
 }
 
 /// Names of the audio outputs.
@@ -148,6 +187,11 @@ impl Player {
     /// starts sooner.
     pub fn preview() -> Self {
         Self::on(Channel::Preview, false)
+    }
+
+    /// The player on sampler slot `n` (1–16).
+    pub fn sampler(n: u8) -> Self {
+        Self::on(Channel::Sampler(n), false)
     }
 
     fn on(ch: Channel, waves: bool) -> Self {
@@ -331,7 +375,7 @@ impl Player {
 
     /// The beat grid (seconds, `true` = downbeat), for beat loops, beat jumps, quantize and
     /// `beat_active`. Built and sent only when `sig` (a digest of the grid) changed.
-    pub fn set_grid(&mut self, sig: (usize, u64), beats: impl FnOnce() -> Vec<(f64, bool)>) {
+    pub fn set_grid(&mut self, sig: (usize, u64), bpm: f64, beats: impl FnOnce() -> Vec<(f64, bool)>) {
         if !self.is_ready() || self.grid_sig == Some(sig) {
             return;
         }
@@ -339,10 +383,7 @@ impl Player {
         let beats_s = beats();
         let r = f64::from(self.rate);
         self.send(DeckCmd::Beats(Arc::new(beats_s.iter().map(|(t, d)| (t * r, *d)).collect())));
-        // The file's tempo: the median beat length.
-        let mut d: Vec<f64> = beats_s.windows(2).map(|w| w[1].0 - w[0].0).filter(|d| *d > 0.0).collect();
-        d.sort_by(f64::total_cmp);
-        let bpm = d.get(d.len() / 2).map(|x| 60.0 / x).unwrap_or(0.0);
+        // The file's tempo: the grid's own (`Analysis::grid_bpm`).
         self.c().file_bpm.publish(bpm);
     }
 
@@ -352,6 +393,8 @@ impl Player {
         if !self.is_ready() || self.cues_sig == Some(sig) {
             return;
         }
+        // The first time for a track: it starts on its cue point, as on a CDJ.
+        let first = self.cues_sig.is_none();
         self.cues_sig = Some(sig);
         let r = f64::from(self.rate);
         let c = self.c();
@@ -372,7 +415,11 @@ impl Player {
                 }
             }
         }
-        c.cue_point.publish(cue_point_s * r * 2.0);
+        // Through the deck's queue, after the track's Load (which clears the cue point).
+        self.send(DeckCmd::CuePoint(cue_point_s * r));
+        if first && !self.is_playing() && cue_point_s > 0.0 {
+            self.seek(cue_point_s);
+        }
     }
 
     /// The next cue change the engine made (a controller set or cleared a hot cue, moved the
@@ -395,6 +442,15 @@ impl Player {
             c.loop_end.publish(b * 2.0);
         }
         c.loop_enabled.publish(l.is_some() as u8 as f64);
+    }
+
+    /// The loop's points in seconds and whether it is playing. An exited loop keeps its
+    /// points, drawn grey, for RELOOP.
+    pub fn loop_marks(&self) -> Option<(f64, f64, bool)> {
+        let c = self.c();
+        let r = f64::from(self.rate.max(1));
+        let (a, b) = (c.loop_start.get(), c.loop_end.get());
+        (a >= 0.0 && b > a).then(|| (a / 2.0 / r, b / 2.0 / r, c.loop_enabled.get_bool()))
     }
 
     pub fn looping(&self) -> Option<(f64, f64)> {
