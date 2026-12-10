@@ -3,6 +3,7 @@
 // No console window behind the app on Windows (debug builds keep it for logs).
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod applemusic;
 mod audio;
 mod bank_ui;
 mod browser;
@@ -71,6 +72,8 @@ pub enum View {
     Missing,
     /// Groups of probable duplicates.
     Duplicates,
+    /// Apple Music: All Tracks (None) or a Music playlist / folder by persistent ID.
+    AppleMusic(Option<String>),
 }
 
 /// The fixed browsing nodes under Collection, as in rekordbox's tree.
@@ -513,6 +516,8 @@ pub struct App {
     target_device: Option<PathBuf>,
     /// What is on each connected drive, loaded when first shown.
     devices_cache: HashMap<PathBuf, DeviceCache>,
+    /// Apple Music: Music's library, read when the section first opens.
+    am: applemusic::AmState,
     device_selection: BTreeSet<String>,
     waveform_cache: HashMap<u32, Arc<Analysis>>,
     artwork: HashMap<u32, Option<egui::TextureHandle>>,
@@ -649,6 +654,7 @@ impl App {
             target_device: devices.first().cloned(),
             devices,
             devices_cache: HashMap::new(),
+            am: applemusic::AmState::default(),
             device_selection: BTreeSet::new(),
             waveform_cache: HashMap::new(),
             artwork: HashMap::new(),
@@ -981,6 +987,8 @@ impl App {
                     }
                 }
                 Msg::ExportDone(Err(e)) => self.status = format!("Export failed: {e}"),
+                Msg::AppleMusicLoaded(r) => self.am_loaded(r),
+                Msg::AppleMusicEdited(p, r) => self.am_edited(p, r),
                 Msg::ThreeBand(id, Ok(w)) => {
                     if let Some(mut a) = self.lib.load_analysis(id).filter(|a| a.detail.len() == w.detail.len()) {
                         a.three_band = w.three_band;
@@ -1080,6 +1088,7 @@ impl App {
         match self.view.clone() {
             View::Device(d) => self.device_view(&mut l, d),
             View::Bank(b) => self.bank_view(&mut l, b),
+            View::AppleMusic(p) => self.apple_music_view(&mut l, p),
             _ => self.browser(&mut l),
         }
         self.in_sub = false;
@@ -1097,6 +1106,8 @@ impl App {
             self.selection.clear();
             self.anchor = None;
             self.device_selection.clear();
+            self.am.selection.clear();
+            self.am.anchor = None;
         }
         self.view = v;
     }
@@ -1331,7 +1342,7 @@ impl App {
             }
             let status = self.status.clone();
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if !matches!(self.view, View::Device(_)) {
+                if !matches!(self.view, View::Device(_) | View::AppleMusic(_)) {
                     let rows = self.visible_tracks();
                     let (secs, bytes) = rows
                         .iter()
@@ -1629,6 +1640,7 @@ impl eframe::App for App {
         egui::CentralPanel::default().frame(theme::central_frame()).show(ui, |ui| match self.view.clone() {
             View::Device(d) => self.device_view(ui, d),
             View::Bank(b) => self.bank_view(ui, b),
+            View::AppleMusic(p) => self.apple_music_view(ui, p),
             _ => self.browser(ui),
         });
 

@@ -55,6 +55,16 @@ pub(crate) enum Action {
     CheckDevice(PathBuf),
     /// Bring the drive's playlists up to date with the collection (asks first).
     SyncDevice(PathBuf),
+    /// Read the Music library again.
+    AmRefresh,
+    /// Change a Music playlist in Music.app.
+    AmEdit(rekordcraft_core::applemusic::edit::Edit),
+    /// Collection tracks dropped on a Music playlist (its persistent ID).
+    AmAddFiles(String, Vec<u32>),
+    /// Import a Music playlist or folder into the collection, and export it to a drive.
+    AmImport(String, Option<PathBuf>),
+    /// Music tracks into the collection, then to a playlist or a drive.
+    AmTo(Vec<String>, crate::applemusic::AmTarget),
 }
 
 /// Width of the strip of section buttons on the left.
@@ -68,8 +78,8 @@ const TITLE_H: f32 = 17.0;
 const PANEL_BG: egui::Color32 = egui::Color32::from_gray(0x1e);
 const TITLE_BG: egui::Color32 = egui::Color32::from_gray(0x10);
 
-/// The sections of the sidebar. Suggestion, Apple Music, Streaming, the two cloud sections and
-/// Recordings are rekordbox features rekordcraft lacks: they stay in the enum only so that
+/// The sections of the sidebar. Suggestion, Streaming, the two cloud sections and Recordings
+/// are rekordbox features rekordcraft lacks: they stay in the enum only so that
 /// prefs saved by 0.8.x (which name them) still load, and are never shown.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 pub enum Section {
@@ -90,7 +100,19 @@ pub enum Section {
 }
 
 impl Section {
-    /// The strip, top to bottom, as in rekordbox.
+    /// The strip, top to bottom, as in rekordbox. Apple Music (Music.app) is macOS only.
+    #[cfg(target_os = "macos")]
+    const ALL: [Section; 8] = [
+        Section::Collection,
+        Section::Playlists,
+        Section::Related,
+        Section::AppleMusic,
+        Section::RekordboxXml,
+        Section::Explorer,
+        Section::Devices,
+        Section::Histories,
+    ];
+    #[cfg(not(target_os = "macos"))]
     const ALL: [Section; 7] = [
         Section::Collection,
         Section::Playlists,
@@ -106,11 +128,12 @@ impl Section {
             Section::Collection => "Collection",
             Section::Playlists => "Playlists",
             Section::Related => "Related Tracks",
+            Section::AppleMusic => "Apple Music",
             Section::RekordboxXml => "rekordbox xml",
             Section::Explorer => "Explorer",
             Section::Devices => "Devices",
             Section::Histories => "Histories",
-            Section::Suggestion | Section::AppleMusic | Section::Streaming | Section::CloudLibrary | Section::CloudSync | Section::Recordings => "",
+            Section::Suggestion | Section::Streaming | Section::CloudLibrary | Section::CloudSync | Section::Recordings => "",
         }
     }
 
@@ -120,11 +143,12 @@ impl Section {
             Section::Collection => "Display Collection",
             Section::Playlists => "Display Playlists",
             Section::Related => "Display Related Track List",
+            Section::AppleMusic => "Display Apple Music",
             Section::RekordboxXml => "Display rekordbox xml",
             Section::Explorer => "Display Explorer",
             Section::Devices => "Display Devices",
             Section::Histories => "Display Histories",
-            Section::Suggestion | Section::AppleMusic | Section::Streaming | Section::CloudLibrary | Section::CloudSync | Section::Recordings => "",
+            Section::Suggestion | Section::Streaming | Section::CloudLibrary | Section::CloudSync | Section::Recordings => "",
         }
     }
 }
@@ -156,7 +180,7 @@ fn section_item(ui: &mut egui::Ui, open: Option<bool>, label: &str, selected: bo
     resp
 }
 
-fn empty_note(ui: &mut egui::Ui, text: &str) {
+pub(crate) fn empty_note(ui: &mut egui::Ui, text: &str) {
     ui.add_space(6.0);
     ui.horizontal(|ui| {
         ui.add_space(8.0);
@@ -219,7 +243,16 @@ fn draw_section_icon(p: &egui::Painter, c: egui::Pos2, s: Section, col: egui::Co
             p.line_segment([c, c + egui::vec2(0.0, -3.5)], st);
             p.line_segment([c, c + egui::vec2(2.5, 1.5)], st);
         }
-        Section::Suggestion | Section::AppleMusic | Section::Streaming | Section::CloudLibrary | Section::CloudSync | Section::Recordings => {}
+        Section::AppleMusic => {
+            // A red tile with a note (Apple Music's icon, as rekordbox shows it).
+            p.rect_filled(r(-7.5, -7.5, 7.5, 7.5), 2.5, egui::Color32::from_rgb(0xf0, 0x40, 0x55));
+            p.circle_filled(c + egui::vec2(-2.5, 3.5), 2.0, egui::Color32::WHITE);
+            p.circle_filled(c + egui::vec2(3.0, 2.5), 2.0, egui::Color32::WHITE);
+            p.line_segment([c + egui::vec2(-0.8, 3.5), c + egui::vec2(-0.8, -4.5)], egui::Stroke::new(1.3, egui::Color32::WHITE));
+            p.line_segment([c + egui::vec2(4.7, 2.5), c + egui::vec2(4.7, -5.5)], egui::Stroke::new(1.3, egui::Color32::WHITE));
+            p.line_segment([c + egui::vec2(-0.8, -4.5), c + egui::vec2(4.7, -5.5)], egui::Stroke::new(1.6, egui::Color32::WHITE));
+        }
+        Section::Suggestion | Section::Streaming | Section::CloudLibrary | Section::CloudSync | Section::Recordings => {}
     }
 }
 
@@ -230,7 +263,7 @@ fn tree_row(ui: &mut egui::Ui, depth: usize, open: Option<bool>, label: &str, se
 }
 
 /// A tree row with an optional track count, right-aligned in its own column as in rekordbox.
-fn tree_row_ex(ui: &mut egui::Ui, depth: usize, open: Option<bool>, label: &str, count: Option<usize>, selected: bool, sense: Sense) -> egui::Response {
+pub(crate) fn tree_row_ex(ui: &mut egui::Ui, depth: usize, open: Option<bool>, label: &str, count: Option<usize>, selected: bool, sense: Sense) -> egui::Response {
     let h = 19.0;
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), h), sense);
     let p = ui.painter();
@@ -275,7 +308,15 @@ fn draw_drive(p: &egui::Painter, c: egui::Pos2, col: egui::Color32) {
 
 /// Tracks or a playlist dropped on a drive's row are exported there.
 fn drop_export(ui: &egui::Ui, r: &egui::Response, d: &std::path::Path, actions: &mut Vec<Action>) {
-    if r.dnd_hover_payload::<DragTracks>().is_some() || r.dnd_hover_payload::<DragNode>().is_some() {
+    use crate::applemusic::{AmTarget, DragAmNode, DragAmTracks};
+    if let Some(t) = r.dnd_release_payload::<DragAmTracks>() {
+        actions.push(Action::AmTo(t.pids.clone(), AmTarget::Device(d.to_path_buf())));
+    }
+    if let Some(n) = r.dnd_release_payload::<DragAmNode>() {
+        actions.push(Action::AmImport(n.0.clone(), Some(d.to_path_buf())));
+    }
+    let music = r.dnd_hover_payload::<DragAmTracks>().is_some() || r.dnd_hover_payload::<DragAmNode>().is_some();
+    if music || r.dnd_hover_payload::<DragTracks>().is_some() || r.dnd_hover_payload::<DragNode>().is_some() {
         ui.painter().rect_stroke(r.rect, 0.0, egui::Stroke::new(1.0, theme::ACCENT), egui::StrokeKind::Inside);
     }
     if let Some(t) = r.dnd_release_payload::<DragTracks>() {
@@ -358,6 +399,7 @@ impl App {
                     Section::Histories => self.histories_section(ui, &mut actions),
                     Section::Explorer => self.explorer_section(ui, &mut actions),
                     Section::Devices => self.devices_section(ui, &mut actions),
+                    Section::AppleMusic => self.apple_music_section(ui, &mut actions),
                     Section::Related => {
                         let on = self.prefs.related_panel;
                         if tree_row_ex(ui, 0, None, "Related Tracks panel", None, on, Sense::click()).on_hover_text("Tracks that mix with the loaded one, at the right of the list").clicked() {
@@ -619,6 +661,9 @@ impl App {
                 let all = tree_row_ex(ui, 0, None, "♪ All Tracks", Some(self.lib.tracks.len()), self.view == View::Collection, Sense::click());
                 if all.clicked() {
                     actions.push(Action::Select(View::Collection));
+                }
+                if let Some(p) = all.dnd_release_payload::<crate::applemusic::DragAmTracks>() {
+                    actions.push(Action::AmTo(p.pids.clone(), crate::applemusic::AmTarget::Collection));
                 }
             }
             if self.prefs.column_view {
@@ -1051,9 +1096,15 @@ impl App {
             if hovering {
                 ui.painter().rect_stroke(resp.rect, 2.0, egui::Stroke::new(1.5, theme::ACCENT), egui::StrokeKind::Inside);
             }
+            if takes_tracks && resp.dnd_hover_payload::<crate::applemusic::DragAmTracks>().is_some() {
+                ui.painter().rect_stroke(resp.rect, 2.0, egui::Stroke::new(1.5, theme::ACCENT), egui::StrokeKind::Inside);
+            }
             if takes_tracks {
                 if let Some(p) = resp.dnd_release_payload::<DragTracks>() {
                     actions.push(Action::AddTracks(node.id, p.0.clone()));
+                }
+                if let Some(p) = resp.dnd_release_payload::<crate::applemusic::DragAmTracks>() {
+                    actions.push(Action::AmTo(p.pids.clone(), crate::applemusic::AmTarget::Playlist(node.id)));
                 }
             } else if let Some(p) = resp.dnd_release_payload::<DragNode>() {
                 if p.0 != node.id {
@@ -1199,6 +1250,11 @@ impl App {
                     self.set_view(View::Device(d));
                 }
             }
+            Action::AmRefresh => self.am_reload(),
+            Action::AmEdit(e) => self.am_edit(e),
+            Action::AmAddFiles(p, ids) => self.am_add_files(&p, &ids),
+            Action::AmImport(p, d) => self.am_import(&p, d),
+            Action::AmTo(pids, target) => self.am_to_collection(&pids, target),
             Action::ExportTo(d, tracks, playlist) => {
                 let req = rekordcraft_core::export::ExportRequest { track_ids: tracks, playlist_ids: playlist.into_iter().collect(), ..Default::default() };
                 self.export_to(d, req);
@@ -1244,28 +1300,34 @@ mod tests {
     use super::*;
 
     /// Sections rekordcraft has no function for: kept in the enum for saved prefs only.
-    const STUBS: [Section; 6] =
-        [Section::Suggestion, Section::AppleMusic, Section::Streaming, Section::CloudLibrary, Section::CloudSync, Section::Recordings];
+    const STUBS: [Section; 5] = [Section::Suggestion, Section::Streaming, Section::CloudLibrary, Section::CloudSync, Section::Recordings];
 
     #[test]
     fn strip_shows_only_working_sections() {
         for s in STUBS {
             assert!(!Section::ALL.contains(&s), "{s:?} is a stub");
         }
-        assert_eq!(Section::ALL.len(), 7);
+        assert_eq!(Section::ALL.contains(&Section::AppleMusic), cfg!(target_os = "macos"));
+        assert_eq!(Section::ALL.len(), if cfg!(target_os = "macos") { 8 } else { 7 });
     }
 
     #[test]
     fn removed_or_hidden_section_opens_playlists() {
-        assert_eq!(shown_section(Section::AppleMusic, &[]), Section::Playlists);
+        assert_eq!(shown_section(Section::Streaming, &[]), Section::Playlists);
         assert_eq!(shown_section(Section::Explorer, &[Section::Explorer]), Section::Playlists);
         assert_eq!(shown_section(Section::Devices, &[Section::Recordings]), Section::Devices);
     }
 
     #[test]
+    fn saved_apple_music_opens_it_on_macos_only() {
+        let want = if cfg!(target_os = "macos") { Section::AppleMusic } else { Section::Playlists };
+        assert_eq!(shown_section(Section::AppleMusic, &[]), want);
+    }
+
+    #[test]
     fn prefs_from_0_8_with_removed_sections_load() {
         let mut v = serde_json::to_value(crate::Prefs::default()).unwrap();
-        v["sidebar_section"] = "AppleMusic".into();
+        v["sidebar_section"] = "Streaming".into();
         v["palette_src"] = 1.into();
         v["settings"]["hidden_sections"] = serde_json::json!(["Recordings", "Streaming"]);
         let p: crate::Prefs = serde_json::from_value(v).expect("old prefs load");

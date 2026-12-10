@@ -72,3 +72,19 @@ FEATURES.md and the git log.
    - Done when: the stage's acceptance criteria pass in tests and on a copy of a real
      rekordbox drive.
    - Depends on: nothing.
+2. **02-faster-release** — a release build in about 10 minutes instead of an hour.
+   - In it: parallel CI jobs, the Windows build on Linux, a Rust build cache, a CI workflow
+     for pull requests.
+   - Done when: a dry run of the release workflow builds both platforms in parallel.
+   - Depends on: nothing.
+3. **03-remove-stub-ui** — every visible control does something.
+   - In it: stub sections, buttons, menu items and padlocked settings are removed; old
+     saved settings still load.
+   - Done when: no stub control is left and old prefs load in tests.
+   - Depends on: nothing.
+4. **04-apple-music** — Apple Music (Music.app) library in rekordcraft, read and write.
+   - Goal: browse Music's playlists, bring their tracks into the collection, export them to
+     USB, and edit Music's playlists (add, remove, reorder tracks) from rekordcraft.
+   - Done when: the stage's acceptance criteria pass in tests and by hand on the owner's
+     library.
+   - Depends on: 03 (the Apple Music strip slot was removed there and comes back).

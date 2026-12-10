@@ -806,6 +806,7 @@ impl App {
             View::Bank(b) => self.lib.hot_cue_banks.iter().find(|x| x.id == *b).map(|x| x.name.clone()).unwrap_or_default(),
             View::Missing => "Missing files".into(),
             View::Duplicates => "Duplicates".into(),
+            View::AppleMusic(_) => "Apple Music".into(),
         }
     }
 

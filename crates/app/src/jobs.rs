@@ -5,6 +5,7 @@ use rekordcraft_core::analysis::{analyze_file, Analysis};
 use rekordcraft_core::export::{export_to_device, sync_device, ExportReport, ExportRequest, SyncPlan};
 use rekordcraft_core::library::Library;
 use std::path::PathBuf;
+use rekordcraft_core::applemusic::{edit::Edit, AmLibrary};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 
@@ -14,6 +15,10 @@ pub enum Msg {
     /// 3-band waveforms (detail, preview) computed for an existing analysis.
     /// Waveforms recomputed for an older analysis (3-band and detail fields filled).
     ThreeBand(u32, Result<Analysis, String>),
+    /// The Music library, read on a thread.
+    AppleMusicLoaded(Result<AmLibrary, String>),
+    /// A Music playlist edit finished: its tracks as Music now has them.
+    AppleMusicEdited(String, Result<Vec<String>, String>),
 }
 
 #[derive(Clone, Default)]
@@ -53,6 +58,26 @@ impl Jobs {
 
     pub fn progress(&self) -> Option<Progress> {
         self.progress.lock().unwrap().clone()
+    }
+
+    /// Read the Music library (Apple Music section).
+    pub fn apple_music_read(&self) {
+        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        std::thread::spawn(move || {
+            let r = rekordcraft_core::applemusic::read().map_err(|e| format!("{e:#}"));
+            let _ = tx.send(Msg::AppleMusicLoaded(r));
+            ctx.request_repaint();
+        });
+    }
+
+    /// Change a Music playlist through Music.app; the result carries the playlist read back.
+    pub fn apple_music_edit(&self, edit: Edit) {
+        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        std::thread::spawn(move || {
+            let r = rekordcraft_core::applemusic::edit::run(&edit).map_err(|e| format!("{e:#}"));
+            let _ = tx.send(Msg::AppleMusicEdited(edit.playlist().to_string(), r));
+            ctx.request_repaint();
+        });
     }
 
     pub fn poll(&self) -> Vec<Msg> {

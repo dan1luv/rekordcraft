@@ -38,6 +38,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <key>CFBundleVersion</key><string>$VERSION</string>
 <key>LSMinimumSystemVersion</key><string>11.0</string>
 <key>NSHighResolutionCapable</key><true/>
+<key>NSAppleMusicUsageDescription</key><string>rekordcraft shows your Music library and playlists in its Apple Music section.</string>
+<key>NSAppleEventsUsageDescription</key><string>rekordcraft adds, removes and reorders tracks in your Music playlists when you edit them in its Apple Music section.</string>
 </dict></plist>
 PLIST
 # Ad-hoc signature over the whole bundle, so macOS sees it as one sealed app.
