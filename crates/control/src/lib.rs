@@ -104,4 +104,95 @@ mod tests {
             eprintln!("  {k} x{n}");
         }
     }
+
+    /// The DDJ-RB mapping does what rekordbox's DDJ-RB table says (docs/re-notes/controller.md).
+    #[test]
+    fn ddj_rb_follows_rekordbox() {
+        use crate::surface::AppAction;
+        let dir = bundled();
+        let (maps, _) = crate::mapping::scan(&dir, &dir);
+        let m = maps.into_iter().find(|m| m.name == "Pioneer DDJ-RB").expect("DDJ-RB mapping");
+        let (engine, _core) = rekordcraft_engine::Engine::offline();
+        let reg = engine.controls.clone();
+        let surface = crate::surface::Surface::register(&reg);
+        let mut s = crate::session::Session::new(m, reg.clone(), Some(surface.clone()), Default::default(), "DDJ-RB", None);
+        assert!(s.scripts_running());
+        let press = |s: &mut crate::session::Session, st: u8, no: u8| {
+            s.receive(&[st, no, 127]);
+            s.tick();
+            s.receive(&[st, no, 0]);
+            s.tick();
+            surface.process(&reg);
+        };
+        // A pad in SEQUENCE CALL mode loads nothing.
+        press(&mut s, 0x97, 0x70);
+        assert!(surface.take_app_actions().is_empty());
+        // Two LOAD presses: load, then INSTANT DOUBLES from the other deck.
+        press(&mut s, 0x96, 0x46);
+        press(&mut s, 0x96, 0x46);
+        let a = surface.take_app_actions();
+        assert!(a.contains(&AppAction::LoadSelected { group: "[Channel1]".into(), play: false }), "{a:?}");
+        assert!(a.contains(&AppAction::Clone { group: "[Channel1]".into(), from: 2 }), "{a:?}");
+        // SHIFT + left LOAD sorts by BPM.
+        press(&mut s, 0x96, 0x58);
+        assert_eq!(surface.take_app_actions(), vec![AppAction::SortColumn(15)]);
+        // The browse knob: turning moves the cursor, pressing moves it to the playlists and back.
+        s.receive(&[0xB6, 0x40, 0x01]);
+        s.tick();
+        surface.process(&reg);
+        assert_eq!(surface.take_app_actions(), vec![AppAction::MoveVertical(1)]);
+        press(&mut s, 0x96, 0x41);
+        assert_eq!(surface.take_app_actions(), vec![AppAction::MoveFocus(1)]);
+        // BEAT JUMP pads and the FX BEAT buttons reach their controls.
+        let seq = |g: &str, k: &str| reg.find(g, k).map(|c| c.seq()).expect(k);
+        let before = seq("[Channel1]", "beatjump_1_backward");
+        press(&mut s, 0x97, 0x40);
+        assert_ne!(seq("[Channel1]", "beatjump_1_backward"), before);
+        let before = seq("[EffectRack1_EffectUnit1_Effect1]", "beats_up");
+        press(&mut s, 0x94, 0x4B);
+        assert_ne!(seq("[EffectRack1_EffectUnit1_Effect1]", "beats_up"), before);
+        // The loop buttons, as rekordbox 6 drives this controller.
+        let mut core = _core;
+        let tone: Vec<f32> = (0..48_000 * 2 * 10).map(|i| ((i / 2) as f32 * 0.05).sin() * 0.5).collect();
+        engine.send(rekordcraft_engine::Channel::Deck(1), rekordcraft_engine::deck::DeckCmd::Load { samples: std::sync::Arc::new(tone), rate: 48_000 });
+        let mut buf = vec![0.0f32; 512 * 2];
+        core.process(&mut buf, 2, 48_000);
+        let get = |k: &str| reg.find("[Channel1]", k).expect(k);
+        engine.set(&get("loop_start_position"), 48_000.0 * 2.0 * 2.0);
+        engine.set(&get("loop_end_position"), 48_000.0 * 2.0 * 4.0);
+        engine.set(&get("reloop_toggle"), 1.0);
+        engine.set(&get("reloop_toggle"), 0.0);
+        engine.set(&get("play"), 1.0);
+        core.process(&mut buf, 2, 48_000);
+        assert_eq!(get("loop_enabled").get(), 1.0);
+        // LOOP IN during the loop: touching and turning the jog moves the loop's start.
+        press(&mut s, 0x90, 0x10);
+        core.process(&mut buf, 2, 48_000);
+        assert_eq!(get("loop_adjust").get(), 1.0);
+        let start = get("loop_start_position").get();
+        s.receive(&[0x90, 0x36, 127]);
+        for _ in 0..20 {
+            s.receive(&[0xB0, 0x22, 0x48]);
+            s.tick();
+            core.process(&mut buf, 2, 48_000);
+        }
+        s.receive(&[0x90, 0x36, 0]);
+        s.tick();
+        assert!(get("loop_start_position").get() > start, "the jog did not move the loop start");
+        press(&mut s, 0x90, 0x10);
+        core.process(&mut buf, 2, 48_000);
+        assert_eq!(get("loop_adjust").get(), 0.0);
+        // LOOP OUT again during the loop leaves it, as in rekordbox 6.
+        press(&mut s, 0x90, 0x11);
+        core.process(&mut buf, 2, 48_000);
+        assert_eq!(get("loop_enabled").get(), 0.0, "LOOP OUT did not leave the loop");
+        // SHIFT + LOOP OUT (RELOOP) brings it back and leaves it again.
+        press(&mut s, 0x90, 0x4D);
+        core.process(&mut buf, 2, 48_000);
+        assert_eq!(get("loop_enabled").get(), 1.0);
+        press(&mut s, 0x90, 0x4D);
+        core.process(&mut buf, 2, 48_000);
+        assert_eq!(get("loop_enabled").get(), 0.0, "RELOOP/EXIT did not leave the loop");
+        s.shutdown();
+    }
 }

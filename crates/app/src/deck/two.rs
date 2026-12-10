@@ -380,7 +380,7 @@ impl App {
         let ov = egui::Rect::from_min_max(egui::pos2(cl + 6.0, top + pl.ov_y), egui::pos2(cr - 10.0, top + pl.ov_y + OV_H));
         let mut c = ui.new_child(egui::UiBuilder::new().max_rect(ov));
         let wave = self.player.wave.clone().filter(|_| self.player.track_id == self.deck.track_id);
-        if let Some(t) = waveform::overview(&mut c, ov.size(), v.analysis.as_deref(), v.pos, &v.cues, v.looping, self.prefs.wave_color(), wave.as_deref()) {
+        if let Some(t) = waveform::overview(&mut c, ov.size(), v.analysis.as_deref(), v.pos, &v.cues, v.loop_marks, self.prefs.wave_color(), wave.as_deref()) {
             self.overview_clicked(t, v.playing);
         }
         // Phrases under the overview, as in 1 PLAYER (both players have room there).
@@ -402,9 +402,9 @@ impl App {
             self.deck.visible_s,
             &v.cues,
             v.track.as_ref().map(|_| self.deck.cue_point),
-            v.looping,
+            v.loop_marks,
             self.prefs.wave_color(),
-            &GridView { editing: false, marker: None, area: Some((detail, half)), count: self.prefs.beat_count, phrases: self.prefs.settings.phrase_enlarged },
+            &GridView { editing: false, marker: None, area: Some((detail, half)), count: self.prefs.beat_count, phrases: self.prefs.settings.phrase_enlarged, perf: false },
             wave.as_deref(),
         );
         self.detail_input(input, &v);
@@ -728,6 +728,9 @@ impl App {
     /// The track that Traffic Light compares keys with: the master player's or the chosen
     /// player's.
     pub fn traffic_track(&self) -> Option<&rekordcraft_core::library::Track> {
+        if self.performance() {
+            return self.perf_traffic_deck().and_then(|k| self.perf.decks[k].track).and_then(|id| self.lib.track(id));
+        }
         let n = match self.prefs.traffic {
             0 => self.master_no(),
             2 if self.prefs.player_layout == PlayerLayout::Two => 2,
@@ -746,14 +749,26 @@ impl App {
     /// "PLAYER A ⌄" in the browser header: which player Traffic Light follows (the Key column
     /// lights the keys that mix with that player's track), as in rekordbox.
     pub fn player_target(&mut self, ui: &mut egui::Ui) {
+        let perf = self.performance();
+        let decks = self.perf.decks.len() as u8;
         let two = self.prefs.player_layout == PlayerLayout::Two;
-        let current = if self.prefs.traffic == 2 && !two { 1 } else { self.prefs.traffic };
+        let current = if perf {
+            if self.prefs.perf_traffic > decks { 0 } else { self.prefs.perf_traffic }
+        } else if self.prefs.traffic == 2 && !two {
+            1
+        } else {
+            self.prefs.traffic
+        };
         let (rect, resp) = ui.allocate_exact_size(Vec2::new(80.0, 18.0), egui::Sense::click());
         let p = ui.painter();
         let box_r = egui::Rect::from_min_size(rect.min, Vec2::new(63.0, 18.0));
         p.rect_filled(box_r, 2.0, Color32::BLACK);
         p.rect_stroke(box_r, 2.0, egui::Stroke::new(1.0, BLUE), egui::StrokeKind::Inside);
-        let label = if current == 0 { "MASTER".to_string() } else { format!("PLAYER {}", deck_letter(current)) };
+        let label = match current {
+            0 => "MASTER".to_string(),
+            n if perf => format!("DECK {n}"),
+            n => format!("PLAYER {}", deck_letter(n)),
+        };
         p.text(box_r.center(), egui::Align2::CENTER_CENTER, label, theme::bold(10.0), Color32::WHITE);
         let o = egui::pos2(rect.right() - 8.0, rect.center().y);
         let st = egui::Stroke::new(1.3, theme::TEXT);
@@ -764,9 +779,14 @@ impl App {
             .frame(egui::Frame::new().fill(Color32::from_gray(0x1e)).stroke(egui::Stroke::new(1.0, Color32::from_gray(0x80))).inner_margin(egui::Margin::symmetric(0, 3)))
             .show(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
-                let mut options = vec![(0u8, "MASTER DECK - Traffic Light".to_string()), (1, "PLAYER A - Traffic Light".to_string())];
-                if two {
-                    options.push((2, "PLAYER B - Traffic Light".to_string()));
+                let mut options = vec![(0u8, "MASTER DECK - Traffic Light".to_string())];
+                if perf {
+                    options.extend((1..=decks).map(|n| (n, format!("DECK {n} - Traffic Light"))));
+                } else {
+                    options.push((1, "PLAYER A - Traffic Light".to_string()));
+                    if two {
+                        options.push((2, "PLAYER B - Traffic Light".to_string()));
+                    }
                 }
                 for (n, text) in options {
                     let (r, row) = ui.allocate_exact_size(Vec2::new(222.0, 24.0), egui::Sense::click());
@@ -789,8 +809,28 @@ impl App {
             });
         resp.on_hover_text("Traffic Light: the Key column lights the keys that mix with this player's track");
         if let Some(n) = pick {
-            self.prefs.traffic = n;
+            if perf {
+                self.prefs.perf_traffic = n;
+            } else {
+                self.prefs.traffic = n;
+            }
             self.save_prefs();
         }
+    }
+
+    /// The Performance deck Traffic Light follows: the chosen one, or the MASTER deck (the
+    /// tempo leader; else a playing deck; else the first with a track).
+    pub(crate) fn perf_traffic_deck(&self) -> Option<usize> {
+        let decks = &self.perf.decks;
+        let n = usize::from(self.prefs.perf_traffic);
+        if (1..=decks.len()).contains(&n) {
+            return Some(n - 1);
+        }
+        let loaded = |k: &usize| decks[*k].track.is_some();
+        (0..decks.len())
+            .filter(loaded)
+            .find(|&k| decks[k].c().p.sync_mode.get() >= 2.0)
+            .or_else(|| (0..decks.len()).filter(loaded).find(|&k| decks[k].player.is_playing()))
+            .or_else(|| (0..decks.len()).find(loaded))
     }
 }

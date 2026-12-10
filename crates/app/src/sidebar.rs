@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::controllers::TreeItem;
 use crate::{theme, App, Category, Confirm, DevNode, DragNode, DragTracks, View};
 
 struct Node {
@@ -255,8 +256,12 @@ fn tree_row_ex(ui: &mut egui::Ui, depth: usize, open: Option<bool>, label: &str,
 
 /// A top-level folder row of the tree (Playlists, Histories, Explorer, Devices) that opens
 /// and closes; its state is kept between runs.
+pub(crate) fn section_open_id(key: &str) -> egui::Id {
+    egui::Id::unique(("section-open", key))
+}
+
 fn section_row(ui: &mut egui::Ui, key: &str, label: &str) -> (bool, egui::Response) {
-    let id = egui::Id::unique(("section-open", key));
+    let id = section_open_id(key);
     let open = ui.ctx().data_mut(|d| *d.get_persisted_mut_or(id, true));
     let r = tree_row_ex(ui, 0, Some(open), label, None, false, Sense::click());
     if r.clicked() {
@@ -286,7 +291,7 @@ fn drop_export(ui: &egui::Ui, r: &egui::Response, d: &std::path::Path, actions: 
     }
 }
 
-fn open_id(id: u32) -> egui::Id {
+pub(crate) fn open_id(id: u32) -> egui::Id {
     egui::Id::unique(("folder-open", id))
 }
 
@@ -319,6 +324,36 @@ impl App {
             if p.is_folder && open {
                 self.flatten(ctx, p.id, depth + 1, out);
             }
+        }
+    }
+
+    /// The rows of the playlist tree the controller's cursor walks, in the order shown, each
+    /// with whether it is a folder.
+    pub(crate) fn tree_items(&self, ctx: &egui::Context) -> Vec<(TreeItem, bool)> {
+        let mut out = Vec::new();
+        if self.prefs.column_view {
+            return out;
+        }
+        if self.prefs.settings.all_tracks_in_playlists {
+            out.push((TreeItem::All, false));
+        }
+        out.push((TreeItem::Playlists, true));
+        if ctx.data_mut(|d| *d.get_persisted_mut_or(section_open_id("playlists"), true)) {
+            let mut nodes = Vec::new();
+            self.flatten(ctx, 0, 0, &mut nodes);
+            out.extend(nodes.iter().map(|n| (TreeItem::Node(n.id), n.is_folder)));
+        }
+        out
+    }
+
+    /// The controller's browse cursor: a blue frame on its tree row, scrolled into view.
+    fn mark_cursor(&mut self, ui: &egui::Ui, resp: &egui::Response, item: TreeItem) {
+        if !self.ctl.tree_focus || self.ctl.tree_cursor != Some(item) {
+            return;
+        }
+        ui.painter().rect_stroke(resp.rect, 0.0, egui::Stroke::new(1.5, theme::ACCENT), egui::StrokeKind::Inside);
+        if std::mem::take(&mut self.ctl.tree_scroll) {
+            resp.scroll_to_me(None);
         }
     }
 
@@ -617,6 +652,7 @@ impl App {
             ui.spacing_mut().item_spacing.y = 1.0;
             if self.prefs.settings.all_tracks_in_playlists {
                 let all = tree_row_ex(ui, 0, None, "♪ All Tracks", Some(self.lib.tracks.len()), self.view == View::Collection, Sense::click());
+                self.mark_cursor(ui, &all, TreeItem::All);
                 if all.clicked() {
                     actions.push(Action::Select(View::Collection));
                 }
@@ -644,6 +680,7 @@ impl App {
                 return;
             }
             let (pl_open, header) = section_row(ui, "playlists", "Playlists");
+            self.mark_cursor(ui, &header, TreeItem::Playlists);
             // As in rekordbox, new playlists and folders come from the row's right-click menu.
             header.context_menu(|ui| {
                theme::rb_menu_style(ui);
@@ -1027,6 +1064,7 @@ impl App {
             let open = node.is_folder.then_some(node.open);
             let resp = tree_row_ex(ui, node.depth + 1, open, &format!("{icon}  {}", node.name), self.prefs.settings.tree_counts.then_some(node.count), selected, Sense::click_and_drag())
                 .on_hover_text(if node.is_folder { format!("{} items", node.count) } else { format!("{} tracks", node.count) });
+            self.mark_cursor(ui, &resp, TreeItem::Node(node.id));
             // The arrow of a folder opens and closes it.
             let arrow_x = resp.rect.left() + 12.0 + (node.depth + 1) as f32 * 14.0;
             if node.is_folder && resp.clicked() && resp.interact_pointer_pos().is_some_and(|p| p.x < arrow_x) {

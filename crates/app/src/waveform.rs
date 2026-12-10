@@ -437,6 +437,15 @@ pub fn phrase_strip(p: &egui::Painter, rect: Rect, a: &Analysis) {
 }
 
 /// Full-track overview. Returns a seek target (seconds) when clicked or dragged.
+/// A playing loop is orange; an exited one, still there for RELOOP, grey (as rekordbox).
+fn loop_fill(on: bool, alpha: u8) -> Color32 {
+    if on {
+        Color32::from_rgba_unmultiplied(255, 170, 0, alpha)
+    } else {
+        Color32::from_rgba_unmultiplied(170, 170, 170, alpha)
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn overview(
     ui: &mut egui::Ui,
@@ -444,7 +453,7 @@ pub fn overview(
     a: Option<&Analysis>,
     position_s: f64,
     cues: &[Cue],
-    looping: Option<(f64, f64)>,
+    looping: Option<(f64, f64, bool)>,
     color: WaveColor,
     wave: Option<&crate::wave::WaveData>,
 ) -> Option<f64> {
@@ -542,8 +551,8 @@ pub fn overview(
         p.line_segment([Pos2::new(x, ty + 1.0), Pos2::new(x, ty + 3.0)], Stroke::new(1.0, Color32::from_gray(0xb0)));
         m += 60.0;
     }
-    if let Some((s, e)) = looping {
-        p.rect_filled(Rect::from_min_max(Pos2::new(x_of(s), rect.top()), Pos2::new(x_of(e), rect.bottom())), 0.0, Color32::from_rgba_unmultiplied(255, 170, 0, 50));
+    if let Some((s, e, on)) = looping {
+        p.rect_filled(Rect::from_min_max(Pos2::new(x_of(s), rect.top()), Pos2::new(x_of(e), rect.bottom())), 0.0, loop_fill(on, 50));
     }
     for c in cues {
         draw_cue_flag(&p, x_of(f64::from(c.time_ms) / 1000.0), Rect::from_min_max(rect.min, Pos2::new(rect.right(), ty)), c, true);
@@ -631,6 +640,8 @@ pub struct GridView {
     pub count: BeatCount,
     /// Preferences › View › Layout: phrases on the enlarged waveform (shown in GRID mode).
     pub phrases: bool,
+    /// Performance mode's grid: grey beats with grey marks, bars white with red triangles.
+    pub perf: bool,
 }
 
 /// Which half of a shared waveform a deck shows (2 PLAYER: A above the centre line, B below).
@@ -650,7 +661,7 @@ pub fn detail(
     visible_s: f32,
     cues: &[Cue],
     cue_point_s: Option<f64>,
-    looping: Option<(f64, f64)>,
+    looping: Option<(f64, f64, bool)>,
     color: WaveColor,
     grid: &GridView,
     wave: Option<&crate::wave::WaveData>,
@@ -801,6 +812,17 @@ pub fn detail(
             continue;
         }
         let down = b.number == 1;
+        if grid.perf && !grid.editing {
+            // Performance mode, as rekordbox: a grey line with small grey triangles on every
+            // beat, a white one with red triangles on every bar.
+            let (line, mark, w) = if down { (Color32::from_gray(0xe8), Color32::from_rgb(0xe8, 0x2a, 0x2a), 1.6) } else { (Color32::from_gray(0x80), Color32::from_gray(0x80), 1.0) };
+            p.line_segment([Pos2::new(x, rect.top() + 3.0), Pos2::new(x, rect.bottom() - 3.0)], Stroke::new(w, line));
+            let t = if down { 4.0 } else { 3.0 };
+            for (y, dy) in [(rect.top(), t * 1.2), (rect.bottom(), -t * 1.2)] {
+                p.add(egui::Shape::convex_polygon(vec![Pos2::new(x - t, y), Pos2::new(x + t, y), Pos2::new(x, y + dy)], mark, Stroke::NONE));
+            }
+            continue;
+        }
         let c = if down { Color32::from_rgb(0xe0, 0x30, 0x30) } else { Color32::from_rgb(0x6c, 0xa8, 0xe0) };
         let alpha = if grid.editing || down { 0.95 } else { 0.75 };
         p.line_segment([Pos2::new(x, rect.top() + 3.0), Pos2::new(x, rect.bottom() - 3.0)], Stroke::new(1.0, c.gamma_multiply(alpha)));
@@ -839,8 +861,8 @@ pub fn detail(
             p.text(Pos2::new(x + 3.0, rect.bottom() - 3.0), egui::Align2::LEFT_BOTTOM, "from here", egui::FontId::proportional(10.0), c);
         }
     }
-    if let Some((s, e)) = looping {
-        p.rect_filled(Rect::from_min_max(Pos2::new(x_of(s).max(rect.left()), rect.top()), Pos2::new(x_of(e).min(rect.right()), rect.bottom())), 0.0, Color32::from_rgba_unmultiplied(255, 170, 0, 45));
+    if let Some((s, e, on)) = looping {
+        p.rect_filled(Rect::from_min_max(Pos2::new(x_of(s).max(rect.left()), rect.top()), Pos2::new(x_of(e).min(rect.right()), rect.bottom())), 0.0, loop_fill(on, 45));
     }
     for c in cues {
         let x = x_of(f64::from(c.time_ms) / 1000.0);

@@ -7,6 +7,8 @@ use std::sync::Arc;
 
 /// Hot cues per deck (Mixxx offers 36 on controllers' banks).
 pub const NUM_HOTCUES: usize = 36;
+/// How far one jog tick moves a loop point being adjusted (LOOP IN / OUT pressed during a loop), in seconds.
+const LOOP_ADJUST_S_PER_TICK: f64 = 0.002;
 
 /// The controls of hot cue `n`: `hotcue_N_…`.
 pub struct Hotcue {
@@ -91,7 +93,8 @@ impl PerfControls {
             beatsync: btn("beatsync"),
             beatsync_tempo: btn("beatsync_tempo"),
             beatsync_phase: btn("beatsync_phase"),
-            scratch2: ev("scratch2", Behavior::pot(-3.0, 3.0), 0.0),
+            // Mixxx's range for mappings, but a hard spin goes past it: not clamped.
+            scratch2: ev("scratch2", Behavior::Pot { min: -3.0, max: 3.0, oob: true }, 0.0),
             scratch2_enable: tog("scratch2_enable"),
             jog: r.add(group, "jog", Behavior::pot(-3.0, 3.0), 0.0, false),
             wheel: r.add(group, "wheel", Behavior::pot(-3.0, 3.0), 0.0, false),
@@ -231,7 +234,8 @@ impl Deck {
     /// Jump to a hot cue; a saved loop becomes the active loop.
     fn hotcue_goto(&mut self, i: usize) -> bool {
         let Some((a, b)) = self.hotcue(i) else { return false };
-        self.jump(a);
+        // Playing with Q on, the jump keeps the beat (`in_time`), as RELOOP's.
+        self.jump(self.in_time(a, b.unwrap_or(f64::INFINITY)));
         if let Some(b) = b {
             self.set_loop_pub(Some((a, b)));
         }
@@ -346,6 +350,16 @@ impl Deck {
         let jog = p.jog.get();
         if jog != 0.0 {
             p.jog.publish(0.0);
+        }
+        // LOOP IN / OUT adjust (CDJ style): the jog moves that loop point, not the track.
+        let adjust = self.c.loop_adjust.get();
+        if adjust != 0.0 && jog != 0.0 {
+            if let Some((a, b)) = self.looping() {
+                let d = jog * f64::from(self.rate) * LOOP_ADJUST_S_PER_TICK;
+                let l = if adjust == 1.0 { ((a + d).clamp(0.0, b - 1.0), b) } else { (a, (b + d).max(a + 1.0)) };
+                self.set_loop_pub(Some(l));
+                return None;
+            }
         }
         // Mixxx's jog: a moving average of the wheel's ticks, times 0.1.
         self.perf.jog += (jog - self.perf.jog) * 0.25;
