@@ -115,7 +115,8 @@ fn rate_follows_slider() {
     // A deck starts at ±6, as rekordbox's; this test runs at ±8.
     assert!((d.rate_range.get() - 0.06).abs() < 1e-9);
     e.set(&d.rate_range, 0.08);
-    e.set(&d.rate, 0.5);
+    // The fader down (rate below 0) is faster, as on a CDJ.
+    e.set(&d.rate, -0.5);
     run(&mut core, 64);
     assert!((d.rate_ratio.get() - 1.04).abs() < 1e-9);
     e.set(&d.play, 1.0);
@@ -126,7 +127,7 @@ fn rate_follows_slider() {
     // Setting the ratio moves the slider back.
     e.set(&d.rate_ratio, 0.96);
     run(&mut core, 64);
-    assert!((d.rate.get() + 0.5).abs() < 1e-9);
+    assert!((d.rate.get() - 0.5).abs() < 1e-9, "slower: the fader up");
 }
 
 #[test]

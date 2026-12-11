@@ -105,6 +105,58 @@ mod tests {
         }
     }
 
+    /// Vinyl mode on the DDJ-RB: touching the jog's top scratches, turning it moves the track
+    /// by hand, letting go hands the deck back.
+    #[test]
+    fn ddj_rb_jog_scratches() {
+        let dir = bundled();
+        let (maps, _) = crate::mapping::scan(&dir, &dir);
+        let m = maps.into_iter().find(|m| m.name == "Pioneer DDJ-RB").expect("DDJ-RB mapping");
+        let (engine, mut core) = rekordcraft_engine::Engine::offline();
+        let reg = engine.controls.clone();
+        let surface = crate::surface::Surface::register(&reg);
+        let mut s = crate::session::Session::new(m, reg.clone(), Some(surface.clone()), Default::default(), "DDJ-RB", None);
+        assert!(s.scripts_running());
+        let tone: Vec<f32> = (0..48_000 * 2 * 10).map(|i| ((i / 2) as f32 * 0.05).sin() * 0.5).collect();
+        engine.send(rekordcraft_engine::Channel::Deck(1), rekordcraft_engine::deck::DeckCmd::Load { samples: std::sync::Arc::new(tone), rate: 48_000 });
+        let mut buf = vec![0.0f32; 512 * 2];
+        core.process(&mut buf, 2, 48_000);
+        let get = |k: &str| reg.find("[Channel1]", k).expect(k);
+        engine.set(&get("play"), 1.0);
+        core.process(&mut buf, 2, 48_000);
+        // The tempo fader in the middle, as a controller sends it at start.
+        s.receive(&[0xB0, 0x00, 0x40]);
+        s.receive(&[0xB0, 0x20, 0x00]);
+        s.tick();
+        // Touch the top: scratching.
+        s.receive(&[0x90, 0x36, 127]);
+        s.tick();
+        core.process(&mut buf, 2, 48_000);
+        assert_eq!(get("scratch2_enable").get(), 1.0, "touching the jog did not start a scratch");
+        let pos = get("playposition").get();
+        // Turn it backwards: the track goes back.
+        for _ in 0..40 {
+            s.receive(&[0xB0, 0x22, 0x30]);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            s.tick();
+            core.process(&mut buf, 2, 48_000);
+        }
+        assert!(get("scratch2").get() < 0.0, "scratch2 {}", get("scratch2").get());
+        assert!(get("playposition").get() < pos, "the track did not go back");
+        // Let go: the deck plays on.
+        s.receive(&[0x90, 0x36, 0]);
+        for _ in 0..400 {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            s.tick();
+            core.process(&mut buf, 2, 48_000);
+            if get("scratch2_enable").get() == 0.0 {
+                break;
+            }
+        }
+        assert_eq!(get("scratch2_enable").get(), 0.0, "still scratching after letting go");
+        assert_eq!(get("play").get(), 1.0);
+    }
+
     /// The DDJ-RB mapping does what rekordbox's DDJ-RB table says (docs/re-notes/controller.md).
     #[test]
     fn ddj_rb_follows_rekordbox() {
