@@ -5,7 +5,7 @@
 <h1 align="center">rekordcraft</h1>
 
 <p align="center">
-  Prepare USB drives for Pioneer DJ players (CDJ / XDJ) — an open-source app modelled on rekordbox's Export mode, written in Rust.
+  An open-source DJ app modelled on rekordbox, written in Rust: prepare USB drives for Pioneer DJ players (CDJ / XDJ) in Export mode, or play with decks, a mixer and your DJ controller in Performance mode.
 </p>
 
 <p align="center">

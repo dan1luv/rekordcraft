@@ -5,7 +5,7 @@
 <h1 align="center">rekordcraft</h1>
 
 <p align="center">
-  Подготовка флешек для плееров Pioneer DJ (CDJ / XDJ) — открытое приложение по образцу режима Export в rekordbox, написанное на Rust.
+  Открытое DJ-приложение по образцу rekordbox, написанное на Rust: в режиме Export готовит флешки для плееров Pioneer DJ (CDJ / XDJ), в режиме Performance — деки, микшер и ваш DJ-контроллер.
 </p>
 
 <p align="center">
