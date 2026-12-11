@@ -1,4 +1,4 @@
-# Features (0.8.1)
+# Features (0.9.0)
 
 Everything rekordcraft does, in detail. Back to the [README](../README.md).
 
@@ -101,7 +101,7 @@ Everything rekordcraft does, in detail. Back to the [README](../README.md).
   - shows the playlists and tracks on the drive and its free space;
   - removes tracks or playlists from the drive;
   - Eject;
-  - warns when the drive holds a rekordbox database that rekordcraft did not write.
+  - on a drive rekordbox prepared, shows rekordbox's tracks, playlists and history; exports keep that library and back up its databases to `PIONEER/rekordbox/backup-<time>/` before the first write.
 
 The library is stored in `~/Library/Application Support/rekordcraft/` (Windows: `%APPDATA%\rekordcraft`). The project used to be called rekordrs: a library in `~/Library/Application Support/rekordrs/` is moved there on first start, and drives exported then (with `PIONEER/rekordrs.json`) are still recognised; the next export renames that file.
 

@@ -30,7 +30,9 @@
 - **Analyses tracks** on all cores: BPM and beat grid (the BPM agrees with rekordbox's on 91 % of 120 test tracks), key (Classic or Camelot), RGB / 3-band / blue waveforms and phrases (Intro, Up, Chorus …).
 - **Plays them** in a deck laid out like rekordbox's: hot cues A–H, memory cues, loops, quantize, beat jump, CDJ-style CUE, vinyl-style scrubbing, a 2 PLAYER layout with BEAT SYNC.
 - **Edits grids and phrases**: GRID EDIT and PHRASE EDIT as in rekordbox, tempo changes included.
-- **Exports to USB** in the players' own format: `export.pdb`, `exportExt.pdb` and the ANLZ files with grids, waveforms, cues, loops and phrases, plus your DJ System settings. Exporting again adds to the drive; Sync brings the drive in line with your playlists.
+- **Performance mode** (new in 0.9, early): two or four decks laid out like rekordbox's, a mixer with EQ, filter, headphones and crossfader, SYNC, keylock, slip, hot cue / loop / beat jump / key shift / PAD FX / slicer pads, Sound Color FX and beat FX, a 16-slot sampler with a sequencer, and recording the mix to WAV.
+- **DJ controllers**: runs [Mixxx](https://mixxx.org)'s own MIDI and HID mappings unchanged, so the controllers Mixxx supports work here too (about 160 mappings). A controller is picked up when it is plugged in; see [docs/controllers.md](docs/controllers.md) (in Russian). Without a controller, Mixxx's default keyboard mapping drives the decks.
+- **Exports to USB** in the players' own format: `export.pdb`, `exportExt.pdb` and the ANLZ files with grids, waveforms, cues, loops and phrases, plus your DJ System settings. Exporting again adds to the drive; Sync brings the drive in line with your playlists. A drive rekordbox prepared keeps its library.
 - **Keeps the library tidy**: missing files and auto relocate, duplicates, daily backups, history from the players.
 
 Every feature in detail: **[docs/FEATURES.md](docs/FEATURES.md)**.
@@ -67,13 +69,13 @@ Unpack `rekordcraft-<version>-windows-x64.zip` anywhere and run `rekordcraft.exe
 
 USB drives show under Devices by their letter (every drive except the system drive). The library is kept in `%APPDATA%\rekordcraft`.
 
-The Windows build is cross-compiled on a Mac and has been started under Wine, not yet on a real Windows PC — reports are welcome.
+The Windows build is cross-compiled with mingw-w64 and has been checked on a Windows laptop. Reports are welcome.
 </details>
 
 ## Before you export to a drive
 
 - **Test on a spare drive first** (see the warning above).
-- **Export writes into the drive's `PIONEER` folder.** On a drive rekordcraft exported before, it adds to what is there. On a drive that holds a rekordbox library, it **replaces that library** with rekordcraft's tracks only (the Device view warns you). Copy the `PIONEER` folder somewhere first if you want to keep it.
+- **Export writes into the drive's `PIONEER` folder.** On a drive rekordcraft exported before, it adds to what is there. On a drive that holds a rekordbox library, it **keeps that library** and adds rekordcraft's tracks to it. Before the first write it copies rekordbox's databases to `PIONEER/rekordbox/backup-<time>/`. A few fields of rekordbox's tracks are not carried over (My Tag, mix name, release date, play count), and rekordbox may no longer treat the drive as its own, so copy the `PIONEER` folder somewhere first if the library matters to you.
 - Preferences › DJ System (waveform colour and position, divisions) and the key notation go to the drive with every export.
 
 ## Status
@@ -82,6 +84,7 @@ Not done yet:
 - **Testing on a real CDJ/XDJ** — the next step. The place of the waveform divisions setting in `MYSETTING2.DAT` comes from a public description and has not been seen on a player.
 - The tag-to-track row of `exportExt.pdb` (table 4) is a guess: the reference export has none. Tag categories and tags match byte for byte.
 - No Sync Manager or LINK export.
+- Performance mode is new and has had little testing with real controllers. Still missing: FLAC recording, a keyboard editor, hot cue colours from the library, and some of rekordbox's effects. The plan is in [docs/PERFORMANCE.md](docs/PERFORMANCE.md) (in Russian).
 
 What is left to match rekordbox's look and behaviour is tracked in [docs/rekordbox-diff.md](docs/rekordbox-diff.md) (in Russian).
 
@@ -112,7 +115,10 @@ The version is set once, in the workspace `Cargo.toml`. Releases are built by Gi
   - `pdb.rs` export.pdb writer · `anlz.rs` ANLZ writer · `export.rs` the export pipeline;
   - `analysis.rs` decoding and waveforms · `beat.rs` tempo, grid and bars · `phrase.rs` phrases and `PSSI`;
   - `library.rs` the collection · `rbxml.rs` rekordbox xml import and export.
+- `crates/engine` — the audio engine: decks, mixer, effects, sampler and sequencer, one lock-free audio thread; controls are named as in Mixxx.
+- `crates/control` — MIDI and HID controllers: Mixxx's XML mappings and their JS on QuickJS.
 - `crates/app` — the egui interface.
+- `assets/controllers` — the mappings from Mixxx 2.5.6 (`scripts/sync-mixxx-controllers.sh`).
 - `docs/re-notes` — notes on the formats, from studying rekordbox 7 and the public specifications. No rekordbox code or graphics are copied; the formats are reimplemented from these descriptions.
 
 ## Thanks
