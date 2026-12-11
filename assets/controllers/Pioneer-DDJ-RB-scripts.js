@@ -100,3 +100,67 @@ PioneerDDJSB2.padLedControl = function(deck, groupNumber, shiftGroup, ledNumber,
         PioneerDDJSB2.sb2PadLedControl(deck, groupNumber, shiftGroup, ledNumber, shift, active);
     }
 };
+
+// FX1-1…3 and FX2-1…3 as rekordbox's DDJ-RB: a press turns that effect on or off (its LED
+// shows it), SHIFT and a press loads the next effect into the slot. The DDJ-SB2 mapping's
+// press only focused the effect and needed a long press to turn it on.
+PioneerDDJSB2.sb2EffectUnit = PioneerDDJSB2.EffectUnit;
+PioneerDDJSB2.EffectUnit = function(unitNumber) {
+    PioneerDDJSB2.sb2EffectUnit.call(this, unitNumber);
+    var status = 0x93 + unitNumber;
+    for (var i = 1; i <= 3; i++) {
+        (function(button, n) {
+            var effectGroup = "[EffectRack1_EffectUnit" + unitNumber + "_Effect" + n + "]";
+            var note = 0x46 + n;
+            button.disconnect();
+            button.input = function(channel, control, value, _status) {
+                if (value === 0) {
+                    return;
+                }
+                if (control === note) {
+                    script.toggleControl(effectGroup, "enabled");
+                } else {
+                    // SHIFT: the same button 28 notes up.
+                    engine.setValue(effectGroup, "next_effect", 1);
+                    engine.setValue(effectGroup, "next_effect", 0);
+                }
+            };
+            var led = function(v) {
+                midi.sendShortMsg(status, note, v > 0 ? 0x7F : 0x00);
+            };
+            engine.makeConnection(effectGroup, "enabled", led);
+            led(engine.getValue(effectGroup, "enabled"));
+        })(this.button[i], i);
+    }
+};
+
+// SHIFT + BEAT ◀: BPM auto mode, the effects follow the deck's tempo (rekordbox's AUTO).
+PioneerDDJSB2.fxAutoBeat = function(channel, control, value, status, group) {
+    if (value > 0) {
+        engine.setValue(group, "rekordcraft_tap_bpm", 0);
+    }
+};
+
+// SHIFT + BEAT ▶: BPM tap mode, the tempo is the mean interval of the last taps (rekordbox's
+// TAP); a pause of 2 s starts the count again.
+PioneerDDJSB2.fxTaps = {};
+PioneerDDJSB2.fxTapBeat = function(channel, control, value, status, group) {
+    if (value === 0) {
+        return;
+    }
+    var now = Date.now();
+    var taps = PioneerDDJSB2.fxTaps[group] || [];
+    if (taps.length > 0 && now - taps[taps.length - 1] > 2000) {
+        taps = [];
+    }
+    taps.push(now);
+    if (taps.length > 5) {
+        taps.shift();
+    }
+    PioneerDDJSB2.fxTaps[group] = taps;
+    if (taps.length >= 2) {
+        var each = (taps[taps.length - 1] - taps[0]) / (taps.length - 1);
+        var bpm = Math.min(300, Math.max(40, 60000 / each));
+        engine.setValue(group, "rekordcraft_tap_bpm", bpm);
+    }
+};

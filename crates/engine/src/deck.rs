@@ -2,7 +2,7 @@
 //! names; the audio-thread half renders the track with the tempo, loops and cue logic.
 
 use crate::control::{Behavior, ButtonMode, ConfigKey, Control, ControlId, Registry};
-use crate::dsp::{Filter, Isolator};
+use crate::dsp::Isolator;
 use crate::perform::{Notice, PerfControls, PerfState, SyncState};
 use crossbeam_queue::ArrayQueue;
 use signalsmith_stretch::Stretch;
@@ -72,6 +72,8 @@ pub struct DeckControls {
     pub fwd: Arc<Control>,
     pub back: Arc<Control>,
     pub keylock: Arc<Control>,
+    /// Play on from the start at the track's end (a sampler slot's Loop mode).
+    pub repeat: Arc<Control>,
     pub quantize: Arc<Control>,
     pub bpm: Arc<Control>,
     /// The tempo heard now: `bpm` with the pitch bend (Mixxx's name).
@@ -175,7 +177,7 @@ impl DeckControls {
             track_samples: out("track_samples"),
             end_of_track: out("end_of_track"),
             rate: ev("rate", Behavior::Pot { min: -1.0, max: 1.0, oob: true }, 0.0),
-            rate_range: ev("rateRange", Behavior::pot(0.01, 4.0), 0.08),
+            rate_range: ev("rateRange", Behavior::pot(0.01, 4.0), 0.06),
             rate_dir: ev("rate_dir", Behavior::Plain, 1.0),
             rate_ratio: ev("rate_ratio", Behavior::Plain, 1.0),
             rate_temp: [btn("rate_temp_down"), btn("rate_temp_down_small"), btn("rate_temp_up"), btn("rate_temp_up_small")],
@@ -184,6 +186,7 @@ impl DeckControls {
             fwd: btn("fwd"),
             back: btn("back"),
             keylock: tog("keylock"),
+            repeat: tog("repeat"),
             // On from the start, as rekordbox.
             quantize: ev("quantize", Behavior::TOGGLE, 1.0),
             bpm: ev("bpm", Behavior::pot(0.0, 300.0), 0.0),
@@ -302,7 +305,6 @@ pub struct Deck {
     pregain_now: f32,
     fader_now: f32,
     eq: Isolator,
-    filter: Filter,
     vu: [f32; 2],
     peak_hold: u32,
     pub(crate) perf: PerfState,
@@ -346,7 +348,6 @@ impl Deck {
             pregain_now: 1.0,
             fader_now: 1.0,
             eq: Isolator::new(48_000.0),
-            filter: Filter::new(48_000.0),
             vu: [0.0; 2],
             peak_hold: 0,
             perf: PerfState { sync: SyncState { nudge: 1.0, ..SyncState::default() }, ..PerfState::default() },
@@ -911,6 +912,10 @@ impl Deck {
                     self.pos = b - (a - self.pos) % (b - a);
                 }
             }
+            if step > 0.0 && manual.is_none() && self.pos >= (frames - 3) as f64 && self.c.repeat.get_bool() {
+                self.pos = 0.0;
+                next_click = 0;
+            }
             if self.pos >= (frames - 3) as f64 || self.pos < 0.0 {
                 if step >= 0.0 && manual.is_none() {
                     self.playing = false;
@@ -974,6 +979,9 @@ impl Deck {
                         deck.pos = a + (deck.pos - b) % (b - a);
                     }
                 }
+                if deck.pos >= (frames - 3) as f64 && deck.c.repeat.get_bool() {
+                    deck.pos = 0.0;
+                }
                 if deck.pos >= (frames - 3) as f64 {
                     input[i * 2..count * 2].fill(0.0);
                     return i;
@@ -1016,7 +1024,8 @@ impl Deck {
         self.keylock = kl;
     }
 
-    /// The channel strip before the fader: pregain, EQ, filter. What PFL hears.
+    /// The channel strip before the fader: pregain and EQ (the decks' CFX follows it, in the
+    /// engine). What PFL hears.
     pub fn strip(&mut self, buf: &mut [f32], out_rate: u32) {
         let rate = f64::from(out_rate);
         let ease = 1.0 - (-1.0 / (out_rate as f32 * 0.005)).exp();
@@ -1039,10 +1048,6 @@ impl Deck {
         self.eq.configure(rate, crate::dsp::EQ_LOW_HZ, crate::dsp::EQ_HIGH_HZ);
         if !self.eq.is_flat(gains) {
             self.eq.process(buf, gains);
-        }
-        let knob = if self.c.filter_enabled.get_bool() { self.c.filter.get() } else { 0.5 };
-        if !self.filter.is_idle(knob) {
-            self.filter.process(buf, knob, rate);
         }
     }
 

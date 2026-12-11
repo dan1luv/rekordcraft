@@ -64,8 +64,20 @@ SAMPLER, KEYBOARD, KEY SHIFT, BEAT LOOP, PAD FX2, SLICER, ACTIVE CENSOR, SEQUENC
 группа `[SamplerSequencer]`: bpm, play, rec, bars 1/2/4, quantize до 1/16, mute — битовая маска слотов, master, beat).
 Блок движка режется на ударе секвенсора, удар звучит с точностью до кадра. В панели: ● REC, ▶, SAVE (до 8
 последовательностей, `prefs.perf_sampler_seqs`), PATTERN n (серый — не сохранена, красная точка — записана
-временно), 1Bar/2Bars/4Bars с маркером позиции, MUTE и ERASE как режимы клика по слоту. Нет: режимов слота
-One Shot / Loop / Gate, Q сэмплера, SEQUENCE CALL / SEQUENCE LOAD.
+временно), 1Bar/2Bars/4Bars с маркером позиции, MUTE и ERASE как режимы клика по слоту. Нет: SEQUENCE LOAD.
+
+**Слот сэмплера (снято с живого rekordbox).** Лицо слота: сверху волна сэмпла, снизу кнопка режима
+(фиолетовая со значком: → One Shot, ⟲ Loop, пунктир — Gate; серая у пустого слота) и название; справа полоса
+громкости. Под указателем вместо названия — MUTE (`Mute`), eject и EDIT. EDIT открывает редактор слота на
+месте соседней колонки (на обе строки): One Shot | Loop | Gate, MT, SYNC (в One Shot недоступен: «Beat Sync
+error. Beat Sync is not available in Oneshot mode.»); GAIN слота и BPM слота; ←| |→ — сдвиг старта
+(«Only available for Oneshot mode»), /2, x2. Подсказки — строки `Play mode (Oneshot):`, `Play mode (Loop):`,
+`Gate mode:`, `Master Tempo:`, `Slot Sync:`, `Adjustment of playback start point:`, `Sampler Quantize:` («Quantize
+On/Off button for the sampler deck.»); значки `samplerSlot_btnOneShot/Loop/GateMode_on/off.svg`.
+В rekordcraft: всё это, кроме GAIN слота и сдвига старта («not ready yet»). Loop — управление `repeat` деки
+(в конце дорожки дальше с начала). Q — `[SamplerSequencer] quantize`: слот стартует на следующей доле
+секвенсора, если он играет, иначе ведущей (или играющей) деки; блок движка режется на этой доле, так что
+старт точен до кадра; без играющей доли — сразу. Тот же Q квантует запись секвенсора.
 
 ## PAD FX (снято с `PadFxSettings.xml`)
 
@@ -108,3 +120,76 @@ ACTIVE CENSOR: левый столбец REV ROLL, TRANS 1/4, ECHO, V.BRAKE 3/4 
   выбранный эффект (REV ROLL — `reverseroll`, TRANS 1/4, ECHO, V.BRAKE 3/4), потом трек идёт
   оттуда, где был бы. ◀ ▶ — к предыдущему или следующему участку. < > (доля эффекта) — «not ready
   yet». Участки на волне не рисуются.
+
+## Rec panel: Master Out (recording source)
+
+- rekordbox draws the Master Out selector in the Rec panel only while a controller is
+  connected (`MainComponent::MasterLevelComp::showMasterOut`). Its tooltip strings are
+  "Recording source:" / "Select a channel to be recorded."; the source labels are built from
+  ` : MASTER OUT`, ` : DECK`, ` : SAMPLER` and others (`recSourceSelector`,
+  `setRecInputChannel`).
+- rekordcraft: the menu offers Master Out, Deck 1–2 (1–4 with four decks) and Sampler. The
+  engine (`Engine::set_record_source`) records the chosen channel after its fader instead of
+  the master; the choice is fixed when recording starts. Without a controller the master is
+  recorded.
+
+## MIX POINT LINK
+
+- Classes `MixPointLinkComp`, `DjPlayerMixPointLink`; commands MixPointLink Set, Silent,
+  Deck Select, CueSelect Back/Next, Exit, Panel; settings MixPointLinkEnable,
+  MixPointLinkBpmSyncAutoChange, MixPointLinkShowBeatGrid, MixPointLinkShowTimeScale,
+  MixPointLinkZoomOutLimit.
+- Panel (seen live, the second top-bar icon): it takes the enlarged waveforms' place and is
+  taller. Toolbar: MIX IN | MIX OUT, MIX POINT SELECT < >, SILENT (crossed-out waveform icon)
+  with – EDIT, ↔ (toggle Mix In / Mix Out), MIX POINT LINK. Each deck lane has its number and
+  a `[ ]` pill (lit when that deck has the MIX IN / MIX OUT point; a click clears it); a time
+  ruler and scroll bar run above the lanes; "MIX IN :" and "MIX OUT :" under them. The play
+  position sits at the lane's left edge.
+- rekordcraft (`crates/app/src/perform/mpl.rs`): points come from the deck's hot and memory
+  cues (< > or a click near a cue marker), with rekordbox's error messages. MIX POINT LINK
+  turns BEAT SYNC on for both decks and starts the paused MIX IN deck when its point is due
+  (at the MIX OUT deck's speed), so both points arrive together; SILENT mutes it until its
+  point; the link ends there. The MIX IN lane shows where that deck will be. Not done: the
+  time ruler and scroll bar, SILENT EDIT, the Preferences > Controller > MIX POINT LINK
+  settings and controller mapping.
+
+## Руководство rekordbox 7.2.14 (PDF, глава PERFORMANCE, стр. 121–221; настройки 223–244)
+
+Прочитано 2026-12-11. Ниже то, что меняет или дополняет снятое с живого rekordbox.
+
+**Сэмплер (стр. 139, 188–192). Исправлено по руководству:**
+- Клик по кнопке играющего слота запускает его **с начала заново** (и в One Shot, и в Loop). Останавливает **Shift+клик**. Раньше у нас повторный клик останавливал.
+- Значок mute под указателем **глушит звук слота**. Это не MUTE секвенции, который есть только в режиме [Sequence MUTE mode].
+- **Q сэмплера работает только для слотов в Loop**: «The Quantize function is only enabled in sampler slots which are set to [Play mode (Loop)]».
+- **В секвенцию пишутся только слоты в One Shot**: «Recording a sequence is only possible for sampler slots in [Play mode (Oneshot)]».
+
+**Сэмплер. Ещё не сделано:**
+- Смена банка не останавливает игру. Слот прошлого банка играет в фоне, его серый индикатор уровня бежит. Запуск того же места в новом банке останавливает фоновый слот. У нас сейчас по одному плееру на место, и при смене банка трек меняется.
+- Кнопка Play сэмплерной деки: Shift+клик останавливает все слоты.
+- Цвет кнопок слотов: Preferences > View > Color > SAMPLER color, «Sync with Frequency». Цвет можно выбрать правым кликом.
+- В Gate при отпускании воспроизведение ставится на паузу («pauses»).
+- Тип слота можно сменить в списке треков: правый клик > [Track Type].
+- Режим Q для HOT CUE / LOOP / SAMPLER(LOOP) выбирается в Preferences > Controller > Others > [Mode]:
+  - галочка: срабатывает сразу, позиция сдвигается так, чтобы доля не сбилась;
+  - без галочки: срабатывает на следующей доле, как у нас.
+- Слотов сэмплера 16, вместе с OSC — 20. Есть переключатель Sampler / OSC sampler.
+- SEQUENCE LOAD: панель секвенсора перетаскивают на деку, трек называется «PATTERN *(*)». Можно запускать по кругу (Preferences > Controller > Sampler > Sequence Load).
+- SEQ. CALL: повторный клик по тому же пэду играет с начала, Shift+клик — пауза.
+- CAPTURE: петлю или диапазон слайсера перетаскивают в слот. Слайсер раскладывается на 8 слотов половины сэмплера. Файлы ложатся в [Sampler] > [Capture].
+
+**Дека (стр. 124–126, 150–165). Не сделано:**
+- **Шаг [+]/[-] темпа зависит от диапазона:** 0,02 % на ±6, 0,04 % на ±10 и ±16, 0,5 % на WIDE. У нас шаг 0,1 BPM. Нужно сверить с живым rekordbox.
+- Двойной клик по проценту на плато сбрасывает темпо (tempo reset). При −100 % воспроизведение стоит.
+- SYNC RATE в панели трека: [x 1] → [x 2] → [x 1/2]. x2 пропускается, если темп уйдёт за +100 %. На мастер-деке не показывается.
+- BEAT JUMP: FINE (5 мс), 1/8, 1/4, 1/2, затем 1…128 долей. У нас только 1…128.
+- KEY SHIFT: значения −12…+12, а также KEY SYNC, SEMITONE UP/DOWN и KEY RESET на пэдах.
+- MEMORY CUE: до 10 точек на трек. Цвет метки, комментарий правым кликом, петля становится активной (красной).
+- HOT CUE: до 16 на трек. Правый клик открывает комментарий и цвет. Клик во время петли сохраняет HOT CUE LOOP.
+- Cue Point Sampler: удерживать CUE — играет, отпустить — возврат на точку cue.
+- Конвертация Memory Cue в Hot Cue: правый клик по треку.
+- Analysis Lock: замок в панели GRID EDIT.
+
+**MIX POINT LINK (стр. 217–221, 237).** Подтверждено руководством то, что уже сделано. Ещё нет:
+- шкалы с рамкой обзора (её двигают мышью, колесо меняет масштаб);
+- настроек: авто-переключение MIX IN/OUT, точка по умолчанию, время, сетка, авто BEAT→BPM SYNC, ограничение масштаба;
+- рамки и метки на большом волновом виде.

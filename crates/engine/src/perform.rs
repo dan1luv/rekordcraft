@@ -36,6 +36,9 @@ pub struct PerfControls {
     pub sync_leader: Arc<Control>,
     /// 0 off, 1 follower, 2 implicit leader, 3 explicit leader.
     pub sync_mode: Arc<Control>,
+    /// SYNC RATE: 1 follows the leader at the closest of half, same or double its tempo; 2 or
+    /// 0.5 (rekordbox's ×2, ×½) at double or half of it.
+    pub sync_rate: Arc<Control>,
     pub beatsync: Arc<Control>,
     pub beatsync_tempo: Arc<Control>,
     pub beatsync_phase: Arc<Control>,
@@ -95,6 +98,7 @@ impl PerfControls {
             sync_enabled: tog("sync_enabled"),
             sync_leader: ev("sync_leader", Behavior::Plain, 0.0),
             sync_mode: out("sync_mode"),
+            sync_rate: ev("sync_rate", Behavior::Plain, 1.0),
             beatsync: btn("beatsync"),
             beatsync_tempo: btn("beatsync_tempo"),
             beatsync_phase: btn("beatsync_phase"),

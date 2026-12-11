@@ -7,12 +7,14 @@ use std::f64::consts::PI;
 /// Transposed direct form II biquad, one per stereo channel.
 #[derive(Clone, Copy, Default)]
 pub struct Biquad {
-    b0: f32,
-    b1: f32,
-    b2: f32,
-    a1: f32,
-    a2: f32,
-    z: [[f32; 2]; 2],
+    // f64: near the ends of the range (a few Hz, or close to Nyquist) f32 coefficients and
+    // state are too coarse and the filter hisses and crackles.
+    b0: f64,
+    b1: f64,
+    b2: f64,
+    a1: f64,
+    a2: f64,
+    z: [[f64; 2]; 2],
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -40,20 +42,21 @@ impl Biquad {
             Shape::HighPass => ((1.0 + c) / 2.0, -(1.0 + c), (1.0 + c) / 2.0),
             Shape::AllPass => (1.0 - alpha, -2.0 * c, 1.0 + alpha),
         };
-        self.b0 = (b0 / a0) as f32;
-        self.b1 = (b1 / a0) as f32;
-        self.b2 = (b2 / a0) as f32;
-        self.a1 = (-2.0 * c / a0) as f32;
-        self.a2 = ((1.0 - alpha) / a0) as f32;
+        self.b0 = b0 / a0;
+        self.b1 = b1 / a0;
+        self.b2 = b2 / a0;
+        self.a1 = -2.0 * c / a0;
+        self.a2 = (1.0 - alpha) / a0;
     }
 
     #[inline]
     pub fn tick(&mut self, ch: usize, x: f32) -> f32 {
         let z = &mut self.z[ch];
+        let x = f64::from(x);
         let y = self.b0 * x + z[0];
         z[0] = self.b1 * x - self.a1 * y + z[1];
         z[1] = self.b2 * x - self.a2 * y;
-        y
+        y as f32
     }
 
     pub fn reset(&mut self) {
@@ -193,6 +196,11 @@ impl Filter {
     }
 
     pub fn process(&mut self, buf: &mut [f32], knob: f64, rate: f64) {
+        self.process_q(buf, knob, rate, BUTTERWORTH_Q);
+    }
+
+    /// As [`Filter::process`], with the filters' Q (CFX's PARAM: the resonance).
+    pub fn process_q(&mut self, buf: &mut [f32], knob: f64, rate: f64, q: f64) {
         if rate != self.rate {
             self.rate = rate;
             self.lp.reset();
@@ -208,7 +216,8 @@ impl Filter {
             }
             let (lp, hp) = filter_cutoffs(self.knob);
             let want = if (self.knob - 0.5).abs() < 0.01 { 0.0 } else { 1.0 };
-            let wet_to = if want > self.wet { (self.wet + wet_step).min(1.0) } else { (self.wet - wet_step).max(0.0) };
+            // Toward `want`, and held there (it used to step off 1 and back every block: a buzz).
+            let wet_to = if want > self.wet { (self.wet + wet_step).min(1.0) } else { (self.wet - wet_step).max(want) };
             let (w0, w1) = (self.wet, wet_to);
             self.wet = wet_to;
             if w0 == 0.0 && w1 == 0.0 {
@@ -216,8 +225,8 @@ impl Filter {
                 self.hp.reset();
                 continue;
             }
-            self.lp.set(Shape::LowPass, lp.unwrap_or(rate * 0.49), BUTTERWORTH_Q, rate);
-            self.hp.set(Shape::HighPass, hp.unwrap_or(FILTER_MIN_HZ), BUTTERWORTH_Q, rate);
+            self.lp.set(Shape::LowPass, lp.unwrap_or(rate * 0.49), q, rate);
+            self.hp.set(Shape::HighPass, hp.unwrap_or(FILTER_MIN_HZ), q, rate);
             let n = (block.len() / 2).max(1) as f32;
             for (i, fr) in block.chunks_exact_mut(2).enumerate() {
                 let w = w0 + (w1 - w0) * (i as f32 / n);

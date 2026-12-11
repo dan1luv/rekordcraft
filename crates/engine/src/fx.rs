@@ -99,7 +99,7 @@ const fn beats(name: &'static str, short: &'static str, index: usize) -> Param {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Kind {
+pub(crate) enum Kind {
     Echo,
     Reverb,
     Filter,
@@ -132,6 +132,15 @@ impl Manifest {
     /// The beat-synced parameter, if the effect has one.
     pub fn beat_param(&self) -> Option<usize> {
         self.params.iter().position(|p| p.beats)
+    }
+
+    /// For an effect without a beat: the parameter the BEAT ◀ ▶ buttons set in percent (as
+    /// rekordbox's REVERB amount), the first one the LEVEL/DEPTH knob doesn't move.
+    pub fn pct_param(&self) -> Option<usize> {
+        if self.beat_param().is_some() {
+            return None;
+        }
+        self.params.iter().position(|p| p.link == Link::None)
     }
 }
 
@@ -282,7 +291,7 @@ pub fn effect(n: f64) -> Option<&'static Manifest> {
 
 pub struct SlotControls {
     /// rekordcraft's beat − / + (rekordbox's FX BEAT buttons): step the beat value, or the
-    /// level by 10 % for effects that don't keep time.
+    /// setting in percent (`Manifest::pct_param`) by 10 % for effects that don't keep time.
     pub beats_down: Arc<Control>,
     pub beats_up: Arc<Control>,
     pub group: String,
@@ -315,6 +324,9 @@ pub struct UnitControls {
     /// PAD FX units only: a release echo is on. The deck's own sound fades out over a beat and
     /// only the echo goes on (rekordbox's release FX ECHO).
     pub release: Arc<Control>,
+    /// rekordbox's beat FX tempo mode: 0 is BPM auto mode (the routed deck's tempo), above
+    /// 0 the tempo tapped in BPM tap mode.
+    pub tap_bpm: Arc<Control>,
     /// `group_X_enable` for each of [`ROUTES`].
     pub routes: Vec<Arc<Control>>,
     pub slots: Vec<SlotControls>,
@@ -374,6 +386,7 @@ impl FxControls {
                     clear: r.add(&g, "clear", PUSH, 0.0, true),
                     focused: r.add(&g, "focused_effect", Behavior::Button { mode: ButtonMode::Toggle, states: 4 }, 0.0, false),
                     release: r.add(&g, "rekordcraft_release", TOGGLE, 0.0, false),
+                    tap_bpm: r.add(&g, "rekordcraft_tap_bpm", Behavior::Plain, 0.0, false),
                     // Unit 1 starts on deck 1 and unit 2 on deck 2, as in Mixxx.
                     routes: ROUTES
                         .iter()
@@ -547,14 +560,14 @@ fn limit(x: f32) -> f32 {
 
 /// What a slot needs to know about the sound it works on.
 #[derive(Clone, Copy)]
-struct Ctx {
-    rate: f64,
+pub(crate) struct Ctx {
+    pub(crate) rate: f64,
     /// Frames per beat (the routed deck's tempo; 120 BPM without one).
-    beat: f64,
+    pub(crate) beat: f64,
 }
 
 /// One slot's state: the memory of every effect, so any can be loaded.
-struct Slot {
+pub(crate) struct Slot {
     kind: Option<Kind>,
     /// Enable ramp, 0 (off) to 1 (on).
     ramp: f32,
@@ -584,7 +597,7 @@ struct Slot {
 }
 
 impl Slot {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Slot {
             kind: None,
             ramp: 0.0,
@@ -611,7 +624,7 @@ impl Slot {
     }
 
     /// Back to silence, as when an effect is loaded.
-    fn reset(&mut self) {
+    pub(crate) fn reset(&mut self) {
         self.ring.clear();
         self.reverb.clear();
         self.pitch.reset();
@@ -643,7 +656,7 @@ impl Slot {
         *s
     }
 
-    fn process(&mut self, kind: Kind, p: &[f64; PARAMS], b: &[bool; BUTTONS], buf: &mut [f32], ctx: Ctx) {
+    pub(crate) fn process(&mut self, kind: Kind, p: &[f64; PARAMS], b: &[bool; BUTTONS], buf: &mut [f32], ctx: Ctx) {
         let rate = ctx.rate;
         let beats = |v: f64| BEATS[(v * (BEATS.len() - 1) as f64).round().clamp(0.0, (BEATS.len() - 1) as f64) as usize];
         match kind {
@@ -980,11 +993,12 @@ impl FxCore {
                             let i = (sc.params[b].get() * steps).round();
                             sc.params[b].publish((i + by).clamp(0.0, steps) / steps);
                         }
-                        None if m.is_some() => {
-                            sc.meta.publish((((sc.meta.get() * 10.0).round() + by).clamp(0.0, 10.0)) / 10.0);
-                            self.apply_links(u, s);
+                        None => {
+                            // rekordbox's percentage, in 10 % steps; the knob's depth stays.
+                            if let Some(k) = m.and_then(|m| m.pct_param()) {
+                                sc.params[k].publish((((sc.params[k].get() * 10.0).round() + by).clamp(0.0, 10.0)) / 10.0);
+                            }
                         }
-                        None => {}
                     }
                 } else {
                     continue;
@@ -1131,6 +1145,9 @@ impl FxCore {
 
     fn run(&mut self, u: usize, io: &mut [f32], rate: u32, beat: Option<f64>) {
         let n = io.len();
+        // BPM tap mode: the tapped tempo in place of the deck's.
+        let tap = self.c.units[u].tap_bpm.get();
+        let beat = if tap > 0.0 { Some(f64::from(rate) * 60.0 / tap) } else { beat };
         let ctx = Ctx { rate: f64::from(rate), beat: beat.unwrap_or(f64::from(rate) * 0.5) };
         let ease = 1.0 - (-1.0 / (rate as f32 * 0.01)).exp();
         self.dry[..n].copy_from_slice(io);

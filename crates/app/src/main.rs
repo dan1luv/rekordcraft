@@ -232,6 +232,20 @@ pub struct Prefs {
     /// The SAMPLER panel is shown (rekordbox's Show/Hide Sampler panel; hidden at first).
     #[serde(default)]
     pub perf_show_sampler: bool,
+    /// The MIX POINT LINK panel is shown in place of the enlarged waveforms.
+    #[serde(default)]
+    pub perf_show_mpl: bool,
+    /// SYNC RATE (×1 / ×2 / ×½) is hidden on the decks (Preferences › View › Layout ›
+    /// Display SYNC RATE, on at first).
+    #[serde(default)]
+    pub perf_hide_sync_rate: bool,
+    /// Preferences › View › Layout › PAD Mode: None is Auto (the PAD Display once a DJ
+    /// controller is connected), else the PAD Display (true) or the LIST Display (false).
+    #[serde(default)]
+    pub perf_pad_display: Option<bool>,
+    /// The CFX row's mode, bank, effects and PARAM.
+    #[serde(default)]
+    pub perf_cfx: perform::CfxPrefs,
     /// The sampler's four banks of 16 slots: track ids, 0 for an empty slot.
     #[serde(default)]
     pub perf_sampler: Vec<u32>,
@@ -247,6 +261,20 @@ pub struct Prefs {
     /// Slot SYNC, one bit per slot of the four banks: the sample plays at the sampler's tempo.
     #[serde(default)]
     pub perf_sampler_slot_sync: u64,
+    /// Slot play modes, a bit per slot of the four banks: Loop (else One Shot), Gate, and
+    /// Master Tempo turned off (it is on at first, as rekordbox's).
+    #[serde(default)]
+    pub perf_sampler_loop: u64,
+    #[serde(default)]
+    pub perf_sampler_gate: u64,
+    #[serde(default)]
+    pub perf_sampler_mt_off: u64,
+    /// The slot BPM's /2 and x2, per slot of the four banks: the file's BPM times 2^n.
+    #[serde(default)]
+    pub perf_sampler_bpm_shift: Vec<i8>,
+    /// The sampler's Q: slots start on the next beat, and the sequencer records on its grid.
+    #[serde(default)]
+    pub perf_sampler_q: bool,
     /// MASTER: the sampler deck leads the decks' sync.
     #[serde(default)]
     pub perf_sampler_master: bool,
@@ -513,11 +541,20 @@ impl Default for Prefs {
             perf_hide_mixer: false,
             perf_hide_rec: false,
             perf_show_sampler: false,
+            perf_show_mpl: false,
+            perf_hide_sync_rate: false,
+            perf_pad_display: None,
+            perf_cfx: Default::default(),
             perf_sampler: Vec::new(),
             perf_sampler_bank: 0,
             perf_sampler_bpm: 120.0,
             perf_sampler_sync: false,
             perf_sampler_slot_sync: 0,
+            perf_sampler_loop: 0,
+            perf_sampler_gate: 0,
+            perf_sampler_mt_off: 0,
+            perf_sampler_bpm_shift: Vec::new(),
+            perf_sampler_q: false,
             perf_sampler_master: false,
             perf_sampler_bars: 1,
             perf_sampler_pattern: 0,
@@ -1248,6 +1285,18 @@ impl App {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(egui::RichText::new(chrono::Local::now().format("%H:%M").to_string()).font(theme::bold(11.0)).color(theme::TEXT));
                 ui.add_space(10.0);
+                // As rekordbox on a laptop: the battery's charge, then its gauge.
+                if let Some(pct) = battery_percent() {
+                    let (r, _) = ui.allocate_exact_size(egui::vec2(52.0, 14.0), egui::Sense::hover());
+                    let p = ui.painter();
+                    let body = egui::Rect::from_min_size(egui::pos2(r.right() - 22.0, r.center().y - 4.5), egui::vec2(19.0, 9.0));
+                    p.rect_stroke(body, 1.0, egui::Stroke::new(1.0, egui::Color32::from_gray(0x60)), egui::StrokeKind::Inside);
+                    p.rect_filled(egui::Rect::from_min_size(egui::pos2(body.right(), body.center().y - 2.0), egui::vec2(1.5, 4.0)), 0.0, egui::Color32::from_gray(0x60));
+                    let fill = body.shrink(1.5);
+                    p.rect_filled(egui::Rect::from_min_size(fill.min, egui::vec2(fill.width() * f32::from(pct) / 100.0, fill.height())), 0.0, egui::Color32::WHITE);
+                    p.text(egui::pos2(body.left() - 5.0, r.center().y), egui::Align2::RIGHT_CENTER, format!("{pct}%"), theme::bold(11.0), theme::TEXT);
+                    ui.add_space(10.0);
+                }
                 cpu_graph(ui, audio::cpu_load());
                 ui.add_space(10.0);
                 self.level_meter(ui);
@@ -1256,13 +1305,28 @@ impl App {
                 ui.add_space(10.0);
                 self.pc_master_out_icon(ui);
                 ui.add_space(10.0);
-                let gear = egui::Button::new(egui::RichText::new("⚙").size(15.0).color(theme::TEXT)).frame(false);
-                if ui.add(gear).on_hover_text("Preferences").clicked() {
+                // rekordbox's gear: flat and white (the font's ⚙ draws as a coloured emoji).
+                let (gr, gresp) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::click());
+                {
+                    let p = ui.painter();
+                    let c = gr.center();
+                    let col = if gresp.hovered() { egui::Color32::WHITE } else { egui::Color32::from_gray(0xe6) };
+                    for k in 0..8 {
+                        let a = k as f32 * std::f32::consts::TAU / 8.0;
+                        let d = egui::vec2(a.cos(), a.sin());
+                        let n = egui::vec2(-d.y, d.x);
+                        let pts = vec![c + d * 5.5 - n * 2.2, c + d * 8.5 - n * 1.6, c + d * 8.5 + n * 1.6, c + d * 5.5 + n * 2.2];
+                        p.add(egui::Shape::convex_polygon(pts, col, egui::Stroke::NONE));
+                    }
+                    p.circle_stroke(c, 4.6, egui::Stroke::new(3.2, col));
+                }
+                if gresp.on_hover_text("Preferences").clicked() {
                     self.open_preferences();
                 }
                 ui.add_space(10.0);
-                let info = egui::Button::new(egui::RichText::new("ⓘ").size(14.0).color(theme::TEXT)).frame(false);
-                egui::containers::menu::MenuButton::from_button(info).ui(ui, |ui| {
+                // rekordbox's information icon: a white hexagon with a black "i".
+                let info = egui::Button::new(egui::RichText::new("   ").size(14.0)).frame(false);
+                let (info_resp, _) = egui::containers::menu::MenuButton::from_button(info).ui(ui, |ui| {
                     ui.set_min_width(360.0);
                     ui.label(egui::RichText::new("Messages").color(theme::DIM));
                     egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
@@ -1277,11 +1341,22 @@ impl App {
                         }
                     });
                 });
+                {
+                    let c = info_resp.rect.center();
+                    let col = if info_resp.hovered() { egui::Color32::WHITE } else { egui::Color32::from_gray(0xe8) };
+                    let pts: Vec<egui::Pos2> = (0..6).map(|k| {
+                        let a = std::f32::consts::FRAC_PI_3 * k as f32 - std::f32::consts::FRAC_PI_2;
+                        c + egui::vec2(a.cos(), a.sin()) * 8.0
+                    }).collect();
+                    ui.painter().add(egui::Shape::convex_polygon(pts, col, egui::Stroke::NONE));
+                    ui.painter().circle_filled(c + egui::vec2(0.0, -3.6), 1.3, egui::Color32::BLACK);
+                    ui.painter().line_segment([c + egui::vec2(0.0, -1.2), c + egui::vec2(0.0, 4.2)], egui::Stroke::new(2.0, egui::Color32::BLACK));
+                }
                 if self.performance() {
                     // rekordbox's MIDI and PAD (controller learn and the pad editor), dim.
                     ui.add_space(14.0);
                     for (label, tip) in [("MIDI", "MIDI learn is not ready yet: Preferences › Controller has the mappings"), ("PAD", "The pad editor is not ready yet")] {
-                        ui.label(egui::RichText::new(label).font(theme::bold(9.5)).color(egui::Color32::from_gray(0x55))).on_hover_text(tip);
+                        ui.label(egui::RichText::new(label).font(theme::bold(10.5)).color(egui::Color32::from_gray(0x40))).on_hover_text(tip);
                         ui.add_space(8.0);
                     }
                 }
@@ -1788,4 +1863,32 @@ impl eframe::App for App {
             ctx.request_repaint_after(std::time::Duration::from_secs(1));
         }
     }
+}
+
+/// The battery's charge in percent, read with `pmset` in the background about once a
+/// minute; `None` on a Mac without a battery and on other systems.
+fn battery_percent() -> Option<u8> {
+    use std::sync::{Mutex, OnceLock};
+    static STATE: OnceLock<Mutex<(Option<std::time::Instant>, Option<u8>)>> = OnceLock::new();
+    let st = STATE.get_or_init(|| Mutex::new((None, None)));
+    let mut g = st.lock().ok()?;
+    let due = g.0.is_none_or(|t| t.elapsed() > std::time::Duration::from_secs(60));
+    if due && cfg!(target_os = "macos") {
+        g.0 = Some(std::time::Instant::now());
+        std::thread::spawn(|| {
+            let out = std::process::Command::new("/usr/bin/pmset").args(["-g", "batt"]).output().ok();
+            let pct = out.and_then(|o| {
+                let t = String::from_utf8_lossy(&o.stdout).to_string();
+                let i = t.find('%')?;
+                let start = t[..i].rfind(|c: char| !c.is_ascii_digit())? + 1;
+                t[start..i].parse::<u8>().ok()
+            });
+            if let Some(m) = STATE.get() {
+                if let Ok(mut g) = m.lock() {
+                    g.1 = pct;
+                }
+            }
+        });
+    }
+    g.1
 }
