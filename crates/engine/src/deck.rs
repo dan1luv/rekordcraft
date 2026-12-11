@@ -178,7 +178,9 @@ impl DeckControls {
             end_of_track: out("end_of_track"),
             rate: ev("rate", Behavior::Pot { min: -1.0, max: 1.0, oob: true }, 0.0),
             rate_range: ev("rateRange", Behavior::pot(0.01, 4.0), 0.06),
-            rate_dir: ev("rate_dir", Behavior::Plain, 1.0),
+            // As a CDJ and rekordbox (and Mixxx by default): the tempo fader up (rate +1, as
+            // the controller scripts send it) is slower, down faster.
+            rate_dir: ev("rate_dir", Behavior::Plain, -1.0),
             rate_ratio: ev("rate_ratio", Behavior::Plain, 1.0),
             rate_temp: [btn("rate_temp_down"), btn("rate_temp_down_small"), btn("rate_temp_up"), btn("rate_temp_up_small")],
             rate_perm: [btn("rate_perm_down"), btn("rate_perm_down_small"), btn("rate_perm_up"), btn("rate_perm_up_small")],

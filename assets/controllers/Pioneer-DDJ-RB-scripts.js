@@ -164,3 +164,12 @@ PioneerDDJSB2.fxTapBeat = function(channel, control, value, status, group) {
         engine.setValue(group, "rekordcraft_tap_bpm", bpm);
     }
 };
+
+// At start, ask the DDJ-RB where its knobs and faders are, so the app follows them from the
+// first moment instead of only once each is moved. The DDJ-SB2's request (9B 09 7F) gets no
+// answer from a DDJ-RB; Pioneer's SysEx request with the DDJ-RB's model code (00 0E) does.
+PioneerDDJSB2.sb2Init = PioneerDDJSB2.init;
+PioneerDDJSB2.init = function(id) {
+    PioneerDDJSB2.sb2Init(id);
+    midi.sendSysexMsg([0xF0, 0x00, 0x40, 0x05, 0x00, 0x00, 0x00, 0x0E, 0x00, 0x03, 0x01, 0xF7], 12);
+};
