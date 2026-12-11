@@ -3476,8 +3476,8 @@
                 </options>
             </control>
             <control>
-                <group>[EffectRack1_EffectUnit1]</group>
-                <key>super1</key>
+                <group>[EffectRack1_EffectUnit1_Effect1]</group>
+                <key>meta</key>
                 <description>FX1 level/depth, Knob: LEVEL/DEPTH</description>
                 <status>0xB4</status>
                 <midino>0x02</midino>
@@ -3486,8 +3486,8 @@
                 </options>
             </control>
             <control>
-                <group>[EffectRack1_EffectUnit2]</group>
-                <key>super1</key>
+                <group>[EffectRack1_EffectUnit2_Effect1]</group>
+                <key>meta</key>
                 <description>FX2 level/depth, Knob: LEVEL/DEPTH</description>
                 <status>0xB5</status>
                 <midino>0x02</midino>
@@ -3856,8 +3856,8 @@
                 </options>
             </control>
             <control>
-                <group>[EffectRack1_EffectUnit1]</group>
-                <key>super1</key>
+                <group>[EffectRack1_EffectUnit1_Effect1]</group>
+                <key>meta</key>
                 <description>FX1 level/depth, Knob: SHIFT + FX1 LEVEL/DEPTH</description>
                 <status>0xB4</status>
                 <midino>0x12</midino>
@@ -3866,13 +3866,53 @@
                 </options>
             </control>
             <control>
-                <group>[EffectRack1_EffectUnit2]</group>
-                <key>super1</key>
+                <group>[EffectRack1_EffectUnit2_Effect1]</group>
+                <key>meta</key>
                 <description>FX2 level/depth, Knob: SHIFT + FX2 LEVEL/DEPTH</description>
                 <status>0xB5</status>
                 <midino>0x12</midino>
                 <options>
                     <normal />
+                </options>
+            </control>
+            <control>
+                <group>[EffectRack1_EffectUnit1]</group>
+                <key>PioneerDDJSB2.fxAutoBeat</key>
+                <description>FX1AutoBeat, Button: left SHIFT &amp; BEAT ◀ (BPM auto mode)</description>
+                <status>0x94</status>
+                <midino>0x66</midino>
+                <options>
+                    <script-binding />
+                </options>
+            </control>
+            <control>
+                <group>[EffectRack1_EffectUnit1]</group>
+                <key>PioneerDDJSB2.fxTapBeat</key>
+                <description>FX1TapBeat, Button: left SHIFT &amp; BEAT ▶ (BPM tap mode)</description>
+                <status>0x94</status>
+                <midino>0x6B</midino>
+                <options>
+                    <script-binding />
+                </options>
+            </control>
+            <control>
+                <group>[EffectRack1_EffectUnit2]</group>
+                <key>PioneerDDJSB2.fxAutoBeat</key>
+                <description>FX2AutoBeat, Button: right SHIFT &amp; BEAT ◀ (BPM auto mode)</description>
+                <status>0x95</status>
+                <midino>0x66</midino>
+                <options>
+                    <script-binding />
+                </options>
+            </control>
+            <control>
+                <group>[EffectRack1_EffectUnit2]</group>
+                <key>PioneerDDJSB2.fxTapBeat</key>
+                <description>FX2TapBeat, Button: right SHIFT &amp; BEAT ▶ (BPM tap mode)</description>
+                <status>0x95</status>
+                <midino>0x6B</midino>
+                <options>
+                    <script-binding />
                 </options>
             </control>
             <control>

@@ -326,9 +326,36 @@ impl App {
             check(ui, &mut s.all_tracks_in_playlists, "Display All Tracks in the Playlists");
             check(ui, &mut s.tree_counts, "Display the number of tracks in a playlist on the Tree View");
             ui.separator();
+            sub(ui, "Performance");
+            let mut show = !self.prefs.perf_hide_sync_rate;
+            if check(ui, &mut show, "Display SYNC RATE when the Beat Sync function is on") {
+                self.prefs.perf_hide_sync_rate = !show;
+            }
+            ui.separator();
             sub(ui, "Phrases");
             check(ui, &mut s.phrase_enlarged, "Phrase on the enlarged waveform");
             check(ui, &mut s.phrase_overview, "Phrase on the full waveform");
+        });
+        // rekordbox's PAD Mode: Auto switches to the PAD Display when a DJ controller is
+        // connected; Custom picks LIST Display or PAD Display.
+        card(ui, "PAD Mode", |ui| {
+            let pd = &mut self.prefs.perf_pad_display;
+            let mut custom = pd.is_some();
+            radio(ui, &mut custom, false, "Auto");
+            radio(ui, &mut custom, true, "Custom");
+            if custom != pd.is_some() {
+                *pd = custom.then_some(false);
+            }
+            ui.add_enabled_ui(custom, |ui| {
+                let cur = if *pd == Some(true) { "PAD Display" } else { "LIST Display" };
+                dropdown(ui, "pad-display", cur, |ui| {
+                    for (v, label) in [(false, "LIST Display"), (true, "PAD Display")] {
+                        if ui.selectable_label(*pd == Some(v), label).clicked() {
+                            *pd = Some(v);
+                        }
+                    }
+                });
+            });
         });
     }
 

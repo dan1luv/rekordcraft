@@ -190,6 +190,10 @@ fn color_at(a: &Analysis, t: f64, color: WaveColor) -> Color32 {
     Color32::from_rgb(mixc(c0.r(), c1.r()), mixc(c0.g(), c1.g()), mixc(c0.b(), c1.b()))
 }
 
+/// Most samples under one column for which the close-up shows the bare signal peaks (about
+/// 5 ms at 44.1 kHz); wider columns are eased with their neighbours.
+const SHARP_SAMPLES: usize = 220;
+
 /// The BLUE and RGB close-up as rekordbox draws it, from the audio itself: each half-point
 /// column spans the lowest to the highest sample under it (joined to the column before), so
 /// at the default zoom the waveform is a dense mirrored shape with spiky kicks, and zoomed in
@@ -228,7 +232,21 @@ fn signal(p: &egui::Painter, rect: Rect, mid: f32, half: f32, wd: &crate::wave::
             continue;
         }
         let (i0, i1) = (((t0.max(0.0)) * r) as usize, (((t0 + span) * r) as usize).clamp(0, n));
-        if zoomed_out || i1.saturating_sub(i0) > 64 {
+        if i1.saturating_sub(i0) > 64 && i1 - i0 <= SHARP_SAMPLES {
+            // The loudest of the mono signal under the column, unsmoothed: at the default
+            // zoom rekordbox's waveform is a comb of thin lines, one per half cycle of the bass,
+            // with black between them where the signal crosses zero.
+            // Taken over a short stretch in the middle of the column, so the zero crossings
+            // stay black as there.
+            let c = (i0 + i1) / 2;
+            let short = (c.saturating_sub(8)..(c + 8).min(n)).fold(0f32, |m, i| m.max(mono_at(i).abs()));
+            // The column's own peak sets the outline; the short stretch only cuts it down
+            // towards the crossings, so the kicks keep their shape.
+            let full = (i0..i1).fold(0f32, |m, i| m.max(mono_at(i).abs())).max(1e-9);
+            let m = full * (short / full).sqrt();
+            cols.push((t0, -m, m));
+            prev = None;
+        } else if zoomed_out || i1.saturating_sub(i0) > 64 {
             let m = wd.peak(t0, t0 + span);
             cols.push((t0, -m, m));
             prev = None;
@@ -248,7 +266,7 @@ fn signal(p: &egui::Painter, rect: Rect, mid: f32, half: f32, wd: &crate::wave::
             cols.push((t0, lo, hi));
         }
     }
-    if zoomed_out && cols.len() >= 3 {
+    if span * r > SHARP_SAMPLES as f64 && cols.len() >= 3 {
         let peaks: Vec<f32> = cols.iter().map(|c| c.2).collect();
         for i in 1..cols.len() - 1 {
             let m = 0.25 * (peaks[i - 1] + 2.0 * peaks[i] + peaks[i + 1]);
@@ -367,7 +385,7 @@ pub fn list_thumb(p: &egui::Painter, r: Rect, t: &[u8], color: WaveColor) {
     let blue = color == WaveColor::Blue && has_blue;
     let n = cols.len();
     let pts = (0..n).map(|i| {
-        let (a, b) = (i.saturating_sub(2), (i + 3).min(n));
+        let (a, b) = (i.saturating_sub(1), (i + 2).min(n));
         let k = (b - a) as f32;
         let (h, col) = if blue {
             let white = cols[a..b].iter().map(|c| f32::from(c[5])).sum::<f32>() / k / 7.0;
@@ -380,10 +398,10 @@ pub fn list_thumb(p: &egui::Painter, r: Rect, t: &[u8], color: WaveColor) {
                 }
             }
             // Squared once more than the overview, so the small cells keep clear colours.
-            (crate::wave::height(f32::from(cols[i][0]), 255.0), overview_mix(WaveColor::Rgb, rel.map(|v| v * v)))
+            (crate::wave::height(f32::from(cols[i][0]), 255.0), overview_mix(WaveColor::Rgb, rel.map(|v| v.powi(4))))
         };
-        // The loudest parts stop short of the edges, as in the players' lists.
-        (r.left() + (i as f32 + 0.5) * w, h * half * 0.95, col)
+        // Thin, as rekordbox's list draws it: the loudest parts fill about two thirds.
+        (r.left() + (i as f32 + 0.5) * w, h.powf(2.5) * half * 0.6, col)
     });
     envelope(p, mid, pts);
 }
@@ -642,6 +660,9 @@ pub struct GridView {
     pub phrases: bool,
     /// Performance mode's grid: grey beats with grey marks, bars white with red triangles.
     pub perf: bool,
+    /// The playhead's place across the width (0.5: the middle); MIX POINT LINK puts it near
+    /// the left.
+    pub at: f32,
 }
 
 /// Which half of a shared waveform a deck shows (2 PLAYER: A above the centre line, B below).
@@ -694,13 +715,13 @@ pub fn detail(
     let ppp = ui.ctx().pixels_per_point();
     let step = 1.0 / f64::from(px_per_s * ppp);
     let position_s = (position_s / step).round() * step;
-    let x_of = |t: f64| rect.center().x + ((t - position_s) as f32) * px_per_s;
+    let x_of = |t: f64| rect.left() + rect.width() * grid.at + ((t - position_s) as f32) * px_per_s;
     let mid = rect.center().y;
     let half = rect.height() / 2.0 - 3.0;
 
     // Waveform columns: one per pixel, using the loudest detail column under it.
     let cols_per_px = WAVE_FPS as f32 / px_per_s;
-    let start_t = position_s - f64::from(visible_s) / 2.0;
+    let start_t = position_s - f64::from(visible_s * grid.at);
     let tb = &a.three_band;
     if let Some(wd) = wave.filter(|_| !three_band) {
         signal(&p, rect, mid, half, wd, a, start_t, visible_s, color, ppp);
@@ -815,8 +836,12 @@ pub fn detail(
         if grid.perf && !grid.editing {
             // Performance mode, as rekordbox: a grey line with small grey triangles on every
             // beat, a white one with red triangles on every bar.
-            let (line, mark, w) = if down { (Color32::from_gray(0xe8), Color32::from_rgb(0xe8, 0x2a, 0x2a), 1.6) } else { (Color32::from_gray(0x80), Color32::from_gray(0x80), 1.0) };
-            p.line_segment([Pos2::new(x, rect.top() + 3.0), Pos2::new(x, rect.bottom() - 3.0)], Stroke::new(w, line));
+            // Zoomed far out (MIX POINT LINK's panel) the beats keep only their marks.
+            let wide = visible_s > 40.0;
+            let (line, mark, w) = if down { (Color32::from_gray(0xe8), Color32::from_rgb(0xe8, 0x2a, 0x2a), if wide { 1.0 } else { 1.6 }) } else { (Color32::from_gray(0x80), Color32::from_gray(0x80), 1.0) };
+            if down || !wide {
+                p.line_segment([Pos2::new(x, rect.top() + 3.0), Pos2::new(x, rect.bottom() - 3.0)], Stroke::new(w, line));
+            }
             let t = if down { 4.0 } else { 3.0 };
             for (y, dy) in [(rect.top(), t * 1.2), (rect.bottom(), -t * 1.2)] {
                 p.add(egui::Shape::convex_polygon(vec![Pos2::new(x - t, y), Pos2::new(x + t, y), Pos2::new(x, y + dy)], mark, Stroke::NONE));
@@ -889,21 +914,21 @@ pub fn detail(
             Stroke::NONE,
         ));
     }
-    let cx = rect.center().x;
+    let cx = rect.left() + rect.width() * grid.at;
     if half_of.is_none() {
         p.line_segment([Pos2::new(cx, rect.top()), Pos2::new(cx, rect.bottom())], Stroke::new(1.0, PLAYHEAD));
     }
     // The bar counter by the playhead (deck B: at the bottom).
     if let Some(text) = grid.count.text(a, cues, position_s) {
         let (pos, align) = match half_of {
-            Some(Half::Bottom) => (Pos2::new(rect.center().x - 7.0, rect.bottom() - 1.0), egui::Align2::RIGHT_BOTTOM),
-            _ => (Pos2::new(rect.center().x - 7.0, rect.top() + 1.0), egui::Align2::RIGHT_TOP),
+            Some(Half::Bottom) => (Pos2::new(cx - 7.0, rect.bottom() - 1.0), egui::Align2::RIGHT_BOTTOM),
+            _ => (Pos2::new(cx - 7.0, rect.top() + 1.0), egui::Align2::RIGHT_TOP),
         };
         p.text(
             pos,
             align,
             text,
-            egui::FontId::proportional(13.0),
+            crate::theme::bold(13.0),
             Color32::from_rgb(0x2a, 0x7d, 0xff),
         );
     }

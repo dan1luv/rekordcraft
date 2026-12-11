@@ -36,6 +36,9 @@ pub struct PerfControls {
     pub sync_leader: Arc<Control>,
     /// 0 off, 1 follower, 2 implicit leader, 3 explicit leader.
     pub sync_mode: Arc<Control>,
+    /// SYNC RATE: 1 follows the leader at the closest of half, same or double its tempo; 2 or
+    /// 0.5 (rekordbox's ×2, ×½) at double or half of it.
+    pub sync_rate: Arc<Control>,
     pub beatsync: Arc<Control>,
     pub beatsync_tempo: Arc<Control>,
     pub beatsync_phase: Arc<Control>,
@@ -56,6 +59,11 @@ pub struct PerfControls {
     pub loop_move: Arc<Control>,
     /// Key shift in semitones, kept whatever the tempo.
     pub pitch_adjust: Arc<Control>,
+    /// rekordcraft's SLICER: a frame to roll from with slip on, as a slice pad held; −1 lets go
+    /// and the track goes on where it would have been.
+    pub slice: Arc<Control>,
+    /// The slice roll's length in beats.
+    pub slice_size: Arc<Control>,
 }
 
 impl PerfControls {
@@ -90,6 +98,7 @@ impl PerfControls {
             sync_enabled: tog("sync_enabled"),
             sync_leader: ev("sync_leader", Behavior::Plain, 0.0),
             sync_mode: out("sync_mode"),
+            sync_rate: ev("sync_rate", Behavior::Plain, 1.0),
             beatsync: btn("beatsync"),
             beatsync_tempo: btn("beatsync_tempo"),
             beatsync_phase: btn("beatsync_phase"),
@@ -106,6 +115,8 @@ impl PerfControls {
             beatlooproll_activate: btn("beatlooproll_activate"),
             loop_move: ev("loop_move", Behavior::Plain, 0.0),
             pitch_adjust: r.add(group, "pitch_adjust", Behavior::pot(-12.0, 12.0), 0.0, false),
+            slice: ev("rekordcraft_slice", Behavior::Plain, -1.0),
+            slice_size: r.add(group, "rekordcraft_slice_size", Behavior::Plain, 0.5, false),
         };
         // Old names (Mixxx < 2.4).
         r.alias(ConfigKey::new(group, "sync_master"), p.sync_leader.key.clone());
@@ -319,6 +330,20 @@ impl Deck {
             self.set_playing(true);
         } else if let Some(i) = p.rolls.iter().position(|x| x.id == id) {
             self.roll(BEAT_SIZES[i], on);
+        } else if id == p.slice.id {
+            if v >= 0.0 {
+                // The shadow keeps going from here, not from the slice.
+                if self.perf.slip_pos.is_none() {
+                    self.perf.slip_pos = Some(self.pos());
+                    self.perf.slip_moved = 0.0;
+                }
+                self.perf.slip_temp = true;
+                self.jump(v);
+                self.beatloop_pub(p.slice_size.get());
+            } else {
+                self.set_loop_pub(None);
+                self.perf.slip_temp = false;
+            }
         } else if id == p.loop_move.id {
             if on && self.looping().is_some() {
                 self.beatjump(v);

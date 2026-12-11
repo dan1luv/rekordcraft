@@ -80,11 +80,16 @@ DDJ-SB2 и приведён к этой таблице:
   отключены: этих функций в rekordcraft нет, а пэды SB2 там вызывали петли, low kill и загрузку трека.
   Светодиоды петель SB2 на этих пэдах тоже не горят.
 - **LOOP IN:** удержание — 4-битная петля, SHIFT — RE-TRIGGER (`loop_in_goto`).
-- **FX:** BEAT ◀ / ▶ — `beats_down` / `beats_up` (бит, а у эффектов без бита уровень на 10 %),
-  SHIFT + LEVEL/DEPTH — та же глубина.
+- **FX** (по инструкции DDJ-RB и `MidiMappings/DDJ-RB.midi.csv` rekordbox): FX ON — вкл. / выкл.
+  эффекта слота 1 (светодиод показывает `enabled`), SHIFT + FX ON — следующий эффект (`next_effect`).
+  BEAT ◀ / ▶ — `beats_down` / `beats_up`: бит, а у эффектов без бита их собственная настройка в % (шаг 10 %, `Manifest::pct_param`: у Reverb — Decay, у Filter — резонанс), не глубина.
+  LEVEL/DEPTH (B402 / B412) — глубина эффекта слота 1 (`meta`), как «FX1-1 Effect Depth» rekordbox.
+  SHIFT + BEAT ◀ — BPM auto mode, SHIFT + BEAT ▶ — BPM tap mode: `[EffectRack1_EffectUnitN]
+  rekordcraft_tap_bpm` (0 — темп деки, иначе темп тапов), те же режимы у кнопок AUTO / TAP на
+  экране. В SB2 короткое нажатие FX только выбирало эффект.
 - **LOAD:** двойное нажатие — INSTANT DOUBLES (`CloneFromDeck`), SHIFT + LOAD — сортировка
   (`[Library] sort_column_toggle`: 15 BPM, 1 артист).
-- **Не сделано:** AUTO BEAT и TAP эффектов, MASTER CUE и переключение панелей, fader start.
+- **Не сделано:** MASTER CUE и переключение панелей, fader start.
 
 ## Петли в rekordbox (наблюдение в интерфейсе, 2026-12-09)
 
