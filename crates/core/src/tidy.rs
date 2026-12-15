@@ -4,6 +4,10 @@ use crate::library::{Library, Track};
 use anyhow::{Context, Result};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+// The scheduled backup can run while the foreground restores a collection.
+static BACKUP_LOCK: Mutex<()> = Mutex::new(());
 
 impl Library {
     /// Tracks whose audio file is not where the collection says.
@@ -132,8 +136,9 @@ impl Library {
 
     /// Save, then back up the collection (see [`backup_at`]).
     pub fn backup(&self, keep: usize) -> Result<PathBuf> {
+        let _guard = BACKUP_LOCK.lock().map_err(|_| anyhow::anyhow!("backup lock poisoned"))?;
         self.save()?;
-        backup_at(self.root(), keep)
+        backup_and_rotate(self.root(), keep)
     }
 
     /// Backups, oldest first, with the number of tracks in each.
@@ -144,19 +149,71 @@ impl Library {
     /// Put a backup back in place of the current collection, after backing up the current one.
     /// Returns the restored library.
     pub fn restore(&self, backup: &Path, keep: usize) -> Result<Library> {
-        anyhow::ensure!(backup.join("library.json").is_file(), "{} is not a rekordcraft backup", backup.display());
-        // Read it first: a damaged backup must not replace a working collection.
-        let _: Library = serde_json::from_slice(&std::fs::read(backup.join("library.json"))?).context("the backup's library.json is damaged")?;
-        self.backup(keep + 1)?;
-        let root = self.root().to_path_buf();
+        use std::{fs, io::ErrorKind};
+
+        let _guard = BACKUP_LOCK.lock().map_err(|_| anyhow::anyhow!("backup lock poisoned"))?;
+        let root = self.root();
+        let source = backup.canonicalize()?;
+        anyhow::ensure!(source != root.canonicalize()?, "cannot restore the live collection");
+        anyhow::ensure!(
+            source.join("library.json").is_file(),
+            "{} is not a rekordcraft backup",
+            backup.display()
+        );
+
+        let staging = tempfile::Builder::new().prefix(".restore-").tempdir_in(root)?;
+        let incoming = staging.path().join("incoming");
+        let previous = staging.path().join("previous");
+        fs::create_dir(&incoming)?;
+        fs::create_dir(&previous)?;
+        let library_file = incoming.join("library.json");
+        fs::copy(source.join("library.json"), &library_file)?;
+        let _: Library = serde_json::from_slice(&fs::read(&library_file)?)
+            .context("the backup's library.json is damaged")?;
         for sub in BACKED_UP_DIRS {
-            let _ = std::fs::remove_dir_all(root.join(sub));
-            copy_dir(&backup.join(sub), &root.join(sub))?;
+            copy_dir(&source.join(sub), &incoming.join(sub))?;
         }
-        let tmp = root.join("library.json.restore");
-        std::fs::copy(backup.join("library.json"), &tmp)?;
-        std::fs::rename(&tmp, root.join("library.json"))?;
-        Library::open(&root)
+
+        self.save()?;
+        let saved = create_backup_at(root)?;
+        let mut moves = Vec::new();
+        let install = (|| -> Result<()> {
+            for sub in BACKED_UP_DIRS {
+                let live = root.join(sub);
+                let old = previous.join(sub);
+                match fs::rename(&live, &old) {
+                    Ok(()) => moves.push((live.clone(), old)),
+                    Err(err) if err.kind() == ErrorKind::NotFound => {}
+                    Err(err) => return Err(err.into()),
+                }
+                let new = incoming.join(sub);
+                fs::rename(&new, &live)?;
+                moves.push((new, live));
+            }
+            // Publish the collection only after all assets are in place.
+            fs::rename(&library_file, root.join("library.json"))?;
+            Ok(())
+        })();
+        if let Err(err) = install {
+            let mut rollback_error = None;
+            for (from, to) in moves.into_iter().rev() {
+                if let Err(err) = fs::rename(to, from) {
+                    rollback_error = Some(err);
+                }
+            }
+            if let Some(rollback_error) = rollback_error {
+                let recovery = staging.keep();
+                return Err(err.context(format!(
+                    "restore rollback failed ({rollback_error}); recovery files are in {}",
+                    recovery.display()
+                )));
+            }
+            return Err(err);
+        }
+
+        let restored = Library::open(root)?;
+        rotate_backups(root, keep.saturating_add(1), &[source, saved]);
+        Ok(restored)
     }
 }
 
@@ -164,6 +221,17 @@ impl Library {
 /// into a new folder under `root/backups` named after the time, and keep the newest `keep`
 /// backups. On APFS the copies are clones and take no space until the files change.
 pub fn backup_at(root: &Path, keep: usize) -> Result<PathBuf> {
+    let _guard = BACKUP_LOCK.lock().map_err(|_| anyhow::anyhow!("backup lock poisoned"))?;
+    backup_and_rotate(root, keep)
+}
+
+fn backup_and_rotate(root: &Path, keep: usize) -> Result<PathBuf> {
+    let dest = create_backup_at(root)?;
+    rotate_backups(root, keep, &[]);
+    Ok(dest)
+}
+
+fn create_backup_at(root: &Path) -> Result<PathBuf> {
     let dir = root.join("backups");
     let mut stamp = chrono::Local::now().format("%Y-%m-%d %H-%M-%S").to_string();
     if dir.join(&stamp).exists() {
@@ -178,11 +246,25 @@ pub fn backup_at(root: &Path, keep: usize) -> Result<PathBuf> {
         copy_dir(&root.join(sub), &tmp.join(sub))?;
     }
     std::fs::rename(&tmp, &dest)?;
-    let mut all: Vec<PathBuf> = backups_at(root).into_iter().map(|b| b.0).collect();
-    while all.len() > keep.max(1) {
-        let _ = std::fs::remove_dir_all(all.remove(0));
-    }
     Ok(dest)
+}
+
+fn rotate_backups(root: &Path, keep: usize, protected: &[PathBuf]) {
+    let backups = backups_at(root);
+    let mut excess = backups.len().saturating_sub(keep.max(1));
+    for (path, _) in backups {
+        if excess == 0 {
+            break;
+        }
+        if protected.contains(&path)
+            || (!protected.is_empty()
+                && path.canonicalize().is_ok_and(|path| protected.contains(&path)))
+        {
+            continue;
+        }
+        let _ = std::fs::remove_dir_all(path);
+        excess -= 1;
+    }
 }
 
 /// Backups of the collection at `root`, oldest first, with the number of tracks in each.
@@ -216,10 +298,20 @@ const BACKED_UP_DIRS: [&str; 2] = ["analysis", "artwork"];
 /// APFS.
 fn copy_dir(from: &Path, to: &Path) -> Result<()> {
     std::fs::create_dir_all(to)?;
-    let Ok(rd) = std::fs::read_dir(from) else { return Ok(()) };
-    for e in rd.flatten() {
+    let rd = match std::fs::read_dir(from) {
+        Ok(rd) => rd,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            match std::fs::symlink_metadata(from) {
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                _ => return Err(err).with_context(|| format!("read {}", from.display())),
+            }
+        }
+        Err(err) => return Err(err).with_context(|| format!("read {}", from.display())),
+    };
+    for entry in rd {
+        let e = entry.with_context(|| format!("read {}", from.display()))?;
         let p = e.path();
-        if p.is_file() {
+        if p.metadata().with_context(|| format!("stat {}", p.display()))?.is_file() {
             std::fs::copy(&p, to.join(e.file_name())).with_context(|| format!("copy {}", p.display()))?;
         }
     }
@@ -289,6 +381,53 @@ mod tests {
         assert!(lib.track(1).unwrap().path.ends_with("deep/song.mp3"));
         assert!(lib.track(2).unwrap().path.ends_with("x/twin.mp3"));
         assert_eq!(lib.missing(), vec![3]);
+    }
+
+    #[test]
+    fn restore_keeps_live_files_when_backup_assets_are_unreadable() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = tempfile::tempdir().unwrap();
+        let lib = Library::open(dir.path()).unwrap();
+        lib.save().unwrap();
+        std::fs::write(dir.path().join("analysis/live.json"), b"live grid").unwrap();
+        std::fs::create_dir(dir.path().join("artwork")).unwrap();
+        std::fs::write(dir.path().join("artwork/live.png"), b"live artwork").unwrap();
+        std::fs::copy(dir.path().join("library.json"), source.path().join("library.json")).unwrap();
+        std::fs::write(source.path().join("artwork"), b"not a directory").unwrap();
+
+        let result = lib.restore(source.path(), 3);
+        assert_eq!(std::fs::read(dir.path().join("analysis/live.json")).unwrap(), b"live grid");
+        assert_eq!(std::fs::read(dir.path().join("artwork/live.png")).unwrap(), b"live artwork");
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn restore_rejects_the_live_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = Library::open(dir.path()).unwrap();
+        lib.save().unwrap();
+        std::fs::write(dir.path().join("analysis/live.json"), b"live grid").unwrap();
+
+        assert!(lib.restore(&dir.path().join("analysis/.."), 3).is_err());
+        assert!(dir.path().join("analysis/live.json").is_file());
+    }
+
+    #[test]
+    fn restore_preserves_the_selected_old_backup_when_rotating() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut lib = Library::open(dir.path()).unwrap();
+        lib.tracks.push(track(1, "A", "B", 1.0, 1, "/x.mp3"));
+        let selected = lib.backup(3).unwrap();
+        let oldest = selected.with_file_name("2000-01-01 00-00-00");
+        std::fs::rename(selected, &oldest).unwrap();
+        lib.tracks.clear();
+        let newer = oldest.with_file_name("2000-01-02 00-00-00");
+        std::fs::rename(lib.backup(3).unwrap(), newer).unwrap();
+
+        let restored = lib.restore(&oldest, 1).unwrap();
+        assert_eq!(restored.tracks.len(), 1);
+        assert_eq!(restored.backups().iter().map(|(_, n)| *n).collect::<Vec<_>>(), vec![1, 0]);
+        assert!(oldest.join("library.json").is_file());
     }
 
     #[test]

@@ -300,6 +300,57 @@ fn sync_follows_the_collection() {
     // Nothing left to do.
     assert!(sync_plan(&lib, &dev, &[]).remove_tracks.is_empty());
 }
+#[test]
+fn export_reports_and_skips_only_failed_tracks() {
+    use rekordcraft_core::export::DeviceManifest;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = ["A.wav", "B.wav", "C.wav"].map(|name| tmp.path().join(name));
+    for path in &paths {
+        write_wav(path, 6.0, 120.0);
+    }
+    let mut lib = Library::open(&tmp.path().join("lib")).unwrap();
+    let ids = lib.import_paths(&paths);
+    let [a, b, c]: [u32; 3] = ids.try_into().unwrap();
+    let keep = lib.create_node("Keep", 0, false);
+    lib.playlist_mut(keep).unwrap().track_ids = vec![a, b];
+    let dev = tmp.path().join("usb");
+    std::fs::create_dir(&dev).unwrap();
+    let req = ExportRequest { playlist_ids: vec![keep], ..Default::default() };
+    export_to_device(&lib, &dev, &req, |_, _, _| {}).unwrap();
+    let original = DeviceManifest::load(&dev).playlists.remove(0).tracks;
+
+    // A fails to export even though its previous export still exists.
+    std::fs::remove_file(&paths[0]).unwrap();
+    lib.playlist_mut(keep).unwrap().track_ids = vec![a, c];
+    let incomplete = lib.create_node("Incomplete", 0, false);
+    lib.playlist_mut(incomplete).unwrap().track_ids = vec![c, a];
+    let complete = lib.create_node("Complete", 0, false);
+    lib.playlist_mut(complete).unwrap().track_ids = vec![c];
+    let req = ExportRequest {
+        playlist_ids: vec![keep, incomplete, complete],
+        ..Default::default()
+    };
+    let report = export_to_device(&lib, &dev, &req, |_, _, _| {}).unwrap();
+    assert_eq!(report.errors.len(), 3);
+    assert!(report.errors[0].contains("A.wav"), "{:?}", report.errors);
+    let manifest = DeviceManifest::load(&dev);
+    let kept = manifest.playlists.iter().find(|p| p.name == "Keep").unwrap();
+    assert_eq!(kept.tracks.len(), 1);
+    assert!(kept.tracks[0].ends_with("/C.wav"));
+    for path in &original {
+        assert!(dev.join(path.trim_start_matches('/')).is_file());
+    }
+    let partial = manifest.playlists.iter().find(|p| p.name == "Incomplete").unwrap();
+    assert_eq!(partial.tracks, kept.tracks);
+    for name in ["Keep", "Incomplete"] {
+        assert!(report.errors.iter().any(|e| e.contains(name) && e.contains("A.wav")));
+    }
+    let completed = manifest.playlists.iter().find(|p| p.name == "Complete").unwrap();
+    assert_eq!(completed.tracks.len(), 1);
+    assert!(completed.tracks[0].ends_with("/C.wav"));
+}
+
 // ---------------------------------------------------------------------------------------------
 // Drives rekordbox wrote (stage 01-keep-rekordbox-library)
 // ---------------------------------------------------------------------------------------------
@@ -535,4 +586,63 @@ fn new_track_in_a_rekordbox_analysis_folder_takes_the_next_number() {
     let new = m.tracks.iter().find(|t| t.device_path.ends_with(&name)).unwrap();
     assert_eq!(new.analyze_path, format!("/{target}/ANLZ0001.DAT"));
     assert!(device.join(&target).join("ANLZ0001.EXT").exists());
+}
+
+#[test]
+fn broken_manifest_blocks_device_writes() {
+    use rekordcraft_core::export::{remove_from_device, sync_device, SyncPlan, OLD_MANIFEST};
+    let tmp = tempfile::tempdir().unwrap();
+    let (lib, dev, _) = rekordbox_drive(tmp.path());
+    let before = pdb_of(&dev);
+    for name in [OLD_MANIFEST, "PIONEER/rekordcraft.json"] {
+        let path = dev.join(name);
+        std::fs::write(&path, b"{").unwrap();
+        assert!(export_to_device(&lib, &dev, &ExportRequest::default(), |_, _, _| {}).is_err());
+        assert!(sync_device(&lib, &dev, &SyncPlan::default(), false, |_, _, _| {}).is_err());
+        assert!(remove_from_device(&dev, &Default::default(), &[]).is_err());
+        assert_eq!(std::fs::read(path).unwrap(), b"{");
+        assert_eq!(pdb_of(&dev), before);
+    }
+}
+
+#[test]
+fn sync_protects_same_named_rekordbox_playlist() {
+    use rekordcraft_core::export::{device_library, sync_device, sync_plan};
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut lib, dev, _) = rekordbox_drive(tmp.path());
+    let before = device_library(&dev).playlists.remove(0);
+    let id = lib.playlists.iter().find(|p| p.name == "Warmup").unwrap().id;
+    lib.playlist_mut(id).unwrap().track_ids.clear();
+    let plan = sync_plan(&lib, &dev, &[]);
+    assert!(!plan.playlist_ids.contains(&id));
+    let explicit = sync_plan(&lib, &dev, &[id]);
+    assert!(!explicit.playlist_ids.contains(&id));
+    sync_device(&lib, &dev, &plan, false, |_, _, _| {}).unwrap();
+    let req = ExportRequest { playlist_ids: vec![id], ..Default::default() };
+    assert!(export_to_device(&lib, &dev, &req, |_, _, _| {}).is_err());
+    let after = device_library(&dev).playlists.remove(0);
+    assert!(after.from_rekordbox);
+    assert_eq!(after.tracks, before.tracks);
+}
+
+#[test]
+fn failed_device_write_keeps_audio_and_analysis() {
+    use rekordcraft_core::export::{device_library, remove_from_device, sync_device, SyncPlan};
+    let tmp = tempfile::tempdir().unwrap();
+    let (lib, dev, _) = rekordbox_drive(tmp.path());
+    let t = device_library(&dev).tracks.remove(0);
+    let dat = dev.join(t.analyze_path.trim_start_matches('/'));
+    let audio = std::fs::read(&t.source).unwrap();
+    let analysis = std::fs::read(&dat).unwrap();
+    let before = pdb_of(&dev);
+    // Block the temporary file for the first database write.
+    std::fs::create_dir(dev.join("PIONEER/rekordbox/export.tmp")).unwrap();
+    let plan = SyncPlan { remove_tracks: vec![t.device_path.clone()], ..Default::default() };
+    assert!(sync_device(&lib, &dev, &plan, false, |_, _, _| {}).is_err());
+    assert_eq!(std::fs::read(&t.source).unwrap(), audio);
+    assert_eq!(std::fs::read(&dat).unwrap(), analysis);
+    assert!(remove_from_device(&dev, &[t.device_path].into(), &[]).is_err());
+    assert_eq!(std::fs::read(&t.source).unwrap(), audio);
+    assert_eq!(std::fs::read(&dat).unwrap(), analysis);
+    assert_eq!(pdb_of(&dev), before);
 }

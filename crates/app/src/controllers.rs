@@ -174,13 +174,21 @@ impl App {
     }
 
     fn controller_action(&mut self, a: AppAction) {
+        if self.ctl.moves != 0 && matches!(a, AppAction::LoadSelected { .. } | AppAction::LoadIntoFirstStopped | AppAction::GoToItem) {
+            let rows = self.visible_tracks();
+            if let Some(action) = self.controller_move(&rows) {
+                self.apply_row_action(action, &rows, self.current_playlist());
+            }
+        }
         match a {
             AppAction::LoadSelected { group, play } => {
                 let Some(id) = self.selected_track() else { return };
                 if group == "[PreviewDeck1]" {
-                    self.preview_track(id, None);
+                    self.load_preview(id, play);
                 } else if let Some(n) = group.strip_prefix("[Channel").and_then(|g| g.strip_suffix(']')).and_then(|n| n.parse::<u8>().ok()) {
                     self.controller_load(n, id, play);
+                } else if let Some(n) = group.strip_prefix("[Sampler").and_then(|g| g.strip_suffix(']')).and_then(|n| n.parse::<usize>().ok()) {
+                    self.load_sampler_slot(n, id, play);
                 }
             }
             AppAction::LoadIntoFirstStopped => self.load_first_stopped(),
@@ -222,19 +230,17 @@ impl App {
         }
     }
 
-    fn controller_load(&mut self, n: u8, id: u32, play: bool) {
+    pub(crate) fn controller_load(&mut self, n: u8, id: u32, play: bool) {
         if !self.performance() {
             self.load_into_deck(id);
             return;
         }
-        if n > if self.perf_four() { 4 } else { 2 } {
+        if n == 0 || n > if self.perf_four() { 4 } else { 2 } {
             return;
         }
         self.perf_load(n, id);
         if play {
-            if let Some(c) = audio::engine().controls.find(&format!("[Channel{n}]"), "play") {
-                audio::engine().set(&c, 1.0);
-            }
+            self.perf.decks[usize::from(n - 1)].player.play_when_ready();
         }
     }
 
@@ -496,4 +502,54 @@ pub enum TreeItem {
     Playlists,
     /// A folder or playlist.
     Node(u32),
+}
+
+#[test]
+fn regression_browse_load() {
+    let _guard = crate::audio::ENGINE_TEST.lock().unwrap();
+    let mut app = crate::App::test_app();
+    let id = app.lib.add_track(rekordcraft_core::library::Track { analyzed: true, ..Default::default() });
+    app.selection.insert(id);
+    app.anchor = Some(id);
+    let next = app.lib.add_track(rekordcraft_core::library::Track { analyzed: true, ..Default::default() });
+    app.controller_action(AppAction::SelectTrack(1));
+    app.controller_action(AppAction::LoadSelected { group: "[Channel1]".into(), play: false });
+    assert_eq!(app.perf.decks[0].track, Some(next));
+}
+
+#[test]
+fn regression_load_play() {
+    let _guard = crate::audio::ENGINE_TEST.lock().unwrap();
+    let mut app = crate::App::test_app();
+    let id = app.lib.add_track(rekordcraft_core::library::Track { analyzed: true, ..Default::default() });
+    app.controller_load(1, id, true);
+    let player = &app.perf.decks[0].player;
+    assert!(player.is_loading());
+    assert!(!player.is_playing(), "play was sent while decoding");
+}
+
+#[test]
+fn regression_preview_command() {
+    let _guard = crate::audio::ENGINE_TEST.lock().unwrap();
+    let mut app = crate::App::test_app();
+    let id = app.lib.add_track(rekordcraft_core::library::Track { analyzed: true, ..Default::default() });
+    app.selection.insert(id);
+    app.anchor = Some(id);
+    app.controller_action(AppAction::LoadSelected { group: "[PreviewDeck1]".into(), play: true });
+    assert_eq!(app.preview.track_id, Some(id));
+    assert!(app.preview_start.is_some());
+    app.controller_action(AppAction::LoadSelected { group: "[PreviewDeck1]".into(), play: false });
+    assert_eq!(app.preview.track_id, Some(id));
+    assert!(app.preview_start.is_none());
+}
+
+#[test]
+fn regression_sampler_load() {
+    let _guard = crate::audio::ENGINE_TEST.lock().unwrap();
+    let mut app = crate::App::test_app();
+    let id = app.lib.add_track(rekordcraft_core::library::Track { analyzed: true, ..Default::default() });
+    app.selection.insert(id);
+    app.anchor = Some(id);
+    app.controller_action(AppAction::LoadSelected { group: "[Sampler1]".into(), play: true });
+    assert_eq!(app.prefs.perf_sampler.first(), Some(&id));
 }

@@ -124,6 +124,20 @@ impl PerfDeck {
         PerfDeck { player: Player::deck(n), track: None, cue_point: 0.0, visible_s: 8.0, scrub: None, jog_vel: 0.0, coast: None, clone_from: None, played_s: 0.0, recorded: false, pad_scroll: 0.0, pad_mode: PadMode::HotCue, padfx_bank: 1, slicer: Slicer::default(), censor: Censor::default(), key_cue: None, key_scroll: 0.0, key_edit: false, pad_page: [4, 1, 1], mem_top: 0, mem_edit: None, bpm_edit: None, bpm_notice: None, key_sync: false, manual_loop: false, grid_tab: false, grid: GridState::default() }
     }
 
+    fn reset_for_track(&mut self, id: u32) {
+        if self.track != Some(id) {
+            self.grid = GridState { metronome: self.grid.metronome, ..Default::default() };
+        }
+        self.track = Some(id);
+        self.key_cue = None;
+        self.key_edit = false;
+        self.mem_top = 0;
+        self.mem_edit = None;
+        self.scrub = None;
+        self.played_s = 0.0;
+        self.recorded = false;
+    }
+
     pub(crate) fn c(&self) -> &'static DeckControls {
         self.player.controls()
     }
@@ -163,8 +177,11 @@ const DEFAULT_KEYS: &str = include_str!("../../../assets/keyboard.cfg");
 
 impl Default for Perf {
     fn default() -> Self {
-        let user = rekordcraft_core::library::Library::default_root().join("keyboard.cfg");
-        let text = std::fs::read_to_string(user).unwrap_or_else(|_| DEFAULT_KEYS.to_string());
+        #[cfg(not(test))]
+        let text = std::fs::read_to_string(rekordcraft_core::library::Library::default_root().join("keyboard.cfg"))
+            .unwrap_or_else(|_| DEFAULT_KEYS.to_string());
+        #[cfg(test)]
+        let text = DEFAULT_KEYS.to_string();
         Perf { decks: (1..=4).map(PerfDeck::new).collect(), focus: 1, keys: parse_keys(&text), held: Vec::new(), recorder: None, rec_source: 0, mpl: mpl::Mpl::default(), sampler: sampler::Sampler::default(), ctl_seen: false }
     }
 }
@@ -335,6 +352,7 @@ impl App {
                 }
             }
             Mode::Export => {
+                self.perf.sampler.stop_all();
                 for d in &mut self.perf.decks {
                     d.player.unload();
                 }
@@ -598,16 +616,8 @@ impl App {
         let d = &mut self.perf.decks[i];
         // Loading over a playing deck replaces its track, as in rekordbox.
         d.coast = None;
-        d.scrub = None;
         d.player.load(id, path.clone(), ctx);
-        d.track = Some(id);
-        d.key_cue = None;
-        d.key_edit = false;
-        d.mem_top = 0;
-        d.mem_edit = None;
-        d.scrub = None;
-        d.played_s = 0.0;
-        d.recorded = false;
+        d.reset_for_track(id);
         d.cue_point = match (first_memory, a.as_ref().and_then(|a| a.beats.first())) {
             (Some(ms), _) => f64::from(ms) / 1000.0,
             (None, Some(b)) => f64::from(b.time_ms) / 1000.0,
@@ -718,12 +728,11 @@ impl App {
             d.player.seek(at);
             d.player.set_playing(playing);
         }
-        // A controller (or key) asking to record.
-        let rec = e().controls.find("[Recording]", "toggle_recording");
-        if let Some(c) = rec.filter(|c| c.get() != 0.0) {
-            c.publish(0.0);
-            self.toggle_recording();
-        }
+        self.update_recording_status();
+    }
+
+    fn update_recording_status(&mut self) {
+        // ToggleRecording is already handled by controller_action.
         if let Some(s) = e().controls.find("[Recording]", "status") {
             s.publish(if self.perf.recorder.is_some() { 2.0 } else { 0.0 });
         }
@@ -738,7 +747,7 @@ impl App {
         match self.perf.recorder.take() {
             Some(r) => match r.stop() {
                 Ok(p) => self.status = format!("Recorded {}", p.display()),
-                Err(err) => self.status = format!("Recording failed: {err}"),
+                Err(err) => self.status = format!("Recording issue: {err}"),
             },
             None => match audio::Recorder::start() {
                 Ok(r) => {
@@ -779,12 +788,12 @@ impl App {
         match (b.item.as_str(), channel_no(&b.group), b.group.as_str()) {
             ("LoadSelectedTrack" | "LoadSelectedTrackAndPlay", Some(n), _) => {
                 if let Some(id) = self.selected_track() {
-                    self.perf_load(n, id);
+                    self.controller_load(n, id, b.item == "LoadSelectedTrackAndPlay");
                 }
             }
             ("LoadSelectedTrack" | "LoadSelectedTrackAndPlay", None, "[PreviewDeck1]") => {
                 if let Some(id) = self.selected_track() {
-                    self.preview_track(id, None);
+                    self.load_preview(id, b.item == "LoadSelectedTrackAndPlay");
                 }
             }
             ("toggle_recording", _, "[Recording]") => self.toggle_recording(),
@@ -2746,7 +2755,7 @@ impl App {
         hmeter(ui.painter(), m0, m.vu_meter_left.get() as f32);
         hmeter(ui.painter(), m0.translate(Vec2::new(0.0, 5.0 * u)), m.vu_meter_right.get() as f32);
         let rec_c = Pos2::new(rx - 108.0 * u, cy);
-        let recording = self.perf.recorder.is_some();
+        let recording = self.perf.recorder.as_ref().is_some_and(audio::Recorder::is_active);
         let hit = Rect::from_center_size(rec_c, Vec2::splat(16.0 * u));
         let resp = ui.interact(hit, ui.scope_id().with("rec"), Sense::click());
         let p = ui.painter();
@@ -2756,8 +2765,9 @@ impl App {
             Some(r) => clock_hms(r.started.elapsed().as_secs_f64()),
             None => "00:00:00".into(),
         };
-        // Elapsed / the longest recording rekordbox makes in one file.
-        let lim = p.text(Pos2::new(rx - 10.0 * u, cy), egui::Align2::RIGHT_CENTER, "03:00:00", egui::FontId::proportional(9.5 * u), Color32::from_gray(0x70));
+        // Match rekordbox’s displayed maximum per recording. WAV size is checked separately.
+        let limit = "03:00:00";
+        let lim = p.text(Pos2::new(rx - 10.0 * u, cy), egui::Align2::RIGHT_CENTER, limit, egui::FontId::proportional(9.5 * u), Color32::from_gray(0x70));
         let sl = p.text(Pos2::new(lim.left() - 4.0 * u, cy), egui::Align2::RIGHT_CENTER, "/", egui::FontId::proportional(9.5 * u), Color32::from_gray(0x70));
         p.text(Pos2::new(sl.left() - 4.0 * u, cy), egui::Align2::RIGHT_CENTER, t, egui::FontId::proportional(9.5 * u), if recording { Color32::WHITE } else { Color32::from_gray(0x90) });
         if resp.on_hover_text("Record the mix to a WAV file in Music/rekordcraft/Recordings").clicked() {
@@ -4067,6 +4077,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn load_resets_grid_history_on_track_change() {
+        let _guard = crate::audio::ENGINE_TEST.lock().unwrap();
+        audio::init_offline();
+        let mut d = PerfDeck::new(1);
+        d.reset_for_track(1);
+        d.grid.undo.push(vec![]);
+        d.grid.redo.push(vec![]);
+        d.grid.marker = Some(5.0);
+        d.grid.taps.push(2.0);
+        d.grid.metronome = true;
+        d.reset_for_track(2);
+        assert!(d.grid.undo.is_empty() && d.grid.redo.is_empty());
+        assert!(d.grid.marker.is_none() && d.grid.taps.is_empty());
+        assert!(d.grid.metronome);
+    }
+
+    #[test]
     fn mixxx_keyboard_mapping_parses() {
         let keys = parse_keys(DEFAULT_KEYS);
         let find = |g: &str, i: &str| keys.iter().find(|b| b.group == g && b.item == i).cloned();
@@ -4107,4 +4134,30 @@ mod tests {
             assert!(known, "{} {}", b.group, b.item);
         }
     }
+}
+
+#[test]
+fn recording_status_does_not_repeat_queued_press() {
+    let _guard = crate::audio::ENGINE_TEST.lock().unwrap();
+    let mut app = App::test_app();
+    let reg = &e().controls;
+    let surface = rekordcraft_control::surface::Surface::register(reg);
+    let button = reg.find("[Recording]", "toggle_recording").unwrap();
+    reg.set(&button, 1.0);
+    surface.note(&button, button.get());
+    assert_eq!(surface.take_app_actions(), [rekordcraft_control::surface::AppAction::ToggleRecording]);
+    app.update_recording_status();
+    assert!(app.status.is_empty(), "a second toggle tried to open a file");
+}
+
+#[test]
+fn regression_sampler_exit() {
+    let _guard = crate::audio::ENGINE_TEST.lock().unwrap();
+    let mut app = crate::App::test_app();
+    e().set(&e().seq.play, 1.0);
+    e().set(&e().seq.rec, 1.0);
+    app.perf.sampler.players[0].controls().play.publish(1.0);
+    app.set_mode(Mode::Export);
+    assert!(!e().seq.play.get_bool() && !e().seq.rec.get_bool());
+    assert!(!app.perf.sampler.players[0].is_playing());
 }

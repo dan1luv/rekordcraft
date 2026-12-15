@@ -56,6 +56,14 @@ impl Jobs {
         *self.running.lock().unwrap() > 0
     }
 
+    pub fn restore(&mut self, lib: &Library, path: &std::path::Path, keep: usize) -> anyhow::Result<Library> {
+        anyhow::ensure!(!self.busy(), "Wait for the current job to finish before restoring");
+        let restored = lib.restore(path, keep)?;
+        // Discard queued results and disconnect outstanding waveform workers.
+        *self = Self::new(self.ctx.clone());
+        Ok(restored)
+    }
+
     pub fn progress(&self) -> Option<Progress> {
         self.progress.lock().unwrap().clone()
     }
@@ -182,6 +190,14 @@ fn guarded<T>(f: impl FnOnce() -> anyhow::Result<T>) -> Result<T, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restore_waits_for_running_jobs() {
+        let jobs = &mut Jobs::new(egui::Context::default());
+        *jobs.running.lock().unwrap() = 1;
+        let err = jobs.restore(&Library::default(), std::path::Path::new("missing-backup"), 1).unwrap_err();
+        assert!(err.to_string().contains("job"), "{err}");
+    }
 
     #[test]
     fn guarded_turns_panics_into_errors() {

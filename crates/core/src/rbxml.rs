@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use crate::analysis::GridSection;
 use crate::anlz::Cue;
-use crate::library::{Library, Track};
+use crate::library::{Library, Playlist, Track};
 
 /// One track of the XML collection.
 #[derive(Debug, Default, Clone)]
@@ -294,13 +294,19 @@ pub struct ImportReport {
     pub playlists: usize,
 }
 
-/// Name of the folder the imported playlist tree goes into; importing again replaces it.
+/// Default name of the folder for the imported playlist tree.
 pub const IMPORT_FOLDER: &str = "rekordbox";
 
 impl Library {
+    /// The folder created by the most recent rekordbox XML import with playlists.
+    pub fn rekordbox_import_folder(&self) -> Option<&Playlist> {
+        let id = self.rekordbox_import_folder_id?;
+        self.playlists.iter().find(|p| p.id == id && p.is_folder)
+    }
+
     /// Bring a rekordbox collection in: new tracks are added, tracks already here (same file)
     /// take rekordbox's tags, rating, colour, cues and beat grid. The playlist tree goes into a
-    /// `rekordbox` folder. Beat grids wait in `Track::imported_grid` until the track's
+    /// dedicated folder. Beat grids wait in `Track::imported_grid` until the track's
     /// analysis exists (see `take_imported_grid`).
     pub fn import_rekordbox(&mut self, rb: &RbCollection) -> ImportReport {
         let mut report = ImportReport::default();
@@ -333,11 +339,18 @@ impl Library {
             by_key.insert(x.id.clone(), id);
             by_key.insert(x.location.to_string_lossy().into_owned(), id);
         }
-        if let Some(old) = self.playlists.iter().find(|p| p.parent == 0 && p.is_folder && p.name == IMPORT_FOLDER).map(|p| p.id) {
+        if let Some(old) = self.rekordbox_import_folder().map(|p| p.id) {
             self.delete_node(old);
         }
         if !rb.playlists.is_empty() {
-            let root = self.create_node(IMPORT_FOLDER, 0, true);
+            let mut name = IMPORT_FOLDER.to_owned();
+            let mut suffix = 2;
+            while self.playlists.iter().any(|p| p.parent == 0 && p.name == name) {
+                name = format!("{IMPORT_FOLDER} ({suffix})");
+                suffix += 1;
+            }
+            let root = self.create_node(&name, 0, true);
+            self.rekordbox_import_folder_id = Some(root);
             for n in &rb.playlists {
                 report.playlists += self.add_rb_node(n, root, &by_key);
             }
@@ -650,6 +663,70 @@ mod tests {
         let r = lib.import_rekordbox(&rb);
         assert_eq!((r.added.len(), r.updated.len()), (0, 1));
         assert_eq!(lib.playlists.iter().filter(|p| p.name == IMPORT_FOLDER).count(), 1);
+    }
+
+    #[test]
+    fn migrates_legacy_xml_folder_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut lib = Library::open(dir.path()).unwrap();
+        let old = lib.create_node(IMPORT_FOLDER, 0, true);
+        lib.create_node("Old playlist", old, false);
+        lib.save().unwrap();
+        let file = dir.path().join("library.json");
+        let mut json: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        json.as_object_mut().unwrap().remove("xml_folder_migrated");
+        std::fs::write(file, serde_json::to_vec(&json).unwrap()).unwrap();
+
+        let mut lib = Library::open(dir.path()).unwrap();
+        assert_eq!(lib.rekordbox_import_folder().unwrap().id, old);
+        let rb = RbCollection {
+            playlists: vec![RbNode { name: "New playlist".into(), ..Default::default() }],
+            ..Default::default()
+        };
+        lib.import_rekordbox(&rb);
+        lib.save().unwrap();
+        let lib = Library::open(dir.path()).unwrap();
+        assert_eq!(lib.children(0).len(), 1);
+        let root = lib.rekordbox_import_folder().unwrap();
+        assert_eq!(lib.children(root.id)[0].name, "New playlist");
+    }
+
+    #[test]
+    fn reimports_only_the_xml_owned_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut lib = Library::open(dir.path()).unwrap();
+        let user_folder = lib.create_node(IMPORT_FOLDER, 0, true);
+        let user_playlist = lib.create_node("My playlist", user_folder, false);
+        lib.save().unwrap();
+        let mut lib = Library::open(dir.path()).unwrap();
+        let mut rb = RbCollection {
+            playlists: vec![RbNode { name: "Original import".into(), ..Default::default() }],
+            ..Default::default()
+        };
+
+        assert_eq!(lib.import_rekordbox(&rb).playlists, 1);
+        assert_eq!(lib.children(user_folder)[0].id, user_playlist);
+        let roots = lib.children(0);
+        assert_eq!(roots.len(), 2);
+        let imported = roots.iter().find(|p| p.id != user_folder).unwrap();
+        assert_ne!(imported.name, IMPORT_FOLDER);
+        let imported_child = lib.children(imported.id)[0].id;
+        lib.save().unwrap();
+
+        let mut lib = Library::open(dir.path()).unwrap();
+        rb.playlists[0].name = "Updated import".into();
+        assert_eq!(lib.import_rekordbox(&rb).playlists, 1);
+        assert_eq!(lib.children(user_folder)[0].id, user_playlist);
+        let roots = lib.children(0);
+        assert_eq!(roots.len(), 2);
+        let imported = roots.iter().find(|p| p.id != user_folder).unwrap();
+        assert_eq!(lib.children(imported.id)[0].name, "Updated import");
+        assert!(!lib.playlists.iter().any(|p| p.id == imported_child));
+
+        rb.playlists.clear();
+        assert_eq!(lib.import_rekordbox(&rb).playlists, 0);
+        assert_eq!(lib.children(0).iter().map(|p| p.id).collect::<Vec<_>>(), [user_folder]);
+        assert_eq!(lib.children(user_folder)[0].id, user_playlist);
     }
 
     #[test]

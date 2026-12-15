@@ -451,10 +451,10 @@ impl App {
                                 self.import_rekordbox(&f);
                             }
                         }
-                        let folder = self.lib.playlists.iter().find(|p| p.parent == 0 && p.is_folder && p.name == rekordcraft_core::rbxml::IMPORT_FOLDER).map(|p| p.id);
-                        if let Some(id) = folder {
+                        if let Some(folder) = self.lib.rekordbox_import_folder() {
+                            let id = folder.id;
                             let sel = self.view == View::Playlist(id);
-                            if tree_row_ex(ui, 0, None, &format!("{} (imported)", rekordcraft_core::rbxml::IMPORT_FOLDER), None, sel, Sense::click()).clicked() {
+                            if tree_row_ex(ui, 0, None, &format!("{} (imported)", folder.name), None, sel, Sense::click()).clicked() {
                                 actions.push(Action::Select(View::Playlist(id)));
                             }
                         }

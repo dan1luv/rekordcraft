@@ -36,6 +36,14 @@ pub fn output_channels(device: Option<&str>) -> u16 {
 
 static ENGINE: OnceLock<Engine> = OnceLock::new();
 
+#[cfg(test)]
+pub(crate) static ENGINE_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
+pub(crate) fn init_offline() {
+    ENGINE.get_or_init(|| Engine::offline().0);
+}
+
 /// Whether the engine has been started.
 pub fn engine_running() -> bool {
     ENGINE.get().is_some()
@@ -135,11 +143,17 @@ pub enum CueChange {
     CuePoint(f64),
 }
 
+struct PendingLoad {
+    id: u32,
+    play: bool,
+    rx: Receiver<Result<crate::wave::WaveData, String>>,
+}
+
 pub struct Player {
     ch: Channel,
     pub error: Option<String>,
     pub track_id: Option<u32>,
-    loading: Option<(u32, Receiver<Result<crate::wave::WaveData, String>>)>,
+    loading: Option<PendingLoad>,
     /// High-resolution waveform of the loaded track.
     pub wave: Option<Arc<crate::wave::WaveData>>,
     /// Compute the waveform when loading (off for the browser's preview player).
@@ -227,7 +241,7 @@ impl Player {
         self.track_id = Some(id);
         self.wave = None;
         let (tx, rx) = channel();
-        self.loading = Some((id, rx));
+        self.loading = Some(PendingLoad { id, play: false, rx });
         let waves = self.waves;
         std::thread::spawn(move || {
             let mut out: Vec<f32> = Vec::new();
@@ -247,11 +261,17 @@ impl Player {
         });
     }
 
+    pub fn play_when_ready(&mut self) {
+        if let Some(load) = &mut self.loading {
+            load.play = true;
+        }
+    }
+
     /// Install a finished decode. Returns an error message if decoding failed.
     pub fn poll(&mut self) -> Option<String> {
-        let (id, rx) = self.loading.as_ref()?;
+        let PendingLoad { id, play, rx } = self.loading.as_ref()?;
         let msg = rx.try_recv().ok()?;
-        let id = *id;
+        let (id, play) = (*id, *play);
         self.loading = None;
         if self.track_id != Some(id) {
             return None;
@@ -264,6 +284,9 @@ impl Player {
                 self.c().track_loaded.publish(1.0);
                 self.c().playposition.publish(0.0);
                 self.wave = Some(Arc::new(w));
+                if play && self.is_ready() {
+                    self.e().set(&self.c().play, 1.0);
+                }
                 None
             }
             Err(e) => Some(e),
@@ -425,6 +448,9 @@ impl Player {
     /// The next cue change the engine made (a controller set or cleared a hot cue, moved the
     /// cue point), in seconds.
     pub fn take_cue_change(&self) -> Option<CueChange> {
+        if !self.is_ready() {
+            return None;
+        }
         let r = f64::from(self.rate.max(1));
         Some(match self.e().take_notice(self.ch)? {
             rekordcraft_engine::perform::Notice::HotCue { n, at } => CueChange::HotCue { n: u32::from(n), at: at.map(|(a, b)| (a / r, b.map(|b| b / r))) },
@@ -501,32 +527,64 @@ pub fn recordings_dir() -> PathBuf {
     dirs::audio_dir().or_else(dirs::home_dir).unwrap_or_else(|| PathBuf::from(".")).join("rekordcraft").join("Recordings")
 }
 
+fn recording_result(lost: u64) -> Result<(), String> {
+    if lost != 0 {
+        return Err(format!("WAV saved with {lost} missing audio frames"));
+    }
+    Ok(())
+}
+
+fn create_recording(dir: &std::path::Path, name: &str) -> std::io::Result<(PathBuf, std::fs::File)> {
+    let stem = name.strip_suffix(".wav").unwrap_or(name);
+    let mut path = dir.join(name);
+    for n in 2u64.. {
+        match std::fs::File::create_new(&path) {
+            Ok(file) => return Ok((path, file)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => path = dir.join(format!("{stem} ({n}).wav")),
+            Err(e) => return Err(e),
+        }
+    }
+    unreachable!()
+}
+
 impl Recorder {
+    pub fn is_active(&self) -> bool {
+        self.thread.as_ref().is_some_and(|thread| !thread.is_finished())
+    }
+
     /// Start recording the master into a new file in [`recordings_dir`].
     pub fn start() -> Result<Recorder, String> {
         let dir = recordings_dir();
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let name = chrono::Local::now().format("mix %Y-%m-%d %H-%M-%S.wav").to_string();
-        let path = dir.join(name);
+        let (path, file) = create_recording(&dir, &name).map_err(|e| format!("{}: {e}", dir.display()))?;
         let rate = engine().sample_rate().unwrap_or(48_000);
-        let mut file = std::io::BufWriter::new(std::fs::File::create(&path).map_err(|e| format!("{}: {e}", path.display()))?);
+        let mut file = std::io::BufWriter::new(file);
         use std::io::Write;
         file.write_all(&wav_header(rate, 0)).map_err(|e| e.to_string())?;
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let stop2 = stop.clone();
         engine().set_recording(true);
         let thread = std::thread::spawn(move || -> Result<(), String> {
+            // A disk error can end the writer before the user presses STOP.
+            struct StopCapture;
+            impl Drop for StopCapture {
+                fn drop(&mut self) {
+                    engine().set_recording(false);
+                }
+            }
+            let _capture = StopCapture;
             use std::io::{Seek, SeekFrom};
             let mut frames = Vec::with_capacity(48_000);
             let mut bytes: u64 = 0;
             let mut out = Vec::with_capacity(48_000 * 6);
-            loop {
+            let lost = loop {
                 let last = stop2.load(std::sync::atomic::Ordering::Relaxed);
                 if last {
                     engine().set_recording(false);
                 }
                 frames.clear();
-                engine().take_recorded(&mut frames);
+                let dropped = engine().take_recorded(&mut frames);
                 out.clear();
                 for f in &frames {
                     for x in f {
@@ -537,20 +595,20 @@ impl Recorder {
                 // A WAV file stops at 4 GiB.
                 if bytes + out.len() as u64 > u64::from(u32::MAX) - 64 {
                     engine().set_recording(false);
-                    break;
+                    break dropped;
                 }
                 file.write_all(&out).map_err(|e| e.to_string())?;
                 bytes += out.len() as u64;
                 if last {
-                    break;
+                    break dropped;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(50));
-            }
+            };
             file.flush().map_err(|e| e.to_string())?;
             let mut f = file.into_inner().map_err(|e| e.to_string())?;
             f.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
             f.write_all(&wav_header(rate, bytes as u32)).map_err(|e| e.to_string())?;
-            Ok(())
+            recording_result(lost)
         });
         Ok(Recorder { stop, thread: Some(thread), path, started: std::time::Instant::now() })
     }
@@ -593,4 +651,63 @@ fn wav_header(rate: u32, data: u32) -> [u8; 44] {
     h[36..40].copy_from_slice(b"data");
     h[40..44].copy_from_slice(&data.to_le_bytes());
     h
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recording_reports_dropped_frames() {
+        assert!(recording_result(0).is_ok());
+        assert!(recording_result(137).unwrap_err().contains("137"));
+    }
+
+    #[test]
+    fn recording_names_never_truncate_an_earlier_take() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("recording-test-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let name = "mix 2026-01-01 12-00-00.wav";
+        let (first, mut take) = create_recording(&dir, name).unwrap();
+        take.write_all(b"first").unwrap();
+        drop(take);
+        let (second, take) = create_recording(&dir, name).unwrap();
+        drop(take);
+        let bytes = std::fs::read(&first).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(bytes, b"first");
+        assert_ne!(first, second);
+    }
+
+    #[test]
+    fn recording_finishes_when_writer_exits() {
+        for result in [Ok(()), Err("disk full".to_string())] {
+            let thread = std::thread::spawn(move || result);
+            while !thread.is_finished() {
+                std::thread::yield_now();
+            }
+            let recorder = Recorder {
+                stop: Arc::default(),
+                thread: Some(thread),
+                path: PathBuf::new(),
+                started: std::time::Instant::now(),
+            };
+            assert!(!recorder.is_active());
+        }
+    }
+
+    #[test]
+    fn play_after_successful_decode() {
+        let _guard = crate::audio::ENGINE_TEST.lock().unwrap();
+        init_offline();
+        let mut player = Player::deck(2);
+        let (tx, rx) = channel();
+        player.track_id = Some(1);
+        player.loading = Some(PendingLoad { id: 1, play: false, rx });
+        player.play_when_ready();
+        tx.send(Ok(crate::wave::bare(Arc::new(vec![0.0; 128]), 44100))).unwrap();
+        assert!(player.poll().is_none());
+        assert!(player.is_playing());
+    }
 }

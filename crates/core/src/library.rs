@@ -199,6 +199,12 @@ pub struct Library {
     pub hot_cue_banks: Vec<HotCueBank>,
     next_track_id: u32,
     next_playlist_id: u32,
+    /// Folder managed by the rekordbox XML importer. Older libraries have no marker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) rekordbox_import_folder_id: Option<u32>,
+    // Never adopt a user-created folder after the legacy migration.
+    #[serde(default)]
+    xml_folder_migrated: bool,
     #[serde(skip)]
     root: PathBuf,
 }
@@ -224,6 +230,12 @@ impl Library {
         } else {
             Library::default()
         };
+        if !lib.xml_folder_migrated && lib.rekordbox_import_folder_id.is_none() {
+            lib.rekordbox_import_folder_id = lib.playlists.iter()
+                .find(|p| p.parent == 0 && p.is_folder && p.name == crate::rbxml::IMPORT_FOLDER)
+                .map(|p| p.id);
+        }
+        lib.xml_folder_migrated = true;
         lib.root = root.to_path_buf();
         if lib.my_tags.is_empty() {
             lib.my_tags = default_my_tags();
@@ -275,6 +287,19 @@ impl Library {
         serde_json::from_slice(&bytes).ok()
     }
 
+    pub fn save_analysis_result(&mut self, id: u32, a: &mut Analysis) -> Result<()> {
+        if let Some(t) = self.track(id).filter(|t| !t.imported_grid.is_empty()) {
+            a.set_sections(&t.imported_grid);
+        }
+        self.store_analysis(id, a)?;
+        if let Some(t) = self.track_mut(id).filter(|t| !t.imported_grid.is_empty()) {
+            t.imported_grid.clear();
+            t.rekordbox_grid = true;
+        }
+        self.apply_analysis(id, a);
+        Ok(())
+    }
+
     pub fn store_analysis(&self, id: u32, a: &Analysis) -> Result<()> {
         std::fs::write(self.analysis_path(id), serde_json::to_vec(a)?)?;
         Ok(())
@@ -287,12 +312,12 @@ impl Library {
         for p in paths {
             collect_audio(p, &mut files);
         }
-        let known: HashSet<PathBuf> = self.tracks.iter().map(|t| t.path.clone()).collect();
+        let mut known: HashSet<PathBuf> = self.tracks.iter().map(|t| t.path.clone()).collect();
         let today = chrono::Local::now().format("%Y-%m-%d").to_string();
         let mut added = Vec::new();
         for f in files {
             let f = f.canonicalize().unwrap_or(f);
-            if known.contains(&f) {
+            if !known.insert(f.clone()) {
                 continue;
             }
             self.next_track_id = self.next_track_id.max(self.tracks.iter().map(|t| t.id).max().unwrap_or(0)) + 1;
@@ -425,6 +450,9 @@ impl Library {
             i += 1;
         }
         self.playlists.retain(|p| !doomed.contains(&p.id));
+        if self.rekordbox_import_folder_id.is_some_and(|id| doomed.contains(&id)) {
+            self.rekordbox_import_folder_id = None;
+        }
     }
 
     /// Children of a folder (0 = root), in stored order.
@@ -654,4 +682,37 @@ pub fn read_tags(path: &Path) -> Track {
         t.title = t.display_title();
     }
     t
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_analysis_write_preserves_track() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut lib = Library::open(dir.path()).unwrap();
+        let id = lib.add_track(Track::default());
+        std::fs::create_dir(lib.analysis_path(id)).unwrap();
+        let mut a = Analysis { bpm: 120.0, ..Default::default() };
+        assert!(lib.save_analysis_result(id, &mut a).is_err());
+        assert!(!lib.track(id).unwrap().analyzed);
+        assert_eq!(lib.track(id).unwrap().bpm, 0.0);
+    }
+
+    #[test]
+    fn import_paths_adds_each_file_once_per_batch() {
+        let temp = tempfile::tempdir().unwrap();
+        let music = temp.path().join("music");
+        std::fs::create_dir(&music).unwrap();
+        let song = music.join("song.wav");
+        std::fs::write(&song, []).unwrap();
+        let mut library = Library::open(&temp.path().join("library")).unwrap();
+
+        let added = library.import_paths(&[music, song]);
+
+        assert_eq!(added.len(), 1);
+        assert_eq!(library.tracks.len(), 1);
+        assert_eq!(library.tracks[0].id, added[0]);
+    }
 }
