@@ -360,6 +360,15 @@ impl App {
                     self.toggle_play();
                 }
             }
+            // The waveform held by the mouse: the deck is stopped under the hand, though the
+            // engine still counts it as playing. CUE sets the cue point there, and the deck
+            // stays paused when the waveform is let go, as on a CDJ.
+            DeckCmd::Cue if loaded && self.deck.hold.is_none() && self.deck.scrub.is_some() => {
+                let at = self.player.scrub_target().unwrap_or(pos);
+                self.deck.cue_point = self.quantized(at);
+                self.player.scrub_to(self.deck.cue_point);
+                self.deck.scrub = Some(false);
+            }
             DeckCmd::Cue if loaded && self.deck.hold.is_none() => {
                 self.cue_pressed(pos, playing);
                 self.deck.key_hold = self.deck.hold.is_some();
