@@ -3,11 +3,13 @@
 use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::fs::File;
+use std::io::ErrorKind;
 use std::path::Path;
 
 use symphonia::core::codecs::audio::AudioDecoderOptions;
 use symphonia::core::errors::Error as SymError;
 use symphonia::core::formats::probe::Hint;
+use symphonia::core::formats::well_known::{FORMAT_ID_AIFF, FORMAT_ID_CAF, FORMAT_ID_WAVE};
 use symphonia::core::formats::{FormatOptions, TrackType};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
@@ -609,6 +611,12 @@ pub fn decode_file(path: &Path, mut sink: impl FnMut(&[f32], usize, u32)) -> Res
         .ok_or_else(|| anyhow!("no audio codec parameters"))?
         .clone();
     let track_id = track.id;
+    // These demuxers can report EOF as an I/O error for streams without a declared length.
+    let streaming_container = track.num_frames.is_none()
+        && matches!(
+            format.format_info().format,
+            FORMAT_ID_AIFF | FORMAT_ID_CAF | FORMAT_ID_WAVE
+        );
     // rekordbox (and the players) never trim an MP3's encoder delay, and they play a LAME
     // info frame as a frame of silence. Grids and cues are only portable on their timeline,
     // so put back what the demuxer trimmed and add that frame.
@@ -623,7 +631,11 @@ pub fn decode_file(path: &Path, mut sink: impl FnMut(&[f32], usize, u32)) -> Res
         let packet = match format.next_packet() {
             Ok(Some(p)) => p,
             Ok(None) => break,
-            Err(SymError::IoError(_)) => break,
+            Err(SymError::IoError(e))
+                if streaming_container && e.kind() == ErrorKind::UnexpectedEof =>
+            {
+                break;
+            }
             Err(e) => return Err(anyhow!("read error: {e}")),
         };
         if packet.track_id != track_id {
@@ -971,6 +983,52 @@ pub(crate) mod tests {
 
     pub(crate) fn synthetic_analysis() -> Analysis {
         analyze_samples(&click_track(128.0, 20.0, 44_100), 44_100, None)
+    }
+
+    #[test]
+    fn rejects_truncated_wav_after_decoding_audio() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("audio.wav");
+        let sample_rate = 44_100u32;
+        let samples = 16_384u32;
+        let data_len = samples * 2;
+        let mut wav = b"RIFF".to_vec();
+        wav.extend((36 + data_len).to_le_bytes());
+        wav.extend(b"WAVEfmt ");
+        wav.extend(16u32.to_le_bytes());
+        wav.extend(1u16.to_le_bytes()); // PCM
+        wav.extend(1u16.to_le_bytes()); // Mono
+        wav.extend(sample_rate.to_le_bytes());
+        wav.extend((sample_rate * 2).to_le_bytes());
+        wav.extend(2u16.to_le_bytes());
+        wav.extend(16u16.to_le_bytes());
+        wav.extend(b"data");
+        wav.extend(data_len.to_le_bytes());
+        wav.resize(wav.len() + data_len as usize, 0);
+
+        std::fs::write(&path, &wav).unwrap();
+        let mut decoded = 0;
+        let bit_depth = decode_file(&path, |buf, _, _| decoded += buf.len()).unwrap();
+        assert_eq!(bit_depth, 16);
+        assert_eq!(decoded, samples as usize);
+
+        // Keep enough data for several packets while leaving the declared length intact.
+        wav.truncate(wav.len() - data_len as usize / 2);
+        std::fs::write(&path, &wav).unwrap();
+        let mut decoded = 0;
+        let result = decode_file(&path, |buf, _, _| decoded += buf.len());
+        assert!(decoded > 0 && decoded < samples as usize);
+        let err = result.expect_err("the decoder accepted incomplete audio");
+        assert!(err.to_string().starts_with("read error:"), "{err:#}");
+
+        // WAV written to a stream may mark the RIFF and data lengths as unknown.
+        wav[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+        wav[40..44].copy_from_slice(&u32::MAX.to_le_bytes());
+        std::fs::write(&path, &wav).unwrap();
+        let mut decoded = 0;
+        let bit_depth = decode_file(&path, |buf, _, _| decoded += buf.len()).unwrap();
+        assert_eq!(bit_depth, 16);
+        assert_eq!(decoded, samples as usize / 2);
     }
 
     #[test]

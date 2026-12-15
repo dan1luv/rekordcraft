@@ -737,6 +737,32 @@ pub enum Confirm {
     RemoveFromDevice { root: PathBuf, tracks: Vec<String>, playlists: Vec<(Vec<String>, String)> },
 }
 
+fn export_players() -> [audio::Player; 2] {
+    [audio::Player::deck(1), audio::Player::deck(2)]
+}
+
+#[test]
+fn export_players_have_independent_channels() {
+    let _guard = crate::audio::ENGINE_TEST.lock().unwrap();
+    audio::init_offline();
+    let [a, b] = export_players();
+    assert!(std::ptr::eq(a.controls(), audio::engine().deck(rekordcraft_engine::Channel::Deck(1))));
+    assert!(std::ptr::eq(b.controls(), audio::engine().deck(rekordcraft_engine::Channel::Deck(2))));
+}
+
+fn insert_waveform(
+    cache: &mut HashMap<u32, Arc<Analysis>>,
+    id: u32,
+    analysis: Arc<Analysis>,
+    deck: Option<u32>,
+    perf: &[u32],
+) {
+    if cache.len() >= 64 && !cache.contains_key(&id) {
+        cache.retain(|id, _| Some(*id) == deck || perf.contains(id));
+    }
+    cache.insert(id, analysis);
+}
+
 impl App {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         theme::apply(&cc.egui_ctx);
@@ -769,7 +795,24 @@ impl App {
         prefs.settings.apply(&cc.egui_ctx);
         let devices = list_devices();
         let cli_paths: Vec<PathBuf> = std::env::args().skip(1).map(PathBuf::from).filter(|p| p.exists()).collect();
-        let mut app = App {
+        let mut app = Self::from_state(cc, lib, prefs, devices, root, status);
+        app.menubar = menubar::MenuBar::install(cc);
+        app.initialize(cli_paths);
+        app
+    }
+
+    #[cfg(test)]
+    fn test_app() -> Self {
+        audio::init_offline();
+        let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let mut app = Self::from_state(&cc, Library::default(), Prefs::default(), vec![], PathBuf::new(), String::new());
+        app.prefs.mode = perform::Mode::Performance;
+        app
+    }
+
+    fn from_state(cc: &eframe::CreationContext<'_>, lib: Library, prefs: Prefs, devices: Vec<PathBuf>, root: PathBuf, status: String) -> Self {
+        let [player, other_player] = export_players();
+        App {
             ctx: cc.egui_ctx.clone(),
             diag: diag::Diag::new(cc),
             lib,
@@ -791,13 +834,13 @@ impl App {
             editing: None,
             confirm: None,
             status,
-            player: audio::Player::deck(1),
+            player,
             preview: audio::Player::preview(),
             preview_start: None,
             art_preview: None,
             deck: deck::Deck::default(),
             other_deck: deck::Deck::default(),
-            other_player: audio::Player::deck(1),
+            other_player,
             active_no: 1,
             xfader: 0.5,
             perf: perform::Perf::default(),
@@ -831,8 +874,12 @@ impl App {
             missing: Default::default(),
             missing_checked: 0.0,
             dupes: Vec::new(),
-            menubar: menubar::MenuBar::install(cc),
-        };
+            menubar: None,
+        }
+    }
+
+    fn initialize(&mut self, cli_paths: Vec<PathBuf>) {
+        let app = self;
         audio::set_master(master_gain(app.prefs.master));
         // Tracks analysed before key detection existed: take keys from cached analysis.
         let ids: Vec<u32> = app.lib.tracks.iter().filter(|t| t.key.is_empty() && t.analyzed).map(|t| t.id).collect();
@@ -856,7 +903,6 @@ impl App {
             });
         }
         app.import(cli_paths);
-        app
     }
 
     /// Check which tracks' files are gone.
@@ -903,6 +949,10 @@ impl App {
     }
 
     fn save_prefs(&self) {
+        #[cfg(test)]
+        if self.lib.root().as_os_str().is_empty() {
+            return;
+        }
         if let Ok(b) = serde_json::to_vec_pretty(&self.prefs) {
             let _ = std::fs::write(Library::default_root().join("ui.json"), b);
         }
@@ -917,16 +967,7 @@ impl App {
         };
         let text = String::from_utf8_lossy(&bytes);
         let dir = file.parent().unwrap_or(std::path::Path::new("/"));
-        let paths: Vec<PathBuf> = text
-            .lines()
-            .map(|l| l.trim().trim_start_matches('\u{feff}'))
-            .filter(|l| !l.is_empty() && !l.starts_with('#'))
-            .map(|l| {
-                let p = PathBuf::from(l.strip_prefix("file://").unwrap_or(l));
-                if p.is_absolute() { p } else { dir.join(p) }
-            })
-            .filter(|p| p.is_file())
-            .collect();
+        let paths = m3u_paths(&text, dir);
         let new: Vec<PathBuf> = paths.iter().filter(|p| self.lib.track_by_path(p).is_none()).cloned().collect();
         let added = self.lib.import_paths(&new);
         let ids: Vec<u32> = paths.iter().filter_map(|p| self.lib.track_by_path(p)).collect();
@@ -995,12 +1036,14 @@ impl App {
             self.waveform_cache.remove(id);
         }
         let mut msg = format!(
-            "rekordbox import: {} new tracks, {} updated, {} playlists in the \"{}\" folder",
+            "rekordbox import: {} new tracks, {} updated, {} playlists",
             r.added.len(),
             r.updated.len(),
-            r.playlists,
-            rekordcraft_core::rbxml::IMPORT_FOLDER
+            r.playlists
         );
+        if let Some(folder) = self.lib.rekordbox_import_folder() {
+            msg.push_str(&format!(" in the \"{}\" folder", folder.name));
+        }
         if !r.missing.is_empty() {
             msg.push_str(&format!("; {} files not found (e.g. {})", r.missing.len(), r.missing[0].display()));
         }
@@ -1067,21 +1110,17 @@ impl App {
                         }
                     }
                     // A beat grid imported from rekordbox replaces the detected one.
-                    if let Some(t) = self.lib.track_mut(id).filter(|t| !t.imported_grid.is_empty()) {
-                        a.set_sections(&std::mem::take(&mut t.imported_grid));
-                        t.rekordbox_grid = true;
-                    }
-                    if let Err(e) = self.lib.store_analysis(id, &a) {
+                    if let Err(e) = self.lib.save_analysis_result(id, &mut a) {
                         self.status = format!("Could not store analysis: {e:#}");
+                        continue;
                     }
-                    self.lib.apply_analysis(id, &a);
                     if let (Some(t), Some(k)) = (self.lib.track_mut(id), a.key.clone()) {
                         if t.key.is_empty() {
                             t.key = k;
                         }
                     }
                     self.thumbs.update(id, &a);
-                    self.waveform_cache.insert(id, Arc::new(a));
+                    self.cache_waveform(id, Arc::new(a));
                     dirty = true;
                 }
                 Msg::Analyzed(id, Err(e)) => {
@@ -1126,7 +1165,7 @@ impl App {
                         a.wave = w.wave;
                         let _ = self.lib.store_analysis(id, &a);
                         self.thumbs.update(id, &a);
-                        self.waveform_cache.insert(id, Arc::new(a));
+                        self.cache_waveform(id, Arc::new(a));
                     }
                 }
                 Msg::ThreeBand(_, Err(e)) => self.status = format!("3-band waveform failed: {e}"),
@@ -1135,6 +1174,11 @@ impl App {
         if dirty {
             self.save();
         }
+    }
+
+    fn cache_waveform(&mut self, id: u32, analysis: Arc<Analysis>) {
+        let perf = self.perf_tracks();
+        insert_waveform(&mut self.waveform_cache, id, analysis, self.deck.track_id, &perf);
     }
 
     pub fn analysis_for(&mut self, id: u32) -> Option<Arc<Analysis>> {
@@ -1150,12 +1194,7 @@ impl App {
             }
         }
         let a = Arc::new(a);
-        if self.waveform_cache.len() > 64 {
-            let keep = self.deck.track_id;
-            let perf = self.perf_tracks();
-            self.waveform_cache.retain(|k, _| Some(*k) == keep || perf.contains(k));
-        }
-        self.waveform_cache.insert(id, a.clone());
+        self.cache_waveform(id, a.clone());
         Some(a)
     }
 
@@ -1544,10 +1583,9 @@ impl App {
             let status = self.status.clone();
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if !matches!(self.view, View::Device(_)) {
-                    let rows = self.visible_tracks();
+                    let rows = self.visible_track_rows();
                     let (secs, bytes) = rows
                         .iter()
-                        .filter_map(|id| self.lib.track(*id))
                         .fold((0.0f32, 0u64), |(s, b), t| (s + t.duration_s, b + t.file_size));
                     let s = secs.round() as u64;
                     let text = format!("{} tracks, {} hours {} minutes, {:.1} MB", rows.len(), s / 3600, (s % 3600) / 60, bytes as f64 / 1_000_000.0);
@@ -1651,7 +1689,7 @@ impl App {
 
     fn apply_confirmed(&mut self, c: Confirm) {
         match c {
-            Confirm::Restore(path) => match self.lib.restore(&path, BACKUPS_KEPT) {
+            Confirm::Restore(path) => match self.jobs.restore(&self.lib, &path, BACKUPS_KEPT) {
                 Ok(lib) => {
                     self.player.unload();
                     self.other_player.unload();
@@ -1759,6 +1797,9 @@ pub fn format_time(s: f32) -> String {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.handle_messages();
+        if self.perf.recorder.as_ref().is_some_and(|r| !r.is_active()) {
+            self.toggle_recording();
+        }
         self.thumbs.poll();
         self.poll_preview();
         let ctx = ui.ctx().clone();
@@ -1891,4 +1932,64 @@ fn battery_percent() -> Option<u8> {
         });
     }
     g.1
+}
+
+fn m3u_paths(text: &str, dir: &std::path::Path) -> Vec<PathBuf> {
+    text
+        .lines()
+        .map(|l| l.trim().trim_start_matches('\u{feff}'))
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(|l| {
+            let p = PathBuf::from(l.strip_prefix("file://").unwrap_or(l));
+            if p.is_absolute() {
+                p
+            } else {
+                dir.join(p)
+            }
+        })
+        .filter(|p| p.is_file())
+        .map(|p| p.canonicalize().unwrap_or(p))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn m3u_paths_resolve_parent_components_in_playlist_order() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let manifest = dir.join("../Cargo.toml").canonicalize().unwrap();
+        let main = dir.join("main.rs").canonicalize().unwrap();
+
+        let paths = m3u_paths("#EXTM3U\n../Cargo.toml\nmain.rs\n../Cargo.toml\n", &dir);
+
+        assert_eq!(paths, [manifest.clone(), main, manifest]);
+    }
+}
+
+#[cfg(test)]
+mod waveform_cache_tests {
+    use super::*;
+
+    #[test]
+    fn waveform_insertions_stay_bounded_and_keep_loaded_tracks() {
+        let mut cache = HashMap::new();
+        let analysis = Arc::new(Analysis::default());
+        let replacement = Arc::new(Analysis::default());
+        for id in 0..64 {
+            insert_waveform(&mut cache, id, analysis.clone(), Some(0), &[1, 2]);
+        }
+
+        insert_waveform(&mut cache, 63, replacement.clone(), Some(0), &[1, 2]);
+        assert_eq!(cache.len(), 64);
+        assert!(Arc::ptr_eq(&cache[&63], &replacement));
+
+        for id in 64..512 {
+            insert_waveform(&mut cache, id, analysis.clone(), Some(0), &[1, 2]);
+            assert!(cache.len() <= 64, "cache grew to {} entries", cache.len());
+            assert!(cache.contains_key(&id));
+            assert!([0, 1, 2].iter().all(|loaded| cache.contains_key(loaded)));
+        }
+    }
 }

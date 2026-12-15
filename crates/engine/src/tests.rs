@@ -1017,3 +1017,45 @@ fn filter_is_clean_near_the_ends() {
         assert!(d2 <= amp * w * w * 1.5 + 1e-6, "knob {knob}: amp {amp}, second difference {d2} (sine: {})", amp * w * w);
     }
 }
+
+#[test]
+fn old_cues_do_not_cross_a_track_change() {
+    let (e, mut core) = setup();
+    let ch = Channel::Deck(1);
+    let h = &e.deck(ch).p.hotcues[0];
+    tap(&e, &mut core, &h.activate);
+    assert!(h.enabled.get_bool());
+    e.send(ch, DeckCmd::Unload);
+    assert_eq!(e.take_notice(ch), None, "old cue while the next file decodes");
+    e.send(ch, DeckCmd::Load { samples: tone(2.0, 220.0), rate: RATE });
+    run(&mut core, 64);
+    assert_eq!(e.take_notice(ch), None, "old cue after loading");
+    tap(&e, &mut core, &h.clear);
+    assert_eq!(e.take_notice(ch), Some(perform::Notice::HotCue { n: 1, at: None }));
+}
+
+#[test]
+fn headphone_pair_never_overwrites_master() {
+    let (e, mut core) = setup();
+    e.set(&e.deck(Channel::Deck(1)).play, 1.0);
+    // Also cover a device change that makes the requested master pair unavailable.
+    for main in [0, 1] {
+        e.set_routing(main, Some(0));
+        let out = run(&mut core, 2048);
+        assert!(peak(&out) > 0.4, "silent master on pair {main}");
+        assert_eq!(e.master.head_enabled.get(), 0.0);
+    }
+}
+
+#[test]
+fn explicit_master_can_move_to_another_deck() {
+    let (e, mut core) = Engine::offline();
+    for n in [1, 2] {
+        load_with_grid(&e, &mut core, Channel::Deck(n), 120.0);
+        let d = e.deck(Channel::Deck(n));
+        e.set(&d.p.sync_leader, 1.0);
+        run(&mut core, 64);
+        assert_eq!(d.p.sync_leader.get(), 2.0);
+    }
+    assert_eq!(e.deck(Channel::Deck(1)).p.sync_leader.get(), 0.0);
+}

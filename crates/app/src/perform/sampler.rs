@@ -48,6 +48,18 @@ pub struct Sampler {
     start_when_loaded: u16,
 }
 
+impl Sampler {
+    pub(super) fn stop_all(&mut self) {
+        e().set(&e().seq.play, 0.0);
+        e().set(&e().seq.rec, 0.0);
+        e().set(&e().seq.master, 0.0);
+        self.start_when_loaded = 0;
+        for player in &mut self.players {
+            player.unload();
+        }
+    }
+}
+
 impl Default for Sampler {
     fn default() -> Self {
         Sampler { players: (1..=SLOTS as u8).map(Player::sampler).collect(), pattern: Vec::new(), changed: false, sent: false, mode: SlotMode::Play, edit: None, start_when_loaded: 0 }
@@ -70,6 +82,19 @@ impl App {
     fn slot_track(&self, k: usize) -> Option<u32> {
         let i = usize::from(self.prefs.perf_sampler_bank) * SLOTS + k;
         self.prefs.perf_sampler.get(i).copied().filter(|id| *id != 0)
+    }
+
+    pub(crate) fn load_sampler_slot(&mut self, n: usize, id: u32, play: bool) {
+        if !self.performance() || !(1..=SLOTS).contains(&n) {
+            return;
+        }
+        let k = n - 1;
+        self.perf.sampler.players[k].unload();
+        self.set_slot_track(k, Some(id));
+        self.perf.sampler.start_when_loaded &= !(1 << k);
+        if play {
+            self.perf.sampler.start_when_loaded |= 1 << k;
+        }
     }
 
     fn set_slot_track(&mut self, k: usize, id: Option<u32>) {

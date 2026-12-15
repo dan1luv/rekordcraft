@@ -7,6 +7,7 @@ use rekordcraft_core::export::ExportRequest;
 use rekordcraft_core::library::Track;
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
+use std::collections::HashMap;
 
 use crate::{format_bpm, format_time, theme, App, Confirm, DragTracks, View};
 
@@ -559,6 +560,43 @@ pub(crate) enum RowAction {
     Reorder { before: Option<u32>, ids: Vec<u32> },
 }
 
+fn tracks_for_ids<'a>(tracks: &'a [Track], ids: &[u32]) -> Vec<&'a Track> {
+    if ids.len() <= 1 {
+        return ids.iter().filter_map(|id| tracks.iter().find(|t| t.id == *id)).collect();
+    }
+    let mut by_id = HashMap::with_capacity(tracks.len());
+    for track in tracks {
+        by_id.entry(track.id).or_insert(track);
+    }
+    ids.iter().filter_map(|id| by_id.get(id).copied()).collect()
+}
+
+fn prepare_preview(players: [&crate::audio::Player; 2], live: bool) -> bool {
+    // Preview shares the master output. Never interrupt a Performance deck.
+    if live {
+        return false;
+    }
+    for player in players {
+        player.set_playing(false);
+    }
+    true
+}
+
+#[test]
+fn preview_keeps_live_decks_playing() {
+    use crate::audio::{init_offline, Player};
+    let _guard = crate::audio::ENGINE_TEST.lock().unwrap();
+    init_offline();
+    let a = Player::deck(1);
+    let b = Player::deck(2);
+    a.controls().play.publish(1.0);
+    let started = prepare_preview([&a, &b], true);
+    assert!(a.is_playing());
+    assert!(!started);
+    assert!(prepare_preview([&a, &b], false));
+    assert!(!a.is_playing());
+}
+
 impl App {
     /// The preview player's track, position (0–1) and whether it plays.
     fn preview_state(&self) -> Option<(u32, f32, bool)> {
@@ -583,8 +621,10 @@ impl App {
             self.preview_start = None;
             return;
         };
-        self.player.set_playing(false);
-        self.other_player.set_playing(false);
+        if !prepare_preview([&self.player, &self.other_player], self.live_deck_playing()) {
+            self.status = "Preview shares the master output. Stop the playing decks first.".into();
+            return;
+        }
         if self.preview.track_id == Some(id) && self.preview.is_ready() {
             self.preview.seek(self.preview_seconds(at));
             self.preview.set_playing(true);
@@ -595,6 +635,15 @@ impl App {
         self.preview_start = Some(at);
     }
 
+    pub(crate) fn load_preview(&mut self, id: u32, play: bool) {
+        if play {
+            self.preview_track(id, Some(PreviewAt::Fraction(0.0)));
+        } else if let Some(t) = self.lib.track(id) {
+            self.preview_start = None;
+            self.preview.load(id, t.path.clone(), self.ctx.clone());
+        }
+    }
+
     fn preview_seconds(&self, at: PreviewAt) -> f64 {
         match at {
             PreviewAt::Fraction(f) => f64::from(f) * self.preview.duration_s(),
@@ -602,11 +651,20 @@ impl App {
         }
     }
 
+    fn live_deck_playing(&self) -> bool {
+        self.performance() && self.perf.decks.iter().any(|d| d.player.is_playing())
+    }
+
     /// Start a decoded preview, and stop it when the deck starts playing.
     pub fn poll_preview(&mut self) {
         if let Some(e) = self.preview.poll() {
             self.status = format!("Could not play the preview: {e}");
             self.preview_start = None;
+        }
+        if (self.preview_start.is_some() || self.preview.is_playing()) && self.live_deck_playing() {
+            self.preview_start = None;
+            self.preview.set_playing(false);
+            return;
         }
         if let Some(at) = self.preview_start {
             if self.preview.is_ready() {
@@ -731,18 +789,21 @@ impl App {
         }
     }
 
-    /// Track ids shown for the current view: filtered (My Tag, Category and Track Filter,
-    /// search) and sorted.
+    /// Track ids shown for the current view, filtered and sorted.
     pub(crate) fn visible_tracks(&self) -> Vec<u32> {
+        self.visible_track_rows().into_iter().map(|t| t.id).collect()
+    }
+
+    /// Tracks shown for the current view, after filtering and sorting.
+    pub(crate) fn visible_track_rows(&self) -> Vec<&Track> {
         let ids = self.view_ids();
         let q = self.search.trim().to_lowercase();
         let tag_filter = &self.tag_filter;
         let master_bpm = self.master_bpm();
         let category = self.prefs.category_filter.then_some(&self.category);
         let track_filter = self.prefs.track_filter.then_some(&self.filter);
-        let mut rows: Vec<&Track> = ids
-            .iter()
-            .filter_map(|id| self.lib.track(*id))
+        let mut rows: Vec<&Track> = tracks_for_ids(&self.lib.tracks, &ids)
+            .into_iter()
             .filter(|t| tag_filter.iter().all(|g| t.tags.contains(g)))
             .filter(|t| !self.prefs.hidden_attrs.contains(&Attribute::of(t)))
             .filter(|t| category.is_none_or(|c| c.keeps(t)))
@@ -756,12 +817,7 @@ impl App {
         if !asc {
             rows.reverse();
         }
-        // History keeps its play order, and Duplicates its groups, unless another column is
-        // chosen.
-        if matches!(self.view, View::History(_) | View::Duplicates) && col == Col::Index && asc {
-            return rows.into_iter().map(|t| t.id).collect();
-        }
-        rows.into_iter().map(|t| t.id).collect()
+        rows
     }
 
     /// The search box at the right of the browser header, as rekordbox draws it: a black field
@@ -1321,7 +1377,7 @@ impl App {
         true
     }
 
-    fn keyboard(&mut self, ui: &egui::Ui, rows: &[u32], playlist: Option<u32>, actions: &mut Vec<RowAction>) {
+    pub(crate) fn controller_move(&mut self, rows: &[u32]) -> Option<RowAction> {
         // A controller's browse knob.
         if self.ctl.moves != 0 && self.has_keys() {
             let by = std::mem::take(&mut self.ctl.moves);
@@ -1331,9 +1387,16 @@ impl App {
                     None => 0,
                     Some(p) => (p as i64 + i64::from(by)).clamp(0, rows.len() as i64 - 1) as usize,
                 };
-                actions.push(RowAction::Click { id: rows[next], cmd: false, shift: false });
                 self.list_scroll = Some(next);
+                return Some(RowAction::Click { id: rows[next], cmd: false, shift: false });
             }
+        }
+        None
+    }
+
+    fn keyboard(&mut self, ui: &egui::Ui, rows: &[u32], playlist: Option<u32>, actions: &mut Vec<RowAction>) {
+        if let Some(action) = self.controller_move(rows) {
+            actions.push(action);
         }
         if ui.ctx().text_edit_focused() || self.editing.is_some() || self.confirm.is_some() || !self.has_keys() {
             return;
@@ -2690,6 +2753,41 @@ fn new_files_in(dir: &std::path::Path, lib: &rekordcraft_core::library::Library)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn row_lookup_preserves_id_order_repetitions_and_first_match() {
+        let tracks = [
+            Track { id: 2, title: "first".into(), ..Track::default() },
+            Track { id: 1, title: "other".into(), ..Track::default() },
+            Track { id: 2, title: "second".into(), ..Track::default() },
+        ];
+        let titles: Vec<&str> = tracks_for_ids(&tracks, &[1, 2, 99, 2])
+            .iter()
+            .map(|t| t.title.as_str())
+            .collect();
+        assert_eq!(titles, ["other", "first", "first"]);
+    }
+
+    #[test]
+    #[ignore = "timing comparison for a large collection"]
+    fn collection_row_lookup_is_faster_than_linear_search_per_id() {
+        use std::{hint::black_box, time::Instant};
+
+        let tracks: Vec<_> = (0..20_000).map(|id| Track { id, ..Track::default() }).collect();
+        let ids: Vec<_> = tracks.iter().map(|t| t.id).collect();
+        let start = Instant::now();
+        let baseline: Vec<_> = ids
+            .iter()
+            .filter_map(|id| black_box(&tracks).iter().find(|t| t.id == *id))
+            .collect();
+        black_box(baseline);
+        let linear_search = start.elapsed();
+        let start = Instant::now();
+        black_box(tracks_for_ids(black_box(&tracks), black_box(&ids)));
+        let indexed = start.elapsed();
+        eprintln!("Row lookup took {indexed:?}, linear search per ID took {linear_search:?}");
+        assert!(indexed * 4 < linear_search);
+    }
 
     #[test]
     fn camelot_num_handles_unicode_keys() {

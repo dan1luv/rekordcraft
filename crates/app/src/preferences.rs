@@ -410,6 +410,9 @@ impl App {
                 for p in 0..(channels() / 2) as u8 {
                     if ui.selectable_label(s.main_pair == p, pair(p)).clicked() {
                         s.main_pair = p;
+                        if s.head_pair == Some(p) {
+                            s.head_pair = None;
+                        }
                     }
                 }
             });
@@ -420,7 +423,7 @@ impl App {
                     s.head_pair = None;
                 }
                 for p in 0..(channels() / 2) as u8 {
-                    if ui.selectable_label(s.head_pair == Some(p), pair(p)).clicked() {
+                    if p != s.main_pair && ui.selectable_label(s.head_pair == Some(p), pair(p)).clicked() {
                         s.head_pair = Some(p);
                     }
                 }

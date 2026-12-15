@@ -111,11 +111,21 @@ pub struct DeviceHistory {
 
 impl DeviceManifest {
     pub fn load(device_root: &Path) -> DeviceManifest {
-        std::fs::read(device_root.join(MANIFEST))
-            .or_else(|_| std::fs::read(device_root.join(OLD_MANIFEST)))
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default()
+        Self::read(device_root).ok().flatten().unwrap_or_default()
+    }
+
+    // Only a missing file permits falling back to an older library.
+    fn read(device_root: &Path) -> Result<Option<Self>> {
+        for name in [MANIFEST, OLD_MANIFEST] {
+            let path = device_root.join(name);
+            let bytes = match std::fs::read(&path) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                result => result.with_context(|| format!("Cannot read {}", path.display()))?,
+            };
+            let manifest = serde_json::from_slice(&bytes).with_context(|| format!("Invalid {}", path.display()))?;
+            return Ok(Some(manifest));
+        }
+        Ok(None)
     }
 }
 
@@ -205,7 +215,7 @@ pub fn export_to_device(
     req: &ExportRequest,
     progress: impl FnMut(usize, usize, &str),
 ) -> Result<ExportReport> {
-    export_into(lib, device_root, device_library(device_root), req, progress)
+    export_into(lib, device_root, read_device_library(device_root)?, req, None, progress)
 }
 
 /// What [`sync_device`] would do to a drive.
@@ -241,14 +251,17 @@ pub fn sync_plan(lib: &Library, device_root: &Path, add: &[u32]) -> SyncPlan {
         lib.playlists.iter().filter(|p| !p.is_folder).filter_map(|p| Some((p.id, key(p.id)?))).collect();
     let mut plan = SyncPlan::default();
     for dp in &manifest.playlists {
+        if dp.from_rekordbox {
+            continue;
+        }
         match lists.iter().find(|(_, k)| k.0 == dp.folder && k.1 == dp.name) {
             Some((id, _)) => plan.playlist_ids.push(*id),
-            None if dp.from_rekordbox => {}
             None => plan.remove_playlists.push((dp.folder.clone(), dp.name.clone())),
         }
     }
     for id in add.iter().flat_map(|id| lib.playlists_under(*id)) {
-        if lib.playlists.iter().any(|p| p.id == id && !p.is_folder) && !plan.playlist_ids.contains(&id) {
+        let Some((_, (folder, name))) = lists.iter().find(|(pid, _)| *pid == id) else { continue };
+        if !protected_playlist(&manifest, folder, name) && !plan.playlist_ids.contains(&id) {
             plan.playlist_ids.push(id);
         }
     }
@@ -282,7 +295,11 @@ pub fn sync_plan(lib: &Library, device_root: &Path, add: &[u32]) -> SyncPlan {
     plan
 }
 
-/// Carry out a [`SyncPlan`]: remove what it removes, then export its playlists.
+fn protected_playlist(manifest: &DeviceManifest, folder: &[String], name: &str) -> bool {
+    manifest.playlists.iter().any(|p| p.from_rekordbox && p.folder == folder && p.name == name)
+}
+
+/// Carry out a [`SyncPlan`], keeping old files until the new library is written.
 pub fn sync_device(
     lib: &Library,
     device_root: &Path,
@@ -290,11 +307,9 @@ pub fn sync_device(
     camelot_keys: bool,
     progress: impl FnMut(usize, usize, &str),
 ) -> Result<ExportReport> {
-    let mut manifest = device_library(device_root);
-    let gone: HashSet<String> = plan.remove_tracks.iter().cloned().collect();
-    remove_inner(device_root, &mut manifest, &gone, &plan.remove_playlists);
+    let manifest = read_device_library(device_root)?;
     let req = ExportRequest { playlist_ids: plan.playlist_ids.clone(), camelot_keys, ..Default::default() };
-    export_into(lib, device_root, manifest, &req, progress)
+    export_into(lib, device_root, manifest, &req, Some(plan), progress)
 }
 
 fn export_into(
@@ -302,6 +317,7 @@ fn export_into(
     device_root: &Path,
     mut manifest: DeviceManifest,
     req: &ExportRequest,
+    sync: Option<&SyncPlan>,
     mut progress: impl FnMut(usize, usize, &str),
 ) -> Result<ExportReport> {
     manifest.my_tags = lib.my_tags.clone();
@@ -310,6 +326,16 @@ fn export_into(
 
     // Folders stand for every playlist inside them.
     let playlist_ids: Vec<u32> = req.playlist_ids.iter().flat_map(|id| lib.playlists_under(*id)).collect();
+    // A direct export or a stale sync plan must respect the same protection.
+    for &id in &playlist_ids {
+        if let Some(p) = lib.playlists.iter().find(|p| p.id == id) {
+            anyhow::ensure!(
+                !protected_playlist(&manifest, &lib.folder_path(id), &p.name),
+                "A rekordbox playlist named '{}' already exists in this folder. Rename the local playlist before exporting.",
+                p.name
+            );
+        }
+    }
     // Everything to export: selected tracks plus the tracks of selected playlists.
     let mut ids: Vec<u32> = req.track_ids.clone();
     for pid in &playlist_ids {
@@ -330,12 +356,17 @@ fn export_into(
         .map(|t| (t.source.clone(), t.device_path.clone()))
         .collect();
 
+    let mut exported_tracks = HashSet::new();
     let total = ids.len();
     for (i, id) in ids.iter().enumerate() {
-        let Some(track) = lib.track(*id) else { continue };
+        let Some(track) = lib.track(*id) else {
+            report.errors.push(format!("track {id} is missing from the collection"));
+            continue;
+        };
         progress(i, total, &track.display_title());
         match export_track(lib, device_root, track, &mut manifest, &mut source_to_device) {
             Ok(copied) => {
+                exported_tracks.insert(*id);
                 report.exported += 1;
                 if copied {
                     report.copied += 1;
@@ -348,12 +379,18 @@ fn export_into(
     for pid in &playlist_ids {
         let Some(p) = lib.playlists.iter().find(|p| p.id == *pid) else { continue };
         let folder = lib.folder_path(*pid);
-        let tracks: Vec<String> = p
+        // The source map also contains earlier exports, even when this export failed.
+        let Some(tracks) = p
             .track_ids
             .iter()
-            .filter_map(|id| lib.track(*id))
-            .filter_map(|t| source_to_device.get(&t.path).cloned())
-            .collect();
+            .map(|id| {
+                let track = lib.track(*id).filter(|_| exported_tracks.contains(id))?;
+                source_to_device.get(&track.path).cloned()
+            })
+            .collect::<Option<Vec<_>>>()
+        else {
+            continue;
+        };
         manifest.playlists.retain(|x| !(x.name == p.name && x.folder == folder));
         manifest.playlists.push(DevicePlaylist {
             folder,
@@ -380,6 +417,16 @@ fn export_into(
         });
     }
 
+    // Reserve old paths until incoming tracks have their own files.
+    let removed = if let Some(plan) = sync {
+        if let Some(error) = report.errors.first() {
+            anyhow::bail!("Sync stopped before removing tracks: {error}");
+        }
+        let gone = plan.remove_tracks.iter().cloned().collect();
+        remove_inner(&mut manifest, &gone, &plan.remove_playlists)
+    } else {
+        Vec::new()
+    };
     progress(total, total, "Writing export.pdb");
     write_device(device_root, &mut manifest)?;
     if let Some(ps) = &req.player_settings {
@@ -388,6 +435,9 @@ fn export_into(
     report.device_tracks = manifest.tracks.len();
     progress(total, total, "Checking the drive");
     report.check = check_device(device_root, &manifest);
+    if report.check.ok() {
+        delete_removed_files(device_root, removed);
+    }
     Ok(report)
 }
 
@@ -423,11 +473,17 @@ fn has_manifest(device_root: &Path) -> bool {
 /// the tracks and playlists read from its `export.pdb` (each track's source is its file on
 /// the drive).
 pub fn device_library(device_root: &Path) -> DeviceManifest {
-    if has_manifest(device_root) {
-        return DeviceManifest::load(device_root);
+    read_device_library(device_root).unwrap_or_default()
+}
+
+// Mutations must never replace a library that could not be read.
+fn read_device_library(device_root: &Path) -> Result<DeviceManifest> {
+    if let Some(manifest) = DeviceManifest::read(device_root)? {
+        return Ok(manifest);
     }
-    let Ok(bytes) = std::fs::read(device_root.join(PDB)) else {
-        return DeviceManifest::default();
+    let bytes = match std::fs::read(device_root.join(PDB)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(DeviceManifest::default()),
+        result => result.context("Cannot read export.pdb")?,
     };
     let contents = crate::pdb::read_contents(&bytes);
     let tracks = crate::pdb::read_tracks(&bytes).into_iter().map(|t| rekordbox_track(device_root, t)).collect();
@@ -461,12 +517,7 @@ pub fn device_library(device_root: &Path) -> DeviceManifest {
             from_rekordbox: true,
         })
         .collect();
-    DeviceManifest {
-        tracks,
-        playlists,
-        hot_cue_banks,
-        ..Default::default()
-    }
+    Ok(DeviceManifest { tracks, playlists, hot_cue_banks, ..Default::default() })
 }
 
 /// A track row of a library rekordbox wrote, as a manifest entry; its source is its file on
@@ -647,19 +698,19 @@ pub fn remove_from_device(
     tracks: &std::collections::HashSet<String>,
     playlists: &[(Vec<String>, String)],
 ) -> Result<DeviceManifest> {
-    let mut manifest = device_library(device_root);
-    remove_inner(device_root, &mut manifest, tracks, playlists);
+    let mut manifest = read_device_library(device_root)?;
+    let removed = remove_inner(&mut manifest, tracks, playlists);
     write_device(device_root, &mut manifest)?;
+    delete_removed_files(device_root, removed);
     Ok(manifest)
 }
 
-/// [`remove_from_device`] without writing the databases.
+/// Return the files to retire only after the new databases are in place.
 fn remove_inner(
-    device_root: &Path,
     manifest: &mut DeviceManifest,
     tracks: &std::collections::HashSet<String>,
     playlists: &[(Vec<String>, String)],
-) {
+) -> Vec<DeviceTrack> {
     manifest.playlists.retain(|p| !playlists.iter().any(|(f, n)| *f == p.folder && *n == p.name));
     for p in &mut manifest.playlists {
         p.tracks.retain(|t| !tracks.contains(t));
@@ -667,6 +718,10 @@ fn remove_inner(
     let (gone, kept): (Vec<DeviceTrack>, Vec<DeviceTrack>) =
         manifest.tracks.drain(..).partition(|t| tracks.contains(&t.device_path));
     manifest.tracks = kept;
+    gone
+}
+
+fn delete_removed_files(device_root: &Path, gone: Vec<DeviceTrack>) {
     for t in gone {
         let _ = std::fs::remove_file(on_device(device_root, &t.device_path));
         remove_analysis(device_root, &t.analyze_path);

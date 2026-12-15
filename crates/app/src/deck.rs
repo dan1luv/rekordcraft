@@ -605,7 +605,7 @@ impl App {
         };
         self.sync_metronome(v.analysis.as_deref());
         self.sync_engine_cues(&v.cues);
-        self.player.set_speed(self.deck.tempo * self.deck.bend);
+        self.deck.apply_tempo(&self.player);
         self.active_loop(&v);
 
         // A held button is released wherever the pointer is (a held key, when the key is let go).
@@ -2214,4 +2214,27 @@ fn fmt_beats(b: f32) -> String {
     } else {
         format!("1/{}", (1.0 / b).round() as u32)
     }
+}
+
+impl Deck {
+    fn apply_tempo(&self, player: &crate::audio::Player) {
+        let keylock = &player.controls().keylock;
+        if keylock.get_bool() != self.master_tempo {
+            crate::audio::engine().set(keylock, self.master_tempo as u8 as f64);
+        }
+        player.set_speed(self.tempo * self.bend);
+    }
+}
+
+#[test]
+fn export_master_tempo_controls_keylock() {
+    let _guard = crate::audio::ENGINE_TEST.lock().unwrap();
+    crate::audio::init_offline();
+    let player = crate::audio::Player::deck(2);
+    let mut deck = Deck { master_tempo: true, ..Default::default() };
+    deck.apply_tempo(&player);
+    assert!(player.controls().keylock.get_bool());
+    deck.master_tempo = false;
+    deck.apply_tempo(&player);
+    assert!(!player.controls().keylock.get_bool());
 }

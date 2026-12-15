@@ -178,6 +178,7 @@ struct Shared {
     head_pair: AtomicU8,
     /// What each channel changed that the app should keep (hot cues, cue point).
     notices: Vec<Arc<ArrayQueue<perform::Notice>>>,
+    pending_tracks: Vec<AtomicU32>,
     /// Output peak per channel (post-fader) and of the master, f32 bits, held until read.
     peaks: Vec<[AtomicU32; 2]>,
     /// Recording: the master as heard, for the writer thread; on while `recording` is set.
@@ -242,6 +243,8 @@ impl Core {
         let head = self.shared.head_pair.load(Relaxed);
         let head_at = (head != NO_PAIR && 2 * head as usize + 1 < channels).then_some(2 * head as usize);
         let main_at = if main_at + 1 < channels { main_at } else { 0 };
+        // Keep the master audible even if a device change forced it onto the cue pair.
+        let head_at = head_at.filter(|&h| h != main_at);
         self.master.head_enabled.publish(head_at.is_some() as u8 as f64);
         let total = out.len() / channels;
         let mut done = 0;
@@ -393,7 +396,12 @@ impl Core {
         };
         while let Some((i, cmd)) = self.shared.cmds.pop() {
             if let Some(d) = self.decks.get_mut(i) {
+                let switching = matches!(cmd, DeckCmd::Load { .. } | DeckCmd::Unload);
                 d.command(cmd, &mut trash);
+                if switching {
+                    while shared.notices[i].pop().is_some() {}
+                    shared.pending_tracks[i].fetch_sub(1, std::sync::atomic::Ordering::Release);
+                }
             }
         }
         while let Some(cmd) = self.shared.seq_cmds.pop() {
@@ -401,6 +409,11 @@ impl Core {
         }
         let sampler0 = NUM_DECKS + NUM_PREVIEW;
         while let Some((id, v)) = self.reg.pop_event() {
+            if v > 0.0 && self.decks.iter().take(NUM_DECKS).any(|d| d.c.p.sync_leader.id == id) {
+                for d in self.decks.iter_mut().take(NUM_DECKS) {
+                    d.perf.sync.explicit_leader = false;
+                }
+            }
             let has_beat = q_beat(&self.seq, &self.decks, self.leader).is_some();
             if let Some((i, d)) = self.decks.iter_mut().enumerate().find(|(_, d)| d.c.owns(id)) {
                 // A sampler slot played by hand: the sequencer may record it, a One Shot slot
@@ -719,6 +732,7 @@ impl Engine {
             main_pair: AtomicU8::new(0),
             head_pair: AtomicU8::new(NO_PAIR),
             peaks: (0..=cores.len()).map(|_| [AtomicU32::new(0), AtomicU32::new(0)]).collect(),
+            pending_tracks: notices.iter().map(|_| AtomicU32::new(0)).collect(),
             notices,
             record: ArrayQueue::new(RECORD_FRAMES),
             recording: AtomicBool::new(false),
@@ -834,7 +848,14 @@ impl Engine {
     /// Send a command to a channel.
     pub fn send(&self, ch: Channel, cmd: DeckCmd) {
         self.collect();
-        let _ = self.shared.cmds.push((ch.index(), cmd));
+        let i = ch.index();
+        let switching = matches!(cmd, DeckCmd::Load { .. } | DeckCmd::Unload);
+        if switching {
+            self.shared.pending_tracks[i].fetch_add(1, Relaxed);
+        }
+        if self.shared.cmds.push((i, cmd)).is_err() && switching {
+            self.shared.pending_tracks[i].fetch_sub(1, Relaxed);
+        }
     }
 
     /// Tell the sequencer something (a pattern, an erase).
@@ -872,6 +893,10 @@ impl Engine {
 
     /// The next change a channel made that the app should keep, if any.
     pub fn take_notice(&self, ch: Channel) -> Option<perform::Notice> {
+        // The UI can switch tracks before the audio thread has consumed the load.
+        if self.shared.pending_tracks[ch.index()].load(std::sync::atomic::Ordering::Acquire) != 0 {
+            return None;
+        }
         self.shared.notices[ch.index()].pop()
     }
 
