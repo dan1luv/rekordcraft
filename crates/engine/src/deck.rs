@@ -893,7 +893,9 @@ impl Deck {
         let stretched = (self.c.keylock.get_bool() && (speed - 1.0).abs() > 1e-4) || pitch != 0.0;
         let keylock = stretched && manual.is_none() && self.search == 0.0 && speed > 0.0 && self.keylock.stretch.is_some();
         if keylock {
-            self.render_keylock(out, step, speed);
+            if let Some(heard) = self.render_keylock(out, step, speed) {
+                self.mix_clicks(out, heard, step * speed, out_rate, click);
+            }
             return;
         }
         self.keylock_off();
@@ -964,14 +966,16 @@ impl Deck {
 
     /// Render with keylock: read the track at its own speed (`step`: source frames per output
     /// frame at speed 1), `speed` times as many frames as `out` holds, and stretch them to fit.
-    fn render_keylock(&mut self, out: &mut [f32], step: f64, speed: f64) {
+    /// Returns where in the track the first frame of `out` is heard (the read position less
+    /// the stretcher's latency), or None if nothing was rendered.
+    fn render_keylock(&mut self, out: &mut [f32], step: f64, speed: f64) -> Option<f64> {
         let n = out.len() / 2;
         let frames = self.frames();
         let samples = self.samples.clone();
         let mut kl = std::mem::replace(&mut self.keylock, Keylock { stretch: None, input: Vec::new(), active: false, lead: 0.0, expect: 0.0, carry: 0.0, key: 0.0 });
         let Some(st) = kl.stretch.as_mut() else {
             self.keylock = kl;
-            return;
+            return None;
         };
         // Gather `count` frames from the track into the input buffer, looping as playback does.
         let gather = |deck: &mut Deck, count: usize, input: &mut [f32]| -> usize {
@@ -1012,6 +1016,7 @@ impl Deck {
             kl.active = true;
             kl.carry = 0.0;
         }
+        let heard = self.pos - kl.lead;
         let want = n as f64 * speed + kl.carry;
         let m = (want.floor() as usize).min(KEYLOCK_MAX_IN);
         kl.carry = want - m as f64;
@@ -1024,6 +1029,46 @@ impl Deck {
         }
         kl.expect = self.pos;
         self.keylock = kl;
+        Some(heard)
+    }
+
+    /// Add the metronome to stretched (keylock) output: `heard` is the track position of the
+    /// first frame of `out`, `step` how far each output frame moves it. Plain playback mixes
+    /// the clicks while it reads the track, in [`Deck::render`].
+    fn mix_clicks(&mut self, out: &mut [f32], heard: f64, step: f64, out_rate: u32, click: (f32, f32, f32)) {
+        let clicks = self.clicks.clone();
+        if clicks.is_empty() && self.click.is_none() {
+            return;
+        }
+        let wrap = |pos: f64, looping: Option<(f64, f64)>| match looping {
+            Some((a, b)) if b > a && pos >= b => a + (pos - b) % (b - a),
+            _ => pos,
+        };
+        let mut pos = wrap(heard, self.looping);
+        let mut next_click = clicks.partition_point(|(f, _)| *f < pos);
+        let (hi, lo, cgain) = click;
+        let click_step = std::f32::consts::TAU / out_rate as f32;
+        let click_decay = (-1.0 / (out_rate as f32 * 0.012)).exp();
+        for o in out.chunks_exact_mut(2) {
+            let wrapped = wrap(pos, self.looping);
+            if wrapped < pos {
+                pos = wrapped;
+                next_click = clicks.partition_point(|(f, _)| *f < pos);
+            }
+            if let Some((at, down)) = clicks.get(next_click) {
+                if *at < pos + step {
+                    self.click = Some((0.0, if *down { hi } else { lo }, cgain));
+                    next_click += 1;
+                }
+            }
+            if let Some((ph, hz, g)) = self.click {
+                let v = ph.sin() * g;
+                o[0] += v;
+                o[1] += v;
+                self.click = (g > 0.002).then_some((ph + hz * click_step, hz, g * click_decay));
+            }
+            pos += step;
+        }
     }
 
     /// The channel strip before the fader: pregain and EQ (the decks' CFX follows it, in the
