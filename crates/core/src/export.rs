@@ -380,17 +380,16 @@ fn export_into(
         let Some(p) = lib.playlists.iter().find(|p| p.id == *pid) else { continue };
         let folder = lib.folder_path(*pid);
         // The source map also contains earlier exports, even when this export failed.
-        let Some(tracks) = p
-            .track_ids
-            .iter()
-            .map(|id| {
-                let track = lib.track(*id).filter(|_| exported_tracks.contains(id))?;
-                source_to_device.get(&track.path).cloned()
-            })
-            .collect::<Option<Vec<_>>>()
-        else {
-            continue;
-        };
+        let mut tracks = Vec::new();
+        for id in &p.track_ids {
+            let track = lib.track(*id);
+            if let Some(path) = track.filter(|_| exported_tracks.contains(id)).and_then(|t| source_to_device.get(&t.path)) {
+                tracks.push(path.clone());
+            } else {
+                let name = track.map_or_else(|| format!("track {id}"), |t| t.path.display().to_string());
+                report.errors.push(format!("Playlist '{}': skipped {name}", p.name));
+            }
+        }
         manifest.playlists.retain(|x| !(x.name == p.name && x.folder == folder));
         manifest.playlists.push(DevicePlaylist {
             folder,

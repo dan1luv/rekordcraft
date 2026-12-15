@@ -666,6 +666,32 @@ mod tests {
     }
 
     #[test]
+    fn migrates_legacy_xml_folder_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut lib = Library::open(dir.path()).unwrap();
+        let old = lib.create_node(IMPORT_FOLDER, 0, true);
+        lib.create_node("Old playlist", old, false);
+        lib.save().unwrap();
+        let file = dir.path().join("library.json");
+        let mut json: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        json.as_object_mut().unwrap().remove("xml_folder_migrated");
+        std::fs::write(file, serde_json::to_vec(&json).unwrap()).unwrap();
+
+        let mut lib = Library::open(dir.path()).unwrap();
+        assert_eq!(lib.rekordbox_import_folder().unwrap().id, old);
+        let rb = RbCollection {
+            playlists: vec![RbNode { name: "New playlist".into(), ..Default::default() }],
+            ..Default::default()
+        };
+        lib.import_rekordbox(&rb);
+        lib.save().unwrap();
+        let lib = Library::open(dir.path()).unwrap();
+        assert_eq!(lib.children(0).len(), 1);
+        let root = lib.rekordbox_import_folder().unwrap();
+        assert_eq!(lib.children(root.id)[0].name, "New playlist");
+    }
+
+    #[test]
     fn reimports_only_the_xml_owned_folder() {
         let dir = tempfile::tempdir().unwrap();
         let mut lib = Library::open(dir.path()).unwrap();

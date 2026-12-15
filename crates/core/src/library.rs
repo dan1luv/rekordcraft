@@ -202,6 +202,9 @@ pub struct Library {
     /// Folder managed by the rekordbox XML importer. Older libraries have no marker.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) rekordbox_import_folder_id: Option<u32>,
+    // Never adopt a user-created folder after the legacy migration.
+    #[serde(default)]
+    xml_folder_migrated: bool,
     #[serde(skip)]
     root: PathBuf,
 }
@@ -227,6 +230,12 @@ impl Library {
         } else {
             Library::default()
         };
+        if !lib.xml_folder_migrated && lib.rekordbox_import_folder_id.is_none() {
+            lib.rekordbox_import_folder_id = lib.playlists.iter()
+                .find(|p| p.parent == 0 && p.is_folder && p.name == crate::rbxml::IMPORT_FOLDER)
+                .map(|p| p.id);
+        }
+        lib.xml_folder_migrated = true;
         lib.root = root.to_path_buf();
         if lib.my_tags.is_empty() {
             lib.my_tags = default_my_tags();
@@ -675,21 +684,21 @@ pub fn read_tags(path: &Path) -> Track {
     t
 }
 
-#[test]
-fn failed_analysis_write_preserves_track() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut lib = Library::open(dir.path()).unwrap();
-    let id = lib.add_track(Track::default());
-    std::fs::create_dir(lib.analysis_path(id)).unwrap();
-    let mut a = Analysis { bpm: 120.0, ..Default::default() };
-    assert!(lib.save_analysis_result(id, &mut a).is_err());
-    assert!(!lib.track(id).unwrap().analyzed);
-    assert_eq!(lib.track(id).unwrap().bpm, 0.0);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_analysis_write_preserves_track() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut lib = Library::open(dir.path()).unwrap();
+        let id = lib.add_track(Track::default());
+        std::fs::create_dir(lib.analysis_path(id)).unwrap();
+        let mut a = Analysis { bpm: 120.0, ..Default::default() };
+        assert!(lib.save_analysis_result(id, &mut a).is_err());
+        assert!(!lib.track(id).unwrap().analyzed);
+        assert_eq!(lib.track(id).unwrap().bpm, 0.0);
+    }
 
     #[test]
     fn import_paths_adds_each_file_once_per_batch() {

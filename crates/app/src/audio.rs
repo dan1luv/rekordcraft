@@ -520,7 +520,6 @@ pub struct Recorder {
     thread: Option<std::thread::JoinHandle<Result<(), String>>>,
     pub path: PathBuf,
     pub started: std::time::Instant,
-    pub limit_s: u64,
 }
 
 /// Where recordings go: Music/rekordcraft/Recordings.
@@ -533,12 +532,6 @@ fn recording_result(lost: u64) -> Result<(), String> {
         return Err(format!("WAV saved with {lost} missing audio frames"));
     }
     Ok(())
-}
-
-#[test]
-fn recording_reports_dropped_frames() {
-    assert!(recording_result(0).is_ok());
-    assert!(recording_result(137).unwrap_err().contains("137"));
 }
 
 fn create_recording(dir: &std::path::Path, name: &str) -> std::io::Result<(PathBuf, std::fs::File)> {
@@ -554,41 +547,6 @@ fn create_recording(dir: &std::path::Path, name: &str) -> std::io::Result<(PathB
     unreachable!()
 }
 
-#[test]
-fn recording_names_never_truncate_an_earlier_take() {
-    use std::io::Write;
-    let dir = std::env::temp_dir().join(format!("recording-test-{}", std::process::id()));
-    std::fs::create_dir(&dir).unwrap();
-    let name = "mix 2026-01-01 12-00-00.wav";
-    let (first, mut take) = create_recording(&dir, name).unwrap();
-    take.write_all(b"first").unwrap();
-    drop(take);
-    let (second, take) = create_recording(&dir, name).unwrap();
-    drop(take);
-    let bytes = std::fs::read(&first).unwrap();
-    std::fs::remove_dir_all(&dir).unwrap();
-    assert_eq!(bytes, b"first");
-    assert_ne!(first, second);
-}
-
-#[test]
-fn recording_finishes_when_writer_exits() {
-    for result in [Ok(()), Err("disk full".to_string())] {
-        let thread = std::thread::spawn(move || result);
-        while !thread.is_finished() {
-            std::thread::yield_now();
-        }
-        let recorder = Recorder {
-            stop: Arc::default(),
-            thread: Some(thread),
-            path: PathBuf::new(),
-            started: std::time::Instant::now(),
-            limit_s: 1,
-        };
-        assert!(!recorder.is_active());
-    }
-}
-
 impl Recorder {
     pub fn is_active(&self) -> bool {
         self.thread.as_ref().is_some_and(|thread| !thread.is_finished())
@@ -596,9 +554,6 @@ impl Recorder {
 
     /// Start recording the master into a new file in [`recordings_dir`].
     pub fn start() -> Result<Recorder, String> {
-        if cfg!(test) {
-            return Err("recorder disabled in tests".into());
-        }
         let dir = recordings_dir();
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let name = chrono::Local::now().format("mix %Y-%m-%d %H-%M-%S.wav").to_string();
@@ -655,8 +610,7 @@ impl Recorder {
             f.write_all(&wav_header(rate, bytes as u32)).map_err(|e| e.to_string())?;
             recording_result(lost)
         });
-        let limit_s = (u64::from(u32::MAX) - 64) / (6 * u64::from(rate.max(1)));
-        Ok(Recorder { stop, thread: Some(thread), path, started: std::time::Instant::now(), limit_s })
+        Ok(Recorder { stop, thread: Some(thread), path, started: std::time::Instant::now() })
     }
 
     /// Stop and finish the file.
@@ -699,16 +653,61 @@ fn wav_header(rate: u32, data: u32) -> [u8; 44] {
     h
 }
 
-#[test]
-fn play_after_successful_decode() {
-    let _guard = crate::audio::ENGINE_TEST.lock().unwrap();
-    init_offline();
-    let mut player = Player::deck(2);
-    let (tx, rx) = channel();
-    player.track_id = Some(1);
-    player.loading = Some(PendingLoad { id: 1, play: false, rx });
-    player.play_when_ready();
-    tx.send(Ok(crate::wave::bare(Arc::new(vec![0.0; 128]), 44100))).unwrap();
-    assert!(player.poll().is_none());
-    assert!(player.is_playing());
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recording_reports_dropped_frames() {
+        assert!(recording_result(0).is_ok());
+        assert!(recording_result(137).unwrap_err().contains("137"));
+    }
+
+    #[test]
+    fn recording_names_never_truncate_an_earlier_take() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("recording-test-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let name = "mix 2026-01-01 12-00-00.wav";
+        let (first, mut take) = create_recording(&dir, name).unwrap();
+        take.write_all(b"first").unwrap();
+        drop(take);
+        let (second, take) = create_recording(&dir, name).unwrap();
+        drop(take);
+        let bytes = std::fs::read(&first).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(bytes, b"first");
+        assert_ne!(first, second);
+    }
+
+    #[test]
+    fn recording_finishes_when_writer_exits() {
+        for result in [Ok(()), Err("disk full".to_string())] {
+            let thread = std::thread::spawn(move || result);
+            while !thread.is_finished() {
+                std::thread::yield_now();
+            }
+            let recorder = Recorder {
+                stop: Arc::default(),
+                thread: Some(thread),
+                path: PathBuf::new(),
+                started: std::time::Instant::now(),
+            };
+            assert!(!recorder.is_active());
+        }
+    }
+
+    #[test]
+    fn play_after_successful_decode() {
+        let _guard = crate::audio::ENGINE_TEST.lock().unwrap();
+        init_offline();
+        let mut player = Player::deck(2);
+        let (tx, rx) = channel();
+        player.track_id = Some(1);
+        player.loading = Some(PendingLoad { id: 1, play: false, rx });
+        player.play_when_ready();
+        tx.send(Ok(crate::wave::bare(Arc::new(vec![0.0; 128]), 44100))).unwrap();
+        assert!(player.poll().is_none());
+        assert!(player.is_playing());
+    }
 }

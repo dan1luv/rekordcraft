@@ -301,7 +301,7 @@ fn sync_follows_the_collection() {
     assert!(sync_plan(&lib, &dev, &[]).remove_tracks.is_empty());
 }
 #[test]
-fn export_preserves_playlists_with_failed_tracks() {
+fn export_reports_and_skips_only_failed_tracks() {
     use rekordcraft_core::export::DeviceManifest;
 
     let tmp = tempfile::tempdir().unwrap();
@@ -332,15 +332,20 @@ fn export_preserves_playlists_with_failed_tracks() {
         ..Default::default()
     };
     let report = export_to_device(&lib, &dev, &req, |_, _, _| {}).unwrap();
-    assert_eq!(report.errors.len(), 1);
+    assert_eq!(report.errors.len(), 3);
     assert!(report.errors[0].contains("A.wav"), "{:?}", report.errors);
     let manifest = DeviceManifest::load(&dev);
     let kept = manifest.playlists.iter().find(|p| p.name == "Keep").unwrap();
-    assert_eq!(kept.tracks, original);
+    assert_eq!(kept.tracks.len(), 1);
+    assert!(kept.tracks[0].ends_with("/C.wav"));
     for path in &original {
         assert!(dev.join(path.trim_start_matches('/')).is_file());
     }
-    assert!(manifest.playlists.iter().all(|p| p.name != "Incomplete"));
+    let partial = manifest.playlists.iter().find(|p| p.name == "Incomplete").unwrap();
+    assert_eq!(partial.tracks, kept.tracks);
+    for name in ["Keep", "Incomplete"] {
+        assert!(report.errors.iter().any(|e| e.contains(name) && e.contains("A.wav")));
+    }
     let completed = manifest.playlists.iter().find(|p| p.name == "Complete").unwrap();
     assert_eq!(completed.tracks.len(), 1);
     assert!(completed.tracks[0].ends_with("/C.wav"));

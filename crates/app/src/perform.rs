@@ -2765,8 +2765,8 @@ impl App {
             Some(r) => clock_hms(r.started.elapsed().as_secs_f64()),
             None => "00:00:00".into(),
         };
-        // Elapsed / the WAV size limit at this recording's sample rate.
-        let limit = self.perf.recorder.as_ref().map(|r| clock_hms(r.limit_s as f64)).unwrap_or_else(|| "--:--:--".into());
+        // Match rekordbox’s displayed maximum per recording. WAV size is checked separately.
+        let limit = "03:00:00";
         let lim = p.text(Pos2::new(rx - 10.0 * u, cy), egui::Align2::RIGHT_CENTER, limit, egui::FontId::proportional(9.5 * u), Color32::from_gray(0x70));
         let sl = p.text(Pos2::new(lim.left() - 4.0 * u, cy), egui::Align2::RIGHT_CENTER, "/", egui::FontId::proportional(9.5 * u), Color32::from_gray(0x70));
         p.text(Pos2::new(sl.left() - 4.0 * u, cy), egui::Align2::RIGHT_CENTER, t, egui::FontId::proportional(9.5 * u), if recording { Color32::WHITE } else { Color32::from_gray(0x90) });
