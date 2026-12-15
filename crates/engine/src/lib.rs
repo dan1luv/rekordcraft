@@ -11,16 +11,19 @@
 // Interleaved stereo reads clearest as `chunks_exact(2)`.
 #![allow(clippy::chunks_exact_to_as_chunks)]
 
+pub mod cfx;
 pub mod control;
 pub mod deck;
 pub mod dsp;
+pub mod fx;
 mod output;
 pub mod perform;
+pub mod seq;
 
 use control::{Behavior, ButtonMode, Control, ConfigKey, Registry};
 use crossbeam_queue::ArrayQueue;
 use deck::{Deck, DeckCmd, DeckControls, Garbage, Kind};
-use std::sync::atomic::{AtomicU32, AtomicU8, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 
 pub use deck::BEAT_SIZES;
@@ -166,6 +169,7 @@ pub fn xfade_gains(pos: f64, transform: f64, calibration: f64, constant_power: b
 /// What the audio thread and the handle share besides controls.
 struct Shared {
     cmds: ArrayQueue<(usize, DeckCmd)>,
+    seq_cmds: ArrayQueue<seq::SeqCmd>,
     trash: ArrayQueue<Garbage>,
     /// Share of each buffer's time spent rendering it (f32 bits, smoothed).
     load: AtomicU32,
@@ -176,7 +180,24 @@ struct Shared {
     notices: Vec<Arc<ArrayQueue<perform::Notice>>>,
     /// Output peak per channel (post-fader) and of the master, f32 bits, held until read.
     peaks: Vec<[AtomicU32; 2]>,
+    /// Recording: the master as heard, for the writer thread; on while `recording` is set.
+    record: ArrayQueue<[f32; 2]>,
+    recording: AtomicBool,
+    /// What is recorded (rekordbox's Recording source): 0 the master, 1–4 a deck's channel
+    /// after its fader, 5 the sampler.
+    record_source: AtomicU8,
+    /// Frames the writer was too slow to take.
+    record_lost: AtomicU64,
+    /// PC MASTER OUT: the master again, for a second output (the computer's speakers);
+    /// filled while `mirroring` is set.
+    mirror: Arc<ArrayQueue<[f32; 2]>>,
+    mirroring: AtomicBool,
+    /// The rate the master is rendered at, for the second output's resampling.
+    rate: AtomicU32,
 }
+
+/// Frames the recording queue holds: 4 s at 48 kHz.
+const RECORD_FRAMES: usize = 4 * 48_000;
 
 /// The audio-thread half.
 pub struct Core {
@@ -185,6 +206,8 @@ pub struct Core {
     decks: Vec<Deck>,
     master: Arc<MasterControls>,
     buf: Vec<f32>,
+    /// The recording source when it is not the master.
+    rec_buf: Vec<f32>,
     mix: Vec<f32>,
     pfl: Vec<f32>,
     head: Vec<f32>,
@@ -196,6 +219,13 @@ pub struct Core {
     master_peak_hold: u32,
     /// The deck sync follows.
     leader: Option<usize>,
+    fx: fx::FxCore,
+    cfx: cfx::CfxCore,
+    /// The sampler players not routed to an effect unit, summed for the sampler's CFX.
+    sampler_bus: Vec<f32>,
+    seq: seq::SeqCore,
+    /// Sampler slots pressed with the sampler's Q on, waiting for the next beat (bit per slot).
+    q_pending: u32,
 }
 
 impl Core {
@@ -203,6 +233,7 @@ impl Core {
     pub fn process(&mut self, out: &mut [f32], channels: usize, rate: u32) {
         let t0 = std::time::Instant::now();
         self.master.samplerate.publish(f64::from(rate));
+        self.shared.rate.store(rate, Relaxed);
         self.drain();
         self.sync();
         let channels = channels.max(1);
@@ -215,7 +246,10 @@ impl Core {
         let total = out.len() / channels;
         let mut done = 0;
         while done < total {
-            let n = (total - done).min(MAX_FRAMES);
+            // A block ends where the sequencer's next hit is, or the beat a quantized slot
+            // waits for, so it starts on its frame.
+            let q = if self.q_pending != 0 { self.q_frames(rate).map(|f| (f.floor() as usize).max(1)) } else { None };
+            let n = (total - done).min(MAX_FRAMES).min(self.seq.frames_to_next(rate).unwrap_or(usize::MAX)).min(q.unwrap_or(usize::MAX));
             self.render(n, rate, head_at.is_some());
             for (f, fr) in out[done * channels..(done + n) * channels].chunks_exact_mut(channels).enumerate() {
                 let (l, r) = (self.mix[f * 2], self.mix[f * 2 + 1]);
@@ -289,6 +323,32 @@ impl Core {
                 }
             }
         }
+        // MASTER on the sampler deck: synced decks follow its tempo, and its beat while the
+        // sequencer plays.
+        if self.seq.c.master.get_bool() {
+            let (sbpm, sbeat) = (self.seq.c.bpm.get(), self.seq.beat());
+            for d in self.decks.iter_mut().take(n) {
+                d.c.p.sync_leader.publish(0.0);
+                if !synced(d) {
+                    d.perf.sync.nudge = 1.0;
+                    continue;
+                }
+                d.c.p.sync_mode.publish(1.0);
+                follow_tempo(d, sbpm);
+                let (Some(lb), Some(m), Some(own)) = (sbeat, tempo_multiple(d, sbpm), d.beat_now()) else {
+                    d.perf.sync.nudge = 1.0;
+                    continue;
+                };
+                let mut e = (lb * m).rem_euclid(1.0) - own.rem_euclid(1.0);
+                if e > 0.5 {
+                    e -= 1.0;
+                } else if e < -0.5 {
+                    e += 1.0;
+                }
+                d.perf.sync.nudge = if d.is_playing() { 1.0 + (e * 0.5).clamp(-0.03, 0.03) } else { 1.0 };
+            }
+            return;
+        }
         let Some(l) = leader else {
             for d in &mut self.decks[..n] {
                 d.perf.sync.nudge = 1.0;
@@ -336,9 +396,31 @@ impl Core {
                 d.command(cmd, &mut trash);
             }
         }
+        while let Some(cmd) = self.shared.seq_cmds.pop() {
+            self.seq.command(cmd, &mut |p| trash(Garbage::Pattern(p)));
+        }
+        let sampler0 = NUM_DECKS + NUM_PREVIEW;
         while let Some((id, v)) = self.reg.pop_event() {
-            if let Some(d) = self.decks.iter_mut().find(|d| d.c.owns(id)) {
+            let has_beat = q_beat(&self.seq, &self.decks, self.leader).is_some();
+            if let Some((i, d)) = self.decks.iter_mut().enumerate().find(|(_, d)| d.c.owns(id)) {
+                // A sampler slot played by hand: the sequencer may record it, a One Shot slot
+                // only, as rekordbox's.
+                let looping = d.c.repeat.get_bool();
+                if i >= sampler0 && id == d.c.start_play.id && v > 0.5 && !looping {
+                    self.seq.played((i - sampler0) as u8);
+                }
+                // The sampler's Q: a Loop slot starts on the next beat, if anything keeps one
+                // (rekordbox quantizes Loop slots only).
+                if i >= sampler0 && id == d.c.start_play.id && v > 0.5 && looping && self.seq.c.quantize.get_bool() && has_beat {
+                    self.q_pending |= 1 << (i - sampler0);
+                    continue;
+                }
+                if i >= sampler0 && id == d.c.stop.id && v > 0.5 {
+                    self.q_pending &= !(1 << (i - sampler0));
+                }
                 d.event(id, v);
+            } else if self.fx.owns(id) {
+                self.fx.event(id, v);
             } else if id == self.master.xfader_curve.id {
                 self.master.xfader_calibration.publish(xfade_power_calibration(v));
             }
@@ -346,6 +428,19 @@ impl Core {
     }
 
     fn render(&mut self, frames: usize, rate: u32, headphones: bool) {
+        // Slots waiting for the beat start on it (the block was cut to end there).
+        let q_sampler0 = NUM_DECKS + NUM_PREVIEW;
+        if self.q_pending != 0 && self.q_frames(rate).is_none_or(|f| f < 1.0) {
+            let pending = std::mem::take(&mut self.q_pending);
+            for k in 0..32 {
+                if pending >> k & 1 == 1 {
+                    if let Some(d) = self.decks.get_mut(q_sampler0 + k) {
+                        let id = d.c.start_play.id;
+                        d.event(id, 1.0);
+                    }
+                }
+            }
+        }
         let mix = &mut self.mix[..frames * 2];
         let pfl = &mut self.pfl[..frames * 2];
         mix.fill(0.0);
@@ -359,11 +454,32 @@ impl Core {
             _ => (1_760.0, 1_320.0),
         };
         let click = (hi, lo, [0.25, 0.5, 0.85][CLICK_LEVEL.load(Relaxed).min(2) as usize]);
+        self.fx.begin(frames);
+        let rec_source = if self.shared.recording.load(Relaxed) { self.shared.record_source.load(Relaxed) } else { 0 };
+        if rec_source != 0 {
+            self.rec_buf[..frames * 2].fill(0.0);
+        }
+        let sampler0 = NUM_DECKS + NUM_PREVIEW;
+        let sampler_bus = &mut self.sampler_bus[..frames * 2];
+        sampler_bus.fill(0.0);
+        // The sequencer starts its slots before they render.
+        let decks = &mut self.decks;
+        self.seq.advance(frames, rate, |slot| {
+            if let Some(d) = decks.get_mut(sampler0 + slot as usize) {
+                let id = d.c.start_play.id;
+                d.event(id, 1.0);
+            }
+        });
         for (i, d) in self.decks.iter_mut().enumerate() {
             let buf = &mut self.buf[..frames * 2];
             d.render(buf, rate, click);
-            // Channel strip (pregain, EQ, filter), meters, the PFL tap: all before the fader.
+            // Channel strip (pregain, EQ, the decks' CFX), meters, the PFL tap: all before the
+            // fader.
             d.strip(buf, rate);
+            if i < NUM_DECKS {
+                let beat = d.bpm_now().filter(|b| *b > 0.0).map(|b| f64::from(rate) * 60.0 / b);
+                self.cfx.run(i, buf, rate, beat);
+            }
             d.publish(buf, rate);
             if headphones && d.c.pfl.get_bool() {
                 for (o, s) in pfl.chunks_exact_mut(2).zip(buf.chunks_exact(2)) {
@@ -377,8 +493,27 @@ impl Core {
                 _ => 1.0,
             };
             d.fader(buf, xf, rate);
+            // PAD FX, on this deck alone.
+            if i < NUM_DECKS {
+                let beat = d.bpm_now().filter(|b| *b > 0.0).map(|b| f64::from(rate) * 60.0 / b);
+                self.fx.pad(i, buf, rate, beat);
+            }
+            // A channel being recorded, as it goes to the mix.
+            let sampler = i >= NUM_DECKS + NUM_PREVIEW;
+            if (rec_source >= 1 && usize::from(rec_source) == i + 1 && i < NUM_DECKS) || (rec_source == 5 && sampler) {
+                for (o, s) in self.rec_buf.iter_mut().zip(buf.iter()) {
+                    *o += s;
+                }
+            }
             let (mut pl, mut pr) = (0f32, 0f32);
-            for (o, s) in mix.chunks_exact_mut(2).zip(buf.chunks_exact(2)) {
+            // Through an effect unit, or straight to the mix (the sampler's players by way of
+            // the sampler's CFX).
+            let to = match self.fx.unit_for_deck(i, frames) {
+                Some(u) => &mut self.fx.bus[u][..frames * 2],
+                None if sampler => &mut *sampler_bus,
+                None => &mut *mix,
+            };
+            for (o, s) in to.chunks_exact_mut(2).zip(buf.chunks_exact(2)) {
                 o[0] += s[0];
                 o[1] += s[1];
                 pl = pl.max(s[0].abs());
@@ -386,6 +521,18 @@ impl Core {
             }
             hold_peak(&self.shared.peaks[i], pl, pr);
         }
+        // Effect units: the decks' buses, then those on the main mix.
+        let beat = |d: &Deck| d.bpm_now().filter(|b| *b > 0.0).map(|b| f64::from(rate) * 60.0 / b);
+        let decks = &self.decks;
+        self.fx.mix_buses(mix, rate, |n| decks.get(n).and_then(beat));
+        let lead = self.leader.or_else(|| (0..NUM_DECKS).find(|&i| self.decks[i].is_playing())).and_then(|i| beat(&self.decks[i]));
+        let sampler_bus = &mut self.sampler_bus[..frames * 2];
+        self.cfx.run(cfx::SAMPLER, sampler_bus, rate, lead);
+        for (o, s) in mix.iter_mut().zip(sampler_bus.iter()) {
+            *o += s;
+        }
+        self.fx.master(mix, rate, lead);
+        self.cfx.run(cfx::MASTER, mix, rate, lead);
         // Master: balance and gain (eased).
         let bal = m.balance.get() as f32;
         let (bl, br) = (if bal > 0.0 { 1.0 - bal } else { 1.0 }, if bal < 0.0 { 1.0 + bal } else { 1.0 });
@@ -420,6 +567,20 @@ impl Core {
         // The limiter keeps a hot master under full scale instead of clipping it.
         self.limiter.set_rate(f64::from(rate));
         self.limiter.process(mix);
+        if self.shared.mirroring.load(Relaxed) {
+            for f in mix.chunks_exact(2) {
+                // A full queue means the second output stalled: newest frames win.
+                let _ = self.shared.mirror.force_push([f[0], f[1]]);
+            }
+        }
+        if self.shared.recording.load(Relaxed) {
+            let src: &[f32] = if rec_source == 0 { mix } else { &self.rec_buf[..mix.len()] };
+            for f in src.chunks_exact(2) {
+                if self.shared.record.push([f[0], f[1]]).is_err() {
+                    self.shared.record_lost.fetch_add(1, Relaxed);
+                }
+            }
+        }
         let last = self.shared.peaks.len() - 1;
         hold_peak(&self.shared.peaks[last], pl, pr);
         let fall = (frames as f32 / rate as f32 * 4.0).min(1.0);
@@ -438,11 +599,16 @@ impl Core {
     }
 }
 
-/// Of half, same or double the leader's tempo, the multiple closest to the deck's own tempo.
+/// Of half, same or double the leader's tempo, the multiple closest to the deck's own tempo;
+/// SYNC RATE ×2 or ×½ picks double or half.
 fn tempo_multiple(d: &Deck, leader_bpm: f64) -> Option<f64> {
     let file = d.c.file_bpm.get();
     if file <= 0.0 || leader_bpm <= 0.0 {
         return None;
+    }
+    let rate = d.c.p.sync_rate.get();
+    if rate == 2.0 || rate == 0.5 {
+        return Some(rate);
     }
     [0.5, 1.0, 2.0].into_iter().min_by(|a, b| ((leader_bpm * a / file).ln().abs()).total_cmp(&(leader_bpm * b / file).ln().abs()))
 }
@@ -454,6 +620,31 @@ fn follow_tempo(d: &Deck, leader_bpm: f64) {
     d.c.rate_ratio.publish(ratio);
     let range = d.c.rate_range.get().max(1e-6);
     d.c.rate.publish(d.c.rate_dir.get() * (ratio - 1.0) / range);
+}
+
+/// The beat the sampler's Q waits for: the sequencer's while it plays, else the sync leader's
+/// (or a playing deck's) while it plays: (beat index, BPM).
+fn q_beat(seq: &seq::SeqCore, decks: &[Deck], leader: Option<usize>) -> Option<(f64, f64)> {
+    if let Some(b) = seq.beat() {
+        return Some((b, seq.c.bpm.get()));
+    }
+    let n = NUM_DECKS.min(decks.len());
+    let d = leader.filter(|&l| l < n && decks[l].is_playing()).or_else(|| (0..n).find(|&i| decks[i].is_playing() && decks[i].bpm_now().is_some()))?;
+    Some((decks[d].beat_now()?, decks[d].bpm_now()?))
+}
+
+impl Core {
+    /// Frames to the next beat the sampler's Q waits for; None when there is no beat to wait for.
+    fn q_frames(&self, rate: u32) -> Option<f64> {
+        let (b, bpm) = q_beat(&self.seq, &self.decks, self.leader)?;
+        let mut left = b.ceil() - b;
+        // At a beat now (within a frame's worth): that is the one.
+        let frame_beats = bpm / 60.0 / f64::from(rate.max(1));
+        if left > 1.0 - frame_beats * 0.5 {
+            left = 0.0;
+        }
+        Some(left * 60.0 / bpm.max(1.0) * f64::from(rate))
+    }
 }
 
 fn hold_peak(p: &[AtomicU32; 2], l: f32, r: f32) {
@@ -469,9 +660,20 @@ fn hold_peak(p: &[AtomicU32; 2], l: f32, r: f32) {
 pub struct Engine {
     pub controls: Arc<Registry>,
     pub master: Arc<MasterControls>,
+    /// The effect units.
+    pub fx: Arc<fx::FxControls>,
+    /// SOUND COLOR FX: each channel's effect and knob, and PARAM.
+    pub cfx: Arc<cfx::CfxControls>,
+    /// The sampler deck's sequencer.
+    pub seq: Arc<seq::SeqControls>,
+    seq_recorded: Arc<ArrayQueue<(u8, f64)>>,
     decks: Vec<Arc<DeckControls>>,
     shared: Arc<Shared>,
     output: Mutex<Option<output::Output>>,
+    /// PC MASTER OUT's stream, while on.
+    mirror_out: Mutex<Option<output::Mirror>>,
+    /// The audio-thread half, kept here so the output can be opened again on another device.
+    core: Mutex<Option<Arc<Mutex<Core>>>>,
     error: Mutex<Option<String>>,
 }
 
@@ -505,14 +707,26 @@ impl Engine {
             // The name before Mixxx 2.4.
             reg.alias(ConfigKey::new("[Master]", item), c.key.clone());
         }
+        let fxc = Arc::new(fx::FxControls::new(&reg));
+        let cfxc = Arc::new(cfx::CfxControls::new(&reg, &decks[..NUM_DECKS]));
+        let seqc = Arc::new(seq::SeqControls::new(&reg));
+        let seq_recorded = Arc::new(ArrayQueue::new(seq::MAX_HITS));
         let shared = Arc::new(Shared {
             cmds: ArrayQueue::new(1024),
+            seq_cmds: ArrayQueue::new(64),
             trash: ArrayQueue::new(1024),
             load: AtomicU32::new(0),
             main_pair: AtomicU8::new(0),
             head_pair: AtomicU8::new(NO_PAIR),
             peaks: (0..=cores.len()).map(|_| [AtomicU32::new(0), AtomicU32::new(0)]).collect(),
             notices,
+            record: ArrayQueue::new(RECORD_FRAMES),
+            recording: AtomicBool::new(false),
+            record_source: AtomicU8::new(0),
+            record_lost: AtomicU64::new(0),
+            mirror: Arc::new(ArrayQueue::new(output::MIRROR_FRAMES)),
+            mirroring: AtomicBool::new(false),
+            rate: AtomicU32::new(48_000),
         });
         let core = Core {
             reg: reg.clone(),
@@ -520,6 +734,7 @@ impl Engine {
             decks: cores,
             master: master.clone(),
             buf: vec![0.0; MAX_FRAMES * 2],
+            rec_buf: vec![0.0; MAX_FRAMES * 2],
             mix: vec![0.0; MAX_FRAMES * 2],
             pfl: vec![0.0; MAX_FRAMES * 2],
             head: vec![0.0; MAX_FRAMES * 2],
@@ -530,8 +745,13 @@ impl Engine {
             master_vu: [0.0; 2],
             master_peak_hold: 0,
             leader: None,
+            q_pending: 0,
+            fx: fx::FxCore::new(fxc.clone()),
+            cfx: cfx::CfxCore::new(cfxc.clone()),
+            sampler_bus: vec![0.0; MAX_FRAMES * 2],
+            seq: seq::SeqCore::new(seqc.clone(), seq_recorded.clone()),
         };
-        let engine = Engine { controls: reg, master, decks, shared, output: Mutex::new(None), error: Mutex::new(None) };
+        let engine = Engine { controls: reg, master, decks, fx: fxc, cfx: cfxc, seq: seqc, seq_recorded, shared, output: Mutex::new(None), mirror_out: Mutex::new(None), core: Mutex::new(None), error: Mutex::new(None) };
         (engine, core)
     }
 
@@ -539,22 +759,33 @@ impl Engine {
     /// [`Engine::error`]; the engine still works, silently.
     pub fn start(cfg: &OutputConfig) -> Engine {
         let (engine, core) = Engine::offline();
-        engine.set_routing(cfg.main_pair, cfg.head_pair);
+        *engine.core.lock().unwrap() = Some(Arc::new(Mutex::new(core)));
+        engine.reopen(cfg);
+        engine
+    }
+
+    /// Open the output again as `cfg` says (another device, buffer or routing), without
+    /// stopping the decks: the old stream closes, the same engine plays on the new one.
+    /// A failed output is reported by [`Engine::error`].
+    pub fn reopen(&self, cfg: &OutputConfig) {
+        let Some(core) = self.core.lock().unwrap().clone() else { return };
+        let old_rate = self.output.lock().unwrap().take().map_or(48_000, |o| o.rate);
+        self.set_routing(cfg.main_pair, cfg.head_pair);
         let top = cfg.head_pair.unwrap_or(0).max(cfg.main_pair);
         match output::Output::open(cfg.device.as_deref(), cfg.buffer, 2 * u16::from(top) + 2, core) {
             Ok(o) => {
-                // Keylock stretchers are made for 48 kHz; remake them for another output rate.
-                if o.rate != 48_000 {
-                    for i in 0..engine.decks.len() {
+                // Keylock stretchers are made for one output rate; remake them for another.
+                if o.rate != old_rate {
+                    for i in 0..self.decks.len() {
                         let st = signalsmith_stretch::Stretch::preset_default(2, o.rate);
-                        let _ = engine.shared.cmds.push((i, DeckCmd::Stretch(st)));
+                        let _ = self.shared.cmds.push((i, DeckCmd::Stretch(st)));
                     }
                 }
-                *engine.output.lock().unwrap() = Some(o);
+                *self.output.lock().unwrap() = Some(o);
+                *self.error.lock().unwrap() = None;
             }
-            Err(e) => *engine.error.lock().unwrap() = Some(e),
+            Err(e) => *self.error.lock().unwrap() = Some(e),
         }
-        engine
     }
 
     /// Which output pairs carry the master and the headphones (0 = channels 1–2). Pairs the
@@ -562,6 +793,23 @@ impl Engine {
     pub fn set_routing(&self, main_pair: u8, head_pair: Option<u8>) {
         self.shared.main_pair.store(main_pair, Relaxed);
         self.shared.head_pair.store(head_pair.unwrap_or(NO_PAIR), Relaxed);
+    }
+
+    /// PC MASTER OUT: play the master on `device` (None: the system's default) as well, or
+    /// stop (`on` false). Returns the error when the second output cannot open.
+    pub fn set_pc_master_out(&self, on: bool, device: Option<&str>) -> Result<(), String> {
+        let mut m = self.mirror_out.lock().unwrap();
+        *m = None;
+        self.shared.mirroring.store(false, Relaxed);
+        while self.shared.mirror.pop().is_some() {}
+        if !on {
+            return Ok(());
+        }
+        let shared = self.shared.clone();
+        let o = output::Mirror::open(device, self.shared.mirror.clone(), move || shared.rate.load(Relaxed))?;
+        self.shared.mirroring.store(true, Relaxed);
+        *m = Some(o);
+        Ok(())
     }
 
     /// Output channels of the open stream.
@@ -587,6 +835,39 @@ impl Engine {
     pub fn send(&self, ch: Channel, cmd: DeckCmd) {
         self.collect();
         let _ = self.shared.cmds.push((ch.index(), cmd));
+    }
+
+    /// Tell the sequencer something (a pattern, an erase).
+    pub fn send_seq(&self, cmd: seq::SeqCmd) {
+        let _ = self.shared.seq_cmds.push(cmd);
+    }
+
+    /// A hit the sequencer recorded: (slot, beat).
+    pub fn take_seq_hit(&self) -> Option<(u8, f64)> {
+        self.seq_recorded.pop()
+    }
+
+    /// What to record: 0 the master, 1–4 a deck's channel, 5 the sampler.
+    pub fn set_record_source(&self, source: u8) {
+        self.shared.record_source.store(source.min(5), Relaxed);
+    }
+
+    /// Start or stop handing the recording source to [`Engine::take_recorded`].
+    pub fn set_recording(&self, on: bool) {
+        self.shared.recording.store(on, Relaxed);
+        if on {
+            while self.shared.record.pop().is_some() {}
+            self.shared.record_lost.store(0, Relaxed);
+        }
+    }
+
+    /// Move the recorded master frames so far into `out`; returns the frames lost since
+    /// recording started (the reader was too slow).
+    pub fn take_recorded(&self, out: &mut Vec<[f32; 2]>) -> u64 {
+        while let Some(f) = self.shared.record.pop() {
+            out.push(f);
+        }
+        self.shared.record_lost.load(Relaxed)
     }
 
     /// The next change a channel made that the app should keep, if any.
@@ -621,7 +902,7 @@ impl Engine {
     }
 }
 
-pub use output::{output_channels, output_devices, output_info};
+pub use output::{default_output, output_channels, output_devices, output_info};
 
 /// Where the engine plays.
 #[derive(Clone, Debug, Default)]

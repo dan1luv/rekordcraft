@@ -7,6 +7,8 @@ use std::sync::Arc;
 
 /// Hot cues per deck (Mixxx offers 36 on controllers' banks).
 pub const NUM_HOTCUES: usize = 36;
+/// How far one jog tick moves a loop point being adjusted (LOOP IN / OUT pressed during a loop), in seconds.
+const LOOP_ADJUST_S_PER_TICK: f64 = 0.002;
 
 /// The controls of hot cue `n`: `hotcue_N_…`.
 pub struct Hotcue {
@@ -34,6 +36,9 @@ pub struct PerfControls {
     pub sync_leader: Arc<Control>,
     /// 0 off, 1 follower, 2 implicit leader, 3 explicit leader.
     pub sync_mode: Arc<Control>,
+    /// SYNC RATE: 1 follows the leader at the closest of half, same or double its tempo; 2 or
+    /// 0.5 (rekordbox's ×2, ×½) at double or half of it.
+    pub sync_rate: Arc<Control>,
     pub beatsync: Arc<Control>,
     pub beatsync_tempo: Arc<Control>,
     pub beatsync_phase: Arc<Control>,
@@ -54,6 +59,11 @@ pub struct PerfControls {
     pub loop_move: Arc<Control>,
     /// Key shift in semitones, kept whatever the tempo.
     pub pitch_adjust: Arc<Control>,
+    /// rekordcraft's SLICER: a frame to roll from with slip on, as a slice pad held; −1 lets go
+    /// and the track goes on where it would have been.
+    pub slice: Arc<Control>,
+    /// The slice roll's length in beats.
+    pub slice_size: Arc<Control>,
 }
 
 impl PerfControls {
@@ -88,10 +98,12 @@ impl PerfControls {
             sync_enabled: tog("sync_enabled"),
             sync_leader: ev("sync_leader", Behavior::Plain, 0.0),
             sync_mode: out("sync_mode"),
+            sync_rate: ev("sync_rate", Behavior::Plain, 1.0),
             beatsync: btn("beatsync"),
             beatsync_tempo: btn("beatsync_tempo"),
             beatsync_phase: btn("beatsync_phase"),
-            scratch2: ev("scratch2", Behavior::pot(-3.0, 3.0), 0.0),
+            // Mixxx's range for mappings, but a hard spin goes past it: not clamped.
+            scratch2: ev("scratch2", Behavior::Pot { min: -3.0, max: 3.0, oob: true }, 0.0),
             scratch2_enable: tog("scratch2_enable"),
             jog: r.add(group, "jog", Behavior::pot(-3.0, 3.0), 0.0, false),
             wheel: r.add(group, "wheel", Behavior::pot(-3.0, 3.0), 0.0, false),
@@ -103,6 +115,8 @@ impl PerfControls {
             beatlooproll_activate: btn("beatlooproll_activate"),
             loop_move: ev("loop_move", Behavior::Plain, 0.0),
             pitch_adjust: r.add(group, "pitch_adjust", Behavior::pot(-12.0, 12.0), 0.0, false),
+            slice: ev("rekordcraft_slice", Behavior::Plain, -1.0),
+            slice_size: r.add(group, "rekordcraft_slice_size", Behavior::Plain, 0.5, false),
         };
         // Old names (Mixxx < 2.4).
         r.alias(ConfigKey::new(group, "sync_master"), p.sync_leader.key.clone());
@@ -231,7 +245,8 @@ impl Deck {
     /// Jump to a hot cue; a saved loop becomes the active loop.
     fn hotcue_goto(&mut self, i: usize) -> bool {
         let Some((a, b)) = self.hotcue(i) else { return false };
-        self.jump(a);
+        // Playing with Q on, the jump keeps the beat (`in_time`), as RELOOP's.
+        self.jump(self.in_time(a, b.unwrap_or(f64::INFINITY)));
         if let Some(b) = b {
             self.set_loop_pub(Some((a, b)));
         }
@@ -315,6 +330,20 @@ impl Deck {
             self.set_playing(true);
         } else if let Some(i) = p.rolls.iter().position(|x| x.id == id) {
             self.roll(BEAT_SIZES[i], on);
+        } else if id == p.slice.id {
+            if v >= 0.0 {
+                // The shadow keeps going from here, not from the slice.
+                if self.perf.slip_pos.is_none() {
+                    self.perf.slip_pos = Some(self.pos());
+                    self.perf.slip_moved = 0.0;
+                }
+                self.perf.slip_temp = true;
+                self.jump(v);
+                self.beatloop_pub(p.slice_size.get());
+            } else {
+                self.set_loop_pub(None);
+                self.perf.slip_temp = false;
+            }
         } else if id == p.loop_move.id {
             if on && self.looping().is_some() {
                 self.beatjump(v);
@@ -346,6 +375,16 @@ impl Deck {
         let jog = p.jog.get();
         if jog != 0.0 {
             p.jog.publish(0.0);
+        }
+        // LOOP IN / OUT adjust (CDJ style): the jog moves that loop point, not the track.
+        let adjust = self.c.loop_adjust.get();
+        if adjust != 0.0 && jog != 0.0 {
+            if let Some((a, b)) = self.looping() {
+                let d = jog * f64::from(self.rate) * LOOP_ADJUST_S_PER_TICK;
+                let l = if adjust == 1.0 { ((a + d).clamp(0.0, b - 1.0), b) } else { (a, (b + d).max(a + 1.0)) };
+                self.set_loop_pub(Some(l));
+                return None;
+            }
         }
         // Mixxx's jog: a moving average of the wheel's ticks, times 0.1.
         self.perf.jog += (jog - self.perf.jog) * 0.25;

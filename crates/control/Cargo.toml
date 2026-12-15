@@ -1,0 +1,13 @@
+[package]
+name = "rekordcraft-control"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "rekordcraft's DJ controller support: runs Mixxx's controller mappings (XML + JS) on the engine's controls"
+
+[dependencies]
+rekordcraft-engine = { path = "../engine" }
+rquickjs = "0.15"
+roxmltree = "0.21"
+midir = "0.11"
+hidapi = "2"

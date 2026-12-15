@@ -36,14 +36,58 @@ pub fn output_channels(device: Option<&str>) -> u16 {
 
 static ENGINE: OnceLock<Engine> = OnceLock::new();
 
+/// Whether the engine has been started.
+pub fn engine_running() -> bool {
+    ENGINE.get().is_some()
+}
+
 /// The engine, started on first use with the output settings.
 pub fn engine() -> &'static Engine {
-    ENGINE.get_or_init(|| {
+    let e = ENGINE.get_or_init(|| {
         let device = OUTPUT_DEVICE.lock().ok().and_then(|g| g.clone());
         let (main_pair, head_pair) = ROUTING.lock().map(|r| *r).unwrap_or((0, None));
         let buffer = BUFFER_FRAMES.load(std::sync::atomic::Ordering::Relaxed);
         Engine::start(&rekordcraft_engine::OutputConfig { device, buffer, main_pair, head_pair })
-    })
+    });
+    if !PC_STARTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        let _ = apply_pc_master_out();
+    }
+    e
+}
+
+static PC_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// PC MASTER OUT: the master also on the computer's own output while the main output is
+/// another device (a controller's sound card).
+pub static PC_MASTER_OUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Open or close PC MASTER OUT as the setting says, if the engine runs. The computer's output
+/// is the system's default when that is not the main output, else the first other output
+/// that is not an aggregate. None when on: no such output (the error, if one).
+pub fn apply_pc_master_out() -> Result<(), String> {
+    let Some(e) = ENGINE.get() else { return Ok(()) };
+    let on = PC_MASTER_OUT.load(std::sync::atomic::Ordering::Relaxed);
+    let main = OUTPUT_DEVICE.lock().ok().and_then(|g| g.clone());
+    let pc = main.as_ref().and_then(|main| {
+        rekordcraft_engine::default_output().filter(|d| d != main).or_else(|| {
+            output_devices().into_iter().find(|d| d != main && !d.to_lowercase().contains("aggregate"))
+        })
+    });
+    match pc {
+        Some(pc) if on => e.set_pc_master_out(true, Some(&pc)),
+        _ => e.set_pc_master_out(false, None),
+    }
+}
+
+/// Open the output again with the current settings (device, buffer, routing), if the
+/// engine runs; the decks play on.
+pub fn reopen_output() {
+    let Some(e) = ENGINE.get() else { return };
+    let device = OUTPUT_DEVICE.lock().ok().and_then(|g| g.clone());
+    let (main_pair, head_pair) = ROUTING.lock().map(|r| *r).unwrap_or((0, None));
+    let buffer = BUFFER_FRAMES.load(std::sync::atomic::Ordering::Relaxed);
+    e.reopen(&rekordcraft_engine::OutputConfig { device, buffer, main_pair, head_pair });
+    let _ = apply_pc_master_out();
 }
 
 /// Names of the audio outputs.
@@ -145,6 +189,11 @@ impl Player {
         Self::on(Channel::Preview, false)
     }
 
+    /// The player on sampler slot `n` (1–16).
+    pub fn sampler(n: u8) -> Self {
+        Self::on(Channel::Sampler(n), false)
+    }
+
     fn on(ch: Channel, waves: bool) -> Self {
         let e = engine();
         Player { ch, error: e.error(), track_id: None, loading: None, wave: None, waves, rate: 0, frames: 0, scrub: None, grid_sig: None, cues_sig: None, smooth: std::cell::Cell::new(None) }
@@ -152,6 +201,11 @@ impl Player {
 
     fn e(&self) -> &'static Engine {
         engine()
+    }
+
+    /// The engine's controls of this player's channel.
+    pub fn controls(&self) -> &'static rekordcraft_engine::deck::DeckControls {
+        self.c()
     }
 
     fn c(&self) -> &'static rekordcraft_engine::deck::DeckControls {
@@ -321,7 +375,7 @@ impl Player {
 
     /// The beat grid (seconds, `true` = downbeat), for beat loops, beat jumps, quantize and
     /// `beat_active`. Built and sent only when `sig` (a digest of the grid) changed.
-    pub fn set_grid(&mut self, sig: (usize, u64), beats: impl FnOnce() -> Vec<(f64, bool)>) {
+    pub fn set_grid(&mut self, sig: (usize, u64), bpm: f64, beats: impl FnOnce() -> Vec<(f64, bool)>) {
         if !self.is_ready() || self.grid_sig == Some(sig) {
             return;
         }
@@ -329,10 +383,7 @@ impl Player {
         let beats_s = beats();
         let r = f64::from(self.rate);
         self.send(DeckCmd::Beats(Arc::new(beats_s.iter().map(|(t, d)| (t * r, *d)).collect())));
-        // The file's tempo: the median beat length.
-        let mut d: Vec<f64> = beats_s.windows(2).map(|w| w[1].0 - w[0].0).filter(|d| *d > 0.0).collect();
-        d.sort_by(f64::total_cmp);
-        let bpm = d.get(d.len() / 2).map(|x| 60.0 / x).unwrap_or(0.0);
+        // The file's tempo: the grid's own (`Analysis::grid_bpm`).
         self.c().file_bpm.publish(bpm);
     }
 
@@ -342,6 +393,8 @@ impl Player {
         if !self.is_ready() || self.cues_sig == Some(sig) {
             return;
         }
+        // The first time for a track: it starts on its cue point, as on a CDJ.
+        let first = self.cues_sig.is_none();
         self.cues_sig = Some(sig);
         let r = f64::from(self.rate);
         let c = self.c();
@@ -362,7 +415,11 @@ impl Player {
                 }
             }
         }
-        c.cue_point.publish(cue_point_s * r * 2.0);
+        // Through the deck's queue, after the track's Load (which clears the cue point).
+        self.send(DeckCmd::CuePoint(cue_point_s * r));
+        if first && !self.is_playing() && cue_point_s > 0.0 {
+            self.seek(cue_point_s);
+        }
     }
 
     /// The next cue change the engine made (a controller set or cleared a hot cue, moved the
@@ -385,6 +442,15 @@ impl Player {
             c.loop_end.publish(b * 2.0);
         }
         c.loop_enabled.publish(l.is_some() as u8 as f64);
+    }
+
+    /// The loop's points in seconds and whether it is playing. An exited loop keeps its
+    /// points, drawn grey, for RELOOP.
+    pub fn loop_marks(&self) -> Option<(f64, f64, bool)> {
+        let c = self.c();
+        let r = f64::from(self.rate.max(1));
+        let (a, b) = (c.loop_start.get(), c.loop_end.get());
+        (a >= 0.0 && b > a).then(|| (a / 2.0 / r, b / 2.0 / r, c.loop_enabled.get_bool()))
     }
 
     pub fn looping(&self) -> Option<(f64, f64)> {
@@ -420,4 +486,111 @@ impl Player {
     pub fn set_speed(&self, speed: f64) {
         set_if_changed(self.e(), &self.c().rate_ratio, speed.clamp(0.25, 4.0));
     }
+}
+
+/// Recording the mix: a thread takes the master from the engine and writes a 24-bit WAV.
+pub struct Recorder {
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<Result<(), String>>>,
+    pub path: PathBuf,
+    pub started: std::time::Instant,
+}
+
+/// Where recordings go: Music/rekordcraft/Recordings.
+pub fn recordings_dir() -> PathBuf {
+    dirs::audio_dir().or_else(dirs::home_dir).unwrap_or_else(|| PathBuf::from(".")).join("rekordcraft").join("Recordings")
+}
+
+impl Recorder {
+    /// Start recording the master into a new file in [`recordings_dir`].
+    pub fn start() -> Result<Recorder, String> {
+        let dir = recordings_dir();
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let name = chrono::Local::now().format("mix %Y-%m-%d %H-%M-%S.wav").to_string();
+        let path = dir.join(name);
+        let rate = engine().sample_rate().unwrap_or(48_000);
+        let mut file = std::io::BufWriter::new(std::fs::File::create(&path).map_err(|e| format!("{}: {e}", path.display()))?);
+        use std::io::Write;
+        file.write_all(&wav_header(rate, 0)).map_err(|e| e.to_string())?;
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop2 = stop.clone();
+        engine().set_recording(true);
+        let thread = std::thread::spawn(move || -> Result<(), String> {
+            use std::io::{Seek, SeekFrom};
+            let mut frames = Vec::with_capacity(48_000);
+            let mut bytes: u64 = 0;
+            let mut out = Vec::with_capacity(48_000 * 6);
+            loop {
+                let last = stop2.load(std::sync::atomic::Ordering::Relaxed);
+                if last {
+                    engine().set_recording(false);
+                }
+                frames.clear();
+                engine().take_recorded(&mut frames);
+                out.clear();
+                for f in &frames {
+                    for x in f {
+                        let v = (x.clamp(-1.0, 1.0) * 8_388_607.0).round() as i32;
+                        out.extend_from_slice(&v.to_le_bytes()[..3]);
+                    }
+                }
+                // A WAV file stops at 4 GiB.
+                if bytes + out.len() as u64 > u64::from(u32::MAX) - 64 {
+                    engine().set_recording(false);
+                    break;
+                }
+                file.write_all(&out).map_err(|e| e.to_string())?;
+                bytes += out.len() as u64;
+                if last {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            file.flush().map_err(|e| e.to_string())?;
+            let mut f = file.into_inner().map_err(|e| e.to_string())?;
+            f.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
+            f.write_all(&wav_header(rate, bytes as u32)).map_err(|e| e.to_string())?;
+            Ok(())
+        });
+        Ok(Recorder { stop, thread: Some(thread), path, started: std::time::Instant::now() })
+    }
+
+    /// Stop and finish the file.
+    pub fn stop(mut self) -> Result<PathBuf, String> {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        match self.thread.take().map(|t| t.join()) {
+            Some(Ok(Ok(()))) | None => Ok(self.path.clone()),
+            Some(Ok(Err(e))) => Err(e),
+            Some(Err(_)) => Err("the recording thread failed".into()),
+        }
+    }
+}
+
+impl Drop for Recorder {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+/// A 24-bit stereo PCM WAV header for `data` bytes of samples.
+fn wav_header(rate: u32, data: u32) -> [u8; 44] {
+    let mut h = [0u8; 44];
+    let block = 2 * 3;
+    h[0..4].copy_from_slice(b"RIFF");
+    h[4..8].copy_from_slice(&data.saturating_add(36).to_le_bytes());
+    h[8..12].copy_from_slice(b"WAVE");
+    h[12..16].copy_from_slice(b"fmt ");
+    h[16..20].copy_from_slice(&16u32.to_le_bytes());
+    h[20..22].copy_from_slice(&1u16.to_le_bytes());
+    h[22..24].copy_from_slice(&2u16.to_le_bytes());
+    h[24..28].copy_from_slice(&rate.to_le_bytes());
+    h[28..32].copy_from_slice(&(rate * block).to_le_bytes());
+    h[32..34].copy_from_slice(&(block as u16).to_le_bytes());
+    h[34..36].copy_from_slice(&24u16.to_le_bytes());
+    h[36..40].copy_from_slice(b"data");
+    h[40..44].copy_from_slice(&data.to_le_bytes());
+    h
 }

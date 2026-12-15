@@ -30,6 +30,8 @@ fi
 x86_64-w64-mingw32-strip "$STAGE/rekordcraft.exe"
 cp LICENSE "$STAGE/LICENSE.txt"
 cp README.md "$STAGE/README.md"
+# Mixxx's controller mappings, found next to the program.
+cp -R assets/controllers "$STAGE/controllers"
 (cd "$DIST" && zip -qr "$NAME.zip" "$NAME")
 rm -rf "$STAGE"
 # Sums of what is there: the macOS files too when release-macos.sh ran first (CI builds

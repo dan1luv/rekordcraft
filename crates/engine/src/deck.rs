@@ -2,14 +2,14 @@
 //! names; the audio-thread half renders the track with the tempo, loops and cue logic.
 
 use crate::control::{Behavior, ButtonMode, ConfigKey, Control, ControlId, Registry};
-use crate::dsp::{Filter, Isolator};
+use crate::dsp::Isolator;
 use crate::perform::{Notice, PerfControls, PerfState, SyncState};
 use crossbeam_queue::ArrayQueue;
 use signalsmith_stretch::Stretch;
 use std::sync::Arc;
 
 /// Beat-loop and beat-jump sizes Mixxx offers as controls (`beatloop_4_toggle`).
-pub const BEAT_SIZES: [f64; 15] = [0.03125, 0.0625, 0.125, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0, 256.0, 512.0];
+pub const BEAT_SIZES: [f64; 16] = [0.015625, 0.03125, 0.0625, 0.125, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0, 256.0, 512.0];
 
 /// Rate change of the temp (pitch bend) and perm buttons, in percent: coarse, fine.
 const RATE_TEMP: (f64, f64) = (4.0, 2.0);
@@ -72,8 +72,12 @@ pub struct DeckControls {
     pub fwd: Arc<Control>,
     pub back: Arc<Control>,
     pub keylock: Arc<Control>,
+    /// Play on from the start at the track's end (a sampler slot's Loop mode).
+    pub repeat: Arc<Control>,
     pub quantize: Arc<Control>,
     pub bpm: Arc<Control>,
+    /// The tempo heard now: `bpm` with the pitch bend (Mixxx's name).
+    pub visual_bpm: Arc<Control>,
     pub file_bpm: Arc<Control>,
     pub beat_active: Arc<Control>,
     pub loop_in: Arc<Control>,
@@ -81,9 +85,15 @@ pub struct DeckControls {
     pub loop_start: Arc<Control>,
     pub loop_end: Arc<Control>,
     pub loop_enabled: Arc<Control>,
+    /// rekordcraft's: LOOP IN / OUT pressed during a loop adjusts that point with the jog,
+    /// as on a CDJ (0 none, 1 in, 2 out).
+    pub loop_adjust: Arc<Control>,
     pub reloop_toggle: Arc<Control>,
     pub reloop_exit: Arc<Control>,
     pub reloop_andstop: Arc<Control>,
+    /// Jump to the loop's in / out point (rekordbox's RE-TRIGGER is the first).
+    pub loop_in_goto: Arc<Control>,
+    pub loop_out_goto: Arc<Control>,
     pub loop_halve: Arc<Control>,
     pub loop_double: Arc<Control>,
     pub beatloop_size: Arc<Control>,
@@ -167,8 +177,10 @@ impl DeckControls {
             track_samples: out("track_samples"),
             end_of_track: out("end_of_track"),
             rate: ev("rate", Behavior::Pot { min: -1.0, max: 1.0, oob: true }, 0.0),
-            rate_range: ev("rateRange", Behavior::pot(0.01, 4.0), 0.08),
-            rate_dir: ev("rate_dir", Behavior::Plain, 1.0),
+            rate_range: ev("rateRange", Behavior::pot(0.01, 4.0), 0.06),
+            // As a CDJ and rekordbox (and Mixxx by default): the tempo fader up (rate +1, as
+            // the controller scripts send it) is slower, down faster.
+            rate_dir: ev("rate_dir", Behavior::Plain, -1.0),
             rate_ratio: ev("rate_ratio", Behavior::Plain, 1.0),
             rate_temp: [btn("rate_temp_down"), btn("rate_temp_down_small"), btn("rate_temp_up"), btn("rate_temp_up_small")],
             rate_perm: [btn("rate_perm_down"), btn("rate_perm_down_small"), btn("rate_perm_up"), btn("rate_perm_up_small")],
@@ -176,8 +188,11 @@ impl DeckControls {
             fwd: btn("fwd"),
             back: btn("back"),
             keylock: tog("keylock"),
-            quantize: tog("quantize"),
+            repeat: tog("repeat"),
+            // On from the start, as rekordbox.
+            quantize: ev("quantize", Behavior::TOGGLE, 1.0),
             bpm: ev("bpm", Behavior::pot(0.0, 300.0), 0.0),
+            visual_bpm: out("visual_bpm"),
             file_bpm: out("file_bpm"),
             beat_active: out("beat_active"),
             loop_in: btn("loop_in"),
@@ -185,9 +200,12 @@ impl DeckControls {
             loop_start: ev("loop_start_position", Behavior::Plain, -1.0),
             loop_end: ev("loop_end_position", Behavior::Plain, -1.0),
             loop_enabled: tog("loop_enabled"),
+            loop_adjust: out("loop_adjust"),
             reloop_toggle: btn("reloop_toggle"),
             reloop_exit: btn("reloop_exit"),
             reloop_andstop: btn("reloop_andstop"),
+            loop_in_goto: btn("loop_in_goto"),
+            loop_out_goto: btn("loop_out_goto"),
             loop_halve: btn("loop_halve"),
             loop_double: btn("loop_double"),
             beatloop_size: ev("beatloop_size", Behavior::pot(BEAT_SIZES[0], 512.0), 4.0),
@@ -241,6 +259,8 @@ pub enum DeckCmd {
     Unload,
     /// Seek to a position in source frames.
     Seek(f64),
+    /// The cue point in source frames: a command, so that it lands after a `Load` sent before.
+    CuePoint(f64),
     BeginScrub,
     ScrubTo(f64),
     EndScrub { play: bool },
@@ -262,13 +282,14 @@ pub enum Garbage {
     Stretch(Stretch),
     Samples(Arc<Vec<f32>>),
     Beats(Arc<Vec<(f64, bool)>>),
+    Pattern(Arc<Vec<(u8, f64)>>),
 }
 
 /// The audio-thread state of a channel.
 pub struct Deck {
     pub c: Arc<DeckControls>,
     samples: Arc<Vec<f32>>,
-    rate: u32,
+    pub(crate) rate: u32,
     pos: f64,
     playing: bool,
     looping: Option<(f64, f64)>,
@@ -286,7 +307,6 @@ pub struct Deck {
     pregain_now: f32,
     fader_now: f32,
     eq: Isolator,
-    filter: Filter,
     vu: [f32; 2],
     peak_hold: u32,
     pub(crate) perf: PerfState,
@@ -330,7 +350,6 @@ impl Deck {
             pregain_now: 1.0,
             fader_now: 1.0,
             eq: Isolator::new(48_000.0),
-            filter: Filter::new(48_000.0),
             vu: [0.0; 2],
             peak_hold: 0,
             perf: PerfState { sync: SyncState { nudge: 1.0, ..SyncState::default() }, ..PerfState::default() },
@@ -422,7 +441,7 @@ impl Deck {
                 self.rate = rate;
                 self.pos = 0.0;
                 self.playing = false;
-                self.looping = None;
+                self.set_loop(None, false);
                 self.scrub = None;
                 self.cue_held = false;
                 self.c.cue_point.publish(-1.0);
@@ -441,14 +460,20 @@ impl Deck {
                 self.rate = 0;
                 self.pos = 0.0;
                 self.playing = false;
-                self.looping = None;
+                self.set_loop(None, false);
                 self.scrub = None;
                 for c in [&self.c.track_loaded, &self.c.duration, &self.c.track_samplerate, &self.c.track_samples, &self.c.file_bpm, &self.c.bpm] {
                     c.publish(0.0);
                 }
                 self.c.cue_point.publish(-1.0);
+                self.c.loop_start.publish(-1.0);
+                self.c.loop_end.publish(-1.0);
             }
-            DeckCmd::Seek(f) => self.pos = f.clamp(0.0, self.frames() as f64),
+            DeckCmd::Seek(f) => {
+                self.pos = f.clamp(0.0, self.frames() as f64);
+                self.leave_loop_if_outside();
+            }
+            DeckCmd::CuePoint(f) => self.c.cue_point.publish(if f >= 0.0 { Self::to_samples(f) } else { -1.0 }),
             DeckCmd::BeginScrub => self.scrub = Some(Scrub { target: self.pos, vel: 0.0, gain: 0.0 }),
             DeckCmd::ScrubTo(f) => {
                 let max = self.frames() as f64;
@@ -504,6 +529,17 @@ impl Deck {
         self.beat_index(pos).and_then(|i| self.beat_pos(i.round())).unwrap_or(pos)
     }
 
+    /// Where a jump to `a` (RELOOP, a hot cue) lands: `a`, or, playing with Q on, the point
+    /// just past it that keeps the play position's phase in the beat (before `b`, a loop's end).
+    pub(crate) fn in_time(&self, a: f64, b: f64) -> f64 {
+        if !(self.c.quantize.get_bool() && self.is_playing()) {
+            return a;
+        }
+        let (Some(now), Some(ia)) = (self.beat_index(self.pos), self.beat_index(a)) else { return a };
+        let off = (now.rem_euclid(1.0) - ia.rem_euclid(1.0)).rem_euclid(1.0);
+        self.beat_pos(ia + off).filter(|p| *p >= a && *p < b).unwrap_or(a)
+    }
+
     pub(crate) fn quantized(&self, pos: f64) -> f64 {
         if self.c.quantize.get_bool() {
             self.nearest_beat(pos)
@@ -521,7 +557,19 @@ impl Deck {
         if !enable {
             self.looping = None;
         }
+        if self.looping.is_none() {
+            self.c.loop_adjust.publish(0.0);
+        }
         self.c.loop_enabled.publish(self.looping.is_some() as u8 as f64);
+    }
+
+    /// Jumping out of a playing loop ends it (its markers stay for RELOOP), as in rekordbox.
+    fn leave_loop_if_outside(&mut self) {
+        if let Some((a, b)) = self.looping {
+            if self.pos < a - 1.0 || self.pos > b + 1.0 {
+                self.set_loop(None, false);
+            }
+        }
     }
 
     /// The loop markers as frames (they stay set while the loop is off).
@@ -535,11 +583,8 @@ impl Deck {
             self.set_loop(None, false);
             return;
         }
-        let start = if self.c.quantize.get_bool() {
-            self.beat_index(self.pos).and_then(|i| self.beat_pos(i.floor())).unwrap_or(self.pos)
-        } else {
-            self.pos
-        };
+        // From the nearest beat, as rekordbox (a stopped deck shows it best).
+        let start = self.quantized(self.pos);
         let end = self.beat_index(start).and_then(|i| self.beat_pos(i + beats));
         let end = end.unwrap_or_else(|| {
             let bpm = self.c.file_bpm.get();
@@ -649,6 +694,7 @@ impl Deck {
             self.playing = false;
         } else if id == c.playposition.id {
             self.pos = (v * max).clamp(0.0, max);
+            self.leave_loop_if_outside();
         } else if id == c.rate.id || id == c.rate_range.id || id == c.rate_dir.id {
             self.update_rate_ratio();
         } else if id == c.rate_ratio.id {
@@ -675,14 +721,19 @@ impl Deck {
                 let range = c.rate_range.get().max(1e-6);
                 c.rate.publish(c.rate_dir.get() * (v / file - 1.0) / range);
             }
+        } else if (id == c.loop_in.id || id == c.loop_out.id) && on && self.looping.is_some() {
+            // During a loop: adjust that point with the jog; pressed again, done.
+            let which = if id == c.loop_in.id { 1.0 } else { 2.0 };
+            c.loop_adjust.publish(if c.loop_adjust.get() == which { 0.0 } else { which });
         } else if id == c.loop_in.id && on {
+            // A new loop in; the old loop is gone. It is also the cue point (a CDJ's real-time
+            // cue), so CUE goes back to it.
             let a = self.quantized(self.pos);
-            let b = self.loop_markers().map(|(_, b)| b).filter(|b| *b > a);
             c.loop_start.publish(Self::to_samples(a));
-            if b.is_none() {
-                c.loop_end.publish(-1.0);
-                self.set_loop(None, false);
-            }
+            c.loop_end.publish(-1.0);
+            self.set_loop(None, false);
+            c.cue_point.publish(Self::to_samples(a));
+            self.notify(Notice::CuePoint(a));
         } else if id == c.loop_out.id && on {
             let a = c.loop_start.get() / 2.0;
             let b = self.quantized(self.pos);
@@ -700,16 +751,23 @@ impl Deck {
             if self.looping.is_some() && id != c.reloop_andstop.id {
                 self.set_loop(None, false);
             } else if let Some((a, b)) = self.loop_markers() {
+                // Back to the loop in and looping, as a CDJ's RELOOP. Playing with Q on, it
+                // lands as far past the loop in as the play position is past its beat, so the
+                // beats stay in time.
+                let to = self.in_time(a, b);
                 self.set_loop(Some((a, b)), true);
-                if self.pos > b || id == c.reloop_andstop.id {
-                    self.pos = a;
-                }
+                self.pos = if id == c.reloop_andstop.id { a } else { to };
                 if id == c.reloop_andstop.id {
                     self.playing = false;
                 }
             }
-        } else if (id == c.loop_halve.id || id == c.loop_double.id) && on {
+        } else if (id == c.loop_in_goto.id || id == c.loop_out_goto.id) && on {
             if let Some((a, b)) = self.loop_markers() {
+                self.pos = if id == c.loop_in_goto.id { a } else { b };
+            }
+        } else if (id == c.loop_halve.id || id == c.loop_double.id) && on {
+            // Without a playing loop only the size changes; the stored loop stays as it is.
+            if let Some((a, b)) = self.looping {
                 let n = self.beat_index(b).zip(self.beat_index(a)).map(|(z, s)| z - s);
                 let half = id == c.loop_halve.id;
                 let end = match n.and_then(|n| self.beat_index(a).and_then(|s| self.beat_pos(s + if half { n / 2.0 } else { n * 2.0 }))) {
@@ -856,6 +914,10 @@ impl Deck {
                     self.pos = b - (a - self.pos) % (b - a);
                 }
             }
+            if step > 0.0 && manual.is_none() && self.pos >= (frames - 3) as f64 && self.c.repeat.get_bool() {
+                self.pos = 0.0;
+                next_click = 0;
+            }
             if self.pos >= (frames - 3) as f64 || self.pos < 0.0 {
                 if step >= 0.0 && manual.is_none() {
                     self.playing = false;
@@ -919,6 +981,9 @@ impl Deck {
                         deck.pos = a + (deck.pos - b) % (b - a);
                     }
                 }
+                if deck.pos >= (frames - 3) as f64 && deck.c.repeat.get_bool() {
+                    deck.pos = 0.0;
+                }
                 if deck.pos >= (frames - 3) as f64 {
                     input[i * 2..count * 2].fill(0.0);
                     return i;
@@ -961,7 +1026,8 @@ impl Deck {
         self.keylock = kl;
     }
 
-    /// The channel strip before the fader: pregain, EQ, filter. What PFL hears.
+    /// The channel strip before the fader: pregain and EQ (the decks' CFX follows it, in the
+    /// engine). What PFL hears.
     pub fn strip(&mut self, buf: &mut [f32], out_rate: u32) {
         let rate = f64::from(out_rate);
         let ease = 1.0 - (-1.0 / (out_rate as f32 * 0.005)).exp();
@@ -984,10 +1050,6 @@ impl Deck {
         self.eq.configure(rate, crate::dsp::EQ_LOW_HZ, crate::dsp::EQ_HIGH_HZ);
         if !self.eq.is_flat(gains) {
             self.eq.process(buf, gains);
-        }
-        let knob = if self.c.filter_enabled.get_bool() { self.c.filter.get() } else { 0.5 };
-        if !self.filter.is_idle(knob) {
-            self.filter.process(buf, knob, rate);
         }
     }
 
@@ -1015,6 +1077,7 @@ impl Deck {
         c.cue_indicator.publish((cue >= 0.0 && !self.playing && (pos * 2.0 - cue).abs() < f64::from(self.rate) * 0.02) as u8 as f64);
         let file_bpm = c.file_bpm.get();
         c.bpm.publish(file_bpm * c.rate_ratio.get());
+        c.visual_bpm.publish(file_bpm * (c.rate_ratio.get() + self.bend).max(0.0));
         let beat = self.beat_index(pos).map(|i| i.rem_euclid(1.0) < 0.2).unwrap_or(false);
         c.beat_active.publish((beat && self.loaded()) as u8 as f64);
         c.p.beat_distance.publish(self.beat_index(pos).map(|i| i.rem_euclid(1.0)).unwrap_or(0.0));

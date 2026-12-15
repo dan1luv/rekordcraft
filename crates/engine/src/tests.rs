@@ -112,7 +112,11 @@ fn cdj_cue() {
 fn rate_follows_slider() {
     let (e, mut core) = setup();
     let d = e.deck(Channel::Deck(1));
-    e.set(&d.rate, 0.5);
+    // A deck starts at ±6, as rekordbox's; this test runs at ±8.
+    assert!((d.rate_range.get() - 0.06).abs() < 1e-9);
+    e.set(&d.rate_range, 0.08);
+    // The fader down (rate below 0) is faster, as on a CDJ.
+    e.set(&d.rate, -0.5);
     run(&mut core, 64);
     assert!((d.rate_ratio.get() - 1.04).abs() < 1e-9);
     e.set(&d.play, 1.0);
@@ -123,7 +127,7 @@ fn rate_follows_slider() {
     // Setting the ratio moves the slider back.
     e.set(&d.rate_ratio, 0.96);
     run(&mut core, 64);
-    assert!((d.rate.get() + 0.5).abs() < 1e-9);
+    assert!((d.rate.get() - 0.5).abs() < 1e-9, "slower: the fader up");
 }
 
 #[test]
@@ -387,6 +391,13 @@ fn sync_follows_leader_tempo_and_phase() {
     e.set(&c.p.sync_enabled, 1.0);
     run(&mut core, 64);
     assert!((c.bpm.get() - 64.0).abs() < 1e-6, "bpm {}", c.bpm.get());
+    // SYNC RATE ×2 and ×½ force double or half of the leader's tempo.
+    e.set(&c.p.sync_rate, 2.0);
+    run(&mut core, 64);
+    assert!((c.bpm.get() - 256.0).abs() < 1e-6, "bpm ×2 {}", c.bpm.get());
+    e.set(&c.p.sync_rate, 1.0);
+    run(&mut core, 64);
+    assert!((c.bpm.get() - 64.0).abs() < 1e-6, "bpm ×1 {}", c.bpm.get());
     // Explicit leader.
     e.set(&b.p.sync_leader, 1.0);
     run(&mut core, 64);
@@ -538,4 +549,471 @@ fn pitch_adjust_and_loop_move() {
     run(&mut core, 64);
     assert!((d.loop_start.get() - a - 2.0 * 2.0 * f64::from(RATE)).abs() < 2.0);
     assert!((secs(&e, Channel::Deck(1)) - 8.0).abs() < 0.01);
+}
+
+#[test]
+fn records_the_master() {
+    let (e, mut core) = Engine::offline();
+    load_with_grid(&e, &mut core, Channel::Deck(1), 120.0);
+    let d = e.deck(Channel::Deck(1));
+    e.set(&d.play, 1.0);
+    run(&mut core, 4800);
+    let mut got = Vec::new();
+    e.take_recorded(&mut got);
+    assert!(got.is_empty(), "not recording yet");
+    e.set_recording(true);
+    let out = run(&mut core, 4800);
+    assert_eq!(e.take_recorded(&mut got), 0);
+    assert_eq!(got.len(), 4800);
+    // What is recorded is what the master plays.
+    assert!(got.iter().zip(out.chunks_exact(2)).all(|(r, o)| (r[0] - o[0]).abs() < 1e-6 && (r[1] - o[1]).abs() < 1e-6));
+    e.set_recording(false);
+    run(&mut core, 4800);
+    got.clear();
+    e.take_recorded(&mut got);
+    assert!(got.is_empty());
+}
+
+#[test]
+fn deck_goes_through_its_effect_unit() {
+    let (e, mut core) = setup();
+    let d = e.deck(Channel::Deck(1));
+    e.set(&d.play, 1.0);
+    run(&mut core, 4800);
+    let before = peak(&run(&mut core, 512));
+    // Unit 1 is on deck 1 from the start: a filter closed all the way cuts the 440 Hz tone.
+    let n = fx::EFFECTS.iter().position(|m| m.name == "Filter").unwrap() + 1;
+    let u = &e.fx.units[0];
+    e.fx.load(&e.controls, 0, 0, n);
+    e.set(&u.slots[0].enabled, 1.0);
+    e.set(&u.super1, 0.0);
+    run(&mut core, 9600);
+    let after = peak(&run(&mut core, 512));
+    assert!(after < before * 0.1, "filtered: {before} -> {after}");
+    // Routed away from deck 1: the tone is back.
+    e.set(&u.routes[0], 0.0);
+    run(&mut core, 4800);
+    assert!(peak(&run(&mut core, 512)) > before * 0.9);
+}
+
+#[test]
+fn cue_point_sent_with_the_load_survives_it() {
+    // The app loads a track and sends its cue point before the audio thread has run.
+    let (e, mut core) = Engine::offline();
+    let d = e.deck(Channel::Deck(1));
+    let at = 2.0 * f64::from(RATE);
+    e.send(Channel::Deck(1), DeckCmd::Load { samples: tone(10.0, 440.0), rate: RATE });
+    e.send(Channel::Deck(1), DeckCmd::CuePoint(at));
+    e.send(Channel::Deck(1), DeckCmd::Seek(at));
+    run(&mut core, 64);
+    assert!((d.cue_point.get() / 2.0 - at).abs() < 1.0, "cue point kept: {}", d.cue_point.get());
+    assert!((d.playposition.get() - 0.2).abs() < 1e-3, "on the cue point");
+    // So CUE plays from it while held, instead of setting a new one.
+    e.set(&d.cue_default, 1.0);
+    run(&mut core, 4800);
+    assert_eq!(d.play.get(), 1.0);
+    e.set(&d.cue_default, 0.0);
+    run(&mut core, 64);
+    assert!((d.cue_point.get() / 2.0 - at).abs() < 1.0);
+    assert!((d.playposition.get() - 0.2).abs() < 1e-3);
+}
+
+#[test]
+fn a_fast_spin_is_not_capped_at_three_times() {
+    let (e, _core) = Engine::offline();
+    let d = e.deck(Channel::Deck(1));
+    e.set(&d.p.scratch2, 7.5);
+    assert_eq!(d.p.scratch2.get(), 7.5);
+}
+
+#[test]
+fn loop_in_goto_jumps_to_the_loop_start() {
+    let (e, mut core) = setup();
+    let d = e.deck(Channel::Deck(1));
+    e.set(&d.loop_start, 48_000.0 * 2.0 * 2.0);
+    e.set(&d.loop_end, 48_000.0 * 2.0 * 4.0);
+    e.set(&d.playposition, 0.5);
+    run(&mut core, 512);
+    e.set(&d.loop_in_goto, 1.0);
+    run(&mut core, 512);
+    let at = d.playposition.get() * 10.0;
+    assert!((at - 2.0).abs() < 0.1, "{at}");
+}
+
+fn tap(e: &Engine, core: &mut Core, c: &crate::Control) {
+    e.set(c, 1.0);
+    run(core, 64);
+    e.set(c, 0.0);
+    run(core, 64);
+}
+
+/// Seconds into the 10 s test tone.
+fn at_s(d: &crate::deck::DeckControls) -> f64 {
+    d.playposition.get() * 10.0
+}
+
+fn seek_s(e: &Engine, core: &mut Core, d: &crate::deck::DeckControls, s: f64) {
+    e.set(&d.playposition, s / 10.0);
+    run(core, 64);
+}
+
+#[test]
+fn loop_in_and_out_make_a_loop_and_in_is_the_cue_point() {
+    let (e, mut core) = setup();
+    let d = e.deck(Channel::Deck(1));
+    seek_s(&e, &mut core, d, 2.0);
+    tap(&e, &mut core, &d.loop_in);
+    assert!((d.cue_point.get() / 2.0 / 48_000.0 - 2.0).abs() < 0.01, "IN sets the cue point");
+    seek_s(&e, &mut core, d, 3.0);
+    tap(&e, &mut core, &d.loop_out);
+    assert!(d.loop_enabled.get_bool());
+    // A new IN outside a loop starts over: the old loop is gone.
+    tap(&e, &mut core, &d.reloop_exit);
+    seek_s(&e, &mut core, d, 5.0);
+    tap(&e, &mut core, &d.loop_in);
+    assert!(d.loop_end.get() < 0.0);
+}
+
+#[test]
+fn reloop_always_goes_back_to_the_loop_in() {
+    let (e, mut core) = setup();
+    let d = e.deck(Channel::Deck(1));
+    e.set(&d.loop_start, 48_000.0 * 2.0 * 2.0);
+    e.set(&d.loop_end, 48_000.0 * 2.0 * 4.0);
+    seek_s(&e, &mut core, d, 1.0);
+    tap(&e, &mut core, &d.reloop_toggle);
+    assert!(d.loop_enabled.get_bool());
+    assert!((at_s(d) - 2.0).abs() < 0.05, "{}", at_s(d));
+}
+
+#[test]
+fn jumping_out_of_a_loop_ends_it_and_keeps_its_markers() {
+    let (e, mut core) = setup();
+    let d = e.deck(Channel::Deck(1));
+    e.set(&d.loop_start, 48_000.0 * 2.0 * 2.0);
+    e.set(&d.loop_end, 48_000.0 * 2.0 * 4.0);
+    seek_s(&e, &mut core, d, 2.5);
+    tap(&e, &mut core, &d.reloop_toggle);
+    assert!(d.loop_enabled.get_bool());
+    seek_s(&e, &mut core, d, 7.0);
+    assert!(!d.loop_enabled.get_bool());
+    assert!(d.loop_end.get() > 0.0);
+}
+
+#[test]
+fn loop_in_during_a_loop_lets_the_jog_move_it() {
+    let (e, mut core) = setup();
+    let d = e.deck(Channel::Deck(1));
+    e.set(&d.loop_start, 48_000.0 * 2.0 * 2.0);
+    e.set(&d.loop_end, 48_000.0 * 2.0 * 4.0);
+    seek_s(&e, &mut core, d, 2.5);
+    tap(&e, &mut core, &d.reloop_toggle);
+    tap(&e, &mut core, &d.loop_out);
+    assert_eq!(d.loop_adjust.get(), 2.0);
+    e.set(&d.p.jog, 1.0);
+    run(&mut core, 64);
+    assert!(d.loop_end.get() > 48_000.0 * 2.0 * 4.0);
+    tap(&e, &mut core, &d.loop_out);
+    assert_eq!(d.loop_adjust.get(), 0.0);
+}
+
+#[test]
+fn loading_over_a_playing_loop_stops_and_clears_it() {
+    let (e, mut core) = setup();
+    let d = e.deck(Channel::Deck(1));
+    e.set(&d.loop_start, 48_000.0 * 2.0 * 2.0);
+    e.set(&d.loop_end, 48_000.0 * 2.0 * 4.0);
+    seek_s(&e, &mut core, d, 2.5);
+    tap(&e, &mut core, &d.reloop_toggle);
+    e.set(&d.play, 1.0);
+    run(&mut core, 64);
+    assert!(d.loop_enabled.get_bool() && d.play.get_bool());
+    e.send(Channel::Deck(1), DeckCmd::Unload);
+    run(&mut core, 64);
+    e.send(Channel::Deck(1), DeckCmd::Load { samples: tone(10.0, 220.0), rate: RATE });
+    run(&mut core, 64);
+    assert!(!d.play.get_bool(), "the new track does not start by itself");
+    assert!(!d.loop_enabled.get_bool());
+    assert!(d.loop_start.get() < 0.0 && d.loop_end.get() < 0.0);
+}
+
+#[test]
+fn quantized_reloop_keeps_the_beat_phase() {
+    let (e, mut core) = setup();
+    let ch = Channel::Deck(1);
+    load_with_grid(&e, &mut core, ch, 120.0);
+    let d = e.deck(ch);
+    // A 2-beat loop at 2.0–3.0 s; playing at 6.2 s, 0.2 s (0.4 beat) past a beat.
+    e.set(&d.loop_start, f64::from(RATE) * 2.0 * 2.0);
+    e.set(&d.loop_end, f64::from(RATE) * 2.0 * 3.0);
+    e.set(&d.quantize, 1.0);
+    e.set(&d.playposition, 6.2 / 60.0); // the grid's tone is 60 s
+    run(&mut core, 64);
+    e.set(&d.play, 1.0);
+    run(&mut core, 64);
+    tap(&e, &mut core, &d.reloop_toggle);
+    assert!(d.loop_enabled.get_bool());
+    assert!((d.playposition.get() * 60.0 - 2.2).abs() < 0.03, "{}", d.playposition.get() * 60.0);
+    // Q off: back to the loop in itself.
+    tap(&e, &mut core, &d.reloop_toggle);
+    e.set(&d.quantize, 0.0);
+    e.set(&d.playposition, 6.2 / 60.0); // the grid's tone is 60 s
+    run(&mut core, 64);
+    tap(&e, &mut core, &d.reloop_toggle);
+    assert!((d.playposition.get() * 60.0 - 2.0).abs() < 0.03, "{}", d.playposition.get() * 60.0);
+}
+
+#[test]
+fn quantized_hot_cue_keeps_the_beat_phase() {
+    let (e, mut core) = setup();
+    let ch = Channel::Deck(1);
+    load_with_grid(&e, &mut core, ch, 120.0);
+    let d = e.deck(ch);
+    // A hot cue at 4.0 s; playing at 10.3 s, 0.3 s (0.6 beat) past a beat.
+    e.set(&d.p.hotcues[0].position, f64::from(RATE) * 2.0 * 4.0);
+    e.set(&d.quantize, 1.0);
+    e.set(&d.playposition, 10.3 / 60.0); // the grid's tone is 60 s
+    e.set(&d.play, 1.0);
+    run(&mut core, 64);
+    tap(&e, &mut core, &d.p.hotcues[0].activate);
+    assert!((secs(&e, ch) - 4.3).abs() < 0.03, "{}", secs(&e, ch));
+}
+
+#[test]
+fn a_sampler_plays_into_the_master_and_stops_at_its_end() {
+    let (e, mut core) = Engine::offline();
+    let ch = Channel::Sampler(3);
+    e.send(ch, DeckCmd::Load { samples: tone(0.05, 440.0), rate: RATE });
+    run(&mut core, 64);
+    let d = e.deck(ch);
+    tap(&e, &mut core, &d.start_play);
+    let out = run(&mut core, 512);
+    assert!(peak(&out) > 0.05, "the sample is heard: {}", peak(&out));
+    run(&mut core, RATE as usize / 10);
+    run(&mut core, 64);
+    assert!(!d.play.get_bool(), "a one-shot sample stops at its end");
+}
+
+#[test]
+fn the_sequencer_plays_back_a_recorded_slot_on_the_next_bar() {
+    let (e, mut core) = Engine::offline();
+    let ch = Channel::Sampler(2);
+    e.send(ch, DeckCmd::Load { samples: tone(0.05, 440.0), rate: RATE });
+    run(&mut core, 64);
+    // 240 BPM: a 1-bar pattern is one second.
+    e.set(&e.seq.bpm, 240.0);
+    e.set(&e.seq.rec, 1.0);
+    e.set(&e.seq.play, 1.0);
+    run(&mut core, 64);
+    let d = e.deck(ch);
+    tap(&e, &mut core, &d.start_play);
+    let hit = e.take_seq_hit().expect("the slot is recorded");
+    assert_eq!(hit.0, 1);
+    assert!(hit.1 < 0.05, "at the pattern's start (quantized): {}", hit.1);
+    e.set(&e.seq.rec, 0.0);
+    // Past the sample's end, then round to the bar's start: it plays again.
+    run(&mut core, RATE as usize / 2);
+    assert!(!d.play.get_bool(), "the one-shot ended");
+    run(&mut core, RATE as usize / 2 + 512);
+    assert!(d.play.get_bool(), "the sequencer started the slot again");
+    // Muted, it stays quiet the next time round.
+    e.set(&e.seq.mute, 2.0);
+    run(&mut core, RATE as usize / 2);
+    run(&mut core, RATE as usize / 2 + 512);
+    assert!(!d.play.get_bool(), "a muted slot is not played");
+}
+
+#[test]
+fn a_sampler_master_leads_synced_decks() {
+    let (e, mut core) = Engine::offline();
+    load_with_grid(&e, &mut core, Channel::Deck(1), 128.0);
+    let a = e.deck(Channel::Deck(1));
+    e.set(&a.p.sync_enabled, 1.0);
+    e.set(&e.seq.bpm, 124.0);
+    e.set(&e.seq.master, 1.0);
+    run(&mut core, 64);
+    assert!((a.bpm.get() - 124.0).abs() < 1e-6, "bpm {}", a.bpm.get());
+    assert_eq!(a.p.sync_leader.get(), 0.0, "the sampler leads, not the deck");
+    // In phase with the sequencer while both play.
+    e.set(&e.seq.play, 1.0);
+    e.set(&a.play, 1.0);
+    run(&mut core, 48_000 * 3);
+    let (fa, fs) = (a.p.beat_distance.get(), e.seq.beat.get().rem_euclid(1.0));
+    let err = (fa - fs).abs().min(1.0 - (fa - fs).abs());
+    assert!(err < 0.02, "phase {fa} vs {fs}");
+}
+
+#[test]
+fn a_slice_rolls_and_the_track_goes_on_where_it_would_be() {
+    let (e, mut core) = Engine::offline();
+    load_with_grid(&e, &mut core, Channel::Deck(1), 120.0);
+    let d = e.deck(Channel::Deck(1));
+    e.set(&d.play, 1.0);
+    run(&mut core, 48_000);
+    // Slice at 0 s, rolling half a beat (0.25 s), held for a second.
+    e.set(&d.p.slice_size, 0.5);
+    e.set(&d.p.slice, 0.0);
+    for _ in 0..8 {
+        run(&mut core, 6_000);
+        assert!(secs(&e, Channel::Deck(1)) < 0.26, "in the slice: {}", secs(&e, Channel::Deck(1)));
+    }
+    e.set(&d.p.slice, -1.0);
+    run(&mut core, 64);
+    run(&mut core, 64);
+    let t = secs(&e, Channel::Deck(1));
+    assert!((t - 2.0).abs() < 0.02, "back where it would be: {t}");
+}
+
+#[test]
+fn recording_takes_the_chosen_channel() {
+    let (e, mut core) = Engine::offline();
+    load_with_grid(&e, &mut core, Channel::Deck(1), 120.0);
+    let a = e.deck(Channel::Deck(1));
+    e.set(&a.play, 1.0);
+    let take = |e: &Engine, core: &mut Core, source: u8| {
+        e.set_record_source(source);
+        e.set_recording(true);
+        run(core, 4_800);
+        e.set_recording(false);
+        let mut out = Vec::new();
+        e.take_recorded(&mut out);
+        out.iter().fold(0f32, |m, f| m.max(f[0].abs()))
+    };
+    assert!(take(&e, &mut core, 0) > 0.01, "the master has deck 1");
+    assert!(take(&e, &mut core, 1) > 0.01, "deck 1's channel");
+    assert_eq!(take(&e, &mut core, 2), 0.0, "deck 2 is silent");
+    assert_eq!(take(&e, &mut core, 5), 0.0, "the sampler is silent");
+}
+
+#[test]
+fn deck_two_takes_a_typed_bpm() {
+    let (e, mut core) = Engine::offline();
+    load_with_grid(&e, &mut core, Channel::Deck(1), 120.0);
+    load_with_grid(&e, &mut core, Channel::Deck(2), 120.0);
+    let b = e.deck(Channel::Deck(2));
+    e.set(&b.bpm, 124.0);
+    run(&mut core, 480);
+    assert!((b.bpm.get() - 124.0).abs() < 1e-6, "bpm {}", b.bpm.get());
+    // After a sync on and off, too.
+    e.set(&b.p.sync_enabled, 1.0);
+    run(&mut core, 480);
+    e.set(&b.p.sync_enabled, 0.0);
+    run(&mut core, 480);
+    e.set(&b.bpm, 118.0);
+    run(&mut core, 480);
+    assert!((b.bpm.get() - 118.0).abs() < 1e-6, "bpm {}", b.bpm.get());
+}
+
+#[test]
+fn a_looping_sample_plays_on_from_its_start() {
+    let (e, mut core) = Engine::offline();
+    let ch = Channel::Sampler(1);
+    e.send(ch, DeckCmd::Load { samples: tone(0.5, 440.0), rate: RATE });
+    run(&mut core, 64);
+    let s = e.deck(ch);
+    e.set(&s.repeat, 1.0);
+    e.set(&s.start_play, 1.0);
+    e.set(&s.start_play, 0.0);
+    for _ in 0..10 {
+        run(&mut core, RATE as usize / 10);
+    }
+    assert_eq!(s.play.get(), 1.0, "still playing after twice its length");
+    assert!(secs(&e, ch) < 0.5);
+    // Without repeat it stops at its end.
+    e.set(&s.repeat, 0.0);
+    for _ in 0..10 {
+        run(&mut core, RATE as usize / 10);
+    }
+    assert_eq!(s.play.get(), 0.0);
+}
+
+#[test]
+fn with_q_a_sample_waits_for_the_next_beat() {
+    let (e, mut core) = Engine::offline();
+    load_with_grid(&e, &mut core, Channel::Deck(1), 120.0);
+    let a = e.deck(Channel::Deck(1));
+    e.set(&a.play, 1.0);
+    // 0.1 s into a beat of 0.5 s.
+    run(&mut core, RATE as usize / 10);
+    let ch = Channel::Sampler(1);
+    e.send(ch, DeckCmd::Load { samples: tone(2.0, 440.0), rate: RATE });
+    run(&mut core, 64);
+    let s = e.deck(ch);
+    e.set(&s.repeat, 1.0);
+    e.set(&e.seq.quantize, 1.0);
+    e.set(&s.start_play, 1.0);
+    e.set(&s.start_play, 0.0);
+    run(&mut core, RATE as usize / 4);
+    assert_eq!(s.play.get(), 0.0, "waits for the beat");
+    run(&mut core, RATE as usize / 4);
+    assert_eq!(s.play.get(), 1.0, "started on the beat");
+    // Started on the beat at 0.5 s: the deck is at 0.6 s, the sample 0.1 s in.
+    let off = secs(&e, Channel::Deck(1)) - 0.5 - secs(&e, ch);
+    assert!(off.abs() < 0.005, "off by {off}");
+    // Q off: at once.
+    e.set(&s.stop, 1.0);
+    e.set(&e.seq.quantize, 0.0);
+    e.set(&s.start_play, 1.0);
+    e.set(&s.start_play, 0.0);
+    run(&mut core, 64);
+    assert_eq!(s.play.get(), 1.0);
+}
+
+#[test]
+fn cfx_every_effect_changes_the_sound_and_stays_finite() {
+    for (k, name) in crate::cfx::NAMES.iter().enumerate() {
+        for side in [0.05, 0.95] {
+            let (e, mut core) = setup();
+            let d = e.deck(Channel::Deck(1));
+            e.set(&d.play, 1.0);
+            let dry = run(&mut core, 4096);
+            e.set(&e.cfx.channels[0].kind, k as f64);
+            e.set(&e.cfx.channels[0].knob, side);
+            run(&mut core, 24_000);
+            let wet = run(&mut core, 4096);
+            assert!(wet.iter().all(|x| x.is_finite()), "{name} {side}: not finite");
+            let diff = wet.iter().zip(&dry).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+            assert!(diff > 0.01, "{name} {side}: no change");
+            assert!(peak(&wet) < 1.5, "{name} {side}: too loud");
+        }
+    }
+}
+
+#[test]
+fn cfx_centre_is_dry_and_master_knob_works() {
+    let (e, mut core) = setup();
+    let d = e.deck(Channel::Deck(1));
+    e.set(&d.play, 1.0);
+    run(&mut core, 9600);
+    let before = peak(&run(&mut core, 2048));
+    e.set(&e.cfx.channels[crate::cfx::MASTER].knob, 0.02);
+    run(&mut core, 24_000);
+    assert!(peak(&run(&mut core, 2048)) < before * 0.1, "master low pass");
+    e.set(&e.cfx.channels[crate::cfx::MASTER].knob, 0.5);
+    run(&mut core, 24_000);
+    assert!(peak(&run(&mut core, 2048)) > before * 0.9, "back to dry");
+}
+
+/// Near the ends of its range the channel filter stays clean: a low sine through an almost
+/// closed low-pass, a high sine through an almost closed high-pass, with no hiss or crackle
+/// (fast sample-to-sample changes a smooth sine has not).
+#[test]
+fn filter_is_clean_near_the_ends() {
+    for (knob, hz) in [(0.02, 30.0), (0.08, 40.0), (0.98, 12_000.0), (0.92, 9_000.0)] {
+        let mut f = crate::dsp::Filter::new(48_000.0);
+        let n = 48_000;
+        let mut buf: Vec<f32> = (0..n).flat_map(|i| {
+            let v = (2.0 * std::f32::consts::PI * hz * i as f32 / 48_000.0).sin() * 0.8;
+            [v, v]
+        }).collect();
+        for b in buf.chunks_mut(1024) {
+            f.process(b, knob, 48_000.0);
+        }
+        let l: Vec<f32> = buf.chunks_exact(2).skip(24_000).map(|fr| fr[0]).collect();
+        let amp = l.iter().fold(0f32, |m, v| m.max(v.abs()));
+        // A sine's second difference is amp·(2π·hz/rate)²; anything above that is noise.
+        let w = 2.0 * std::f32::consts::PI * hz / 48_000.0;
+        let d2 = l.windows(3).map(|s| (s[0] - 2.0 * s[1] + s[2]).abs()).fold(0f32, f32::max);
+        assert!(d2 <= amp * w * w * 1.5 + 1e-6, "knob {knob}: amp {amp}, second difference {d2} (sine: {})", amp * w * w);
+    }
 }

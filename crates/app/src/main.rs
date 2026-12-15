@@ -7,6 +7,7 @@ mod applemusic;
 mod audio;
 mod bank_ui;
 mod browser;
+mod controllers;
 mod deck;
 mod device;
 mod diag;
@@ -14,6 +15,7 @@ mod filters;
 mod preferences;
 mod jobs;
 mod menubar;
+mod perform;
 mod platform;
 mod sidebar;
 mod smart_ui;
@@ -198,6 +200,9 @@ pub struct Prefs {
     /// player, 1 = player A, 2 = player B).
     #[serde(default = "player_a")]
     pub traffic: u8,
+    /// Traffic Light in Performance mode: 0 = the MASTER deck, 1–4 = that deck.
+    #[serde(default)]
+    pub perf_traffic: u8,
     /// The tree's Column View tab: browse by Date Added, Genre, Artist, Album.
     #[serde(default)]
     pub column_view: bool,
@@ -213,9 +218,86 @@ pub struct Prefs {
     /// The player layout menu: 1 PLAYER, 2 PLAYER, SIMPLE PLAYER or FULL BROWSER.
     #[serde(default)]
     pub player_layout: deck::PlayerLayout,
+    /// EXPORT or PERFORMANCE.
+    #[serde(default)]
+    pub mode: perform::Mode,
+    /// Performance mode shows four decks instead of two.
+    #[serde(default)]
+    pub perf_four: bool,
+    /// Performance panels hidden with the top bar's icons (rekordbox's Show/Hide FX, Mixer
+    /// and Rec panel).
+    #[serde(default)]
+    pub perf_hide_fx: bool,
+    #[serde(default)]
+    pub perf_hide_mixer: bool,
+    #[serde(default)]
+    pub perf_hide_rec: bool,
+    /// The SAMPLER panel is shown (rekordbox's Show/Hide Sampler panel; hidden at first).
+    #[serde(default)]
+    pub perf_show_sampler: bool,
+    /// The MIX POINT LINK panel is shown in place of the enlarged waveforms.
+    #[serde(default)]
+    pub perf_show_mpl: bool,
+    /// SYNC RATE (×1 / ×2 / ×½) is hidden on the decks (Preferences › View › Layout ›
+    /// Display SYNC RATE, on at first).
+    #[serde(default)]
+    pub perf_hide_sync_rate: bool,
+    /// Preferences › View › Layout › PAD Mode: None is Auto (the PAD Display once a DJ
+    /// controller is connected), else the PAD Display (true) or the LIST Display (false).
+    #[serde(default)]
+    pub perf_pad_display: Option<bool>,
+    /// The CFX row's mode, bank, effects and PARAM.
+    #[serde(default)]
+    pub perf_cfx: perform::CfxPrefs,
+    /// The sampler's four banks of 16 slots: track ids, 0 for an empty slot.
+    #[serde(default)]
+    pub perf_sampler: Vec<u32>,
+    /// The sampler bank shown (0–3).
+    #[serde(default)]
+    pub perf_sampler_bank: u8,
+    /// The sampler deck's tempo (rekordbox starts at 120).
+    #[serde(default = "sampler_bpm")]
+    pub perf_sampler_bpm: f64,
+    /// BPM SYNC: the sampler's tempo follows the master deck.
+    #[serde(default)]
+    pub perf_sampler_sync: bool,
+    /// Slot SYNC, one bit per slot of the four banks: the sample plays at the sampler's tempo.
+    #[serde(default)]
+    pub perf_sampler_slot_sync: u64,
+    /// Slot play modes, a bit per slot of the four banks: Loop (else One Shot), Gate, and
+    /// Master Tempo turned off (it is on at first, as rekordbox's).
+    #[serde(default)]
+    pub perf_sampler_loop: u64,
+    #[serde(default)]
+    pub perf_sampler_gate: u64,
+    #[serde(default)]
+    pub perf_sampler_mt_off: u64,
+    /// The slot BPM's /2 and x2, per slot of the four banks: the file's BPM times 2^n.
+    #[serde(default)]
+    pub perf_sampler_bpm_shift: Vec<i8>,
+    /// The sampler's Q: slots start on the next beat, and the sequencer records on its grid.
+    #[serde(default)]
+    pub perf_sampler_q: bool,
+    /// MASTER: the sampler deck leads the decks' sync.
+    #[serde(default)]
+    pub perf_sampler_master: bool,
+    /// The sequencer's length in bars (1, 2 or 4) and the pattern shown (0–7).
+    #[serde(default = "one_bar")]
+    pub perf_sampler_bars: u8,
+    #[serde(default)]
+    pub perf_sampler_pattern: u8,
+    /// The saved sequences, eight at most: their bars and (slot, beat) hits.
+    #[serde(default)]
+    pub perf_sampler_seqs: Vec<SavedSeq>,
+    /// ACTIVE CENSOR's sections per track: (in, out) in seconds.
+    #[serde(default)]
+    pub perf_censors: std::collections::HashMap<u32, Vec<(f64, f64)>>,
     /// The Preferences window's settings (rekordbox's categories).
     #[serde(default)]
     pub settings: Settings,
+    /// MIDI / HID controllers by device: mapping, on or off, settings.
+    #[serde(default)]
+    pub controllers: std::collections::BTreeMap<String, controllers::ControllerPref>,
 }
 
 /// What the Preferences window sets, grouped as rekordbox groups it.
@@ -245,6 +327,8 @@ pub struct Settings {
     pub head_pair: Option<u8>,
     pub click_sound: u8,
     pub click_level: u8,
+    /// PC MASTER OUT: the master on the computer's speakers too.
+    pub pc_master_out: bool,
     // Analysis
     pub bpm_lo: u16,
     pub bpm_hi: u16,
@@ -303,6 +387,7 @@ impl Default for Settings {
             head_pair: None,
             click_sound: 0,
             click_level: 1,
+            pc_master_out: false,
             bpm_lo: 70,
             bpm_hi: 180,
             analyze_key: true,
@@ -357,6 +442,7 @@ impl Settings {
         }
         audio::BUFFER_FRAMES.store(self.buffer, Relaxed);
         audio::set_routing(self.main_pair, self.head_pair);
+        audio::PC_MASTER_OUT.store(self.pc_master_out, Relaxed);
         rekordcraft_core::beat::set_bpm_range(f32::from(self.bpm_lo), f32::from(self.bpm_hi));
         rekordcraft_core::analysis::ANALYZE_KEY.store(self.analyze_key, Relaxed);
         rekordcraft_core::analysis::ANALYZE_PHRASE.store(self.analyze_phrase, Relaxed);
@@ -367,6 +453,21 @@ impl Settings {
     pub fn color_name(&self, i: usize) -> String {
         self.color_names.get(i).filter(|s| !s.is_empty()).cloned().unwrap_or_else(|| browser::COLOR_NAMES[i].to_string())
     }
+}
+
+fn one_bar() -> u8 {
+    1
+}
+
+/// A sampler sequence the user saved.
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize, PartialEq)]
+pub struct SavedSeq {
+    pub bars: u8,
+    pub hits: Vec<(u8, f64)>,
+}
+
+fn sampler_bpm() -> f64 {
+    120.0
 }
 
 fn yes() -> bool {
@@ -432,11 +533,38 @@ impl Default for Prefs {
             category_filter: false,
             track_filter: false,
             traffic: 1,
+            perf_traffic: 0,
             column_view: false,
             master: MASTER_UNITY,
             search_fields: browser::SearchFields::default(),
             player_layout: deck::PlayerLayout::One,
+            mode: perform::Mode::Export,
+            perf_four: false,
+            perf_hide_fx: false,
+            perf_hide_mixer: false,
+            perf_hide_rec: false,
+            perf_show_sampler: false,
+            perf_show_mpl: false,
+            perf_hide_sync_rate: false,
+            perf_pad_display: None,
+            perf_cfx: Default::default(),
+            perf_sampler: Vec::new(),
+            perf_sampler_bank: 0,
+            perf_sampler_bpm: 120.0,
+            perf_sampler_sync: false,
+            perf_sampler_slot_sync: 0,
+            perf_sampler_loop: 0,
+            perf_sampler_gate: 0,
+            perf_sampler_mt_off: 0,
+            perf_sampler_bpm_shift: Vec::new(),
+            perf_sampler_q: false,
+            perf_sampler_master: false,
+            perf_sampler_bars: 1,
+            perf_sampler_pattern: 0,
+            perf_sampler_seqs: Vec::new(),
+            perf_censors: Default::default(),
             settings: Settings::default(),
+            controllers: Default::default(),
             sidebar_section: sidebar::Section::Playlists,
         }
     }
@@ -544,8 +672,13 @@ pub struct App {
     active_no: u8,
     /// 2 PLAYER crossfader: 0 = A, 1 = B.
     xfader: f32,
+    /// Performance mode's decks, keys and recorder.
+    perf: perform::Perf,
+    /// Set while Performance mode draws a deck's GRID EDIT panel (see `GridCells`).
+    grid_cells: Option<deck::GridCells>,
     prefs: Prefs,
     last_device_scan: f64,
+    ctl: controllers::Ctl,
     /// My Tag filter: tracks must carry all of these.
     tag_filter: BTreeSet<u32>,
     /// The header funnel's attribute filter while open: where it opened, and the attributes
@@ -673,8 +806,11 @@ impl App {
             other_player: audio::Player::deck(1),
             active_no: 1,
             xfader: 0.5,
+            perf: perform::Perf::default(),
+            grid_cells: None,
             prefs,
             last_device_scan: 0.0,
+            ctl: controllers::Ctl::default(),
             tag_filter: BTreeSet::new(),
             attr_edit: None,
             col_fit: None,
@@ -1024,7 +1160,8 @@ impl App {
         let a = Arc::new(a);
         if self.waveform_cache.len() > 64 {
             let keep = self.deck.track_id;
-            self.waveform_cache.retain(|k, _| Some(*k) == keep);
+            let perf = self.perf_tracks();
+            self.waveform_cache.retain(|k, _| Some(*k) == keep || perf.contains(k));
         }
         self.waveform_cache.insert(id, a.clone());
         Some(a)
@@ -1146,40 +1283,61 @@ impl App {
         ui.spacing_mut().button_padding = egui::vec2(6.0, 1.0);
         ui.horizontal(|ui| {
             ui.set_height(21.0);
-            // "EXPORT" in bold, the chevron in the regular face (the bold one lacks it).
-            let mut job = egui::text::LayoutJob::default();
-            job.append("EXPORT", 0.0, egui::TextFormat { font_id: theme::bold(10.5), color: theme::TEXT, ..Default::default() });
-            job.append("▾", 28.0, egui::TextFormat { font_id: egui::FontId::proportional(13.0), color: theme::TEXT, ..Default::default() });
-            let mode = egui::Button::new(job).frame(false);
-            // rekordbox's mode switch: only EXPORT exists here.
-            egui::containers::menu::MenuButton::from_button(mode).ui(ui, |ui| {
-                ui.set_min_width(140.0);
-                theme::rb_menu_style(ui);
-                for (m, on) in [("EXPORT", true), ("PERFORMANCE", false), ("LIGHTING", false), ("EDIT", false)] {
-                    if theme::menu_tick(ui, on, on, m) {
-                        ui.close();
-                    }
-                }
-            });
+            self.mode_menu(ui);
             ui.add_space(14.0);
-            self.layout_menu(ui);
+            if self.performance() {
+                self.perf_layout_menu(ui);
+                ui.add_space(14.0);
+                self.perf_panel_icons(ui);
+            } else {
+                self.layout_menu(ui);
+            }
             ui.add_space(14.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(egui::RichText::new(chrono::Local::now().format("%H:%M").to_string()).font(theme::bold(11.0)).color(theme::TEXT));
                 ui.add_space(10.0);
+                // As rekordbox on a laptop: the battery's charge, then its gauge.
+                if let Some(pct) = battery_percent() {
+                    let (r, _) = ui.allocate_exact_size(egui::vec2(52.0, 14.0), egui::Sense::hover());
+                    let p = ui.painter();
+                    let body = egui::Rect::from_min_size(egui::pos2(r.right() - 22.0, r.center().y - 4.5), egui::vec2(19.0, 9.0));
+                    p.rect_stroke(body, 1.0, egui::Stroke::new(1.0, egui::Color32::from_gray(0x60)), egui::StrokeKind::Inside);
+                    p.rect_filled(egui::Rect::from_min_size(egui::pos2(body.right(), body.center().y - 2.0), egui::vec2(1.5, 4.0)), 0.0, egui::Color32::from_gray(0x60));
+                    let fill = body.shrink(1.5);
+                    p.rect_filled(egui::Rect::from_min_size(fill.min, egui::vec2(fill.width() * f32::from(pct) / 100.0, fill.height())), 0.0, egui::Color32::WHITE);
+                    p.text(egui::pos2(body.left() - 5.0, r.center().y), egui::Align2::RIGHT_CENTER, format!("{pct}%"), theme::bold(11.0), theme::TEXT);
+                    ui.add_space(10.0);
+                }
                 cpu_graph(ui, audio::cpu_load());
                 ui.add_space(10.0);
                 self.level_meter(ui);
                 ui.add_space(6.0);
                 self.master_knob(ui);
                 ui.add_space(10.0);
-                let gear = egui::Button::new(egui::RichText::new("⚙").size(15.0).color(theme::TEXT)).frame(false);
-                if ui.add(gear).on_hover_text("Preferences").clicked() {
+                self.pc_master_out_icon(ui);
+                ui.add_space(10.0);
+                // rekordbox's gear: flat and white (the font's ⚙ draws as a coloured emoji).
+                let (gr, gresp) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::click());
+                {
+                    let p = ui.painter();
+                    let c = gr.center();
+                    let col = if gresp.hovered() { egui::Color32::WHITE } else { egui::Color32::from_gray(0xe6) };
+                    for k in 0..8 {
+                        let a = k as f32 * std::f32::consts::TAU / 8.0;
+                        let d = egui::vec2(a.cos(), a.sin());
+                        let n = egui::vec2(-d.y, d.x);
+                        let pts = vec![c + d * 5.5 - n * 2.2, c + d * 8.5 - n * 1.6, c + d * 8.5 + n * 1.6, c + d * 5.5 + n * 2.2];
+                        p.add(egui::Shape::convex_polygon(pts, col, egui::Stroke::NONE));
+                    }
+                    p.circle_stroke(c, 4.6, egui::Stroke::new(3.2, col));
+                }
+                if gresp.on_hover_text("Preferences").clicked() {
                     self.open_preferences();
                 }
                 ui.add_space(10.0);
-                let info = egui::Button::new(egui::RichText::new("ⓘ").size(14.0).color(theme::TEXT)).frame(false);
-                egui::containers::menu::MenuButton::from_button(info).ui(ui, |ui| {
+                // rekordbox's information icon: a white hexagon with a black "i".
+                let info = egui::Button::new(egui::RichText::new("   ").size(14.0)).frame(false);
+                let (info_resp, _) = egui::containers::menu::MenuButton::from_button(info).ui(ui, |ui| {
                     ui.set_min_width(360.0);
                     ui.label(egui::RichText::new("Messages").color(theme::DIM));
                     egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
@@ -1194,8 +1352,62 @@ impl App {
                         }
                     });
                 });
+                {
+                    let c = info_resp.rect.center();
+                    let col = if info_resp.hovered() { egui::Color32::WHITE } else { egui::Color32::from_gray(0xe8) };
+                    let pts: Vec<egui::Pos2> = (0..6).map(|k| {
+                        let a = std::f32::consts::FRAC_PI_3 * k as f32 - std::f32::consts::FRAC_PI_2;
+                        c + egui::vec2(a.cos(), a.sin()) * 8.0
+                    }).collect();
+                    ui.painter().add(egui::Shape::convex_polygon(pts, col, egui::Stroke::NONE));
+                    ui.painter().circle_filled(c + egui::vec2(0.0, -3.6), 1.3, egui::Color32::BLACK);
+                    ui.painter().line_segment([c + egui::vec2(0.0, -1.2), c + egui::vec2(0.0, 4.2)], egui::Stroke::new(2.0, egui::Color32::BLACK));
+                }
+                if self.performance() {
+                    // rekordbox's MIDI and PAD (controller learn and the pad editor), dim.
+                    ui.add_space(14.0);
+                    for (label, tip) in [("MIDI", "MIDI learn is not ready yet: Preferences › Controller has the mappings"), ("PAD", "The pad editor is not ready yet")] {
+                        ui.label(egui::RichText::new(label).font(theme::bold(10.5)).color(egui::Color32::from_gray(0x40))).on_hover_text(tip);
+                        ui.add_space(8.0);
+                    }
+                }
             });
         });
+    }
+
+    /// PC MASTER OUT in the top bar: a laptop with a speaker, lit while the master plays on
+    /// the computer too.
+    fn pc_master_out_icon(&mut self, ui: &mut egui::Ui) {
+        let on = self.prefs.settings.pc_master_out;
+        let (r, resp) = ui.allocate_exact_size(egui::vec2(22.0, 18.0), egui::Sense::click());
+        let col = if on { theme::TEXT } else if resp.hovered() { egui::Color32::from_gray(0xb0) } else { egui::Color32::from_gray(0x70) };
+        let p = ui.painter();
+        let st = egui::Stroke::new(1.3, col);
+        // Screen, base, and a speaker in front.
+        let scr = egui::Rect::from_min_max(r.min + egui::vec2(3.0, 2.0), r.min + egui::vec2(19.0, 12.0));
+        p.rect_stroke(scr, 1.0, st, egui::StrokeKind::Inside);
+        p.line_segment([r.min + egui::vec2(1.0, 15.0), r.min + egui::vec2(21.0, 15.0)], st);
+        let c = scr.center() + egui::vec2(-1.0, 0.0);
+        p.add(egui::Shape::convex_polygon(
+            vec![c + egui::vec2(-4.0, -1.5), c + egui::vec2(-2.0, -1.5), c + egui::vec2(1.0, -4.0), c + egui::vec2(1.0, 4.0), c + egui::vec2(-2.0, 1.5), c + egui::vec2(-4.0, 1.5)],
+            col,
+            egui::Stroke::NONE,
+        ));
+        p.line_segment([c + egui::vec2(3.0, -2.0), c + egui::vec2(3.0, 2.0)], st);
+        let tip = if on { "PC MASTER OUT: the master also plays on the computer's speakers (on)" } else { "PC MASTER OUT: also play the master on the computer's speakers (off)" };
+        if resp.on_hover_text(tip).clicked() {
+            self.set_pc_master_out(!on);
+        }
+    }
+
+    /// Turn PC MASTER OUT on or off, now and in the settings.
+    pub(crate) fn set_pc_master_out(&mut self, on: bool) {
+        self.prefs.settings.pc_master_out = on;
+        audio::PC_MASTER_OUT.store(on, std::sync::atomic::Ordering::Relaxed);
+        if let Err(e) = audio::apply_pc_master_out() {
+            self.status = format!("PC MASTER OUT: {e}");
+        }
+        self.save_prefs();
     }
 
     /// rekordbox's layout menu: which parts of the window are shown.
@@ -1569,6 +1781,7 @@ impl eframe::App for App {
             self.rescan_devices();
             self.diag.scan_ms = t0.elapsed().as_secs_f32() * 1000.0;
         }
+        self.controllers_tick(now);
         if now - self.missing_checked > 30.0 {
             self.missing_checked = now;
             self.missing = self.lib.missing().into_iter().collect();
@@ -1584,9 +1797,14 @@ impl eframe::App for App {
         self.menu_bar(&ctx);
 
         self.log_status();
-        self.apply_gains();
+        if !self.performance() {
+            self.apply_gains();
+        }
         egui::Panel::top("top").frame(theme::bar_frame()).show(ui, |ui| self.top_bar(ui));
-        if self.prefs.player_layout != deck::PlayerLayout::FullBrowser {
+        if self.performance() {
+            let h = self.perf_height(ui.available_width());
+            egui::Panel::top("perf").resizable(false).exact_size(h).frame(theme::deck_frame()).show(ui, |ui| self.perf_panel(ui));
+        } else if self.prefs.player_layout != deck::PlayerLayout::FullBrowser {
             egui::Panel::top("deck").frame(theme::deck_frame()).show(ui, |ui| self.decks(ui));
         }
         egui::Panel::bottom("status").frame(theme::status_frame()).show(ui, |ui| self.status_bar(ui));
@@ -1657,4 +1875,32 @@ impl eframe::App for App {
             ctx.request_repaint_after(std::time::Duration::from_secs(1));
         }
     }
+}
+
+/// The battery's charge in percent, read with `pmset` in the background about once a
+/// minute; `None` on a Mac without a battery and on other systems.
+fn battery_percent() -> Option<u8> {
+    use std::sync::{Mutex, OnceLock};
+    static STATE: OnceLock<Mutex<(Option<std::time::Instant>, Option<u8>)>> = OnceLock::new();
+    let st = STATE.get_or_init(|| Mutex::new((None, None)));
+    let mut g = st.lock().ok()?;
+    let due = g.0.is_none_or(|t| t.elapsed() > std::time::Duration::from_secs(60));
+    if due && cfg!(target_os = "macos") {
+        g.0 = Some(std::time::Instant::now());
+        std::thread::spawn(|| {
+            let out = std::process::Command::new("/usr/bin/pmset").args(["-g", "batt"]).output().ok();
+            let pct = out.and_then(|o| {
+                let t = String::from_utf8_lossy(&o.stdout).to_string();
+                let i = t.find('%')?;
+                let start = t[..i].rfind(|c: char| !c.is_ascii_digit())? + 1;
+                t[start..i].parse::<u8>().ok()
+            });
+            if let Some(m) = STATE.get() {
+                if let Ok(mut g) = m.lock() {
+                    g.1 = pct;
+                }
+            }
+        });
+    }
+    g.1
 }

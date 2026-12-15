@@ -221,7 +221,7 @@ impl App {
         let events = ctx.input(|i| i.events.clone());
         for e in events {
             let egui::Event::Key { key, physical_key, pressed, repeat, modifiers: m, .. } = e else { continue };
-            if m.alt {
+            if m.alt && !self.performance() {
                 continue;
             }
             // The key's place on the keyboard, so ЙЦУКЕН works like QWERTY.
@@ -237,6 +237,10 @@ impl App {
                     self.with_deck(1, |s| s.run_deck_cmd(*d, true));
                     continue;
                 }
+            }
+            if self.performance() {
+                self.perf_keys(key, m, pressed, repeat);
+                continue;
             }
             let two = self.prefs.player_layout == PlayerLayout::Two;
             let found = deck_key(key, m, two);
