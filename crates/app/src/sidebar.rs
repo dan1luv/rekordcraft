@@ -67,7 +67,7 @@ const STRIP_PITCH: f32 = 20.75;
 /// A section's title row ("Collection").
 const TITLE_H: f32 = 17.0;
 const PANEL_BG: egui::Color32 = egui::Color32::from_gray(0x1e);
-const TITLE_BG: egui::Color32 = egui::Color32::from_gray(0x10);
+const TITLE_BG: egui::Color32 = PANEL_BG;
 
 /// The sections of the sidebar. Suggestion, Apple Music, Streaming, the two cloud sections and
 /// Recordings are rekordbox features rekordcraft lacks: they stay in the enum only so that
@@ -489,8 +489,16 @@ impl App {
                 self.save_prefs();
             }
         }
+        {
+            // REQ, rekordbox's Request Catalog: shown, not working yet.
+            let r = small(104.0, 22.0);
+            let resp = ui.interact(r.expand(2.0), ui.scope_id().with("tb-req"), Sense::hover()).on_hover_text("Request Catalog — not ready yet");
+            let c = gray(false, &resp);
+            p.rect_stroke(r, 0.0, egui::Stroke::new(1.0, c), egui::StrokeKind::Inside);
+            p.text(r.center(), egui::Align2::CENTER_CENTER, "REQ", egui::FontId::proportional(8.0), c);
+        }
         for k in 0..3u8 {
-            let r = small(104.0 + k as f32 * 27.0, 22.0);
+            let r = small(131.0 + k as f32 * 27.0, 22.0);
             let resp = ui.interact(r.expand(2.0), ui.scope_id().with(("tb-bank", k)), Sense::click()).on_hover_text(format!("Select Palette Bank {}", k + 1));
             let on = src == 2 + k;
             p.rect_filled(r, 0.0, if on { egui::Color32::from_gray(0xa0) } else { egui::Color32::BLACK });
@@ -505,16 +513,16 @@ impl App {
             self.save_prefs();
         }
         // ☰ ⌄: open the bar to show the Tag List's or the palette playlists' tracks.
-        let r = egui::Rect::from_min_size(egui::pos2(x0 + 184.0, cy - 8.0), egui::vec2(32.0, 16.0));
+        let r = egui::Rect::from_min_size(egui::pos2(x0 + 211.0, cy - 8.0), egui::vec2(32.0, 16.0));
         let resp = ui.interact(r, ui.scope_id().with("tb-palette"), Sense::click()).on_hover_text("Show/Hide playlists in Tag List/Palette");
         let on = self.prefs.palette_open && self.prefs.show_palette;
         let c = if on { egui::Color32::from_rgb(0x2a, 0x8c, 0xff) } else { hover_col(&resp) };
         for k in 0..3 {
             let y = cy - 4.0 + k as f32 * 4.0;
-            p.rect_filled(egui::Rect::from_min_size(egui::pos2(x0 + 185.0, y - 0.8), egui::vec2(2.0, 1.8)), 0.0, c);
-            p.rect_filled(egui::Rect::from_min_size(egui::pos2(x0 + 189.0, y - 0.8), egui::vec2(10.0, 1.8)), 0.0, c);
+            p.rect_filled(egui::Rect::from_min_size(egui::pos2(x0 + 212.0, y - 0.8), egui::vec2(2.0, 1.8)), 0.0, c);
+            p.rect_filled(egui::Rect::from_min_size(egui::pos2(x0 + 216.0, y - 0.8), egui::vec2(10.0, 1.8)), 0.0, c);
         }
-        let o = egui::pos2(x0 + 209.0, cy);
+        let o = egui::pos2(x0 + 236.0, cy);
         let d = if on { -1.0 } else { 1.0 };
         p.line_segment([o + egui::vec2(-4.0, -2.0 * d), o + egui::vec2(0.0, 2.0 * d)], egui::Stroke::new(1.3, c));
         p.line_segment([o + egui::vec2(0.0, 2.0 * d), o + egui::vec2(4.0, -2.0 * d)], egui::Stroke::new(1.3, c));

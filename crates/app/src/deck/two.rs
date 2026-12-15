@@ -404,7 +404,7 @@ impl App {
             v.track.as_ref().map(|_| self.deck.cue_point),
             v.loop_marks,
             self.prefs.wave_color(),
-            &GridView { editing: false, marker: None, area: Some((detail, half)), count: self.prefs.beat_count, phrases: self.prefs.settings.phrase_enlarged, perf: false },
+            &GridView { editing: false, marker: None, area: Some((detail, half)), count: self.prefs.beat_count, phrases: self.prefs.settings.phrase_enlarged, perf: false, at: 0.5 },
             wave.as_deref(),
         );
         self.detail_input(input, &v);

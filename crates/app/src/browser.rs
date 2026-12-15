@@ -346,9 +346,12 @@ impl Attribute {
     }
 }
 
+/// rekordbox's green for a track loaded in a Performance deck (its title and deck number).
+const LOADED_GREEN: egui::Color32 = egui::Color32::from_rgb(0x6c, 0xe0, 0x4a);
+
 /// The status column, as rekordbox's: ? for a file that isn't there, ★ once analysed, then
 /// CUE for a track with cues — or ▶ for the track in the deck, ♪ for the one previewing.
-fn status_marks(ui: &mut egui::Ui, t: &rekordcraft_core::library::Track, in_deck: bool, previewing: bool, missing: bool) {
+fn status_marks(ui: &mut egui::Ui, t: &rekordcraft_core::library::Track, in_deck: bool, perf_deck: Option<u8>, previewing: bool, missing: bool) {
     let r = ui.max_rect();
     let p = ui.painter();
     let grey = egui::Color32::from_gray(0x96);
@@ -360,7 +363,10 @@ fn status_marks(ui: &mut egui::Ui, t: &rekordcraft_core::library::Track, in_deck
         p.text(egui::pos2(r.left() + 2.0, cy), egui::Align2::LEFT_CENTER, "?", theme::bold(11.0), grey);
     }
     let x = r.left() + 19.0;
-    if in_deck {
+    if let Some(n) = perf_deck {
+        // Performance mode, as rekordbox: the number of the deck the track is in, green.
+        p.text(egui::pos2(x + 3.0, cy), egui::Align2::LEFT_CENTER, n.to_string(), theme::bold(10.0), LOADED_GREEN);
+    } else if in_deck {
         p.text(egui::pos2(x, cy), egui::Align2::LEFT_CENTER, "▶", egui::FontId::proportional(9.0), grey);
     } else if previewing {
         p.text(egui::pos2(x, cy), egui::Align2::LEFT_CENTER, "♪", egui::FontId::proportional(10.0), egui::Color32::WHITE);
@@ -828,7 +834,24 @@ impl App {
         ui.horizontal(|ui| {
             ui.set_height(22.0);
             ui.add_space(6.0);
-            ui.label(RichText::new(format!("{}  ({} tracks)", self.view_title(), rows.len())).size(14.5).color(theme::TEXT));
+            // As rekordbox: the view's name in a dark box, with ⇅ at its right end.
+            let title = format!("{}  ({} tracks)", self.view_title(), rows.len());
+            let tw = ui.fonts_mut(|f| f.layout_no_wrap(title.clone(), egui::FontId::proportional(14.5), theme::TEXT).size().x);
+            let (bx, bresp) = ui.allocate_exact_size(egui::vec2((tw + 60.0).max(280.0), 22.0), Sense::hover());
+            let p = ui.painter();
+            p.rect_filled(bx, 0.0, egui::Color32::from_gray(0x12));
+            p.rect_stroke(bx, 0.0, egui::Stroke::new(1.0, egui::Color32::from_gray(0x2c)), egui::StrokeKind::Inside);
+            p.text(egui::pos2(bx.left() + 6.0, bx.center().y), egui::Align2::LEFT_CENTER, title, egui::FontId::proportional(14.5), theme::TEXT);
+            let ac = egui::pos2(bx.right() - 22.0, bx.center().y);
+            let st = egui::Stroke::new(1.3, egui::Color32::from_gray(0x80));
+            for d in [-1.0f32, 1.0] {
+                let tip = ac + egui::vec2(0.0, 7.0 * d);
+                p.line_segment([tip, tip + egui::vec2(-4.0, -4.0 * d)], st);
+                p.line_segment([tip, tip + egui::vec2(4.0, -4.0 * d)], st);
+            }
+            if bresp.hovered() && ui.rect_contains_pointer(egui::Rect::from_center_size(ac, egui::vec2(16.0, 20.0))) {
+                bresp.on_hover_text("not ready yet");
+            }
             if let Some(pid) = self.smart_view() {
                 if self.smart_edit.is_none() && !self.in_sub && ui.small_button("⚙ Edit conditions").clicked() {
                     self.open_smart_editor(pid, false);
@@ -927,6 +950,12 @@ impl App {
         let pointer_moved = press_was.zip(pointer_now).is_some_and(|(a, b)| a.distance(b) > 6.0);
         let mut sort_by: Option<Col> = None;
         let deck_id = self.deck.track_id;
+        // Performance mode: the deck each loaded track is in (the first, if in several).
+        let perf_decks: Vec<(u8, u32)> = if self.performance() {
+            (0..if self.perf_four() { 4usize } else { 2 }).filter_map(|k| self.perf.decks.get(k).and_then(|d| d.track).map(|id| (k as u8 + 1, id))).collect()
+        } else {
+            Vec::new()
+        };
         let can_reorder = playlist.is_some() && self.sort == (Col::Index, true) && self.search.is_empty();
         // Traffic Light: keys that mix with the chosen player's track are lit green.
         let deck_key = self.traffic_track().and_then(|t| camelot_num(&t.key));
@@ -986,11 +1015,14 @@ impl App {
                     for c in &cols {
                         let (_, resp) = header.col(|ui| {
                             header_cell_bg(ui);
-                            let mut text = c.name().to_string();
-                            if this.sort.0 == *c && *c != Col::Index {
-                                text.push_str(if this.sort.1 { " ▲" } else { " ▼" });
+                            // The column the list is sorted by is blue, with a thin ↑ or ↓
+                            // at the cell's right, as rekordbox's.
+                            let sorted = this.sort.0 == *c;
+                            ui.label(RichText::new(c.name()).color(if sorted { theme::ACCENT } else { theme::HEADER_TEXT }).size(14.0));
+                            if sorted && *c != Col::Index {
+                                let r = ui.max_rect();
+                                ui.painter().text(egui::pos2(r.right() - 8.0, r.center().y), egui::Align2::RIGHT_CENTER, if this.sort.1 { "↑" } else { "↓" }, egui::FontId::proportional(14.0), theme::ACCENT);
                             }
-                            ui.label(RichText::new(text).color(theme::HEADER_TEXT).size(14.0));
                         });
                         if resp.clicked() && !pointer_moved {
                             sort_by = Some(*c);
@@ -1012,7 +1044,8 @@ impl App {
                         let Some(t) = this.lib.track(id) else { return };
                         row.set_selected(this.selection.contains(&id));
                         row.col(|_| {});
-                        row.col(|ui| status_marks(ui, t, Some(id) == deck_id, preview.is_some_and(|p| p.0 == id && p.2), this.missing.contains(&id)));
+                        let in_perf = perf_decks.iter().find(|d| d.1 == id).map(|d| d.0);
+                        row.col(|ui| status_marks(ui, t, Some(id) == deck_id, in_perf, preview.is_some_and(|p| p.0 == id && p.2), this.missing.contains(&id)));
                         for c in &cols {
                             row.col(|ui| match c {
                                 Col::Index => {
@@ -1088,7 +1121,7 @@ impl App {
                                     p.text(egui::pos2(x, y), egui::Align2::LEFT_TOP, rest, egui::FontId::proportional(13.0), theme::TEXT);
                                 }
                                 Col::Rating => {
-                                    if let Some(n) = stars(ui, t.rating) {
+                                    if let Some(n) = stars(ui, t.rating, in_perf.map(|_| LOADED_GREEN)) {
                                         actions.push(RowAction::SetRating(id, if n == t.rating { 0 } else { n }));
                                     }
                                 }
@@ -1099,6 +1132,18 @@ impl App {
                                 Col::Title if !t.analyzed => {
                                     ui.label(c.text(t, this));
                                     ui.label(RichText::new("•").color(theme::DIM)).on_hover_text("Not analyzed yet");
+                                }
+                                // A track loaded on a deck: its texts green, as rekordbox's
+                                // (the key keeps its own colour).
+                                _ if in_perf.is_some() && *c != Col::Key => {
+                                    let text = RichText::new(c.text(t, this)).color(LOADED_GREEN);
+                                    if c.right_aligned() {
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            ui.label(text);
+                                        });
+                                    } else {
+                                        ui.label(text);
+                                    }
                                 }
                                 Col::Title | Col::Artist if st.highlight_played && this.played.contains(&id) => {
                                     ui.label(RichText::new(c.text(t, this)).color(theme::PLAYED)).on_hover_text("Played in this session");
@@ -1712,7 +1757,7 @@ impl App {
                     field(ui, "Year", &mut ed.year, t);
                     field(ui, "Comments", &mut ed.comment, t);
                     ui.label(RichText::new("Rating").color(theme::DIM));
-                    if let Some(n) = stars(ui, ed.rating) {
+                    if let Some(n) = stars(ui, ed.rating, None) {
                         ed.rating = if n == ed.rating { 0 } else { n };
                         if !ed.touched.contains(&"Rating") {
                             ed.touched.push("Rating");
@@ -2060,7 +2105,7 @@ fn column_menu(ui: &mut egui::Ui, cols: &[Col], here: Option<Col>, sorted: Col, 
 }
 
 /// Five clickable stars; returns the clicked star count.
-fn stars(ui: &mut egui::Ui, rating: u8) -> Option<u8> {
+fn stars(ui: &mut egui::Ui, rating: u8, outline: Option<egui::Color32>) -> Option<u8> {
     // Drawn as shapes sized to the cell, so all five always fit whatever the list font is.
     let avail = ui.available_rect_before_wrap();
     let gap = 2.0;
@@ -2078,7 +2123,8 @@ fn stars(ui: &mut egui::Ui, rating: u8) -> Option<u8> {
                 p.add(egui::Shape::convex_polygon(vec![c, pts[k], pts[(k + 1) % 10]], gold, egui::Stroke::NONE));
             }
         } else {
-            let grey = if hover.is_some_and(|h| n <= h) { egui::Color32::from_gray(150) } else { egui::Color32::from_gray(80) };
+            // Light outlines, as rekordbox's; green on a track loaded on a deck.
+            let grey = if hover.is_some_and(|h| n <= h) { egui::Color32::WHITE } else { outline.unwrap_or(egui::Color32::from_gray(0xb4)) };
             p.add(egui::Shape::closed_line(pts, egui::Stroke::new(1.0, grey)));
         }
     }
@@ -2216,7 +2262,7 @@ impl App {
         } else {
             let (bar, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), Sense::click());
             let p = ui.painter();
-            p.rect_filled(bar, 0.0, theme::BG);
+            p.rect_filled(bar, 0.0, egui::Color32::from_gray(0x22));
             let ic = egui::pos2(bar.left() + 10.0, bar.center().y);
             // A list page: the Tag List.
             p.rect_stroke(egui::Rect::from_center_size(ic, egui::vec2(9.0, 11.0)), 1.0, egui::Stroke::new(1.1, theme::DIM), egui::StrokeKind::Inside);
@@ -2225,7 +2271,7 @@ impl App {
                 p.line_segment([egui::pos2(ic.x - 2.5, y), egui::pos2(ic.x + 2.5, y)], egui::Stroke::new(1.0, theme::DIM));
             }
             let text = format!("Tag List  ({}/100)", self.prefs.tag_list.len());
-            p.text(egui::pos2(bar.left() + 22.0, bar.center().y), egui::Align2::LEFT_CENTER, text, egui::FontId::proportional(14.0), theme::TEXT);
+            p.text(egui::pos2(bar.left() + 22.0, bar.center().y), egui::Align2::LEFT_CENTER, text, egui::FontId::proportional(14.0), egui::Color32::from_gray(0xa8));
             if resp.on_hover_text("Open the Tag List").clicked() {
                 self.set_view(View::TagList);
             }

@@ -1013,7 +1013,7 @@ impl App {
                 v.track.as_ref().map(|_| self.deck.cue_point),
                 v.loop_marks,
                 self.prefs.wave_color(),
-                &waveform::GridView { editing: self.deck.mode == DeckMode::Grid, marker: self.deck.grid_marker, area: None, count: self.prefs.beat_count, phrases: self.prefs.settings.phrase_enlarged, perf: false },
+                &waveform::GridView { editing: self.deck.mode == DeckMode::Grid, marker: self.deck.grid_marker, area: None, count: self.prefs.beat_count, phrases: self.prefs.settings.phrase_enlarged, perf: false, at: 0.5 },
                 self.player.wave.clone().filter(|_| self.player.track_id == self.deck.track_id).as_deref(),
             );
             self.detail_input(input, v);

@@ -4,8 +4,10 @@
 //!
 //! The 16 slots of the shown bank play on the engine's sixteen `[SamplerN]` channels; the four
 //! banks' tracks are kept in the preferences. The sequencer (the engine's `seq`) records the
-//! slots played while REC is on and plays them back in time; eight sequences can be saved. A track dropped on a slot loads into it; a click
-//! plays it from the start, a click while it plays stops it; the ✕ ejects it.
+//! slots played while REC is on and plays them back in time; eight sequences can be saved. A
+//! track dropped on a slot loads into it. Each slot plays One Shot or Loop, optionally Gate
+//! (only while held), with its own Master Tempo, SYNC (Loop only) and BPM /2 x2, set in its
+//! editor (EDIT); the sampler's Q starts slots on the next beat.
 
 use super::{e, flat, knob, press, vfader, Look, DECK_BG};
 use crate::audio::Player;
@@ -39,11 +41,16 @@ pub struct Sampler {
     /// The engine has the shown pattern.
     sent: bool,
     pub mode: SlotMode,
+    /// The slot whose editor (EDIT) is open, shown in a neighbouring column.
+    pub edit: Option<usize>,
+    /// Slots clicked while another bank's sample played on them: they start once the shown
+    /// bank's track has loaded.
+    start_when_loaded: u16,
 }
 
 impl Default for Sampler {
     fn default() -> Self {
-        Sampler { players: (1..=SLOTS as u8).map(Player::sampler).collect(), pattern: Vec::new(), changed: false, sent: false, mode: SlotMode::Play }
+        Sampler { players: (1..=SLOTS as u8).map(Player::sampler).collect(), pattern: Vec::new(), changed: false, sent: false, mode: SlotMode::Play, edit: None, start_when_loaded: 0 }
     }
 }
 
@@ -74,15 +81,44 @@ impl App {
         self.save_prefs();
     }
 
-    fn slot_sync(&self, k: usize) -> bool {
-        let bit = usize::from(self.prefs.perf_sampler_bank) * SLOTS + k;
-        self.prefs.perf_sampler_slot_sync >> bit & 1 == 1
+    /// A slot's bit in the per-slot settings of the four banks.
+    fn bit(&self, k: usize) -> u64 {
+        1 << (usize::from(self.prefs.perf_sampler_bank) * SLOTS + k)
     }
 
-    fn toggle_slot_sync(&mut self, k: usize) {
-        let bit = usize::from(self.prefs.perf_sampler_bank) * SLOTS + k;
-        self.prefs.perf_sampler_slot_sync ^= 1 << bit;
+    fn slot_sync(&self, k: usize) -> bool {
+        self.prefs.perf_sampler_slot_sync & self.bit(k) != 0
+    }
+
+    fn slot_loop(&self, k: usize) -> bool {
+        self.prefs.perf_sampler_loop & self.bit(k) != 0
+    }
+
+    fn slot_gate(&self, k: usize) -> bool {
+        self.prefs.perf_sampler_gate & self.bit(k) != 0
+    }
+
+    fn slot_mt(&self, k: usize) -> bool {
+        self.prefs.perf_sampler_mt_off & self.bit(k) == 0
+    }
+
+    /// The slot BPM's /2 and x2 steps.
+    fn bpm_shift(&self, k: usize) -> i8 {
+        self.prefs.perf_sampler_bpm_shift.get(usize::from(self.prefs.perf_sampler_bank) * SLOTS + k).copied().unwrap_or(0)
+    }
+
+    fn set_bpm_shift(&mut self, k: usize, n: i8) {
+        let i = usize::from(self.prefs.perf_sampler_bank) * SLOTS + k;
+        if self.prefs.perf_sampler_bpm_shift.len() < SLOTS * BANKS {
+            self.prefs.perf_sampler_bpm_shift.resize(SLOTS * BANKS, 0);
+        }
+        self.prefs.perf_sampler_bpm_shift[i] = n.clamp(-3, 3);
         self.save_prefs();
+    }
+
+    /// The slot's BPM: its track's, halved or doubled.
+    fn slot_bpm(&self, k: usize) -> f64 {
+        self.perf.sampler.players[k].controls().file_bpm.get() * 2f64.powi(i32::from(self.bpm_shift(k)))
     }
 
     /// The saved sequence shown, if any.
@@ -91,7 +127,7 @@ impl App {
     }
 
     /// Show a pattern: the saved one (or an empty one) goes to the engine.
-    fn load_pattern(&mut self, n: u8) {
+    pub(super) fn load_pattern(&mut self, n: u8) {
         self.prefs.perf_sampler_pattern = n;
         let saved = self.saved_seq().cloned().unwrap_or_default();
         if saved.bars != 0 {
@@ -119,6 +155,7 @@ impl App {
         set(&q.bpm, self.prefs.perf_sampler_bpm);
         set(&q.master, if self.prefs.perf_sampler_master { 1.0 } else { 0.0 });
         set(&q.bars, f64::from(self.prefs.perf_sampler_bars));
+        set(&q.quantize, if self.prefs.perf_sampler_q { 1.0 } else { 0.0 });
         while let Some(hit) = e().take_seq_hit() {
             self.perf.sampler.pattern.push(hit);
             self.perf.sampler.changed = true;
@@ -126,12 +163,15 @@ impl App {
     }
 
     /// Per frame: slots hold the shown bank's tracks (loading, or ejecting, as it changes), and
-    /// every slot follows slot 1's gain, volume and cue.
+    /// every slot follows slot 1's gain, volume and cue. As on rekordbox, a sample playing when
+    /// the bank changes plays on in the background until it ends or its slot is played in the
+    /// shown bank.
     pub fn sampler_tick(&mut self, ctx: &egui::Context) {
         for k in 0..SLOTS {
             let want = self.slot_track(k);
             let have = self.perf.sampler.players[k].track_id;
-            if want != have {
+            let background = have.is_some() && self.perf.sampler.players[k].is_playing();
+            if want != have && !background {
                 match want.and_then(|id| self.lib.track(id).map(|t| (id, t.path.clone()))) {
                     Some((id, path)) => self.perf.sampler.players[k].load(id, path, ctx.clone()),
                     None => self.perf.sampler.players[k].unload(),
@@ -140,6 +180,15 @@ impl App {
             if let Some(err) = self.perf.sampler.players[k].poll() {
                 self.status = format!("Could not load the sample: {err}");
             }
+            let bit = 1u16 << k;
+            if self.perf.sampler.start_when_loaded & bit != 0 && want.is_some() && self.perf.sampler.players[k].track_id == want && self.perf.sampler.players[k].is_ready() {
+                self.perf.sampler.start_when_loaded &= !bit;
+                let c = self.perf.sampler.players[k].controls();
+                press(&c.start_play, true);
+                press(&c.start_play, false);
+            } else if want.is_none() {
+                self.perf.sampler.start_when_loaded &= !bit;
+            }
         }
         // BPM SYNC: the sampler takes the master deck's tempo (not while it is the master).
         if self.prefs.perf_sampler_sync && !self.prefs.perf_sampler_master {
@@ -147,13 +196,17 @@ impl App {
                 self.prefs.perf_sampler_bpm = (b * 100.0).round() / 100.0;
             }
         }
-        // Each slot's grid, and its speed: a slot with SYNC on plays at the sampler's tempo
-        // (keeping its key), the others at their own.
+        // Each slot's grid, and its speed: a Loop slot with SYNC on plays at the sampler's
+        // tempo (SYNC is not available in One Shot), the others at their own; Master Tempo
+        // keeps the key, Loop plays on from the start.
         let bpm = self.prefs.perf_sampler_bpm;
         for k in 0..SLOTS {
             let Some(id) = self.perf.sampler.players[k].track_id else { continue };
             let a = self.analysis_for(id);
-            let synced = self.slot_sync(k);
+            let looping = self.slot_loop(k);
+            let synced = self.slot_sync(k) && looping;
+            let mt = self.slot_mt(k);
+            let shift = 2f64.powi(i32::from(self.bpm_shift(k)));
             let pl = &mut self.perf.sampler.players[k];
             if !pl.is_ready() {
                 continue;
@@ -163,11 +216,14 @@ impl App {
                 pl.set_grid(sig, a.grid_bpm(), || a.beats.iter().map(|b| (f64::from(b.time_ms) / 1000.0, b.number == 1)).collect());
             }
             let c = pl.controls();
-            let file = c.file_bpm.get();
+            let file = c.file_bpm.get() * shift;
             let speed = if synced && file > 0.0 { bpm / file } else { 1.0 };
             pl.set_speed(speed);
-            if c.keylock.get_bool() != synced {
-                e().set(&c.keylock, if synced { 1.0 } else { 0.0 });
+            if c.keylock.get_bool() != mt {
+                e().set(&c.keylock, if mt { 1.0 } else { 0.0 });
+            }
+            if c.repeat.get_bool() != looping {
+                e().set(&c.repeat, if looping { 1.0 } else { 0.0 });
             }
         }
         self.sequencer_tick();
@@ -204,6 +260,17 @@ impl App {
             let b = Rect::from_min_size(Pos2::new(x_of(col), row0 + row as f32 * (row_h + 5.0 * u)), Vec2::new(slot_w - 6.0 * u, row_h));
             self.sampler_slot(ui, b, k, u);
         }
+        // A slot's editor covers the next column (the one before, at the end of a side), both rows.
+        if let Some(k) = self.perf.sampler.edit {
+            if self.perf.sampler.players[k].track_id.is_none() {
+                self.perf.sampler.edit = None;
+            } else {
+                let col = k % 8;
+                let nc = if col % 4 == 3 { col - 1 } else { col + 1 };
+                let er = Rect::from_min_size(Pos2::new(x_of(nc), row0), Vec2::new(slot_w - 6.0 * u, row_h * 2.0 + 5.0 * u));
+                ui.push_id("slot-editor", |ui| self.slot_editor(ui, er, k, u));
+            }
+        }
         // Centre: GAIN, CUE, the volume fader and the BPM.
         let cx = r.left() + 5.0 * u + 4.0 * slot_w + centre_w / 2.0 - 3.0 * u;
         let s = shared();
@@ -233,6 +300,18 @@ impl App {
             }
         }
         let mid = r.left() + 5.0 * u + 4.0 * slot_w;
+        // Q: the sampler's quantize.
+        {
+            let on = self.prefs.perf_sampler_q;
+            let b = Rect::from_center_size(Pos2::new(mid - 162.0 * u, by), Vec2::new(12.0 * u, 9.0 * u));
+            let resp = ui.interact(b, ui.scope_id().with("sampler-q"), Sense::click());
+            let col = if on { theme::ACCENT } else if resp.hovered() { Color32::WHITE } else { dim };
+            ui.painter().text(b.center(), egui::Align2::CENTER_CENTER, "Q", egui::FontId::proportional(7.5 * u), col);
+            if resp.on_hover_text("Quantize On/Off button for the sampler deck.").clicked() {
+                self.prefs.perf_sampler_q ^= true;
+                self.save_prefs();
+            }
+        }
         // BPM SYNC (the master deck's tempo), and the tempo a step up or down by hand.
         {
             let sync = self.prefs.perf_sampler_sync;
@@ -349,44 +428,83 @@ impl App {
         }
     }
 
-    /// One slot: dark, with the sample's title and its progress; lit while it plays. A track
-    /// dropped on it loads; a click plays from the start or stops; the ✕ under the pointer ejects.
+    /// One slot, as rekordbox's: the sample's waveform on top, the play-mode button and the
+    /// title under it, the volume bar on the right edge; under the pointer, MUTE, eject and
+    /// EDIT. A track dropped on it loads. A click plays it from the start (again: from the start
+    /// again), One Shot to its end, Loop on and on; Shift-click stops it; Gate plays while held.
+    /// The mute icon silences the slot.
     fn sampler_slot(&mut self, ui: &mut egui::Ui, b: Rect, k: usize, u: f32) {
         let id = self.slot_track(k);
         let title = id.and_then(|id| self.lib.track(id)).map(|t| t.title.clone()).unwrap_or_default();
+        let thumb = id.and_then(|id| self.thumbs.get(id));
+        if let (Some(id), None) = (id, &thumb) {
+            self.thumbs.request([id]);
+        }
+        let (looping, gate) = (self.slot_loop(k), self.slot_gate(k));
+        let editing = self.perf.sampler.edit == Some(k);
         let pl = &self.perf.sampler.players[k];
-        let (ready, playing, loading) = (pl.is_ready(), pl.is_playing(), pl.is_loading());
+        // The player may still hold another bank's sample, playing on in the background.
+        let own = pl.track_id == id;
+        let background = !own && pl.is_playing();
+        let (ready, playing, loading) = (own && pl.is_ready(), own && pl.is_playing(), (own && pl.is_loading()) || self.perf.sampler.start_when_loaded >> k & 1 == 1);
         let frac = if ready && pl.duration_s() > 0.0 { (pl.position_s() / pl.duration_s()).clamp(0.0, 1.0) as f32 } else { 0.0 };
-        let resp = ui.interact(b, ui.scope_id().with(("sampler-slot", k)), Sense::click());
-        let x = Rect::from_center_size(Pos2::new(b.right() - 9.0 * u, b.top() + 8.0 * u), Vec2::splat(12.0 * u));
-        let over_x = id.is_some() && resp.hover_pos().is_some_and(|pt| x.contains(pt));
+        let resp = ui.interact(b, ui.scope_id().with(("sampler-slot", k)), Sense::click_and_drag());
+        let hover = resp.hover_pos();
+        let show_tools = id.is_some() && (resp.hovered() || editing);
+        // The parts of the bottom row.
+        let row_y = b.bottom() - 7.0 * u;
+        let play_b = Rect::from_center_size(Pos2::new(b.left() + 9.0 * u, row_y), Vec2::new(14.0 * u, 8.0 * u));
+        let mute_b = Rect::from_center_size(Pos2::new(play_b.right() + 7.0 * u, row_y), Vec2::new(8.0 * u, 8.0 * u));
+        let eject_b = Rect::from_center_size(Pos2::new(mute_b.right() + 7.0 * u, row_y), Vec2::new(8.0 * u, 8.0 * u));
+        let edit_b = Rect::from_center_size(Pos2::new(b.right() - 16.0 * u, row_y), Vec2::new(18.0 * u, 8.0 * u));
+        let on = |r: Rect| show_tools && hover.is_some_and(|pt| r.contains(pt));
+        let (over_mute, over_eject, over_edit) = (on(mute_b), on(eject_b), on(edit_b));
         let p = ui.painter();
-        p.rect_filled(b, 1.5, if resp.hovered() { Color32::from_gray(0x16) } else { Color32::from_gray(0x0e) });
-        // The volume bar on the right edge and the small button in the corner, as rekordbox's.
-        p.rect_filled(Rect::from_min_size(Pos2::new(b.right() - 3.0 * u, b.top() + 2.0 * u), Vec2::new(2.0 * u, b.height() - 4.0 * u)), 0.5, Color32::from_gray(0x55));
-        // The corner button: the slot's SYNC (lit when the sample keeps the sampler's tempo).
-        let sync_b = Rect::from_min_size(Pos2::new(b.left() + 3.0 * u, b.bottom() - 9.0 * u), Vec2::new(14.0 * u, 7.0 * u));
-        let synced = self.slot_sync(k);
-        let over_sync = resp.hover_pos().is_some_and(|pt| sync_b.contains(pt));
-        p.rect_filled(sync_b, 1.0, if synced { theme::ACCENT } else if over_sync { Color32::from_gray(0x44) } else { Color32::from_gray(0x2c) });
-        p.text(sync_b.center(), egui::Align2::CENTER_CENTER, "SYNC", theme::bold(4.0 * u), if synced { Color32::WHITE } else { Color32::from_gray(0x80) });
+        p.rect_filled(b, 1.5, Color32::BLACK);
+        p.rect_stroke(b, 1.5, Stroke::new(1.0, Color32::from_gray(if playing { 0x60 } else { 0x26 })), egui::StrokeKind::Inside);
+        // The level meter on the right edge: green while the slot plays, grey while another
+        // bank's sample plays on it in the background.
+        let bar = Rect::from_min_size(Pos2::new(b.right() - 4.0 * u, b.top() + 2.0 * u), Vec2::new(2.0 * u, b.height() - 4.0 * u));
+        p.rect_filled(bar, 0.5, Color32::from_gray(0x55));
+        if playing || background {
+            let v = (pl.controls().vu_meter.get() as f32).clamp(0.0, 1.0);
+            let lit = Rect::from_min_max(Pos2::new(bar.left(), bar.bottom() - bar.height() * v), bar.max);
+            p.rect_filled(lit, 0.5, if background { Color32::from_gray(0xb0) } else { Color32::from_rgb(0x3c, 0xd0, 0x50) });
+        }
         if id.is_some() {
-            let col = if playing { Color32::WHITE } else { Color32::from_gray(0xc8) };
-            let clip = p.with_clip_rect(Rect::from_min_max(b.min, Pos2::new(if over_x || resp.hovered() { x.left() } else { b.right() - 5.0 * u }, b.bottom())));
-            clip.text(Pos2::new(b.left() + 4.0 * u, b.top() + 8.0 * u), egui::Align2::LEFT_CENTER, if loading { "…" } else { title.as_str() }, egui::FontId::proportional(7.5 * u), col);
-            if ready {
-                let bar = Rect::from_min_size(Pos2::new(b.left() + 20.0 * u, b.bottom() - 6.5 * u), Vec2::new(b.width() - 26.0 * u, 2.0 * u));
-                p.rect_filled(bar, 0.0, Color32::from_gray(0x30));
-                p.rect_filled(Rect::from_min_size(bar.min, Vec2::new(bar.width() * frac, bar.height())), 0.0, if playing { theme::ACCENT } else { Color32::from_gray(0x70) });
+            // The waveform, dimmed where it has played.
+            let wr = Rect::from_min_max(Pos2::new(b.left() + 2.0 * u, b.top() + 2.0 * u), Pos2::new(b.right() - 8.0 * u, b.top() + 13.0 * u));
+            if let Some(t) = &thumb {
+                crate::waveform::list_thumb(p, wr, t, self.prefs.wave_color());
             }
-            if playing {
-                p.rect_stroke(b, 1.5, Stroke::new(1.0, theme::ACCENT), egui::StrokeKind::Inside);
+            if ready && frac > 0.0 {
+                let done = Rect::from_min_max(wr.min, Pos2::new(wr.left() + wr.width() * frac, wr.bottom()));
+                p.rect_filled(done, 0.0, Color32::from_black_alpha(140));
+                p.line_segment([Pos2::new(done.right(), wr.top()), Pos2::new(done.right(), wr.bottom())], Stroke::new(1.0, Color32::WHITE));
             }
-            if resp.hovered() {
-                let (c, h) = (x.center(), 3.0 * u);
-                let st = Stroke::new(1.2, if over_x { Color32::WHITE } else { Color32::from_gray(0xa0) });
-                p.line_segment([c - Vec2::splat(h), c + Vec2::splat(h)], st);
-                p.line_segment([c + Vec2::new(-h, h), c + Vec2::new(h, -h)], st);
+        }
+        // The play-mode button: purple with the mode's icon when loaded, grey when empty.
+        let lit = playing || (id.is_some() && hover.is_some_and(|pt| play_b.contains(pt)));
+        let fill = if id.is_none() { Color32::from_gray(0x3a) } else if lit { Color32::from_rgb(0xb0, 0x60, 0xff) } else { PURPLE };
+        p.rect_filled(play_b, 1.5, fill);
+        if id.is_some() {
+            mode_icon(p, play_b.center(), u * 0.8, looping, gate, Color32::WHITE);
+            if show_tools {
+                let st = |over: bool| if over { Color32::WHITE } else { Color32::from_gray(0xc0) };
+                let muted = pl.controls().mute.get_bool();
+                p.rect_filled(mute_b, 1.0, if muted { Color32::from_rgb(0xc0, 0x30, 0x30) } else { Color32::from_gray(0x2e) });
+                speaker_off(p, mute_b.center(), u, st(over_mute));
+                p.rect_filled(eject_b, 1.0, Color32::from_gray(0x2e));
+                let c = eject_b.center();
+                let col = st(over_eject);
+                p.add(egui::Shape::convex_polygon(vec![c + Vec2::new(-2.5, 0.5) * u, c + Vec2::new(0.0, -2.5) * u, c + Vec2::new(2.5, 0.5) * u], col, Stroke::NONE));
+                p.rect_filled(Rect::from_min_max(c + Vec2::new(-2.5, 1.5) * u, c + Vec2::new(2.5, 2.5) * u), 0.0, col);
+                p.rect_filled(edit_b, 1.5, if editing { theme::ACCENT } else if over_edit { Color32::from_gray(0x48) } else { Color32::from_gray(0x2e) });
+                p.text(edit_b.center(), egui::Align2::CENTER_CENTER, "EDIT", theme::bold(5.5 * u), Color32::WHITE);
+            } else {
+                let col = if playing { Color32::WHITE } else { Color32::from_gray(0xd8) };
+                let clip = p.with_clip_rect(Rect::from_min_max(b.min, Pos2::new(b.right() - 8.0 * u, b.bottom())));
+                clip.text(Pos2::new(play_b.right() + 4.0 * u, row_y), egui::Align2::LEFT_CENTER, if loading { "…" } else { title.as_str() }, egui::FontId::proportional(7.0 * u), col);
             }
         }
         // A track dragged from the browser loads into the slot.
@@ -402,39 +520,231 @@ impl App {
         let in_seq = self.perf.sampler.pattern.iter().any(|h| usize::from(h.0) == k);
         if in_seq {
             // The slot has a part in the sequence: a small mark, red when that part is muted.
-            ui.painter().circle_filled(Pos2::new(b.right() - 7.0 * u, b.bottom() - 5.5 * u), 1.6 * u, if muted { Color32::from_rgb(0xe0, 0x30, 0x30) } else { Color32::from_gray(0xb0) });
+            ui.painter().circle_filled(Pos2::new(b.right() - 7.0 * u, b.top() + 5.0 * u), 1.6 * u, if muted { Color32::from_rgb(0xe0, 0x30, 0x30) } else { Color32::from_gray(0xb0) });
         }
         let mode = self.perf.sampler.mode;
         let tip = if mode == SlotMode::Mute {
             "Mute or unmute this slot's part of the sequence"
         } else if mode == SlotMode::Erase {
             "Erase this slot's part of the sequence"
-        } else if over_sync { "Slot SYNC: the sample plays at the sampler's BPM" } else if over_x { "Eject sample audio from the Sampler Slot." } else if id.is_some() { "Play the sample from the start; click while it plays to stop it" } else { "Drag a track here to load it into the Sampler Slot" };
+        } else if over_mute {
+            "Mute: silence this Sampler Slot"
+        } else if over_eject {
+            "Eject sample audio from the Sampler Slot."
+        } else if over_edit {
+            "Edit the slot: play mode, Master Tempo, SYNC and BPM"
+        } else if id.is_none() {
+            "Drag a track here to load it into the Sampler Slot"
+        } else if gate {
+            "Gate mode: Playback the sampler audio while pressing/clicking Play button (Pad)."
+        } else if looping {
+            "Play mode (Loop): click to play the sample over and over, again to restart it; Shift-click stops it"
+        } else {
+            "Play mode (Oneshot): click to play the sample to its end, again to restart it; Shift-click stops it"
+        };
         let resp = resp.on_hover_text(tip);
-        if resp.clicked() && mode == SlotMode::Mute {
+        let tool = over_mute || over_eject || over_edit;
+        // Gate: it plays while the button is held.
+        if gate && mode == SlotMode::Play && id.is_some() && ready && !tool {
+            let down = resp.is_pointer_button_down_on();
+            let key = ui.scope_id().with(("gate-down", k));
+            let was = ui.data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
+            if down != was {
+                ui.data_mut(|d| d.insert_temp(key, down));
+                let c = self.perf.sampler.players[k].controls();
+                if down {
+                    press(&c.start_play, true);
+                    press(&c.start_play, false);
+                } else {
+                    press(&c.stop, true);
+                    press(&c.stop, false);
+                }
+            }
+            return;
+        }
+        if !resp.clicked() {
+            return;
+        }
+        if mode == SlotMode::Mute {
             let m = e().seq.mute.get() as u64 ^ (1 << k);
             e().set(&e().seq.mute, m as f64);
-        } else if resp.clicked() && mode == SlotMode::Erase {
+        } else if over_mute {
+            let c = self.perf.sampler.players[k].controls();
+            e().set(&c.mute, if c.mute.get_bool() { 0.0 } else { 1.0 });
+        } else if mode == SlotMode::Erase {
             e().send_seq(rekordcraft_engine::seq::SeqCmd::Erase(k as u8));
             let before = self.perf.sampler.pattern.len();
             self.perf.sampler.pattern.retain(|h| usize::from(h.0) != k);
             if self.perf.sampler.pattern.len() != before {
                 self.perf.sampler.changed = true;
             }
-        } else if resp.clicked() && over_sync {
-            self.toggle_slot_sync(k);
-        } else if resp.clicked() && id.is_some() {
-            let pl = &self.perf.sampler.players[k];
-            if over_x {
-                pl.set_playing(false);
-                self.set_slot_track(k, None);
-            } else if playing {
-                pl.set_playing(false);
+        } else if over_edit {
+            self.perf.sampler.edit = if editing { None } else { Some(k) };
+        } else if over_eject {
+            self.perf.sampler.players[k].set_playing(false);
+            self.set_slot_track(k, None);
+        } else if id.is_some() {
+            let c = self.perf.sampler.players[k].controls();
+            // Shift as held now or as the button came up, whichever the frame saw.
+            let shift = ui.input(|i| i.modifiers.shift || i.events.iter().any(|ev| matches!(ev, egui::Event::PointerButton { pressed: false, modifiers, .. } if modifiers.shift)));
+            if background {
+                // Playing the slot in the shown bank stops the background sample; the shown
+                // bank's track then loads and starts.
+                press(&c.stop, true);
+                press(&c.stop, false);
+                self.perf.sampler.players[k].set_playing(false);
+                if !shift {
+                    self.perf.sampler.start_when_loaded |= 1 << k;
+                }
+            } else if shift {
+                press(&c.stop, true);
+                press(&c.stop, false);
             } else if ready {
-                let c = pl.controls();
                 press(&c.start_play, true);
                 press(&c.start_play, false);
             }
         }
     }
+
+    /// The slot editor (rekordbox's EDIT): One Shot / Loop / Gate, MT, SYNC; GAIN and the
+    /// slot's BPM; the start point's ←| |→ and the BPM's /2 x2.
+    fn slot_editor(&mut self, ui: &mut egui::Ui, r: Rect, k: usize, u: f32) {
+        // It takes the pointer from the slots under it.
+        let _ = ui.interact(r, ui.scope_id().with("editor-bg"), Sense::click());
+        let p = ui.painter();
+        p.rect_filled(r, 2.0, Color32::from_gray(0x16));
+        p.rect_stroke(r, 2.0, Stroke::new(1.0, Color32::from_gray(0x33)), egui::StrokeKind::Inside);
+        let at = |fx0: f32, fx1: f32, fy: f32| Rect::from_center_size(Pos2::new(r.left() + r.width() * (fx0 + fx1) / 2.0, r.top() + r.height() * fy), Vec2::new(r.width() * (fx1 - fx0), r.height() * 0.145));
+        let (looping, gate, mt, sync) = (self.slot_loop(k), self.slot_gate(k), self.slot_mt(k), self.slot_sync(k));
+        let bit = self.bit(k);
+        // A button: lit blue, or dark; dimmed when not available. Returns whether it was clicked.
+        let button = |ui: &mut egui::Ui, b: Rect, name: &str, lit: bool, enabled: bool, tip: &str, draw: &dyn Fn(&egui::Painter, Pos2, Color32)| -> bool {
+            let resp = ui.interact(b, ui.scope_id().with(name), Sense::click());
+            let p = ui.painter();
+            let fill = if lit && enabled { theme::ACCENT } else if lit { Color32::from_rgb(0x1c, 0x3a, 0x6a) } else if resp.hovered() && enabled { Color32::from_gray(0x40) } else { Color32::from_gray(0x2a) };
+            p.rect_filled(b, 1.5, fill);
+            let col = if enabled { Color32::WHITE } else { Color32::from_gray(0x60) };
+            draw(p, b.center(), col);
+            resp.on_hover_text(tip).clicked()
+        };
+        let text = |label: &'static str| move |p: &egui::Painter, c: Pos2, col: Color32| {
+            p.text(c, egui::Align2::CENTER_CENTER, label, theme::bold(6.5 * u), col);
+        };
+        if button(ui, at(0.186, 0.271, 0.17), "oneshot", !looping, true, "Play mode (Oneshot): The play mode is set at Oneshot mode.", &|p, c, col| mode_icon(p, c, u * 0.8, false, false, col)) {
+            self.prefs.perf_sampler_loop &= !bit;
+            self.save_prefs();
+        }
+        if button(ui, at(0.281, 0.381, 0.17), "loop", looping, true, "Play mode (Loop): The play mode is set at Loop mode.", &|p, c, col| mode_icon(p, c, u * 0.8, true, false, col)) {
+            self.prefs.perf_sampler_loop |= bit;
+            self.save_prefs();
+        }
+        if button(ui, at(0.40, 0.48, 0.17), "gate", gate, true, "Gate mode: Playback the sampler audio while pressing/clicking Play button (Pad).", &|p, c, col| gate_icon(p, c, u * 0.8, col)) {
+            self.prefs.perf_sampler_gate ^= bit;
+            self.save_prefs();
+        }
+        if button(ui, at(0.512, 0.65, 0.17), "mt", mt, true, "Master Tempo: If Master Tempo is active, Loop samples are always played with the original pitch.", &text("MT")) {
+            self.prefs.perf_sampler_mt_off ^= bit;
+            self.save_prefs();
+        }
+        if button(ui, at(0.67, 0.81, 0.17), "sync", sync, looping, "Slot Sync: If slot SYNC is active, LOOP samples are synced with the BPM of the Sampler Deck.", &text("SYNC")) {
+            if looping {
+                self.prefs.perf_sampler_slot_sync ^= bit;
+                self.save_prefs();
+            } else {
+                self.status = "Beat Sync error. Beat Sync is not available in Oneshot mode.".into();
+            }
+        }
+        // GAIN (the slot's own level is not ready yet) and the slot's BPM.
+        {
+            let c = Pos2::new(r.left() + r.width() * 0.34, r.top() + r.height() * 0.47);
+            let rr = r.height() * 0.1;
+            let resp = ui.interact(Rect::from_center_size(c, Vec2::splat(rr * 2.4)), ui.scope_id().with("slot-gain"), Sense::hover());
+            let p = ui.painter();
+            p.circle_stroke(c, rr, Stroke::new(1.5 * u, Color32::from_gray(0x3a)));
+            let arc: Vec<Pos2> = (0..=16).map(|i| {
+                let a = (135.0 + 135.0 * i as f32 / 16.0).to_radians();
+                c + Vec2::new(a.cos(), a.sin()) * rr
+            }).collect();
+            p.add(egui::Shape::line(arc, Stroke::new(1.5 * u, theme::ACCENT)));
+            p.line_segment([c, c + Vec2::new(0.0, -rr)], Stroke::new(1.2 * u, Color32::WHITE));
+            p.text(Pos2::new(c.x, r.top() + r.height() * 0.66), egui::Align2::CENTER_CENTER, "GAIN", egui::FontId::proportional(6.0 * u), Color32::from_gray(0x9a));
+            resp.on_hover_text("Slot Gain (not ready yet): Adjust volume of sample audio.");
+        }
+        let bpm = self.slot_bpm(k);
+        ui.painter().text(Pos2::new(r.left() + r.width() * 0.67, r.top() + r.height() * 0.5), egui::Align2::CENTER_CENTER, if bpm > 0.0 { format!("{bpm:.2}") } else { "--.--".into() }, egui::FontId::proportional(11.0 * u), Color32::from_gray(0xc8));
+        // The start point (One Shot only; not ready yet) and the BPM halved or doubled.
+        for (k2, (x0, x1, right)) in [(0.18, 0.32, false), (0.34, 0.48, true)].into_iter().enumerate() {
+            let tip = "Adjustment of playback start point (not ready yet): Adjusts playback start position of sample audio (Only available for Oneshot mode).";
+            button(ui, at(x0, x1, 0.85), if k2 == 0 { "start-back" } else { "start-fwd" }, false, !looping, tip, &|p, c, col| start_icon(p, c, u * 0.8, right, col));
+        }
+        if button(ui, at(0.51, 0.65, 0.85), "half", false, true, "Halve BPM.", &text("/2")) {
+            self.set_bpm_shift(k, self.bpm_shift(k) - 1);
+        }
+        if button(ui, at(0.67, 0.81, 0.85), "double", false, true, "Double BPM.", &text("x2")) {
+            self.set_bpm_shift(k, self.bpm_shift(k) + 1);
+        }
+    }
+}
+
+/// rekordbox's slot colour.
+const PURPLE: Color32 = Color32::from_rgb(0x96, 0x3c, 0xe6);
+
+/// The play mode's icon: an arrow (One Shot) or a loop (Loop), dashed in Gate mode.
+fn mode_icon(p: &egui::Painter, c: Pos2, s: f32, looping: bool, gate: bool, col: Color32) {
+    let st = Stroke::new(1.3 * s, col);
+    let line = |a: Vec2, b: Vec2| {
+        if gate {
+            // Dashed: two pieces with a gap.
+            let m = a + (b - a) * 0.45;
+            let n = a + (b - a) * 0.6;
+            p.line_segment([c + a * s, c + m * s], st);
+            p.line_segment([c + n * s, c + b * s], st);
+        } else {
+            p.line_segment([c + a * s, c + b * s], st);
+        }
+    };
+    if looping {
+        // ⟲: along the top, down the right, back along the bottom to an arrowhead.
+        line(Vec2::new(-3.5, -2.5), Vec2::new(3.0, -2.5));
+        p.line_segment([c + Vec2::new(3.0, -2.5) * s, c + Vec2::new(4.0, -1.5) * s], st);
+        p.line_segment([c + Vec2::new(4.0, -1.5) * s, c + Vec2::new(4.0, 1.5) * s], st);
+        p.line_segment([c + Vec2::new(4.0, 1.5) * s, c + Vec2::new(3.0, 2.5) * s], st);
+        line(Vec2::new(3.0, 2.5), Vec2::new(-3.5, 2.5));
+        p.line_segment([c + Vec2::new(-3.5, -2.5) * s, c + Vec2::new(-1.5, -4.5) * s], st);
+        p.line_segment([c + Vec2::new(-3.5, -2.5) * s, c + Vec2::new(-1.5, -0.5) * s], st);
+    } else {
+        line(Vec2::new(-5.0, 0.0), Vec2::new(4.5, 0.0));
+        p.add(egui::Shape::convex_polygon(vec![c + Vec2::new(5.5, 0.0) * s, c + Vec2::new(2.0, -2.5) * s, c + Vec2::new(2.0, 2.5) * s], col, Stroke::NONE));
+    }
+}
+
+/// Gate mode's icon: a bar, a dotted line and an arrowhead (`|··→`).
+fn gate_icon(p: &egui::Painter, c: Pos2, s: f32, col: Color32) {
+    let st = Stroke::new(1.3 * s, col);
+    p.line_segment([c + Vec2::new(-5.0, -2.5) * s, c + Vec2::new(-5.0, 2.5) * s], st);
+    for x in [-3.0f32, -1.0, 1.0] {
+        p.line_segment([c + Vec2::new(x, 0.0) * s, c + Vec2::new(x + 1.0, 0.0) * s], st);
+    }
+    p.add(egui::Shape::convex_polygon(vec![c + Vec2::new(5.0, 0.0) * s, c + Vec2::new(2.0, -2.5) * s, c + Vec2::new(2.0, 2.5) * s], col, Stroke::NONE));
+}
+
+/// The start point's ←| and |→.
+fn start_icon(p: &egui::Painter, c: Pos2, s: f32, right: bool, col: Color32) {
+    let d = if right { 1.0 } else { -1.0 };
+    let st = Stroke::new(1.2 * s, col);
+    p.line_segment([c + Vec2::new(-3.5 * d, -2.5) * s, c + Vec2::new(-3.5 * d, 2.5) * s], st);
+    p.line_segment([c + Vec2::new(-3.5 * d, 0.0) * s, c + Vec2::new(3.0 * d, 0.0) * s], st);
+    p.add(egui::Shape::convex_polygon(vec![c + Vec2::new(4.5 * d, 0.0) * s, c + Vec2::new(1.5 * d, -2.0) * s, c + Vec2::new(1.5 * d, 2.0) * s], col, Stroke::NONE));
+}
+
+/// A crossed-out speaker (MUTE).
+fn speaker_off(p: &egui::Painter, c: Pos2, s: f32, col: Color32) {
+    p.add(egui::Shape::convex_polygon(
+        vec![c + Vec2::new(-3.0, -1.0) * s, c + Vec2::new(-1.5, -1.0) * s, c + Vec2::new(0.5, -3.0) * s, c + Vec2::new(0.5, 3.0) * s, c + Vec2::new(-1.5, 1.0) * s, c + Vec2::new(-3.0, 1.0) * s],
+        col,
+        Stroke::NONE,
+    ));
+    let st = Stroke::new(0.9 * s, col);
+    p.line_segment([c + Vec2::new(1.5, -1.5) * s, c + Vec2::new(3.5, 1.5) * s], st);
+    p.line_segment([c + Vec2::new(1.5, 1.5) * s, c + Vec2::new(3.5, -1.5) * s], st);
 }

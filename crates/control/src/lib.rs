@@ -105,6 +105,58 @@ mod tests {
         }
     }
 
+    /// Vinyl mode on the DDJ-RB: touching the jog's top scratches, turning it moves the track
+    /// by hand, letting go hands the deck back.
+    #[test]
+    fn ddj_rb_jog_scratches() {
+        let dir = bundled();
+        let (maps, _) = crate::mapping::scan(&dir, &dir);
+        let m = maps.into_iter().find(|m| m.name == "Pioneer DDJ-RB").expect("DDJ-RB mapping");
+        let (engine, mut core) = rekordcraft_engine::Engine::offline();
+        let reg = engine.controls.clone();
+        let surface = crate::surface::Surface::register(&reg);
+        let mut s = crate::session::Session::new(m, reg.clone(), Some(surface.clone()), Default::default(), "DDJ-RB", None);
+        assert!(s.scripts_running());
+        let tone: Vec<f32> = (0..48_000 * 2 * 10).map(|i| ((i / 2) as f32 * 0.05).sin() * 0.5).collect();
+        engine.send(rekordcraft_engine::Channel::Deck(1), rekordcraft_engine::deck::DeckCmd::Load { samples: std::sync::Arc::new(tone), rate: 48_000 });
+        let mut buf = vec![0.0f32; 512 * 2];
+        core.process(&mut buf, 2, 48_000);
+        let get = |k: &str| reg.find("[Channel1]", k).expect(k);
+        engine.set(&get("play"), 1.0);
+        core.process(&mut buf, 2, 48_000);
+        // The tempo fader in the middle, as a controller sends it at start.
+        s.receive(&[0xB0, 0x00, 0x40]);
+        s.receive(&[0xB0, 0x20, 0x00]);
+        s.tick();
+        // Touch the top: scratching.
+        s.receive(&[0x90, 0x36, 127]);
+        s.tick();
+        core.process(&mut buf, 2, 48_000);
+        assert_eq!(get("scratch2_enable").get(), 1.0, "touching the jog did not start a scratch");
+        let pos = get("playposition").get();
+        // Turn it backwards: the track goes back.
+        for _ in 0..40 {
+            s.receive(&[0xB0, 0x22, 0x30]);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            s.tick();
+            core.process(&mut buf, 2, 48_000);
+        }
+        assert!(get("scratch2").get() < 0.0, "scratch2 {}", get("scratch2").get());
+        assert!(get("playposition").get() < pos, "the track did not go back");
+        // Let go: the deck plays on.
+        s.receive(&[0x90, 0x36, 0]);
+        for _ in 0..400 {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            s.tick();
+            core.process(&mut buf, 2, 48_000);
+            if get("scratch2_enable").get() == 0.0 {
+                break;
+            }
+        }
+        assert_eq!(get("scratch2_enable").get(), 0.0, "still scratching after letting go");
+        assert_eq!(get("play").get(), 1.0);
+    }
+
     /// The DDJ-RB mapping does what rekordbox's DDJ-RB table says (docs/re-notes/controller.md).
     #[test]
     fn ddj_rb_follows_rekordbox() {
@@ -151,12 +203,46 @@ mod tests {
         let before = seq("[EffectRack1_EffectUnit1_Effect1]", "beats_up");
         press(&mut s, 0x94, 0x4B);
         assert_ne!(seq("[EffectRack1_EffectUnit1_Effect1]", "beats_up"), before);
+        // FX1-1 turns its effect on and off; SHIFT + FX1-1 loads the next effect.
+        let fx = |k: &str| reg.find("[EffectRack1_EffectUnit1_Effect1]", k).expect(k);
+        let on = fx("enabled").get();
+        press(&mut s, 0x94, 0x47);
+        assert_ne!(fx("enabled").get(), on, "FX1-1 did not toggle the effect");
+        press(&mut s, 0x94, 0x47);
+        assert_eq!(fx("enabled").get(), on);
+        let before = fx("next_effect").seq();
+        press(&mut s, 0x94, 0x63);
+        assert_ne!(fx("next_effect").seq(), before, "SHIFT + FX1-1 did not change the effect");
+        // LEVEL/DEPTH sets the effect's depth; BEAT ▶ on an effect without a beat (Reverb, the
+        // second effect) sets its own setting, not the depth.
+        s.receive(&[0xB4, 0x02, 0x20]);
+        s.tick();
+        assert!((fx("meta").get() - 0.25).abs() < 0.01, "depth {}", fx("meta").get());
+        // SHIFT + BEAT ▶ taps the effects' tempo; SHIFT + BEAT ◀ goes back to the deck's.
+        let tap = reg.find("[EffectRack1_EffectUnit1]", "rekordcraft_tap_bpm").expect("tap bpm");
+        press(&mut s, 0x94, 0x6B);
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        press(&mut s, 0x94, 0x6B);
+        assert!(tap.get() > 100.0 && tap.get() < 300.0, "tap tempo {}", tap.get());
+        press(&mut s, 0x94, 0x66);
+        assert_eq!(tap.get(), 0.0);
         // The loop buttons, as rekordbox 6 drives this controller.
         let mut core = _core;
         let tone: Vec<f32> = (0..48_000 * 2 * 10).map(|i| ((i / 2) as f32 * 0.05).sin() * 0.5).collect();
         engine.send(rekordcraft_engine::Channel::Deck(1), rekordcraft_engine::deck::DeckCmd::Load { samples: std::sync::Arc::new(tone), rate: 48_000 });
         let mut buf = vec![0.0f32; 512 * 2];
         core.process(&mut buf, 2, 48_000);
+        // BEAT ▶ on an effect without a beat (the one SHIFT + FX ON loaded) sets its own
+        // setting, not the depth.
+        let loaded = reg.find("[EffectRack1_EffectUnit1_Effect1]", "loaded_effect").map(|c| c.get() as usize).unwrap_or(0);
+        let m = &rekordcraft_engine::fx::EFFECTS[loaded - 1];
+        let k = m.pct_param().expect("an effect without a beat");
+        let setting = reg.find("[EffectRack1_EffectUnit1_Effect1]", &format!("parameter{}", k + 1)).expect("parameter");
+        let (d0, m0) = (setting.get(), fx("meta").get());
+        press(&mut s, 0x94, 0x4B);
+        core.process(&mut buf, 2, 48_000);
+        assert_ne!(setting.get(), d0, "BEAT ▶ did not set the {}'s {}", m.name, m.params[k].name);
+        assert_eq!(fx("meta").get(), m0, "BEAT ▶ moved the depth");
         let get = |k: &str| reg.find("[Channel1]", k).expect(k);
         engine.set(&get("loop_start_position"), 48_000.0 * 2.0 * 2.0);
         engine.set(&get("loop_end_position"), 48_000.0 * 2.0 * 4.0);
