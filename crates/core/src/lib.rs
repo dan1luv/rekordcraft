@@ -1,6 +1,7 @@
 //! rekordcraft core: collection, analysis and USB export in the Pioneer DJ device format.
 
 pub mod analysis;
+pub mod applemusic;
 #[doc(hidden)]
 pub mod beat;
 pub mod anlz;
