@@ -245,6 +245,24 @@ pub(crate) fn tempo(nov: &Novelty) -> Option<f32> {
         }
         bpm += 0.01;
     }
+    // A loud cross-rhythm can dominate autocorrelation (quadratic in
+    // amplitude). Check competing subdivisions against the whole-track comb
+    // before accepting it. Require both repeated accents and a clear gain.
+    let primary = top;
+    for ratio in [3.0 / 4.0, 4.0 / 3.0, 4.0 / 5.0, 5.0 / 4.0] {
+        let candidate = primary.0 * ratio;
+        if !(MIN_BPM..MAX_BPM).contains(&candidate) || score(candidate) < 0.6 * best.1 {
+            continue;
+        }
+        let center = (candidate * 100.0).round();
+        for step in -2..=2 {
+            let alternative = (center + step as f32) / 100.0;
+            let strength = fine(alternative);
+            if strength > 1.25 * primary.1 && strength > top.1 {
+                top = (alternative, strength);
+            }
+        }
+    }
     let mut bpm = (top.0 * 100.0).round() / 100.0;
     // Most dance music is at a whole tempo: take it when it fits about as well.
     let whole = bpm.round();
@@ -421,7 +439,18 @@ const ATTACK_TO_BEAT: f64 = 0.004;
 fn downbeat(nov: &Novelty, first: f64, period_s: f64, count: usize) -> usize {
     let s = downbeat_scores(nov, first, period_s, count);
     let mut total = [0.0f64; 4];
-    for (f, w) in s.iter().zip(DOWNBEAT_WEIGHTS) {
+    // A pickup can precede the first full bar. Trust the track-start prior
+    // less when chord changes over half, one and two bars and the kick rise
+    // all have a unique maximum on the same beat away from the start.
+    let mut weights = DOWNBEAT_WEIGHTS;
+    if (1..4).any(|r| {
+        [2, 3, 4, 11].iter().all(|&cue| {
+            (0..4).all(|other| other == r || s[cue][r] > s[cue][other])
+        })
+    }) {
+        weights[13] *= 0.5;
+    }
+    for (f, w) in s.iter().zip(weights) {
         let mean = f.iter().sum::<f64>() / 4.0;
         let sd = (f.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / 4.0).sqrt().max(1e-12);
         for r in 0..4 {
@@ -573,3 +602,44 @@ pub fn novelty_of(path: &std::path::Path) -> anyhow::Result<Novelty> {
     nov.ok_or_else(|| anyhow::anyhow!("no audio"))
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stable_pulse_beats_intermittent_cross_rhythm() {
+        let mut nov = Novelty::new(44_100);
+        let fps = nov.fps();
+        for i in 0..(fps * 60.0) as usize {
+            let t = i as f64 / fps;
+            let pulse = |period: f64| {
+                let d = t - (t / period).round() * period;
+                (-0.5 * (d / 0.006).powi(2)).exp() as f32
+            };
+            let beat = pulse(0.5);
+            let accent = if t < 30.0 { pulse(0.625) } else { 0.0 };
+            nov.full.push(beat + 1.8 * accent);
+            nov.low.push(beat);
+        }
+        let detected = tempo(&nov).unwrap();
+        assert!((detected - 120.0).abs() <= 0.05, "detected {detected}");
+    }
+
+    #[test]
+    fn pickup_before_aligned_chord_and_kick_accents() {
+        // Exactly 344 frames/s, with two pickup beats before a four-chord cycle.
+        let mut nov = Novelty::new(44_032);
+        let count = 64;
+        for i in 0..(nov.fps() * count as f64 * 0.5) as usize {
+            let t = i.saturating_sub(nov.frame(0.0)) as f64 / (nov.fps() * 0.5);
+            let beat = t.floor() as usize;
+            let accent = beat % 4 == 2 && t.fract() < 0.25;
+            nov.bands.push([if accent { 2.0 } else { 0.0 }, 0.0, 0.0]);
+            let mut chord = [0.0; 12];
+            chord[((beat + 2) / 4) % 4] = 1.0;
+            nov.chroma.push(chord);
+            nov.full.push(0.0);
+        }
+        assert_eq!(downbeat(&nov, 0.0, 0.5, count), 2);
+    }
+}
