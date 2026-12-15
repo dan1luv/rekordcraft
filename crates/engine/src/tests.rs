@@ -1059,3 +1059,42 @@ fn explicit_master_can_move_to_another_deck() {
     }
     assert_eq!(e.deck(Channel::Deck(1)).p.sync_leader.get(), 0.0);
 }
+
+/// The metronome of a silent track, at frame `at` of the output: one click per beat at 120 BPM
+/// with the tempo at +5%, with and without Master Tempo; each click lands where its beat is heard.
+#[test]
+fn metronome_clicks_with_master_tempo() {
+    for keylock in [false, true] {
+        let (e, mut core) = Engine::offline();
+        let ch = Channel::Deck(1);
+        e.send(ch, DeckCmd::Load { samples: Arc::new(vec![0.0; 10 * RATE as usize * 2]), rate: RATE });
+        // A beat every half second, from 1 s on.
+        let beats: Vec<(f64, bool)> = (2..20).map(|k| (f64::from(k) * f64::from(RATE) / 2.0, k % 4 == 2)).collect();
+        e.send(ch, DeckCmd::Metronome(Arc::new(beats)));
+        run(&mut core, 64);
+        let d = e.deck(ch);
+        e.set(&d.keylock, if keylock { 1.0 } else { 0.0 });
+        e.set(&d.rate_ratio, 1.05);
+        e.set(&d.play, 1.0);
+        let out = run(&mut core, 3 * RATE as usize);
+        // Onsets: frames where the click starts after silence.
+        let mut onsets = Vec::new();
+        let mut quiet = 0;
+        for (i, f) in out.chunks_exact(2).enumerate() {
+            if f[0].abs() > 0.01 {
+                if quiet > 2000 {
+                    onsets.push(i as f64);
+                }
+                quiet = 0;
+            } else {
+                quiet += 1;
+            }
+        }
+        // At 1.05 the beat at source frame s is heard at output frame s / 1.05.
+        let want: Vec<f64> = (2..6).map(|k| f64::from(k) * f64::from(RATE) / 2.0 / 1.05).collect();
+        assert!(onsets.len() >= want.len(), "keylock {keylock}: clicks at {onsets:?}");
+        for (got, want) in onsets.iter().zip(&want) {
+            assert!((got - want).abs() < 0.01 * f64::from(RATE), "keylock {keylock}: click at {got}, beat heard at {want}");
+        }
+    }
+}
