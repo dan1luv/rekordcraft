@@ -2,10 +2,10 @@
 
 use eframe::egui;
 use rekordcraft_core::analysis::{analyze_file, Analysis};
+use rekordcraft_core::applemusic::{edit::Edit, AmLibrary};
 use rekordcraft_core::export::{export_to_device, sync_device, ExportReport, ExportRequest, SyncPlan};
 use rekordcraft_core::library::Library;
 use std::path::PathBuf;
-use rekordcraft_core::applemusic::{edit::Edit, AmLibrary};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 

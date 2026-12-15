@@ -2,9 +2,10 @@
 //! track by persistent ID. Values go to the script as arguments, never into its text.
 
 use anyhow::{anyhow, bail, Context, Result};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 /// A change to one Music playlist (by persistent ID).
@@ -182,25 +183,10 @@ fn script(edit: &Edit) -> (&'static str, Vec<String>) {
 }
 
 fn osascript(script: &str, args: &[String]) -> Result<Vec<String>> {
-    let mut child = Command::new("/usr/bin/osascript")
-        .arg("-")
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .context("could not start osascript")?;
+    let mut cmd = Command::new("/usr/bin/osascript");
+    cmd.arg("-").args(args);
     let text = format!("{COMMON}{script}");
-    child.stdin.take().context("osascript stdin")?.write_all(text.as_bytes())?;
-    let start = Instant::now();
-    while child.try_wait()?.is_none() {
-        if start.elapsed() > TIMEOUT {
-            let _ = child.kill();
-            bail!("Music did not answer in {} s", TIMEOUT.as_secs());
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    let out = child.wait_with_output()?;
+    let out = run_piped(cmd, &text)?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
         return Err(music_error(&err));
@@ -208,6 +194,51 @@ fn osascript(script: &str, args: &[String]) -> Result<Vec<String>> {
     let text = String::from_utf8_lossy(&out.stdout);
     let pids = pid_lines(&text);
     Ok(pids)
+}
+
+/// Run `cmd` with `input` on stdin, stopping it after [`TIMEOUT`]. Both pipes are read while
+/// it runs: a full pipe (~64 KB, a playlist of ~3800 tracks) would block it until the timeout.
+fn run_piped(mut cmd: Command, input: &str) -> Result<Output> {
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .with_context(|| format!("could not start {}", cmd.get_program().to_string_lossy()))?;
+    let stdout = drain(child.stdout.take());
+    let stderr = drain(child.stderr.take());
+    child.stdin.take().context("stdin")?.write_all(input.as_bytes())?;
+
+    let start = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if start.elapsed() > TIMEOUT {
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!("Music did not answer in {} s", TIMEOUT.as_secs());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+
+    let out = Output {
+        status,
+        stdout: stdout.join().unwrap_or_default(),
+        stderr: stderr.join().unwrap_or_default(),
+    };
+    Ok(out)
+}
+
+/// Read a child's pipe to the end on its own thread.
+fn drain(pipe: Option<impl Read + Send + 'static>) -> JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut pipe) = pipe {
+            let _ = pipe.read_to_end(&mut buf);
+        }
+        buf
+    })
 }
 
 fn pid_lines(out: &str) -> Vec<String> {
@@ -224,6 +255,18 @@ fn music_error(stderr: &str) -> anyhow::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn output_larger_than_the_pipe_buffer_does_not_block() {
+        let mut cmd = Command::new("/bin/sh");
+        cmd.arg("-c").arg("head -c 200000 /dev/zero | tr '\\0' a");
+        let start = Instant::now();
+        let out = run_piped(cmd, "").unwrap();
+        assert!(out.status.success());
+        assert_eq!(out.stdout.len(), 200_000);
+        assert!(start.elapsed() < Duration::from_secs(10));
+    }
 
     #[test]
     fn remove_positions_become_one_based_from_the_last_with_their_pid() {
