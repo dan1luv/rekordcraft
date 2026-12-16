@@ -17,7 +17,6 @@ const VISIBLE_S: f32 = 84.0;
 /// Seconds between the time ruler's labels.
 const RULER_S: f64 = 14.0;
 /// The play position's place across a lane: near the left, the track ahead of it, as rekordbox's.
-const AT: f32 = 0.05;
 const POINT: Color32 = Color32::from_rgb(0x3d, 0x8b, 0xff);
 
 #[derive(Default)]
@@ -33,6 +32,10 @@ pub struct Mpl {
     pub linked: bool,
     started: bool,
     muted: Option<usize>,
+    /// Where the lanes' still view starts, in the first lane's track (seconds): set by dragging
+    /// the overview frame, back to the start when another track is loaded there.
+    start: f64,
+    start_track: Option<u32>,
 }
 
 /// A deck's speed against its file: its tempo over the file's.
@@ -61,6 +64,27 @@ impl App {
         let o = &self.perf.decks[od];
         let left = (op - o.player.position_s()) / speed(o.c());
         Some(ip - left * speed(self.perf.decks[id].c()))
+    }
+
+    /// Where lane `i`'s still view starts in its track: the first lane's start, the same real
+    /// time on the other decks; with both points set, the MIX IN and MIX OUT decks lined up so
+    /// the points meet.
+    fn mpl_lane_start(&self, i: usize, order: &[u8]) -> f64 {
+        let m = &self.perf.mpl;
+        let Some(&n0) = order.first() else { return m.start };
+        let f = usize::from(n0 - 1);
+        if i == f {
+            return m.start;
+        }
+        if let (Some((od, op)), Some((id, ip))) = (m.out, m.inn) {
+            let pair = |a: usize, b: usize| (a == od && b == id) || (a == id && b == od);
+            if pair(f, i) {
+                let (pf, pi) = if f == od { (op, ip) } else { (ip, op) };
+                let (sf, si) = (speed(self.perf.decks[f].c()), speed(self.perf.decks[i].c()));
+                return pi + (m.start - pf) / sf * si;
+            }
+        }
+        m.start
     }
 
     /// Set a point on deck `i` at `t`, with rekordbox's checks; false (and the message) if not.
@@ -278,15 +302,16 @@ impl App {
         if let Some(&n0) = order.first() {
             let i = usize::from(n0 - 1);
             let d = &self.perf.decks[i];
-            let virt = self.mpl_virtual_in();
-            let paused_in = self.perf.mpl.inn.is_some_and(|(k, _)| k == i) && !d.player.is_playing();
-            let view = match (paused_in, virt) {
-                (true, Some(v)) => v,
-                _ => d.player.position_s(),
-            };
             let span = f64::from(VISIBLE_S) * speed(d.c());
-            let start = view - span * f64::from(AT);
+            if self.perf.mpl.start_track != d.track {
+                self.perf.mpl.start_track = d.track;
+                self.perf.mpl.start = 0.0;
+            }
             let dur = d.player.wave.as_ref().filter(|_| d.track.is_some()).map_or(0.0, |w| w.duration_s());
+            // As rekordbox's: the view stands still while the decks play; only the frame moves
+            // it, and the frame stops at the track's ends.
+            let clamp = |t: f64| t.clamp(0.0, (dur - span).max(0.0));
+            let mut start = clamp(self.perf.mpl.start);
             let strip = Rect::from_min_max(Pos2::new(wave_left, bar.bottom() + 4.0 * u), Pos2::new(r.right() - 2.0 * u, bar.bottom() + 16.0 * u));
             if dur > 0.0 {
                 let total = dur.max(span);
@@ -294,6 +319,13 @@ impl App {
                 let cy = strip.center().y;
                 p.line_segment([Pos2::new(sx(0.0), cy - 1.0 * u), Pos2::new(sx(dur), cy - 1.0 * u)], Stroke::new(1.0, Color32::from_gray(0xb0)));
                 p.line_segment([Pos2::new(sx(0.0), cy + 1.0 * u), Pos2::new(sx(dur), cy + 1.0 * u)], Stroke::new(1.0, Color32::from_gray(0xb0)));
+                let frame = Rect::from_min_max(Pos2::new(sx(start), strip.top()), Pos2::new(sx(start + span).max(sx(start) + 2.0), strip.bottom()));
+                // As rekordbox's: the frame drags the lanes' view; the decks do not move.
+                let resp = ui.interact(frame, ui.scope_id().with("mpl-frame"), Sense::drag());
+                if resp.dragged() {
+                    start = clamp(start + f64::from(resp.drag_delta().x) * total / f64::from(strip.width()));
+                    self.perf.mpl.start = start;
+                }
                 let frame = Rect::from_min_max(Pos2::new(sx(start), strip.top()), Pos2::new(sx(start + span).max(sx(start) + 2.0), strip.bottom()));
                 p.rect_stroke(frame, 0.0, Stroke::new(1.2, Color32::WHITE), egui::StrokeKind::Inside);
                 p.rect_filled(Rect::from_center_size(Pos2::new(sx(d.player.position_s()), cy), Vec2::splat(2.0 * u)), 0.0, Color32::WHITE);
@@ -315,7 +347,6 @@ impl App {
         let foot = 14.0 * u;
         let lanes = Rect::from_min_max(Pos2::new(r.left(), bar.bottom() + 32.0 * u), Pos2::new(r.right(), r.bottom() - foot));
         let lane_h = lanes.height() / order.len() as f32;
-        let virt = self.mpl_virtual_in();
         let color = self.prefs.wave_color();
         let count = self.prefs.beat_count;
         for (k, n) in order.iter().enumerate() {
@@ -355,11 +386,7 @@ impl App {
             let cues = id.and_then(|id| self.lib.track(id)).map(|t| t.cues.clone()).unwrap_or_default();
             let d = &self.perf.decks[i];
             let own = d.player.position_s();
-            let now = match (is_in && !d.player.is_playing(), virt) {
-                (true, Some(v)) => v,
-                _ => own,
-            };
-            let view = now;
+            let view = self.mpl_lane_start(i, order);
             let wave = d.player.wave.clone().filter(|_| d.player.track_id == id);
             // Real time across the lane: a faster deck shows more of its track.
             let span = VISIBLE_S * speed(d.c()) as f32;
@@ -374,10 +401,10 @@ impl App {
                 None,
                 None,
                 color,
-                &waveform::GridView { editing: false, marker: None, area: None, count, phrases: false, perf: true, at: AT },
+                &waveform::GridView { editing: false, marker: None, area: None, count, phrases: false, perf: true, at: 0.0, still: Some(own) },
                 wave.as_deref(),
             );
-            let x_of = |t: f64| wave_r.left() + wave_r.width() * AT + ((t - view) / f64::from(span)) as f32 * wave_r.width();
+            let x_of = |t: f64| wave_r.left() + ((t - view) / f64::from(span)) as f32 * wave_r.width();
             for (pt, glyph) in [(self.perf.mpl.inn.filter(|(d, _)| *d == i), "["), (self.perf.mpl.out.filter(|(d, _)| *d == i), "]")] {
                 if let Some((_, t)) = pt {
                     let x = x_of(t);

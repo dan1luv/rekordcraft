@@ -660,9 +660,12 @@ pub struct GridView {
     pub phrases: bool,
     /// Performance mode's grid: grey beats with grey marks, bars white with red triangles.
     pub perf: bool,
-    /// The playhead's place across the width (0.5: the middle); MIX POINT LINK puts it near
-    /// the left.
+    /// The playhead's place across the width (0.5: the middle); with `still`, where the
+    /// view's position stands (0: the left edge).
     pub at: f32,
+    /// MIX POINT LINK: the view stands still and the deck's position (seconds) moves across it
+    /// as a thin line, with the bar counter in the middle (rekordbox).
+    pub still: Option<f64>,
 }
 
 /// Which half of a shared waveform a deck shows (2 PLAYER: A above the centre line, B below).
@@ -915,12 +918,18 @@ pub fn detail(
         ));
     }
     let cx = rect.left() + rect.width() * grid.at;
-    if half_of.is_none() {
+    if let Some(t) = grid.still {
+        let x = x_of(t);
+        if rect.x_range().contains(x) {
+            p.line_segment([Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())], Stroke::new(1.0, Color32::from_gray(0xa0)));
+        }
+    } else if half_of.is_none() {
         p.line_segment([Pos2::new(cx, rect.top()), Pos2::new(cx, rect.bottom())], Stroke::new(1.0, PLAYHEAD));
     }
     // The bar counter by the playhead (deck B: at the bottom).
-    if let Some(text) = grid.count.text(a, cues, position_s) {
+    if let Some(text) = grid.count.text(a, cues, grid.still.unwrap_or(position_s)) {
         let (pos, align) = match half_of {
+            _ if grid.still.is_some() => (Pos2::new(rect.center().x, rect.top() + 1.0), egui::Align2::CENTER_TOP),
             Some(Half::Bottom) => (Pos2::new(cx - 7.0, rect.bottom() - 1.0), egui::Align2::RIGHT_BOTTOM),
             _ => (Pos2::new(cx - 7.0, rect.top() + 1.0), egui::Align2::RIGHT_TOP),
         };
@@ -958,4 +967,149 @@ pub fn detail(
         }
     }
     DetailInput::None
+}
+
+/// One lane of rekordbox's Vertical layouts: the track runs top to bottom (what is coming
+/// below the playhead, which sits in the middle), the waveform mirrored across the lane from
+/// the stored 150/s data. Beats are grey lines with grey marks at the edges, bars white with
+/// red marks, the cue point an orange mark on the left, memory cues red marks on the right and
+/// hot cues their lettered tags on the right, as rekordbox's.
+#[allow(clippy::too_many_arguments)]
+pub fn vertical(ui: &mut egui::Ui, rect: Rect, id: egui::Id, a: Option<&Analysis>, position_s: f64, visible_s: f32, cues: &[Cue], cue_point_s: Option<f64>, looping: Option<(f64, f64, bool)>, color: WaveColor) -> DetailInput {
+    let resp = ui.interact(rect, id, egui::Sense::click_and_drag());
+    let p = ui.painter_at(rect);
+    let Some(a) = a.filter(|a| !a.color_detail.is_empty()) else {
+        return DetailInput::None;
+    };
+    let px_per_s = rect.height() / visible_s;
+    let ppp = ui.ctx().pixels_per_point();
+    // Moved in whole physical pixels, so rows do not shimmer (as the horizontal close-up).
+    let step = 1.0 / f64::from(px_per_s * ppp);
+    let position_s = (position_s / step).round() * step;
+    let mid_y = rect.center().y;
+    let y_of = |t: f64| mid_y + ((t - position_s) as f32) * px_per_s;
+    let cx = rect.center().x;
+    let half = rect.width() / 2.0 - 1.0;
+    let fps = f64::from(WAVE_FPS);
+    let start_t = position_s - f64::from(visible_s / 2.0);
+    let row = 1.0 / ppp;
+    let span = f64::from(row / px_per_s).max(1.0 / fps);
+    let tb = &a.three_band;
+    let mut mesh = egui::Mesh::default();
+    // Rows of the BLUE / RGB waveform, filled in after the loop: a row lower than both
+    // neighbours is raised to their mean, so the shape is solid as rekordbox's.
+    let mut rows: Vec<(f32, f32, f32, Color32)> = Vec::new();
+    for k in (start_t / span).floor() as i64..=((start_t + f64::from(visible_s)) / span).ceil() as i64 {
+        let t0 = k as f64 * span;
+        let i0 = (t0 * fps).floor();
+        if i0 < 0.0 {
+            continue;
+        }
+        let i0 = i0 as usize;
+        let (y0, y1) = (y_of(t0), y_of(t0 + span).max(y_of(t0) + row));
+        if color == WaveColor::ThreeBand && tb.len() >= 3 {
+            let n = tb.len() / 3;
+            if i0 >= n {
+                continue;
+            }
+            let i1 = (((t0 + span) * fps).floor() as usize).clamp(i0 + 1, n);
+            let mut b = [0f32; 3];
+            for i in i0..i1 {
+                for (j, v) in b.iter_mut().enumerate() {
+                    *v = v.max(f32::from(tb[i * 3 + j]) / 127.0);
+                }
+            }
+            for (j, c) in [(0usize, LOW), (1, MID), (2, HIGH)] {
+                let w = b[j] * half * [0.95, 0.75, 0.5][j];
+                if w > 0.0 {
+                    mesh.add_colored_rect(Rect::from_min_max(Pos2::new(cx - w, y0), Pos2::new(cx + w, y1)), c);
+                }
+            }
+            continue;
+        }
+        let n = if color == WaveColor::Blue { a.detail.len() } else { a.color_detail.len() };
+        if i0 >= n {
+            continue;
+        }
+        let i1 = (((t0 + span) * fps).floor() as usize).clamp(i0 + 1, n);
+        let (h, c) = if color == WaveColor::Blue {
+            let byte = *a.detail[i0..i1].iter().max_by_key(|b| *b & 31).unwrap();
+            let (h, white) = mono(byte);
+            (drawn((h * 31.0).round() as u16), band_mix(WaveColor::Blue, white_rel(white)))
+        } else {
+            let word = *a.color_detail[i0..i1].iter().max_by_key(|w| (*w >> 2) & 31).unwrap();
+            (drawn((word >> 2) & 31), rgb_of(word))
+        };
+        rows.push((y0, y1, h / 0.75 * half, c));
+    }
+    for j in 0..rows.len() {
+        let (y0, y1, mut w, c) = rows[j];
+        if j > 0 && j + 1 < rows.len() {
+            w = w.max(0.5 * (rows[j - 1].2 + rows[j + 1].2));
+        }
+        if w > 0.0 {
+            mesh.add_colored_rect(Rect::from_min_max(Pos2::new(cx - w, y0), Pos2::new(cx + w, y1)), c);
+        }
+    }
+    p.add(egui::Shape::mesh(mesh));
+    if let Some((s, e, on)) = looping {
+        p.rect_filled(Rect::from_min_max(Pos2::new(rect.left(), y_of(s).max(rect.top())), Pos2::new(rect.right(), y_of(e).min(rect.bottom()))), 0.0, loop_fill(on, 45));
+    }
+    // The grid: beats grey, bars white, each with marks at both edges pointing in.
+    for b in &a.beats {
+        let y = y_of(f64::from(b.time_ms) / 1000.0);
+        if y < rect.top() - 4.0 || y > rect.bottom() + 4.0 {
+            continue;
+        }
+        let down = b.number == 1;
+        let (line, mark, w) = if down { (Color32::from_gray(0xe8), Color32::from_rgb(0xe8, 0x2a, 0x2a), 1.4) } else { (Color32::from_gray(0x80), Color32::from_gray(0x80), 1.0) };
+        p.line_segment([Pos2::new(rect.left() + 2.0, y), Pos2::new(rect.right() - 2.0, y)], Stroke::new(w, line));
+        let t = if down { 3.0 } else { 2.2 };
+        for (x, dx) in [(rect.left(), t * 1.3), (rect.right(), -t * 1.3)] {
+            p.add(egui::Shape::convex_polygon(vec![Pos2::new(x, y - t), Pos2::new(x, y + t), Pos2::new(x + dx, y)], mark, Stroke::NONE));
+        }
+    }
+    let mark = (rect.width() * 0.16).clamp(4.0, 8.0);
+    for c in cues {
+        let y = y_of(f64::from(c.time_ms) / 1000.0);
+        if y < rect.top() - 12.0 || y > rect.bottom() + 12.0 {
+            continue;
+        }
+        let x = rect.right();
+        if c.hot_cue > 0 {
+            let r = Rect::from_min_size(Pos2::new(x - 9.0, y - 5.0), Vec2::new(9.0, 10.0));
+            p.rect_filled(r, 1.0, hot_cue_color(c.hot_cue));
+            p.text(r.center(), egui::Align2::CENTER_CENTER, hot_cue_letter(c.hot_cue).to_string(), egui::FontId::monospace(8.0), Color32::BLACK);
+        } else {
+            p.add(egui::Shape::convex_polygon(vec![Pos2::new(x, y - mark), Pos2::new(x, y + mark), Pos2::new(x - mark * 1.1, y)], MEMORY, Stroke::NONE));
+        }
+    }
+    if let Some(cp) = cue_point_s {
+        let y = y_of(cp);
+        let m = mark * 0.75;
+        p.add(egui::Shape::convex_polygon(vec![Pos2::new(rect.left(), y - m), Pos2::new(rect.left(), y + m), Pos2::new(rect.left() + m * 1.3, y)], Color32::from_rgb(0xff, 0xa0, 0x00), Stroke::NONE));
+    }
+    // Grab and drag like a platter: dragging up moves forward in the track.
+    if resp.drag_started() {
+        return DetailInput::ScrubStart;
+    }
+    if resp.drag_stopped() {
+        return DetailInput::ScrubEnd;
+    }
+    if resp.dragged() {
+        let dy = resp.drag_delta().y;
+        return if dy != 0.0 { DetailInput::ScrubBy(-f64::from(dy / px_per_s)) } else { DetailInput::None };
+    }
+    if resp.hovered() {
+        let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+        if scroll.abs() > 0.5 {
+            return DetailInput::Zoom(if scroll > 0.0 { 0.9 } else { 1.0 / 0.9 });
+        }
+    }
+    DetailInput::None
+}
+
+/// The bar counter's text for a deck (rekordbox's Beat Count Display).
+pub fn count_text(count: BeatCount, a: &Analysis, cues: &[Cue], position_s: f64) -> Option<String> {
+    count.text(a, cues, position_s)
 }

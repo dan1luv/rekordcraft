@@ -333,6 +333,16 @@ impl App {
         self.prefs.perf_four
     }
 
+    /// rekordbox's 2Deck / 4Deck Vertical layouts.
+    pub fn perf_vertical(&self) -> bool {
+        self.prefs.perf_vertical && !self.prefs.perf_browse
+    }
+
+    /// rekordbox's Browse layout: the decks' headers and overviews only.
+    pub fn perf_browse(&self) -> bool {
+        self.prefs.perf_browse
+    }
+
     /// Switch between Export and Performance: the leaving mode's decks stop and unload, the
     /// entering mode's tracks load again.
     pub fn set_mode(&mut self, m: Mode) {
@@ -832,15 +842,17 @@ impl App {
             ui.push_id("perf-fx", |ui| fx_rows(ui, fx, u));
         }
         let cfx = Rect::from_min_size(Pos2::new(rect.left(), fx.bottom()), Vec2::new(w, cfx_h));
-        let ctl_locked = !self.ctl.manager.as_ref().is_some_and(|m| m.any_open());
-        let cfx_prefs = &mut self.prefs.perf_cfx;
-        ui.push_id("perf-cfx", |ui| cfx_bar(ui, cfx, u, cfx_prefs, ctl_locked));
+        if cfx_h > 0.0 {
+            let ctl_locked = !self.ctl.manager.as_ref().is_some_and(|m| m.any_open());
+            let cfx_prefs = &mut self.prefs.perf_cfx;
+            ui.push_id("perf-cfx", |ui| cfx_bar(ui, cfx, u, cfx_prefs, ctl_locked));
+        }
 
         // Enlarged waveforms, one lane per deck, with the zoom tools on the left.
         let waves = Rect::from_min_size(Pos2::new(rect.left(), cfx.bottom()), Vec2::new(w, wave_h));
-        if self.prefs.perf_show_mpl {
+        if self.prefs.perf_show_mpl && wave_h > 0.0 {
             ui.push_id("perf-mpl", |ui| self.mpl_panel(ui, waves, u, order));
-        } else {
+        } else if wave_h > 0.0 {
             // As rekordbox's, the lanes take the whole width (the playhead in the middle of the
             // window) and the tools sit over their left end.
             let tools = Rect::from_min_size(waves.min, Vec2::new(24.0 * u, wave_h));
@@ -854,17 +866,26 @@ impl App {
 
         // Decks and the mixer: 1 | mixer | 2, with 3 under 1 and 4 under 2.
         let top = waves.bottom();
-        let mixer = Rect::from_min_size(Pos2::new(rect.left() + deck_w, top), Vec2::new(mixer_w, deck_h * rows));
+        let mut mixer = Rect::from_min_size(Pos2::new(rect.left() + deck_w, top), Vec2::new(mixer_w, deck_h * rows));
+        if self.perf_vertical() {
+            // The column between the decks: the waveforms run down its top (all of it with the
+            // mixer hidden), the mixer under them.
+            let vh = if self.prefs.perf_hide_mixer { mixer.height() } else { sz.vwave_h };
+            let vw = Rect::from_min_size(mixer.min, Vec2::new(mixer_w, vh));
+            ui.push_id("perf-vwaves", |ui| self.perf_vwaves(ui, vw, u, order));
+            mixer.min.y += vh;
+        }
         for &n in order {
             let x = if n % 2 == 1 { rect.left() } else { mixer.right() };
             let y = top + if n >= 3 { deck_h } else { 0.0 };
             let r = Rect::from_min_size(Pos2::new(x, y), Vec2::new(deck_w, deck_h));
             ui.push_id(("perf-deck", n), |ui| self.perf_deck(ui, r, n));
         }
-        let show_mixer = mixer_w > 0.0;
+        let show_mixer = mixer_w > 0.0 && !(self.perf_vertical() && self.prefs.perf_hide_mixer) && !self.perf_browse();
         if show_mixer {
             let locked = !self.ctl.manager.as_ref().is_some_and(|m| m.any_open());
-            ui.push_id("perf-mixer", |ui| perf_mixer(ui, mixer, four, locked));
+            let vertical = self.perf_vertical();
+            ui.push_id("perf-mixer", |ui| if vertical { perf_vmixer(ui, mixer, four, locked) } else { perf_mixer(ui, mixer, four, locked) });
         }
         let bottom = Rect::from_min_size(Pos2::new(rect.left(), mixer.bottom()), Vec2::new(w, bottom_h));
         if sampler_h > 0.0 {
@@ -872,7 +893,9 @@ impl App {
             ui.push_id("perf-sampler", |ui| self.sampler_panel(ui, sr, u));
         }
         let rec = !self.prefs.perf_hide_rec;
-        ui.push_id("perf-bottom", |ui| self.bottom_bar(ui, bottom, show_mixer.then_some(mixer), rec, u));
+        if bottom_h > 0.0 {
+            ui.push_id("perf-bottom", |ui| self.bottom_bar(ui, bottom, show_mixer.then_some(mixer), rec, u));
+        }
         for d in &self.perf.decks {
             if d.player.is_playing() || d.player.is_loading() {
                 ui.ctx().request_repaint();
@@ -894,21 +917,56 @@ impl App {
     fn perf_sizes(&self, w: f32) -> PerfSizes {
         let four = self.perf_four();
         let u = w / 1383.0;
-        let mixer_w = if self.prefs.perf_hide_mixer { 0.0 } else if four { 141.0 * u } else { 85.0 * u };
+        if self.perf_browse() {
+            // rekordbox 7's Browse, measured: decks two across with a 4-unit gap, each only its
+            // header (41 units) and overview; no FX, mixer, bottom bar or waveforms.
+            return PerfSizes {
+                fx_h: 0.0,
+                cfx_h: 0.0,
+                wave_h: 0.0,
+                bottom_h: 0.0,
+                sampler_h: 0.0,
+                mixer_w: 4.0 * u,
+                deck_w: (w - 4.0 * u) / 2.0,
+                deck_h: if four { 74.0 } else { 71.5 } * u,
+                vwave_h: 0.0,
+            };
+        }
+        if self.perf_vertical() {
+            // rekordbox 7's Vertical layouts, measured at 1383 units across: no waveform band;
+            // between the decks a column 193.5 units wide, the waveforms at its top and the
+            // mixer under them.
+            let col_w = 193.5 * u;
+            return PerfSizes {
+                fx_h: if self.prefs.perf_hide_fx { 0.0 } else { 40.0 * u },
+                cfx_h: 18.0 * u,
+                wave_h: if self.prefs.perf_show_mpl { 188.0 * u } else { 0.0 },
+                bottom_h: 30.0 * u,
+                sampler_h: if self.prefs.perf_show_sampler { sampler::HEIGHT * u } else { 0.0 },
+                mixer_w: col_w,
+                deck_w: (w - col_w) / 2.0,
+                deck_h: if four { 160.0 } else { 231.0 } * u,
+                vwave_h: if four { 140.0 } else { 116.0 } * u,
+            };
+        }
+        // Four decks: measured on rekordbox 7 in 4Deck Horizontal (its mixer 148 units across).
+        let mixer_w = if self.prefs.perf_hide_mixer { 0.0 } else if four { 148.0 * u } else { 85.0 * u };
         let deck_w = (w - mixer_w) / 2.0;
         // The deck keeps the height it has beside the mixer.
-        let full_w = (w - if four { 141.0 } else { 85.0 } * u) / 2.0;
+        let full_w = (w - if four { 148.0 } else { 85.0 } * u) / 2.0;
         let deck_h = if four { full_w * 297.0 / 1258.0 } else { full_w * 383.0 / 1430.0 };
         PerfSizes {
             fx_h: if self.prefs.perf_hide_fx { 0.0 } else { 40.0 * u },
             cfx_h: 18.0 * u,
             // The MIX POINT LINK panel takes the waveforms' place and is taller.
-            wave_h: if self.prefs.perf_show_mpl { 188.0 } else if four { 106.0 } else { 110.0 } * u,
+            // rekordbox's lanes: 55 units each for two decks, 38 for four.
+            wave_h: if self.prefs.perf_show_mpl { 188.0 } else if four { 152.0 } else { 110.0 } * u,
             bottom_h: 30.0 * u,
             sampler_h: if self.prefs.perf_show_sampler { sampler::HEIGHT * u } else { 0.0 },
             mixer_w,
             deck_w,
             deck_h,
+            vwave_h: 0.0,
         }
     }
 
@@ -988,7 +1046,7 @@ impl App {
             cue_point,
             looping,
             color,
-            &waveform::GridView { editing: false, marker: None, area: None, count, phrases: false, perf: true, at: 0.5 },
+            &waveform::GridView { editing: false, marker: None, area: None, count, phrases: false, perf: true, at: 0.5, still: None },
             wave.as_deref(),
         );
         // On top: ACTIVE CENSOR's sections shaded grey, and SLICER's range as a cyan band of
@@ -1053,6 +1111,122 @@ impl App {
         }
     }
 
+    /// The Vertical layouts' waveforms: a lane per deck running top to bottom (2 decks: the
+    /// column's halves; 4: lanes 3 1 2 4 over the mixer's strips), a bar counter under each,
+    /// and rekordbox's < zoom RST zoom > and ^ along the top. Measured on rekordbox 7 in a
+    /// column 192 points across.
+    fn perf_vwaves(&mut self, ui: &mut egui::Ui, r: Rect, u: f32, order: &[u8]) {
+        let four = self.perf_four();
+        let s = r.width() / 192.0;
+        let at = |x: f32, y: f32| Pos2::new(r.left() + x * s, r.top() + y * s);
+        ui.painter().rect_filled(r, 0.0, Color32::BLACK);
+        // Lane top, bottom and the counter's line; the playhead is the lanes' middle.
+        let (y0, y1, count_y) = if four { (13.0, 126.0, 131.0) } else { (0.0, 101.0, 107.0) };
+        // Seconds on screen per second of the horizontal close-up's zoom (rekordbox shows
+        // 2 s down a two-deck lane, 4.1 s down a four-deck one, at its default zoom).
+        let k = if four { 0.516 } else { 0.25 };
+        let lanes: Vec<(u8, f32, f32)> = if four {
+            [3u8, 1, 2, 4].iter().enumerate().map(|(j, n)| (*n, 26.5 + 47.2 * j as f32 - 21.0, 26.5 + 47.2 * j as f32 + 21.0)).collect()
+        } else {
+            vec![(1, 2.5, 95.5), (2, 97.5, 189.5)]
+        };
+        let color = self.prefs.wave_color();
+        let count = self.prefs.beat_count;
+        if four {
+            // The lane numbers, dim, under the tools (rekordbox's).
+            for (n, x0, x1) in &lanes {
+                ui.painter().text(at((x0 + x1) / 2.0, 7.6), egui::Align2::CENTER_CENTER, n.to_string(), theme::bold(11.0 * s), Color32::from_gray(0x1c));
+            }
+        }
+        for &(n, x0, x1) in &lanes {
+            if !order.contains(&n) {
+                continue;
+            }
+            let i = usize::from(n - 1);
+            let id = self.perf.decks[i].track;
+            let a = id.and_then(|id| self.analysis_for(id));
+            let cues = id.and_then(|id| self.lib.track(id)).map(|t| t.cues.clone()).unwrap_or_default();
+            let d = &mut self.perf.decks[i];
+            let pos = d.player.scrub_target().unwrap_or_else(|| d.player.position_s());
+            let speed = d.c().rate_ratio.get();
+            let speed = if speed.is_finite() && speed > 0.0 { speed as f32 } else { 1.0 };
+            let lane = Rect::from_min_max(at(x0, y0), at(x1, y1));
+            let looping = d.player.loop_marks();
+            let cue_point = id.map(|_| d.cue_point);
+            let input = waveform::vertical(ui, lane, ui.scope_id().with(("vlane", n)), a.as_deref(), pos, d.visible_s * k * speed, &cues, cue_point, looping, color);
+            if let Some(text) = a.as_deref().filter(|_| d.player.is_ready()).and_then(|a| waveform::count_text(count, a, &cues, pos)) {
+                ui.painter().text(at((x0 + x1) / 2.0, count_y), egui::Align2::CENTER_CENTER, text, theme::bold(7.0 * s), Color32::from_rgb(0x2a, 0x7d, 0xff));
+            }
+            let dur = d.player.duration_s();
+            match input {
+                DetailInput::ScrubStart if d.player.is_ready() => {
+                    d.scrub = Some(d.player.is_playing());
+                    d.player.begin_scrub();
+                }
+                DetailInput::ScrubBy(dt) if d.scrub.is_some() => {
+                    let from = d.player.scrub_target().unwrap_or(pos);
+                    d.player.scrub_to((from + dt).clamp(0.0, dur));
+                }
+                DetailInput::ScrubEnd => {
+                    if let Some(was) = d.scrub.take() {
+                        d.player.end_scrub(was);
+                    }
+                }
+                DetailInput::Zoom(f) => {
+                    let v = (d.visible_s * f).clamp(1.0, 64.0);
+                    for d in &mut self.perf.decks {
+                        d.visible_s = v;
+                    }
+                }
+                _ => {}
+            }
+        }
+        // The playhead, across the whole column.
+        let py = r.top() + (y0 + y1) / 2.0 * s;
+        ui.painter().line_segment([Pos2::new(r.left(), py), Pos2::new(r.right(), py)], Stroke::new(1.0, Color32::from_gray(0x9a)));
+        // The tools.
+        for (x, label, factor) in [(72.5, "+", 0.5f32), (97.6, "RST", 0.0), (122.8, "-", 2.0)] {
+            let c = at(x, 7.0);
+            let resp = ui.interact(Rect::from_center_size(c, Vec2::splat(14.0 * s)), ui.scope_id().with(("vzoom", label)), Sense::click());
+            let col = if resp.hovered() { Color32::WHITE } else { theme::TEXT };
+            let p = ui.painter();
+            if label == "RST" {
+                p.text(c, egui::Align2::CENTER_CENTER, label, theme::bold(6.0 * s), col);
+            } else {
+                let rr = 4.6 * s;
+                p.circle_stroke(c, rr, Stroke::new(1.2, col));
+                p.line_segment([c + Vec2::splat(rr * 0.7), c + Vec2::splat(rr * 1.4)], Stroke::new(1.5, col));
+                p.line_segment([c - Vec2::new(rr * 0.5, 0.0), c + Vec2::new(rr * 0.5, 0.0)], Stroke::new(1.2, col));
+                if label == "+" {
+                    p.line_segment([c - Vec2::new(0.0, rr * 0.5), c + Vec2::new(0.0, rr * 0.5)], Stroke::new(1.2, col));
+                }
+            }
+            if resp.clicked() {
+                for d in &mut self.perf.decks {
+                    d.visible_s = if factor == 0.0 { 8.0 } else { (d.visible_s * factor).clamp(1.0, 64.0) };
+                }
+            }
+        }
+        for (x, right) in [(8.5, false), (187.0, true)] {
+            let c = at(x, 7.0);
+            let resp = ui.interact(Rect::from_center_size(c, Vec2::splat(12.0 * s)), ui.scope_id().with(("vside", right)), Sense::hover());
+            chevron(ui.painter(), c, 3.2 * s, right, if resp.hovered() { Color32::WHITE } else { theme::TEXT });
+            resp.on_hover_text("Not ready yet");
+        }
+        {
+            let b = Rect::from_center_size(at(97.6, 18.0), Vec2::new(14.0 * s, 7.0 * s));
+            let resp = ui.interact(b, ui.scope_id().with("vup"), Sense::hover());
+            ui.painter().rect_filled(b, 1.0, Color32::from_gray(0x33));
+            let c = b.center();
+            let h = 2.2 * s;
+            let col = if resp.hovered() { Color32::WHITE } else { theme::TEXT };
+            ui.painter().line_segment([c + Vec2::new(-h, h * 0.5), c + Vec2::new(0.0, -h * 0.5)], Stroke::new(1.2, col));
+            ui.painter().line_segment([c + Vec2::new(0.0, -h * 0.5), c + Vec2::new(h, h * 0.5)], Stroke::new(1.2, col));
+            resp.on_hover_text("Not ready yet");
+        }
+        let _ = u;
+    }
+
     /// One deck, as rekordbox draws it: the header (artwork, title, artist, BPM, key, times,
     /// KEY SYNC, BEAT SYNC, MASTER), the overview, then pads, the loop block, CUE and PLAY, the
     /// jog and SLIP / Q / MT. The right-hand decks have the pads and loop block on the outside.
@@ -1076,13 +1250,27 @@ impl App {
 
         // Unit grids: x in 1430 units across the deck; the header, overview and the lower part
         // have their own heights (rekordbox's 4Deck layout is flatter).
-        let (head_u, ov_u, low_u) = if four { (65.0, 50.0, 182.0) } else { (90.0, 73.0, 220.0) };
+        // Vertical layouts (rekordbox 7, measured): the header 39 points and the overview 33
+        // in both, the lower part 158 for two decks and 87 for four.
+        let browse = self.perf_browse();
+        let (head_u, ov_u, low_u) = if browse { (41.0, 30.5, 0.0) } else { match (self.perf_vertical(), four) {
+            (true, true) => (39.3, 33.3, 87.0),
+            (true, false) => (39.3, 33.3, 158.0),
+            (false, true) => (65.0, 50.0, 182.0),
+            (false, false) => (90.0, 73.0, 220.0),
+        } };
         let sum = head_u + ov_u + low_u;
         let sx = r.width() / 1430.0;
         let hy = r.height() * head_u / sum;
         let oy = r.height() * ov_u / sum;
         let ly = r.height() * low_u / sum;
-        let head = Grid { o: r.min, sx, sy: hy / 90.0 };
+        // 4Deck Vertical: the header is as tall as two decks' but its contents are smaller (82 %,
+        // centred), as rekordbox's.
+        let head = if self.perf_vertical() && four {
+            Grid { o: r.min + Vec2::new(0.0, hy * 0.09), sx, sy: hy * 0.82 / 90.0, warp: None }
+        } else {
+            Grid { o: r.min, sx, sy: hy / 90.0, warp: None }
+        };
         let ov = Rect::from_min_size(Pos2::new(r.left() + 4.0 * sx, r.top() + hy), Vec2::new(r.width() - 8.0 * sx, oy - 2.0 * sx));
         // The phrases under the overview, as rekordbox's (when the track has them).
         let phrases = a.as_ref().is_some_and(|a| a.phrases.is_some()) && loaded;
@@ -1092,7 +1280,12 @@ impl App {
         } else {
             (ov, None)
         };
-        let low = Grid { o: Pos2::new(r.left(), r.top() + hy + oy), sx, sy: ly / 220.0 };
+        // 2Deck Vertical: one column of pads, the rest moved left.
+        let one_col = self.perf_vertical() && !four;
+        let low = Grid { o: Pos2::new(r.left(), r.top() + hy + oy), sx, sy: (ly / 220.0).max(1e-3), warp: one_col.then_some(right) };
+        // The row under the pads (the pad mode and its buttons): lower in 2Deck Vertical.
+        let (dy0, dy1) = if one_col { (187.0, 205.0) } else { (172.0, 204.0) };
+        let row_y = |y: f32| if one_col { 187.0 + (y - 172.0) * 18.0 / 32.0 } else { y };
         let hs = head.s();
         let ls = low.s();
         {
@@ -1161,6 +1354,15 @@ impl App {
             let dim = Color32::from_gray(if loaded { 0x80 } else { 0x44 });
             let main = if !loaded { dim } else if warn { RED } else { Color32::WHITE };
             p.text(head.p(1020.0, 62.0), egui::Align2::RIGHT_CENTER, format!("-{}", clock_t(left)), egui::FontId::proportional(24.0 * hs), main);
+            if browse && loaded {
+                // Browse has no jog: the BPM and the tempo stand over the times, grey (rekordbox).
+                let bpm = c.bpm.get();
+                let file = c.file_bpm.get();
+                let pct = if file > 0.0 { (bpm / file - 1.0) * 100.0 } else { 0.0 };
+                let grey = Color32::from_gray(0x80);
+                p.text(head.p(1031.0, 31.0), egui::Align2::RIGHT_CENTER, format!("{bpm:.2}"), egui::FontId::proportional(19.0 * hs), grey);
+                p.text(head.p(1125.0, 31.0), egui::Align2::RIGHT_CENTER, format!("{pct:.1}%"), egui::FontId::proportional(19.0 * hs), grey);
+            }
             p.text(head.p(1030.0, 62.0), egui::Align2::LEFT_CENTER, clock_t(pos), egui::FontId::proportional(24.0 * hs), dim);
         }
         // KEY SYNC and the key shift under it.
@@ -1237,6 +1439,13 @@ impl App {
             }
         }
 
+        // Browse: the header and the overview are all.
+        if browse {
+            if let Some(id) = dropped {
+                self.perf_load(n, id);
+            }
+            return;
+        }
         // ---- lower part. Positions for the left-hand decks; right-hand decks mirror the pads,
         // the loop block and the side column.
         let mx = |x0: f32, x1: f32| if right { (1430.0 - x1, 1430.0 - x0) } else { (x0, x1) };
@@ -1337,7 +1546,17 @@ impl App {
         }
         // The 16 pads, A–P in four columns, two shown; they scroll sideways smoothly (the wheel,
         // a swipe or the bar under them), as rekordbox's.
-        let area = if grid4 { low.r(pads_x0, 18.0, g4_x1, 163.0) } else { low.r(pads_x0, 20.0, pads_x1, 150.0) };
+        // 2Deck Vertical's LIST Display: one column of eight rows (A–H, then I–P) that scrolls
+        // down, rows 22.4 units apart from 9.8 (rekordbox 7, measured).
+        let one_list = one_col && !grid4;
+        let (row0, row_dy, row_h) = (9.8f32, 22.4f32, 20.0f32);
+        let area = if grid4 {
+            low.r(pads_x0, 18.0, g4_x1, 163.0)
+        } else if one_list {
+            low.r(pads_x0, row0, pads_x1, row0 + 8.0 * row_dy - (row_dy - row_h))
+        } else {
+            low.r(pads_x0, 20.0, pads_x1, 150.0)
+        };
         let pad_mode = mode != PadMode::MemoryCue && !keys;
         // The modes that page rather than scroll with a controller.
         let paged = grid4 && matches!(mode, PadMode::BeatJump | PadMode::KeyShift);
@@ -1345,7 +1564,13 @@ impl App {
             let d = ui.input(|inp| inp.smooth_scroll_delta);
             let px = -(d.x + d.y);
             if px != 0.0 {
-                let step_px = if grid4 { low.r(0.0, 0.0, 1.0, 75.0).height() } else { low.r(0.0, 0.0, col_w + 4.0, 1.0).width() };
+                let step_px = if grid4 {
+                    low.r(0.0, 0.0, 1.0, 75.0).height()
+                } else if one_list {
+                    low.r(0.0, 0.0, 1.0, 4.0 * row_dy).height()
+                } else {
+                    low.r(0.0, 0.0, col_w + 4.0, 1.0).width()
+                };
                 let sc = &mut self.perf.decks[i].pad_scroll;
                 *sc = (*sc + px / step_px).clamp(0.0, pad_cols(mode) as f32 - 2.0);
             }
@@ -1392,6 +1617,15 @@ impl App {
                 PadMode::KeyShift => (0..8).filter(|s| KEY_SHIFT_CTL[pages[1]][*s].is_some()).map(|s| (s, g4(s, 0.0))).collect(),
                 _ => (first..(first + 3).min(cols)).flat_map(|row| (0..4).map(move |col| row * 4 + col)).map(|k| (k, g4(k, scroll))).collect(),
             }
+        } else if one_list {
+            let ks: Vec<usize> = if fixed8 { (0..8).collect() } else { (first * 4..((first + 3).min(cols)) * 4).collect() };
+            let off = if fixed8 { 0.0 } else { scroll * 4.0 };
+            ks.into_iter()
+                .map(|k| {
+                    let y0 = row0 + (k as f32 - off) * row_dy;
+                    (k, low.r(pads_x0, y0, pads_x1, y0 + row_h))
+                })
+                .collect()
         } else if fixed8 {
             (0..8).map(|k| (k, low.r(pads_x0 + (k / 4) as f32 * (col_w + 4.0), 20.0 + (k % 4) as f32 * 35.0, pads_x0 + (k / 4) as f32 * (col_w + 4.0) + col_w, 50.0 + (k % 4) as f32 * 35.0))).collect()
         } else {
@@ -1816,7 +2050,7 @@ impl App {
             let x0 = if right { pads_x0 } else { pads_x1 - 83.0 };
             for (n, label) in ["<", ">"].into_iter().enumerate() {
                 let bx = x0 + n as f32 * 44.0;
-                let r = low.r(bx, 175.0, bx + 39.0, 201.0);
+                let r = low.r(bx, row_y(175.0), bx + 39.0, row_y(201.0));
                 let page = self.perf.decks[i].pad_page[slot];
                 let can = live && if n == 0 { page > 0 } else { page < last };
                 let resp = flat(ui, r, ui.scope_id().with(("pad-page", n)), &[label], !can, Look::Box(Color32::from_gray(0x5a)), 14.0 * ls);
@@ -1838,6 +2072,19 @@ impl App {
                     let f = ((pt.y - bar.top() - h / 2.0) / (bar.height() - h)).clamp(0.0, 1.0);
                     self.perf.decks[i].pad_scroll = f * max;
                 }
+            }
+        } else if one_list && !keys && !matches!(mode, PadMode::MemoryCue | PadMode::Slicer | PadMode::SeqCall | PadMode::Censor) {
+            // 2Deck Vertical: a thin bar beside the pads (on the jog's side), eight rows long.
+            let (bx0, bx1) = if right { (pads_x0 - 6.0, pads_x0 - 2.0) } else { (pads_x1 + 2.0, pads_x1 + 6.0) };
+            let bar = low.r(bx0, row0, bx1, row0 + 8.0 * row_dy - (row_dy - row_h));
+            let max = cols as f32 - 2.0;
+            let h = bar.height() * 2.0 / cols as f32;
+            let y = bar.top() + (bar.height() - h) * scroll / max;
+            ui.painter().rect_filled(Rect::from_min_size(Pos2::new(bar.left(), y), Vec2::new(bar.width(), h)), 1.0, Color32::from_gray(0x70));
+            let resp = ui.interact(bar.expand2(Vec2::new(3.0 * ls, 0.0)), ui.scope_id().with("bank"), Sense::click_and_drag());
+            if let Some(pt) = resp.interact_pointer_pos().filter(|_| resp.clicked() || resp.dragged()) {
+                let f = ((pt.y - bar.top() - h / 2.0) / (bar.height() - h)).clamp(0.0, 1.0);
+                self.perf.decks[i].pad_scroll = f * max;
             }
         } else if !matches!(mode, PadMode::MemoryCue | PadMode::Slicer | PadMode::SeqCall | PadMode::Censor) {
             // The page bar under the pads: A–H or I–P.
@@ -1874,7 +2121,7 @@ impl App {
         let mode_w = if grid4 { ui.painter().layout_no_wrap(mode.label().to_string(), theme::bold(14.0 * ls), Color32::WHITE).size().x / ls + 54.0 } else { 150.0 };
         {
             let (x0, x1) = if right { (pads_x1 - mode_w, pads_x1) } else { (pads_x0, pads_x0 + mode_w) };
-            let dd = low.r(x0, 172.0, x1, 204.0);
+            let dd = low.r(x0, dy0, x1, dy1);
             let mut cu = ui.new_child(egui::UiBuilder::new().max_rect(dd));
             let btn = egui::Button::new("").fill(BTN).corner_radius(2.0).min_size(dd.size());
             let mut pick = None;
@@ -1992,13 +2239,13 @@ impl App {
         // PAD FX: the settings gear beside the pad mode, and the banks 1 and 2 at the far end.
         if mode == PadMode::PadFx {
             let x = if right { pads_x1 - mode_w - 8.0 - 30.0 } else { pads_x0 + mode_w + 8.0 };
-            let gear = low.r(x, 172.0, x + 30.0, 204.0);
+            let gear = low.r(x, dy0, x + 30.0, dy1);
             flat(ui, gear, ui.scope_id().with("padfx-gear"), &[""], false, Look::Fill, 12.0 * ls).on_hover_text("PAD FX settings are not ready yet");
             draw_gear(ui.painter(), gear.center(), 7.0 * ls, Color32::WHITE);
             let x0 = if right { pads_x0 } else { pads_x1 - 2.0 * 54.0 - 4.0 };
             for (n, bank) in [1u8, 2].into_iter().enumerate() {
                 let bx = x0 + n as f32 * 58.0;
-                let r = low.r(bx, 174.0, bx + 54.0, 202.0);
+                let r = low.r(bx, row_y(174.0), bx + 54.0, row_y(202.0));
                 let on = self.perf.decks[i].padfx_bank == bank;
                 let resp = flat(ui, r, ui.scope_id().with(("padfx-bank", bank)), &[&bank.to_string()], on, Look::Fill, 13.0 * ls).on_hover_text(format!("PAD FX{bank}"));
                 if resp.clicked() {
@@ -2010,7 +2257,7 @@ impl App {
         // pads play, beside the pad mode, as rekordbox's.
         if mode == PadMode::Keyboard {
             let x = if right { pads_x1 - mode_w - 8.0 - 30.0 } else { pads_x0 + mode_w + 8.0 };
-            let gear = low.r(x, 172.0, x + 30.0, 204.0);
+            let gear = low.r(x, dy0, x + 30.0, dy1);
             let editing = self.perf.decks[i].key_edit;
             let gresp = flat(ui, gear, ui.scope_id().with("key-edit"), &[""], editing, Look::Fill, 12.0 * ls).on_hover_text("KEYBOARD Edit button: Set or select a Hot Cue to use in a KEYBOARD function");
             draw_gear(ui.painter(), gear.center(), 7.0 * ls, if editing { Color32::BLACK } else { Color32::WHITE });
@@ -2018,7 +2265,7 @@ impl App {
                 self.perf.decks[i].key_edit = !editing;
             }
             let x2 = if right { x - 12.0 - 70.0 } else { x + 30.0 + 12.0 };
-            let dd = low.r(x2, 172.0, x2 + 70.0, 204.0);
+            let dd = low.r(x2, dy0, x2 + 70.0, dy1);
             let cue = keyboard_cue(self.perf.decks[i].key_cue, c);
             let resp = ui.interact(dd, ui.scope_id().with("key-cue"), Sense::click()).on_hover_text("Select a Hot Cue used in a KEYBOARD function");
             let p = ui.painter();
@@ -2056,13 +2303,18 @@ impl App {
                 self.perf.decks[i].key_cue = Some(h);
             }
         }
+        // 2Deck Vertical moves the middle column's parts (rekordbox 7, measured): the loop
+        // block and INT keep their order, squeezed down to 62 %, under a higher top; CUE and
+        // PLAY likewise, lower down.
+        let vy = |y: f32| if one_col { 0.62 * y + 23.1 } else { y };
+        let vcue = |y: f32| if one_col { 0.62 * y + 54.5 } else { y };
         // Loop block: size (click: loop that many beats), halve / double, AUTO / MANUAL.
         {
             let (lx0, lx1) = mx(944.0, 1059.0);
             let manual = self.perf.decks[i].manual_loop;
             let looping = c.loop_enabled.get_bool();
             let size = c.beatloop_size.get();
-            let box_r = low.r(lx0, 20.0, lx1, 72.0);
+            let box_r = low.r(lx0, vy(20.0), lx1, vy(72.0));
             let label = if manual { if looping { "EXIT".to_string() } else { "RELOOP".to_string() } } else { beats_label(size) };
             let resp = flat(ui, box_r, ui.scope_id().with("loopsize"), &[&label], looping, Look::Box(LOOP), if manual { 13.0 * ls } else { 19.0 * ls });
             if resp.clicked() {
@@ -2071,8 +2323,8 @@ impl App {
                 press(ctrl, false);
             }
             let half = (lx1 - lx0 - 5.0) / 2.0;
-            let a = low.r(lx0, 77.0, lx0 + half, 129.0);
-            let b = low.r(lx1 - half, 77.0, lx1, 129.0);
+            let a = low.r(lx0, vy(77.0), lx0 + half, vy(129.0));
+            let b = low.r(lx1 - half, vy(77.0), lx1, vy(129.0));
             if manual {
                 // Lit while adjusting that point with the jog (pressed during a loop).
                 let adjust = c.loop_adjust.get();
@@ -2086,8 +2338,8 @@ impl App {
                     chevron(ui.painter(), rr.center(), 6.0 * ls, fwd, Color32::WHITE);
                 }
             }
-            let au = low.r(lx0, 137.0, lx0 + half, 165.0);
-            let ma = low.r(lx1 - half, 137.0, lx1, 165.0);
+            let au = low.r(lx0, vy(137.0), lx0 + half, vy(165.0));
+            let ma = low.r(lx1 - half, vy(137.0), lx1, vy(165.0));
             if flat(ui, au, ui.scope_id().with("au"), &["AU"], !manual, Look::Outline(theme::ACCENT), 13.0 * ls).on_hover_text("Auto beat loop").clicked() {
                 self.perf.decks[i].manual_loop = false;
             }
@@ -2100,7 +2352,7 @@ impl App {
         let playing = c.play.get_bool();
         {
             let rr = 30.0 * ls;
-            let cue_c = low.p(cue_x, 96.0);
+            let cue_c = low.p(cue_x, vcue(96.0));
             let resp = ui.interact(Rect::from_center_size(cue_c, Vec2::splat(rr * 2.0)), ui.scope_id().with("cue"), Sense::click_and_drag());
             held(ui, &resp, ui.scope_id().with("cue"), &c.cue_default);
             let p = ui.painter();
@@ -2112,7 +2364,7 @@ impl App {
             let tc = if loaded { Color32::WHITE } else { CUE_DIM };
             p.text(cue_c, egui::Align2::CENTER_CENTER, "CUE", theme::bold(13.0 * ls), tc);
 
-            let play_c = low.p(cue_x, 175.0);
+            let play_c = low.p(cue_x, vcue(175.0));
             let resp = ui.interact(Rect::from_center_size(play_c, Vec2::splat(rr * 2.0)), ui.scope_id().with("play"), Sense::click());
             if resp.clicked() {
                 e().set(&c.play, if playing { 0.0 } else { 1.0 });
@@ -2128,7 +2380,7 @@ impl App {
         // INT: the deck's control mode. Only INTERNAL here (no DVS): ABSOLUTE and RELATIVE are
         // locked, as rekordbox shows them without a DVS licence.
         {
-            let ir = low.r(cue_x - 37.0, 20.0, cue_x + 37.0, 47.0);
+            let ir = low.r(cue_x - 37.0, vy(20.0), cue_x + 37.0, vy(47.0));
             let mut cu = ui.new_child(egui::UiBuilder::new().max_rect(ir));
             let btn = egui::Button::new("").fill(BTN).corner_radius(2.0).min_size(ir.size());
             egui::containers::menu::MenuButton::from_button(btn).ui(&mut cu, |ui| {
@@ -2147,7 +2399,9 @@ impl App {
             label_chevron(ui, ir, "INT", theme::bold(13.0 * ls), false, 8.0 * ls, 8.0 * ls);
         }
         // Jog: platter ring with the rotation marker, BPM, tempo and range in the centre.
-        self.jog(ui, low.p(jog_x, 112.0), 92.0 * ls, i, loaded, pos, dur, ls);
+        // 2Deck Vertical's jog is larger (129 units across against 92) and higher.
+        let (jog_y, jog_k) = if one_col { (103.0, 129.0 / 92.0) } else { (112.0, 1.0) };
+        self.jog(ui, low.p(jog_x, jog_y), 92.0 * ls * jog_k, i, loaded, pos, dur, ls * jog_k);
         // SLIP, Q and MT.
         {
             let (x0, x1) = slip_x;
@@ -2155,7 +2409,7 @@ impl App {
             // KeyResetButton): plain text; a click takes the key back to the track's.
             let shifted = loaded && c.p.pitch_adjust.get().round() != 0.0;
             if shifted {
-                let r = low.r(x0, 168.0, x1, 210.0);
+                let r = if one_col { low.r(x0, 157.0, x1, 186.0) } else { low.r(x0, 168.0, x1, 210.0) };
                 let resp = ui.interact(r, ui.scope_id().with("key-reset"), Sense::click()).on_hover_text("KEY RESET: back to the track's own key");
                 let col = if resp.hovered() { Color32::WHITE } else { Color32::from_gray(0xe0) };
                 let p = ui.painter();
@@ -2166,7 +2420,11 @@ impl App {
                     e().set(&c.p.pitch_adjust, 0.0);
                 }
             }
-            let rows: &[(f32, f32, &str, &Control)] = &[(20.0, 47.0, "SLIP", &c.p.slip_enabled), (66.0, 96.0, "Q", &c.quantize), (175.0, 205.0, "MT", &c.keylock)];
+            let rows: &[(f32, f32, &str, &Control)] = if one_col {
+                &[(34.0, 52.0, "SLIP", &c.p.slip_enabled), (63.0, 81.5, "Q", &c.quantize), (163.5, 182.0, "MT", &c.keylock)]
+            } else {
+                &[(20.0, 47.0, "SLIP", &c.p.slip_enabled), (66.0, 96.0, "Q", &c.quantize), (175.0, 205.0, "MT", &c.keylock)]
+            };
             for &(y0, y1, label, ctrl) in rows.iter().filter(|r| !(shifted && r.2 == "MT")) {
                 let tip = match label {
                     "SLIP" => "Slip: the track runs on underneath loops, scratches and hot cues",
@@ -2659,7 +2917,10 @@ impl App {
         let lab = egui::FontId::proportional(8.5 * u);
         // Headphones and the crossfader belong to the mixer panel.
         if let Some(mixer) = mixer {
-        let x = mixer.left();
+        // rekordbox keeps these in one place whatever the layout: measured from the middle of
+        // the window (the two-deck mixer's left edge, 42.5 units left of it).
+        let x = r.center().x - 42.5 * u;
+        let _ = mixer;
         // Locked without a controller, as rekordbox: dim labels, knobs without pointers.
         let locked = !self.ctl.manager.as_ref().is_some_and(|m| m.any_open());
         let dim = Color32::from_gray(if locked { 0x50 } else { 0x80 });
@@ -2682,7 +2943,8 @@ impl App {
         // Crossfader under the mixer.
         // rekordbox's crossfader and assign buttons sit 3 points below the bar's middle.
         let xy = cy + 3.0 * u;
-        let xf = Rect::from_center_size(Pos2::new(mixer.center().x, xy), Vec2::new(mixer.width().min(160.0 * u) - 8.0 * u, 20.0 * u));
+        // 77 units across in every layout (rekordbox 7, measured).
+        let xf = Rect::from_center_size(Pos2::new(r.center().x, xy), Vec2::new(77.0 * u, 20.0 * u));
         // Without a controller rekordbox locks the crossfader too: the track only, centred, no
         // assign buttons, every deck back to its default side.
         if locked {
@@ -2877,17 +3139,32 @@ impl App {
         }
     }
 
-    /// The top bar's layout switch in Performance mode, as rekordbox's: 2 or 4 decks.
+    /// The top bar's layout switch in Performance mode, as rekordbox's: 2 or 4 decks,
+    /// Horizontal or Vertical.
     pub fn perf_layout_menu(&mut self, ui: &mut egui::Ui) {
         let four = self.perf_four();
+        let vertical = self.perf_vertical();
+        let browse = self.perf_browse();
         let (resp, painter) = ui.allocate_painter(Vec2::new(34.0, 18.0), Sense::hover());
         let r = resp.rect;
-        // Lines for decks, then a chevron.
+        // Lines for decks (across for Horizontal, upright for Vertical), then a chevron.
         let lines = if four { 4 } else { 2 };
         let icon = Rect::from_min_size(r.min + Vec2::new(0.0, 4.0), Vec2::new(16.0, 10.0));
-        for k in 0..lines {
-            let y = icon.top() + icon.height() * (k as f32 + 0.5) / lines as f32;
-            painter.line_segment([Pos2::new(icon.left(), y), Pos2::new(icon.right(), y)], Stroke::new(1.5, theme::TEXT));
+        if browse {
+            // A window: a frame with a bar along its top.
+            let w = icon.expand2(Vec2::new(0.0, 1.0));
+            painter.rect_stroke(w, 0.0, Stroke::new(1.3, theme::TEXT), egui::StrokeKind::Inside);
+            painter.line_segment([Pos2::new(w.left(), w.top() + 3.0), Pos2::new(w.right(), w.top() + 3.0)], Stroke::new(1.3, theme::TEXT));
+        }
+        for k in (0..lines).filter(|_| !browse) {
+            if vertical {
+                let w = if four { 10.0 } else { 6.0 };
+                let x = icon.center().x - w / 2.0 + w * k as f32 / (lines - 1) as f32;
+                painter.line_segment([Pos2::new(x, icon.top() - 1.0), Pos2::new(x, icon.bottom() + 1.0)], Stroke::new(1.5, theme::TEXT));
+            } else {
+                let y = icon.top() + icon.height() * (k as f32 + 0.5) / lines as f32;
+                painter.line_segment([Pos2::new(icon.left(), y), Pos2::new(icon.right(), y)], Stroke::new(1.5, theme::TEXT));
+            }
         }
         chevron_down(&painter, Pos2::new(r.right() - 8.0, r.center().y), 3.5, theme::TEXT);
         let mut pick = None;
@@ -2896,14 +3173,22 @@ impl App {
         egui::containers::menu::MenuButton::from_button(b).ui(&mut cu, |ui| {
             ui.set_min_width(150.0);
             theme::rb_menu_style(ui);
-            for (f, label) in [(false, "2Deck Horizontal"), (true, "4Deck Horizontal")] {
-                if theme::menu_tick(ui, f == four, true, label) {
-                    pick = Some(f);
+            for (f, v, label) in [(false, false, "2Deck Horizontal"), (false, true, "2Deck Vertical"), (true, false, "4Deck Horizontal"), (true, true, "4Deck Vertical")] {
+                if theme::menu_tick(ui, !browse && f == four && v == vertical, true, label) {
+                    pick = Some((f, v));
                     ui.close();
                 }
             }
+            // Browse keeps the deck count chosen before.
+            if theme::menu_tick(ui, browse, true, "Browse") {
+                self.prefs.perf_browse = true;
+                self.save_prefs();
+                ui.close();
+            }
         });
-        if let Some(four) = pick {
+        if let Some((four, vertical)) = pick {
+            self.prefs.perf_browse = false;
+            self.prefs.perf_vertical = vertical;
             if !four {
                 // Decks 3 and 4 leave the screen: they stop.
                 for d in &self.perf.decks[2..] {
@@ -2927,6 +3212,8 @@ struct PerfSizes {
     mixer_w: f32,
     deck_w: f32,
     deck_h: f32,
+    /// Vertical layouts: the height of the waveforms over the mixer.
+    vwave_h: f32,
 }
 
 impl App {
@@ -2935,6 +3222,8 @@ impl App {
     /// sampler have no panel yet.
     pub fn perf_panel_icons(&mut self, ui: &mut egui::Ui) {
         let pr = &self.prefs;
+        // Browse has none of these panels: rekordbox greys the icons out.
+        let off = self.perf_browse();
         for (k, tip, on) in [
             (0, "Show/Hide FX panel", !pr.perf_hide_fx),
             (1, "Show/Hide MIX POINT LINK panel", pr.perf_show_mpl),
@@ -2943,11 +3232,11 @@ impl App {
             (4, "Show/Hide Rec panel", !pr.perf_hide_rec),
         ] {
             // rekordbox's 20-point icons: blue when the panel shows, dark grey when not.
-            let (resp, p) = ui.allocate_painter(Vec2::new(20.0, 20.0), Sense::click());
+            let (resp, p) = ui.allocate_painter(Vec2::new(20.0, 20.0), if off { Sense::hover() } else { Sense::click() });
             let r = resp.rect;
-            let fill = if on { theme::ACCENT } else if resp.hovered() { Color32::from_gray(0x3a) } else { Color32::from_gray(0x2a) };
+            let fill = if off { Color32::TRANSPARENT } else if on { theme::ACCENT } else if resp.hovered() { Color32::from_gray(0x3a) } else { Color32::from_gray(0x2a) };
             p.rect_filled(r, 2.0, fill);
-            let w = Color32::WHITE;
+            let w = if off { Color32::from_gray(0x50) } else { Color32::WHITE };
             let c = r.center();
             match k {
                 0 => {
@@ -2984,7 +3273,7 @@ impl App {
                     p.circle_filled(c, 3.8, w);
                 }
             }
-            if resp.on_hover_text(tip).clicked() {
+            if !off && resp.on_hover_text(tip).clicked() {
                 let p = &mut self.prefs;
                 match k {
                     0 => p.perf_hide_fx ^= true,
@@ -3012,10 +3301,34 @@ struct Grid {
     o: Pos2,
     sx: f32,
     sy: f32,
+    /// A deck's lower part in 2Deck Vertical: x bent piecewise (rekordbox's pads are narrower
+    /// there and the loop block, CUE / PLAY and the jog move left), mirrored for the right-hand
+    /// decks.
+    warp: Option<bool>,
+}
+
+/// 2Deck Vertical's lower part against 2Deck Horizontal's, in 1430 units across (rekordbox 7,
+/// measured): the side column stays, the pads end at 823 instead of 925 and the rest spreads
+/// over what is left.
+const V2_WARP: [(f32, f32); 5] = [(0.0, 0.0), (46.0, 46.0), (64.0, 70.0), (925.0, 823.0), (1430.0, 1430.0)];
+
+fn warp_x(x: f32) -> f32 {
+    for w in V2_WARP.windows(2) {
+        let ((a0, b0), (a1, b1)) = (w[0], w[1]);
+        if x <= a1 {
+            return b0 + (x - a0) * (b1 - b0) / (a1 - a0);
+        }
+    }
+    x
 }
 
 impl Grid {
     fn p(&self, x: f32, y: f32) -> Pos2 {
+        let x = match self.warp {
+            Some(false) => warp_x(x),
+            Some(true) => 1430.0 - warp_x(1430.0 - x),
+            None => x,
+        };
         Pos2::new(self.o.x + x * self.sx, self.o.y + y * self.sy)
     }
 
@@ -3220,7 +3533,7 @@ fn fx_rows(ui: &mut egui::Ui, r: Rect, u: f32) {
     let p = ui.painter().clone();
     p.rect_filled(r, 0.0, DECK_BG);
     p.line_segment([r.left_bottom(), r.right_bottom()], Stroke::new(1.0, Color32::BLACK));
-    let g = Grid { o: r.min, sx: u, sy: u };
+    let g = Grid { o: r.min, sx: u, sy: u, warp: None };
     let y1 = 10.0;
     let y2 = 29.0;
     let small = theme::bold(7.0 * u);
@@ -3588,29 +3901,33 @@ fn perf_mixer(ui: &mut egui::Ui, r: Rect, four: bool, locked: bool) {
     let strips: &[u8] = if four { &[3, 1, 2, 4] } else { &[1, 2] };
     // Unit grids measured on rekordbox: 180 × 383 for two channels, 280 × 594 for four.
     let (uw, uh) = if four { (280.0, 594.0) } else { (180.0, 383.0) };
-    let g = Grid { o: r.min, sx: r.width() / uw, sy: r.height() / uh };
+    let g = Grid { o: r.min, sx: r.width() / uw, sy: r.height() / uh, warp: None };
     let s = g.s();
-    let pitch = uw / strips.len() as f32;
+    // rekordbox's four strips are 64 units apart, 2.5 right of the middle; two fill their halves.
+    let pitch = if four { 64.0 } else { uw / strips.len() as f32 };
+    let first = if four { uw / 2.0 + 2.5 - 1.5 * pitch } else { pitch / 2.0 };
     // Two channels measured again on rekordbox 7 at 1440 points: knobs 29 units across, the
     // labels 17 units high in white, CUE 52 × 26, the fader cap 48 wide.
     let (knobs, cue_y, fader) = if four {
-        ([60.0, 120.0, 177.0, 235.0], 296.0, (335.0, 575.0))
+        // Measured on rekordbox 7 (4Deck Horizontal): knobs 62.5 units apart, the fader from
+        // 346.5 to 549.5.
+        ([67.5, 130.0, 192.5, 255.0], 296.0, (346.5, 549.5))
     } else {
         // Measured again with a DDJ-RB connected (the mixer is live only then): rows 56
         // units apart, CUE and fader lower.
         ([32.5, 88.0, 143.5, 200.0], 263.5, (285.0, 381.0))
     };
-    let label_dy = if four { 21.0 } else { 24.0 };
+    let label_dy = if four { 22.0 } else { 24.0 };
     // Sizes follow the width: our two-channel mixer is shorter than rekordbox's (the decks are),
     // and with the smaller scale its parts came out too small.
     let s = if four { s } else { g.sx };
-    let (knob_r, label_size, cue_size, cue_font, fader_half) = if four { (11.0, 10.5, (34.0, 22.0), 11.0, 16.0) } else { (14.5, 14.0, (52.0, 26.0), 14.0, 24.0) };
+    let (knob_r, label_size, cue_size, cue_font, fader_half) = if four { (15.0, 13.0, (34.0, 22.0), 11.0, 22.0) } else { (14.5, 14.0, (52.0, 26.0), 14.0, 24.0) };
     for (k, &n) in strips.iter().enumerate() {
         let c = e().deck(rekordcraft_engine::Channel::Deck(n));
         // rekordbox's two strips sit 2.5 units in from the middle of their halves.
-        let cx = pitch * (k as f32 + 0.5) + if four { 0.0 } else if k == 0 { 2.5 } else { -2.5 };
+        let cx = first + pitch * k as f32 + if four { 0.0 } else if k == 0 { 2.5 } else { -2.5 };
         if four {
-            ui.painter().text(g.p(cx, 20.0), egui::Align2::CENTER_CENTER, n.to_string(), theme::bold(13.0 * s), Color32::WHITE);
+            ui.painter().text(g.p(cx, 25.5), egui::Align2::CENTER_CENTER, n.to_string(), theme::bold(19.0 * s), Color32::WHITE);
         }
         let controls: [(&Arc<Control>, &str); 4] = [(&c.pregain, "TRIM"), (&c.eq[2], "HIGH"), (&c.eq[1], "MID"), (&c.eq[0], "LOW")];
         if locked {
@@ -3627,7 +3944,11 @@ fn perf_mixer(ui: &mut egui::Ui, r: Rect, four: bool, locked: bool) {
             let kill = (j > 0).then(|| &c.eq_kill[3 - j]);
             let killed = kill.is_some_and(|k| k.get_bool());
             if locked {
-                open_ring(ui.painter(), kc, knob_r * s, Color32::from_gray(0x30), None);
+                // Locked, rekordbox keeps TRIM's white pointer (at the top) and draws only
+                // the rings of the EQ knobs.
+                // Four channels: the rings are fainter (8 levels above the panel, measured).
+                let ring = Color32::from_gray(if four { 0x2b } else { 0x30 });
+                open_ring(ui.painter(), kc, knob_r * s, ring, (j == 0).then_some(Color32::WHITE));
             } else if killed {
                 // rekordbox dims the knob: its pointer goes grey and stays put.
                 let r = knob_r * s;
@@ -3655,7 +3976,7 @@ fn perf_mixer(ui: &mut egui::Ui, r: Rect, four: bool, locked: bool) {
         }
         // Level meter along the channel's inner edge.
         let mxp = if four { cx - 28.0 } else if k == 0 { cx + 32.0 } else { cx - 32.0 };
-        let (top, bot) = if four { (9.0, 7.0) } else { (17.5, 8.0) };
+        let (top, bot) = if four { (17.0, 17.0) } else { (17.5, 8.0) };
         let vu = g.r(mxp - 1.5, knobs[0] - top, mxp + 1.5, knobs[3] + label_dy + bot);
         if locked {
             ui.painter().line_segment([vu.center_top(), vu.center_bottom()], Stroke::new(1.5, Color32::from_gray(0x40)));
@@ -3674,6 +3995,68 @@ fn perf_mixer(ui: &mut egui::Ui, r: Rect, four: bool, locked: bool) {
             press(&c.pfl, true);
         }
         vfader(ui, g.r(cx - fader_half, fader.0, cx + fader_half, fader.1), &c.volume, true, false);
+    }
+}
+
+/// (x, y, y) in a mixer strip: a knob's centre and its label, or a fader's or meter's ends.
+type Spot = (f32, f32, f32);
+
+/// The Vertical layouts' mixer, under the waveforms: two channels with TRIM over the fader
+/// on the outside and HIGH / MID / LOW inside, or four narrow strips 3 1 2 4. Measured on
+/// rekordbox 7 in a column 192 points across (locked, without a controller).
+fn perf_vmixer(ui: &mut egui::Ui, r: Rect, four: bool, locked: bool) {
+    ui.painter().rect_filled(r, 0.0, DECK_BG);
+    if locked {
+        ui.interact(r, ui.scope_id().with("mixer-locked"), Sense::hover()).on_hover_text("The mixer works with a DJ controller connected, as in rekordbox");
+    }
+    ui.painter().rect_stroke(r, 0.0, Stroke::new(2.0, Color32::BLACK), egui::StrokeKind::Inside);
+    let s = r.width() / 192.0;
+    let at = |x: f32, y: f32| Pos2::new(r.left() + x * s, r.top() + y * s);
+    let strips: &[u8] = if four { &[3, 1, 2, 4] } else { &[1, 2] };
+    let font = theme::bold(6.8 * s);
+    let knob_r = if four { 7.2 } else { 6.2 } * s;
+    for (k, &n) in strips.iter().enumerate() {
+        let c = e().deck(rekordcraft_engine::Channel::Deck(n));
+        if locked {
+            for ctl in [&c.pregain, &c.eq[0], &c.eq[1], &c.eq[2], &c.eq_kill[0], &c.eq_kill[1], &c.eq_kill[2], &c.volume, &c.pfl] {
+                if (ctl.get() - ctl.default).abs() > 1e-9 {
+                    e().controls.reset(ctl);
+                }
+            }
+        }
+        // Where each knob and its label go, the fader (x, top, bottom) and the meter's x and
+        // its top and bottom.
+        let (places, fader, vu): ([Spot; 4], Spot, Spot) = if four {
+            let cx = 26.5 + 47.2 * k as f32;
+            ([(cx, 7.8, 21.2), (cx, 35.7, 45.6), (cx, 59.3, 70.0), (cx, 83.0, 94.0)], (cx, 119.6, 150.0), (cx - 14.6, 2.9, 108.0))
+        } else {
+            let m = |x: f32| if k == 0 { x } else { 192.0 - x };
+            ([(m(35.6), 13.5, 24.5), (m(64.2), 13.5, 24.5), (m(64.2), 39.4, 51.6), (m(64.2), 65.0, 77.5)], (m(35.6), 54.6, 89.0), (m(15.0), 6.0, 89.0))
+        };
+        let controls: [(&Arc<Control>, &str); 4] = [(&c.pregain, "TRIM"), (&c.eq[2], "HIGH"), (&c.eq[1], "MID"), (&c.eq[0], "LOW")];
+        for (j, (ctrl, label)) in controls.iter().enumerate() {
+            let (x, ky, ly) = places[j];
+            let kc = at(x, ky);
+            if locked {
+                open_ring(ui.painter(), kc, knob_r, Color32::from_gray(0x2b), (j == 0).then_some(Color32::WHITE));
+            } else {
+                knob(ui, kc, knob_r, ctrl, label);
+            }
+            let col = if j == 0 || !locked { Color32::WHITE } else { Color32::from_gray(0x58) };
+            ui.painter().text(at(x, ly), egui::Align2::CENTER_CENTER, *label, font.clone(), col);
+        }
+        let vr = Rect::from_min_max(at(vu.0 - 1.2, vu.1), at(vu.0 + 1.2, vu.2));
+        if locked {
+            ui.painter().line_segment([vr.center_top(), vr.center_bottom()], Stroke::new(1.5, Color32::from_gray(0x40)));
+        } else {
+            meter(ui.painter(), vr, c.vu_meter.get() as f32);
+        }
+        let fr = Rect::from_min_max(at(fader.0 - 9.0, fader.1), at(fader.0 + 9.0, fader.2));
+        if locked {
+            fader_track(ui.painter(), fr, true, 0.5, true);
+        } else {
+            vfader(ui, fr, &c.volume, true, false);
+        }
     }
 }
 
