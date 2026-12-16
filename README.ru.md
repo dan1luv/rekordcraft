@@ -47,7 +47,7 @@
 
 ## Установка
 
-Скачайте из **[последнего релиза](https://github.com/dan1luv/rekordcraft/releases/latest)** и сверьте файлы с `SHA256SUMS`.
+Скачайте из **[последнего релиза](https://github.com/dan1luv/rekordcraft/releases/latest)** и сверьте файлы с `SHA256SUMS`. Дальше программа обновляется сама: она проверяет новые версии при запуске и через Help › Check for Updates…, а скачанное сверяет с `SHA256SUMS`.
 
 <details open>
 <summary><b>macOS</b> 11 и новее, Apple silicon или Intel</summary>
