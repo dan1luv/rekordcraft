@@ -224,6 +224,14 @@ pub struct Prefs {
     /// Performance mode shows four decks instead of two.
     #[serde(default)]
     pub perf_four: bool,
+    /// Performance mode's Vertical layouts (rekordbox's 2Deck / 4Deck Vertical): the waveforms
+    /// run top to bottom between the decks, over a smaller mixer.
+    #[serde(default)]
+    pub perf_vertical: bool,
+    /// Performance mode's Browse layout: only the decks' headers and overviews over the
+    /// browser (2 or 4 decks, as chosen before).
+    #[serde(default)]
+    pub perf_browse: bool,
     /// Performance panels hidden with the top bar's icons (rekordbox's Show/Hide FX, Mixer
     /// and Rec panel).
     #[serde(default)]
@@ -540,6 +548,8 @@ impl Default for Prefs {
             player_layout: deck::PlayerLayout::One,
             mode: perform::Mode::Export,
             perf_four: false,
+            perf_vertical: false,
+            perf_browse: false,
             perf_hide_fx: false,
             perf_hide_mixer: false,
             perf_hide_rec: false,
