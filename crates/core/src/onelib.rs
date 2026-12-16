@@ -274,10 +274,7 @@ pub fn write(path: &Path, bytes: &[u8]) -> Result<()> {
         p.push(ext);
         let _ = std::fs::remove_file(p);
     }
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, bytes).with_context(|| format!("write {}", tmp.display()))?;
-    std::fs::rename(&tmp, path)?;
-    Ok(())
+    crate::durable::write(path, bytes).with_context(|| format!("write {}", path.display()))
 }
 
 /// Open a device library for reading (tests and the export check).

@@ -351,6 +351,30 @@ fn export_reports_and_skips_only_failed_tracks() {
     assert!(completed.tracks[0].ends_with("/C.wav"));
 }
 
+#[test]
+fn names_differing_only_in_case_get_their_own_files() {
+    use rekordcraft_core::export::DeviceManifest;
+
+    // FAT32 and exFAT ignore case: Track.wav and track.wav would be one file on the drive.
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = [tmp.path().join("a/Track.wav"), tmp.path().join("b/track.wav")];
+    for path in &paths {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        write_wav(path, 6.0, 120.0);
+    }
+    let mut lib = Library::open(&tmp.path().join("lib")).unwrap();
+    let ids = lib.import_paths(&paths);
+    let list = lib.create_node("Both", 0, false);
+    lib.playlist_mut(list).unwrap().track_ids = ids;
+    let dev = tmp.path().join("usb");
+    std::fs::create_dir(&dev).unwrap();
+    let req = ExportRequest { playlist_ids: vec![list], ..Default::default() };
+    export_to_device(&lib, &dev, &req, |_, _, _| {}).unwrap();
+    let tracks = DeviceManifest::load(&dev).playlists.remove(0).tracks;
+    assert_eq!(tracks.len(), 2);
+    assert_ne!(tracks[0].to_lowercase(), tracks[1].to_lowercase(), "{tracks:?}");
+}
+
 // ---------------------------------------------------------------------------------------------
 // Drives rekordbox wrote (stage 01-keep-rekordbox-library)
 // ---------------------------------------------------------------------------------------------
@@ -636,7 +660,7 @@ fn failed_device_write_keeps_audio_and_analysis() {
     let analysis = std::fs::read(&dat).unwrap();
     let before = pdb_of(&dev);
     // Block the temporary file for the first database write.
-    std::fs::create_dir(dev.join("PIONEER/rekordbox/export.tmp")).unwrap();
+    std::fs::create_dir(dev.join("PIONEER/rekordbox/export.pdb.tmp")).unwrap();
     let plan = SyncPlan { remove_tracks: vec![t.device_path.clone()], ..Default::default() };
     assert!(sync_device(&lib, &dev, &plan, false, |_, _, _| {}).is_err());
     assert_eq!(std::fs::read(&t.source).unwrap(), audio);
