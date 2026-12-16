@@ -102,6 +102,23 @@ fn utf16_string(s: &str) -> Vec<u8> {
     v
 }
 
+/// Append a DeviceSQL string to a row and return the row offset it starts at. A long ASCII
+/// (`0x40`) or UTF-16 (`0x90`) string starts on a four-byte boundary of the row, with zero
+/// bytes before it, as rekordbox lays them out. Packed at any offset, such strings froze a
+/// CDJ-2000NXS (reported to rbxport, chrisle/rbxport#321; the layout was observed there in
+/// rekordbox-written exports, where every long string sits at a multiple of four).
+fn push_string(row: &mut Vec<u8>, s: &str) -> usize {
+    let encoded = device_string(s);
+    if matches!(encoded.first(), Some(0x40 | 0x90)) {
+        while !row.len().is_multiple_of(4) {
+            row.push(0);
+        }
+    }
+    let at = row.len();
+    row.extend(encoded);
+    at
+}
+
 fn truncate_ascii(s: &str, max: usize) -> &str {
     if s.len() <= max {
         s
@@ -224,9 +241,8 @@ fn encode_track(t: &TrackRow) -> Vec<u8> {
         &t.file_path,
     ];
     for (i, s) in strings.iter().enumerate() {
-        let ofs = v.len();
+        let ofs = push_string(&mut v, s);
         put_u16(&mut v, FIXED + i * 2, ofs as u16);
-        v.extend(device_string(s));
     }
     v
 }
@@ -247,8 +263,8 @@ fn artist_row(id: u32, name: &str) -> Vec<u8> {
     put_u16(&mut v, 0, 0x60);
     put_u32(&mut v, 4, id);
     v[8] = 0x03;
-    v[9] = 0x0a;
-    v.extend(device_string(name));
+    // A short name at 0x0a; a long or UTF-16 one at 0x0c, after two zero bytes.
+    v[9] = push_string(&mut v, name) as u8;
     v
 }
 
@@ -258,8 +274,8 @@ fn album_row(id: u32, artist_id: u32, name: &str) -> Vec<u8> {
     put_u32(&mut v, 8, artist_id);
     put_u32(&mut v, 12, id);
     v[0x14] = 0x03;
-    v[0x15] = 0x16;
-    v.extend(device_string(name));
+    // A short name at 0x16; a long or UTF-16 one at 0x18, after two zero bytes.
+    v[0x15] = push_string(&mut v, name) as u8;
     v
 }
 
@@ -1220,6 +1236,36 @@ mod tests {
         assert_eq!(u16::from_le_bytes([enc[1], enc[2]]), 204);
         let uni = device_string("Ё");
         assert_eq!(uni, vec![0x90, 6, 0, 0, 0x01, 0x04]);
+    }
+
+    #[test]
+    fn long_strings_start_on_four_byte_boundaries() {
+        // An artist with a UTF-16 name, as rekordbox writes it (the index shift at 2 is
+        // the page builder's): the name at 0x0c after two zero bytes.
+        let row = artist_row(0x76, "LÜRUM");
+        assert_eq!(&row[..12], &[0x60, 0, 0, 0, 0x76, 0, 0, 0, 0x03, 0x0c, 0, 0]);
+        assert_eq!(&row[12..16], &[0x90, 0x0e, 0, 0]);
+        // A short ASCII name stays at 0x0a.
+        assert_eq!(artist_row(1, "Pink")[9], 0x0a);
+        // Albums: 0x18 for a long name, 0x16 for a short one.
+        assert_eq!(album_row(1, 0, "Café Del Mar (Extended Mix)")[0x15], 0x18);
+        assert_eq!(album_row(1, 0, "Freak EP")[0x15], 0x16);
+        // Every long string of a track row sits at a multiple of four.
+        let t = TrackRow {
+            title: "Песня".into(),
+            comment: "c".repeat(150),
+            file_path: "/Contents/Исполнитель/Альбом/Песня.mp3".into(),
+            filename: "Песня.mp3".into(),
+            ..Default::default()
+        };
+        let row = encode_track(&t);
+        for i in 0..21 {
+            let at = usize::from(u16::from_le_bytes([row[0x5e + i * 2], row[0x5f + i * 2]]));
+            if matches!(row[at], 0x40 | 0x90) {
+                assert_eq!(at % 4, 0, "string {i} at {at:#x}");
+            }
+        }
+        assert_eq!(read_device_string(&row, usize::from(u16::from_le_bytes([row[0x5e + 17 * 2], row[0x5f + 17 * 2]]))).as_deref(), Some("Песня"));
     }
 
     #[test]

@@ -641,6 +641,8 @@ fn write_device(device_root: &Path, manifest: &mut DeviceManifest) -> Result<()>
     if let Some(h) = history_on_device(device_root) {
         manifest.history = h;
     }
+    // The audio and analysis files the databases point at go to the drive first.
+    crate::durable::sync_all_files();
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
     let db = build_database(manifest, &today);
     let ext = build_ext_database(manifest);
@@ -818,16 +820,19 @@ fn export_track(
     let device_path = match &previous {
         Some(p) if p.split('/').all(|c| c.chars().count() <= NAME_MAX) => p.clone(),
         _ => {
-            let taken: std::collections::HashSet<&str> = manifest
+            // FAT32 and exFAT ignore case, so `Track.mp3` and `track.mp3` are one file there:
+            // compare paths without case, or the second would overwrite the first.
+            let taken: HashSet<String> = manifest
                 .tracks
                 .iter()
                 .map(|t| t.device_path.as_str())
                 .filter(|p| Some(*p) != previous.as_deref())
+                .map(str::to_lowercase)
                 .collect();
             let base = device_path_for(track);
             let mut candidate = base.clone();
             let mut n = 2;
-            while taken.contains(candidate.as_str()) {
+            while taken.contains(&candidate.to_lowercase()) {
                 let (stem, ext) = match base.rsplit_once('.') {
                     Some((s, e)) => (s.to_string(), format!(".{e}")),
                     None => (base.clone(), String::new()),
@@ -1007,10 +1012,7 @@ pub fn conform_to_length(a: &Analysis, mp3: Option<(u64, u32)>) -> Analysis {
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path)?;
-    Ok(())
+    crate::durable::write(path, bytes).with_context(|| format!("write {}", path.display()))
 }
 
 /// Interns names into 1-based ids.

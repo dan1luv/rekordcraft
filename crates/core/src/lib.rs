@@ -4,6 +4,7 @@ pub mod analysis;
 pub mod applemusic;
 #[doc(hidden)]
 pub mod beat;
+pub mod durable;
 pub mod anlz;
 pub mod artwork;
 pub mod export;

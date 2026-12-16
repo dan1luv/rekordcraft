@@ -249,9 +249,7 @@ impl Library {
     }
 
     pub fn save(&self) -> Result<()> {
-        let tmp = self.root.join("library.json.tmp");
-        std::fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
-        std::fs::rename(tmp, self.root.join("library.json"))?;
+        crate::durable::write(&self.root.join("library.json"), &serde_json::to_vec_pretty(self)?)?;
         Ok(())
     }
 
