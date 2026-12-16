@@ -33,6 +33,10 @@ pub struct Mpl {
     pub linked: bool,
     started: bool,
     muted: Option<usize>,
+    /// The overview frame dragged off the playhead: real seconds the lanes are shown ahead
+    /// (or behind), kept while the first lane's track stays loaded.
+    scroll: f64,
+    scroll_track: Option<u32>,
 }
 
 /// A deck's speed against its file: its tempo over the file's.
@@ -284,9 +288,17 @@ impl App {
                 (true, Some(v)) => v,
                 _ => d.player.position_s(),
             };
-            let span = f64::from(VISIBLE_S) * speed(d.c());
-            let start = view - span * f64::from(AT);
+            let sp = speed(d.c());
+            let span = f64::from(VISIBLE_S) * sp;
+            let base = view - span * f64::from(AT);
+            if self.perf.mpl.scroll_track != d.track {
+                self.perf.mpl.scroll_track = d.track;
+                self.perf.mpl.scroll = 0.0;
+            }
             let dur = d.player.wave.as_ref().filter(|_| d.track.is_some()).map_or(0.0, |w| w.duration_s());
+            // rekordbox stops the frame at the track's ends, never before the playhead's own view.
+            let clamp = |t: f64| t.clamp(base.min(0.0), (dur - span).max(base));
+            let mut start = clamp(base + self.perf.mpl.scroll * sp);
             let strip = Rect::from_min_max(Pos2::new(wave_left, bar.bottom() + 4.0 * u), Pos2::new(r.right() - 2.0 * u, bar.bottom() + 16.0 * u));
             if dur > 0.0 {
                 let total = dur.max(span);
@@ -294,6 +306,13 @@ impl App {
                 let cy = strip.center().y;
                 p.line_segment([Pos2::new(sx(0.0), cy - 1.0 * u), Pos2::new(sx(dur), cy - 1.0 * u)], Stroke::new(1.0, Color32::from_gray(0xb0)));
                 p.line_segment([Pos2::new(sx(0.0), cy + 1.0 * u), Pos2::new(sx(dur), cy + 1.0 * u)], Stroke::new(1.0, Color32::from_gray(0xb0)));
+                let frame = Rect::from_min_max(Pos2::new(sx(start), strip.top()), Pos2::new(sx(start + span).max(sx(start) + 2.0), strip.bottom()));
+                // As rekordbox's: the frame drags the lanes' view; the decks do not move.
+                let resp = ui.interact(frame, ui.scope_id().with("mpl-frame"), Sense::drag());
+                if resp.dragged() {
+                    start = clamp(start + f64::from(resp.drag_delta().x) * total / f64::from(strip.width()));
+                    self.perf.mpl.scroll = (start - base) / sp;
+                }
                 let frame = Rect::from_min_max(Pos2::new(sx(start), strip.top()), Pos2::new(sx(start + span).max(sx(start) + 2.0), strip.bottom()));
                 p.rect_stroke(frame, 0.0, Stroke::new(1.2, Color32::WHITE), egui::StrokeKind::Inside);
                 p.rect_filled(Rect::from_center_size(Pos2::new(sx(d.player.position_s()), cy), Vec2::splat(2.0 * u)), 0.0, Color32::WHITE);
@@ -359,7 +378,8 @@ impl App {
                 (true, Some(v)) => v,
                 _ => own,
             };
-            let view = now;
+            // A dragged overview frame shows every lane the same real time ahead.
+            let view = now + self.perf.mpl.scroll * speed(d.c());
             let wave = d.player.wave.clone().filter(|_| d.player.track_id == id);
             // Real time across the lane: a faster deck shows more of its track.
             let span = VISIBLE_S * speed(d.c()) as f32;
