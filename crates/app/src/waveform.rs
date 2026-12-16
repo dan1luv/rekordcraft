@@ -660,9 +660,12 @@ pub struct GridView {
     pub phrases: bool,
     /// Performance mode's grid: grey beats with grey marks, bars white with red triangles.
     pub perf: bool,
-    /// The playhead's place across the width (0.5: the middle); MIX POINT LINK puts it near
-    /// the left.
+    /// The playhead's place across the width (0.5: the middle); with `still`, where the
+    /// view's position stands (0: the left edge).
     pub at: f32,
+    /// MIX POINT LINK: the view stands still and the deck's position (seconds) moves across it
+    /// as a thin line, with the bar counter in the middle (rekordbox).
+    pub still: Option<f64>,
 }
 
 /// Which half of a shared waveform a deck shows (2 PLAYER: A above the centre line, B below).
@@ -915,12 +918,18 @@ pub fn detail(
         ));
     }
     let cx = rect.left() + rect.width() * grid.at;
-    if half_of.is_none() {
+    if let Some(t) = grid.still {
+        let x = x_of(t);
+        if rect.x_range().contains(x) {
+            p.line_segment([Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())], Stroke::new(1.0, Color32::from_gray(0xa0)));
+        }
+    } else if half_of.is_none() {
         p.line_segment([Pos2::new(cx, rect.top()), Pos2::new(cx, rect.bottom())], Stroke::new(1.0, PLAYHEAD));
     }
     // The bar counter by the playhead (deck B: at the bottom).
-    if let Some(text) = grid.count.text(a, cues, position_s) {
+    if let Some(text) = grid.count.text(a, cues, grid.still.unwrap_or(position_s)) {
         let (pos, align) = match half_of {
+            _ if grid.still.is_some() => (Pos2::new(rect.center().x, rect.top() + 1.0), egui::Align2::CENTER_TOP),
             Some(Half::Bottom) => (Pos2::new(cx - 7.0, rect.bottom() - 1.0), egui::Align2::RIGHT_BOTTOM),
             _ => (Pos2::new(cx - 7.0, rect.top() + 1.0), egui::Align2::RIGHT_TOP),
         };

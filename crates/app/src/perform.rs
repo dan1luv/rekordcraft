@@ -1046,7 +1046,7 @@ impl App {
             cue_point,
             looping,
             color,
-            &waveform::GridView { editing: false, marker: None, area: None, count, phrases: false, perf: true, at: 0.5 },
+            &waveform::GridView { editing: false, marker: None, area: None, count, phrases: false, perf: true, at: 0.5, still: None },
             wave.as_deref(),
         );
         // On top: ACTIVE CENSOR's sections shaded grey, and SLICER's range as a cyan band of
