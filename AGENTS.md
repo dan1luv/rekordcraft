@@ -10,7 +10,8 @@ data and the live app. Layout: `crates/core` (library, analysis, export), `crate
 
 - **Never commit or push to `main`.** It is protected. One fix = one branch from `main` =
   one pull request; the owner merges. No force push, no rebase of pushed branches.
-- **Licence is GPL-3.0-or-later.** Mixxx code may be ported. Never copy code from rbxport.
+- **Licence is GPL-3.0-or-later.** Code from Mixxx and rbxport (both GPL-2.0-or-later) may be
+  ported: keep its copyright notice and say in a comment where it came from.
   Never paste decompiled rekordbox code; describe behaviour in your own words only.
 - Commit or push only when the task says to. Don't touch unrelated files, don't reformat
   code you did not change, don't bump versions or dependencies.
@@ -63,7 +64,7 @@ reading or implementation work. Handle quick tasks directly.
   local refactors, regression tests and mechanical Clippy fixes.
 - Keep rekordbox reverse engineering, audio (crates/engine), controller logic
   (crates/control and assets/controllers), complex debugging and changes across
-  subsystems with the main agent. Never copy code from rbxport.
+  subsystems with the main agent.
 
 Give each helper a self-contained task with only relevant paths, constraints
 and acceptance checks. Start with fresh context. Use at most two helpers at

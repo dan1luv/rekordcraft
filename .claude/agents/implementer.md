@@ -7,7 +7,7 @@ You make one well-specified change to rekordcraft (Rust workspace: crates/core, 
 
 - Make exactly the change described; if the spec is ambiguous or the change turns out to need a design decision, stop and report that instead of choosing.
 - Match the surrounding code style; keep comments short and in English.
-- Never copy code from rbxport. Mixxx code may be ported (GPL-3.0-or-later).
+- Code from Mixxx and rbxport (GPL-2.0-or-later) may be ported into rekordcraft (GPL-3.0-or-later): keep its copyright notice and say in a comment where it came from.
 - Afterwards run `cargo test` and `cargo clippy --all-targets` for the touched crates and fix what you broke.
 - Do not commit, push or reinstall the app.
 - Report: the files changed, what changed in each, and the test and clippy results.
