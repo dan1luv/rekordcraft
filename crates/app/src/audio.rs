@@ -709,5 +709,7 @@ mod tests {
         tx.send(Ok(crate::wave::bare(Arc::new(vec![0.0; 128]), 44100))).unwrap();
         assert!(player.poll().is_none());
         assert!(player.is_playing());
+        // The engine is shared by the tests: a deck left playing makes the preview refuse.
+        player.controls().play.publish(0.0);
     }
 }

@@ -160,6 +160,9 @@ pub struct SyncState {
 pub struct PerfState {
     /// The hot cue held while stopped (preview): its index.
     pub hot_held: Option<usize>,
+    /// The jog was touched (scratch) with the deck stopped: let go, it goes back to the cue
+    /// point, as rekordbox does.
+    pub scratch_from_stop: bool,
     /// Slip: where playback would be without the loop / scratch / reverse.
     pub slip_pos: Option<f64>,
     pub was_slipping: bool,
@@ -317,7 +320,17 @@ impl Deck {
             } else {
                 SyncRequest::Phase
             };
-        } else if id == p.scratch2.id || id == p.scratch2_enable.id || id == p.slip_enabled.id {
+        } else if id == p.scratch2_enable.id {
+            // Read each buffer; a scratch on a stopped deck returns to the cue point when it ends.
+            if on {
+                self.perf.scratch_from_stop = !self.playing;
+            } else if std::mem::take(&mut self.perf.scratch_from_stop) && !self.playing {
+                let cue = self.c.cue_point.get();
+                if cue >= 0.0 {
+                    self.jump(cue / 2.0);
+                }
+            }
+        } else if id == p.scratch2.id || id == p.slip_enabled.id {
             // Read each buffer.
         } else if id == p.reverseroll.id {
             self.perf.slip_temp = on;

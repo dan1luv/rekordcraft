@@ -124,6 +124,10 @@ mod tests {
         let get = |k: &str| reg.find("[Channel1]", k).expect(k);
         engine.set(&get("play"), 1.0);
         core.process(&mut buf, 2, 48_000);
+        // The controller's answer to the start-up state request reports VINYL "on" (note 0x17,
+        // 7F) on both decks; it is not a press and must not turn vinyl mode off.
+        s.receive(&[0x90, 0x17, 0x7F]);
+        s.receive(&[0x91, 0x17, 0x7F]);
         // The tempo fader in the middle, as a controller sends it at start.
         s.receive(&[0xB0, 0x00, 0x40]);
         s.receive(&[0xB0, 0x20, 0x00]);
@@ -155,6 +159,19 @@ mod tests {
         }
         assert_eq!(get("scratch2_enable").get(), 0.0, "still scratching after letting go");
         assert_eq!(get("play").get(), 1.0);
+        // After start-up a real VINYL press still switches to CDJ mode: touching no longer scratches.
+        let t0 = std::time::Instant::now();
+        while t0.elapsed() < std::time::Duration::from_millis(1200) {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            s.tick();
+        }
+        s.receive(&[0x90, 0x17, 0x7F]);
+        s.receive(&[0x90, 0x17, 0x00]);
+        s.receive(&[0x90, 0x36, 127]);
+        s.tick();
+        core.process(&mut buf, 2, 48_000);
+        assert_eq!(get("scratch2_enable").get(), 0.0, "VINYL pressed after start-up did not switch to CDJ mode");
+        s.receive(&[0x90, 0x36, 0]);
     }
 
     /// The DDJ-RB mapping does what rekordbox's DDJ-RB table says (docs/re-notes/controller.md).
@@ -279,6 +296,23 @@ mod tests {
         press(&mut s, 0x90, 0x4D);
         core.process(&mut buf, 2, 48_000);
         assert_eq!(get("loop_enabled").get(), 0.0, "RELOOP/EXIT did not leave the loop");
+        // Deck 2's LOOP IN / LOOP OUT (91 10 / 91 11) make a loop on deck 2.
+        let tone: Vec<f32> = (0..48_000 * 2 * 10).map(|i| ((i / 2) as f32 * 0.05).sin() * 0.5).collect();
+        engine.send(rekordcraft_engine::Channel::Deck(2), rekordcraft_engine::deck::DeckCmd::Load { samples: std::sync::Arc::new(tone), rate: 48_000 });
+        core.process(&mut buf, 2, 48_000);
+        let get2 = |k: &str| reg.find("[Channel2]", k).expect(k);
+        engine.set(&get2("play"), 1.0);
+        for _ in 0..20 {
+            core.process(&mut buf, 2, 48_000);
+        }
+        press(&mut s, 0x91, 0x10);
+        core.process(&mut buf, 2, 48_000);
+        for _ in 0..100 {
+            core.process(&mut buf, 2, 48_000);
+        }
+        press(&mut s, 0x91, 0x11);
+        core.process(&mut buf, 2, 48_000);
+        assert_eq!(get2("loop_enabled").get(), 1.0, "deck 2's LOOP IN / OUT made no loop");
         s.shutdown();
     }
 }
