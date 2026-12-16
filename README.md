@@ -47,7 +47,7 @@ Every feature in detail: **[docs/FEATURES.md](docs/FEATURES.md)**.
 
 ## Install
 
-Download from the **[latest release](https://github.com/dan1luv/rekordcraft/releases/latest)** and check the files against `SHA256SUMS`.
+Download from the **[latest release](https://github.com/dan1luv/rekordcraft/releases/latest)** and check the files against `SHA256SUMS`. After that the app updates itself: it looks for new versions at start and in Help › Check for Updates…, and checks each download against `SHA256SUMS`.
 
 <details open>
 <summary><b>macOS</b> 11 or later, Apple silicon or Intel</summary>

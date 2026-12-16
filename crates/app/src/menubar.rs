@@ -53,6 +53,7 @@ enum Cmd {
     DeletePlaylist,
     Keyboard,
     Website,
+    CheckUpdates,
 }
 
 const LAYOUTS: [(PlayerLayout, &str); 4] =
@@ -240,7 +241,12 @@ impl MenuBar {
             .ok()?;
 
         let help = Submenu::new("Help", true);
-        help.append_items(&[&item("Keyboard Shortcuts", Cmd::Keyboard, None), &item("rekordcraft on GitHub", Cmd::Website, None)]).ok()?;
+        help.append_items(&[
+            &item("Keyboard Shortcuts", Cmd::Keyboard, None),
+            &item("rekordcraft on GitHub", Cmd::Website, None),
+            &item("Check for Updates…", Cmd::CheckUpdates, None),
+        ])
+        .ok()?;
 
         let menu = Menu::new();
         #[cfg(target_os = "macos")]
@@ -376,6 +382,7 @@ impl App {
             Cmd::Website => {
                 crate::platform::open("https://github.com/dan1luv/rekordcraft");
             }
+            Cmd::CheckUpdates => self.updater.check(ctx, true),
             Cmd::ImportTracks => {
                 let picked = rfd::FileDialog::new().add_filter("Audio", &rekordcraft_core::library::AUDIO_EXTENSIONS).pick_files();
                 self.import(picked.unwrap_or_default());

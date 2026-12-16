@@ -21,6 +21,7 @@ mod sidebar;
 mod smart_ui;
 mod theme;
 mod thumbs;
+mod update;
 mod wave;
 mod waveform;
 
@@ -375,6 +376,10 @@ pub struct Settings {
     pub relocate_desktop: bool,
     /// … and the "Specified user folders".
     pub relocate_folders: Vec<PathBuf>,
+    /// Look for a newer release on GitHub at start.
+    pub check_updates: bool,
+    /// A version the user chose not to install ("Skip This Version").
+    pub skipped_update: String,
 }
 
 impl Default for Settings {
@@ -420,6 +425,8 @@ impl Default for Settings {
             relocate_movies: false,
             relocate_desktop: true,
             relocate_folders: dirs::download_dir().into_iter().collect(),
+            check_updates: true,
+            skipped_update: String::new(),
         }
     }
 }
@@ -643,6 +650,7 @@ pub struct App {
     ctx: egui::Context,
     /// Ctrl+Shift+D: frame rate, GPU and audio readout.
     diag: diag::Diag,
+    updater: update::Updater,
     lib: Library,
     view: View,
     selection: BTreeSet<u32>,
@@ -813,6 +821,10 @@ impl App {
         let mut app = Self::from_state(cc, lib, prefs, devices, root, status);
         app.menubar = menubar::MenuBar::install(cc);
         app.initialize(cli_paths);
+        update::clean_up();
+        if app.prefs.settings.check_updates {
+            app.updater.check(&cc.egui_ctx, false);
+        }
         app
     }
 
@@ -830,6 +842,7 @@ impl App {
         App {
             ctx: cc.egui_ctx.clone(),
             diag: diag::Diag::new(cc),
+            updater: update::Updater::default(),
             lib,
             view: View::Collection,
             selection: BTreeSet::new(),
@@ -1916,6 +1929,14 @@ impl eframe::App for App {
         self.track_editor(&ctx);
         self.confirm_dialog(&ctx);
         self.preferences_window(&ctx);
+        match self.updater.window(&ctx, &self.prefs.settings.skipped_update) {
+            Some(update::Action::Skip(v)) => {
+                self.prefs.settings.skipped_update = v;
+                self.save_prefs();
+            }
+            Some(update::Action::Restart) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            None => {}
+        }
         self.diag.frame(&ctx, frame);
 
         if self.preview.is_playing() || self.other_player.is_playing() {

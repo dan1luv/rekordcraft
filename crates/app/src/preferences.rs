@@ -675,6 +675,9 @@ impl App {
                 });
             }
             _ => {
+                card(ui, "Updates", |ui| {
+                    check(ui, &mut self.prefs.settings.check_updates, "Check for a new version at start (pre-releases included)");
+                });
                 card(ui, "Computer name", |ui| {
                     let host = crate::platform::computer_name();
                     ui.horizontal(|ui| {

@@ -31,15 +31,14 @@ pub fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// is used then. A flush that fails is not an error: the data was written, only the
 /// guarantee is weaker.
 fn flush(f: &File) {
-    if f.sync_all().is_ok() {
-        return;
-    }
     #[cfg(target_os = "macos")]
-    {
+    if f.sync_all().is_err() {
         use std::os::fd::AsRawFd;
         // SAFETY: fsync on a file descriptor this function borrows for the call.
         unsafe { libc::fsync(f.as_raw_fd()) };
     }
+    #[cfg(not(target_os = "macos"))]
+    let _ = f.sync_all();
 }
 
 /// Make a rename in `dir` durable (Unix; Windows keeps directory entries with the file).
