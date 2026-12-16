@@ -35,6 +35,8 @@ pub struct Ctl {
     open: BTreeSet<String>,
     /// Device keys to close and open again (the mapping or a setting changed).
     reopen: BTreeSet<String>,
+    /// Whether the chosen audio output was there at the last scan (None before the first).
+    output_seen: Option<bool>,
     /// Rows the track list's selection is to move.
     pub moves: i32,
     /// The mapping's navigation moves through the playlists rather than the tracks.
@@ -147,6 +149,16 @@ impl App {
                 self.save_prefs();
                 self.status = format!("Audio through {card}: master on channels 1–2, headphones on 3–4");
             }
+        }
+        // The chosen output (a controller's sound card) plugged in again, or only after start:
+        // its stream died or never opened on it, so open it again, as rekordbox picks it up.
+        if let Some(want) = self.prefs.settings.output_device.clone() {
+            let here = audio::output_devices().contains(&want);
+            if self.ctl.output_seen == Some(false) && here {
+                audio::reopen_output();
+                self.status = format!("Audio through {want} again");
+            }
+            self.ctl.output_seen = Some(here);
         }
         self.ctl.devices = devices;
         let keys: Vec<String> = self.ctl.devices.iter().map(|d| d.key.clone()).collect();

@@ -168,8 +168,21 @@ PioneerDDJSB2.fxTapBeat = function(channel, control, value, status, group) {
 // At start, ask the DDJ-RB where its knobs and faders are, so the app follows them from the
 // first moment instead of only once each is moved. The DDJ-SB2's request (9B 09 7F) gets no
 // answer from a DDJ-RB; Pioneer's SysEx request with the DDJ-RB's model code (00 0E) does.
+// The answer also reports VINYL as pressed (90/91 17 7F); taken as a press it would toggle the
+// jogs back to CDJ mode, so VINYL is ignored while the answer comes in.
 PioneerDDJSB2.sb2Init = PioneerDDJSB2.init;
 PioneerDDJSB2.init = function(id) {
     PioneerDDJSB2.sb2Init(id);
+    PioneerDDJSB2.startingUp = true;
+    engine.beginTimer(1000, function() {
+        PioneerDDJSB2.startingUp = false;
+    }, true);
     midi.sendSysexMsg([0xF0, 0x00, 0x40, 0x05, 0x00, 0x00, 0x00, 0x0E, 0x00, 0x03, 0x01, 0xF7], 12);
+};
+PioneerDDJSB2.sb2VinylButton = PioneerDDJSB2.vinylButton;
+PioneerDDJSB2.vinylButton = function(channel, control, value, status, group) {
+    if (PioneerDDJSB2.startingUp) {
+        return;
+    }
+    PioneerDDJSB2.sb2VinylButton(channel, control, value, status, group);
 };

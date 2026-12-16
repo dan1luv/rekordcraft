@@ -291,7 +291,7 @@ pub struct Deck {
     samples: Arc<Vec<f32>>,
     pub(crate) rate: u32,
     pos: f64,
-    playing: bool,
+    pub(crate) playing: bool,
     looping: Option<(f64, f64)>,
     scrub: Option<Scrub>,
     beats: Arc<Vec<(f64, bool)>>,
@@ -645,7 +645,10 @@ impl Deck {
                 if on && !self.playing && c.p.sync_enabled.get_bool() {
                     self.perf.sync.snap = true;
                 }
-                self.playing = on;
+                // PLAY while CUE or a hot cue is held (the deck previews) keeps it playing
+                // after the release, as on a CDJ; a toggling PLAY button writes 0 then.
+                let previewing = self.cue_held || self.perf.hot_held.is_some();
+                self.playing = on || previewing;
                 self.cue_held = false;
                 if let Some(i) = self.perf.hot_held.take() {
                     c.p.hotcues[i].enabled.publish(1.0);
@@ -820,7 +823,16 @@ impl Deck {
             if !self.loaded() {
                 return;
             }
-            if self.playing && !self.cue_held {
+            // The jog holds the track (vinyl mode): it stands under the hand, so CUE sets the
+            // cue point there and the deck stays paused when let go, as on a CDJ.
+            let held = self.playing && !self.cue_held && self.c.p.scratch2_enable.get_bool();
+            if held {
+                self.playing = false;
+                let at = self.quantized(self.pos);
+                self.c.cue_point.publish(Self::to_samples(at));
+                self.notify(Notice::CuePoint(at));
+                self.pos = at;
+            } else if self.playing && !self.cue_held {
                 self.playing = false;
                 if cue >= 0.0 {
                     self.pos = cue;

@@ -108,6 +108,85 @@ fn cdj_cue() {
     assert!((d.playposition.get() - 0.5).abs() < 1e-6);
 }
 
+/// PLAY pressed while CUE is held keeps the deck playing after CUE is let go, as on a CDJ
+/// and in rekordbox; a controller's toggling PLAY button writes 0 then (it reads `play` as 1).
+#[test]
+fn play_while_cue_held_keeps_playing() {
+    let (e, mut core) = setup();
+    let d = e.deck(Channel::Deck(1));
+    e.set(&d.playposition, 0.5);
+    run(&mut core, 64);
+    e.set(&d.cue_default, 1.0);
+    e.set(&d.cue_default, 0.0);
+    run(&mut core, 64);
+    for play in [1.0, 0.0] {
+        e.set(&d.cue_default, 1.0);
+        run(&mut core, 4800);
+        assert_eq!(d.play.get(), 1.0);
+        e.set(&d.play, play);
+        run(&mut core, 64);
+        e.set(&d.cue_default, 0.0);
+        run(&mut core, 4800);
+        assert_eq!(d.play.get(), 1.0, "PLAY ({play}) while CUE held: the deck stopped on release");
+        assert!(d.playposition.get() > 0.5, "went back to the cue");
+        // Back to the cue for the next round.
+        e.set(&d.cue_default, 1.0);
+        e.set(&d.cue_default, 0.0);
+        run(&mut core, 64);
+    }
+}
+
+/// The jog held still during playback (vinyl mode scratching): CUE sets the cue point where
+/// the hand holds the track and the deck stays paused there, as on a CDJ, instead of jumping
+/// back to the old cue point.
+#[test]
+fn cue_while_jog_held_sets_the_cue_there() {
+    let (e, mut core) = setup();
+    let d = e.deck(Channel::Deck(1));
+    e.set(&d.play, 1.0);
+    run(&mut core, 48_000);
+    // The hand stops the platter.
+    e.set(&d.p.scratch2_enable, 1.0);
+    e.set(&d.p.scratch2, 0.0);
+    run(&mut core, 4800);
+    let here = d.playposition.get() * d.duration.get();
+    assert!(here > 0.5, "the deck did not play");
+    e.set(&d.cue_default, 1.0);
+    run(&mut core, 64);
+    e.set(&d.cue_default, 0.0);
+    run(&mut core, 64);
+    let cue = d.cue_point.get() / 2.0 / f64::from(RATE);
+    assert!((cue - here).abs() < 0.05, "cue at {cue}, the hand held {here}");
+    // Let go: paused on the new cue.
+    e.set(&d.p.scratch2_enable, 0.0);
+    run(&mut core, 4800);
+    assert_eq!(d.play.get(), 0.0);
+    assert!((d.playposition.get() * d.duration.get() - cue).abs() < 0.05);
+}
+
+/// The jog moved by hand on a stopped deck (vinyl mode): let go, it goes back to the cue
+/// point, as rekordbox does.
+#[test]
+fn jog_on_stopped_deck_returns_to_cue() {
+    let (e, mut core) = setup();
+    let d = e.deck(Channel::Deck(1));
+    e.set(&d.playposition, 0.5);
+    run(&mut core, 64);
+    e.set(&d.cue_default, 1.0);
+    e.set(&d.cue_default, 0.0);
+    run(&mut core, 64);
+    let cue = d.playposition.get();
+    e.set(&d.p.scratch2_enable, 1.0);
+    e.set(&d.p.scratch2, 1.0);
+    run(&mut core, 9600);
+    assert!(d.playposition.get() > cue + 0.01, "the jog did not move the track");
+    e.set(&d.p.scratch2, 0.0);
+    e.set(&d.p.scratch2_enable, 0.0);
+    run(&mut core, 64);
+    assert_eq!(d.play.get(), 0.0);
+    assert!((d.playposition.get() - cue).abs() < 1e-6, "not back on the cue: {}", d.playposition.get());
+}
+
 #[test]
 fn rate_follows_slider() {
     let (e, mut core) = setup();
