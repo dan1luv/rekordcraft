@@ -736,10 +736,15 @@ fn delete_removed_files(device_root: &Path, gone: Vec<DeviceTrack>) {
     }
 }
 
-/// Unmount a device: `diskutil eject` on macOS, the shell's Eject on Windows.
+/// Unmount a device: `diskutil eject` on macOS. Windows: safe removal through the Plug and
+/// Play manager ([`crate::windrive::eject`]), else the shell's Eject.
 pub fn eject_device(device_root: &Path) -> Result<()> {
     #[cfg(not(windows))]
     let out = std::process::Command::new("diskutil").arg("eject").arg(device_root).output()?;
+    #[cfg(windows)]
+    if crate::windrive::eject(device_root)? {
+        return Ok(());
+    }
     #[cfg(windows)]
     let out = {
         use std::os::windows::process::CommandExt;
@@ -1340,7 +1345,7 @@ fn is_user_volume(path: &Path) -> bool {
 
 /// Mounted removable volumes. macOS: the drives under `/Volumes` Finder shows, except the
 /// system disk.
-/// Windows: every drive letter except the system drive.
+/// Windows: the external drives ([`crate::windrive::is_external`]), never the system drive.
 pub fn list_devices() -> Vec<PathBuf> {
     let mut out = Vec::new();
     #[cfg(windows)]
@@ -1349,7 +1354,7 @@ pub fn list_devices() -> Vec<PathBuf> {
         for letter in b'A'..=b'Z' {
             let drive = format!("{}:", letter as char);
             let root = PathBuf::from(format!("{drive}\\"));
-            if drive != system && root.is_dir() {
+            if drive != system && root.is_dir() && crate::windrive::is_external(&root) {
                 out.push(root);
             }
         }
