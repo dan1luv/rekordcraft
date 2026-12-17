@@ -6,7 +6,8 @@ use eframe::egui::{self, RichText, Sense};
 use egui_extras::{Column, TableBuilder};
 use std::path::{Path, PathBuf};
 
-use crate::{format_bpm, format_time, theme, App, Confirm, DevNode, DeviceCache, DragTracks};
+use crate::browser::{self, Col};
+use crate::{theme, App, Confirm, DevNode, DeviceCache, DragTracks};
 
 pub(crate) fn chrono_today() -> String {
     chrono::Local::now().format("%Y-%m-%d").to_string()
@@ -32,6 +33,10 @@ enum DevAction {
 impl App {
     /// The drive's contents, read once and kept until an export or removal changes them.
     pub(crate) fn device_cache(&mut self, root: &Path) -> &mut DeviceCache {
+        if !self.devices_cache.contains_key(root) {
+            // Read again: the waveforms and covers may have changed too.
+            self.device_thumbs.forget(root);
+        }
         self.devices_cache.entry(root.to_path_buf()).or_insert_with(|| {
             let manifest = rekordcraft_core::export::device_library(root);
             let pdb = root.join("PIONEER/rekordbox/export.pdb");
@@ -42,6 +47,7 @@ impl App {
                 space: crate::platform::disk_space(root),
                 has_db: pdb.exists() && !ours,
                 node: DevNode::All,
+                sort: None,
                 history: rekordcraft_core::export::device_history(root),
             }
         })
@@ -90,6 +96,7 @@ impl App {
 
         // Library ids of the device's tracks (by their source file), to load and drag them.
         let lib_ids: std::collections::HashMap<PathBuf, u32> = self.lib.tracks.iter().map(|t| (t.path.clone(), t.id)).collect();
+        let cols: Vec<Col> = self.prefs.columns.clone();
         let dev = self.device_cache(&root);
         let node = dev.node;
         let rows = Self::device_rows(dev, node);
@@ -137,111 +144,188 @@ impl App {
             });
         }
 
-        let dev = &*dev;
-        if !rows.is_empty() {
-            TableBuilder::new(ui)
-                .id_salt("device-tracks")
-                .striped(true)
-                .resizable(true)
-                .sense(Sense::click_and_drag())
-                .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                .column(Column::initial(36.0))
-                .column(Column::initial(260.0).clip(true))
-                .column(Column::initial(170.0).clip(true))
-                .column(Column::initial(150.0).clip(true))
-                .column(Column::initial(60.0))
-                .column(Column::initial(44.0))
-                .column(Column::initial(50.0))
-                .column(Column::remainder().clip(true))
-                .header(20.0, |mut h| {
-                    for n in ["#", "Track Title", "Artist", "Album", "BPM", "Key", "Time", "Path on device"] {
-                        h.col(|ui| {
-                            ui.label(RichText::new(n).color(theme::DIM).size(12.0));
-                        });
+        // The same columns as the collection's list, filled from the drive: its database for the
+        // texts, its ANLZ files for the waveform and cues, its covers.
+        let mut rows = rows;
+        if let Some((col, asc)) = dev.sort {
+            let tracks = &dev.manifest.tracks;
+            rows.sort_by(|a, b| {
+                let o = col.compare(&tracks[*a].meta, &tracks[*b].meta);
+                if asc { o } else { o.reverse() }
+            });
+        }
+        let sort = dev.sort;
+        let extras: Vec<Option<std::sync::Arc<crate::thumbs::DeviceExtra>>> = {
+            let dev = self.devices_cache.get(&root).expect("read above");
+            let shown = cols.iter().any(|c| matches!(c, Col::Preview | Col::Artwork));
+            rows.iter()
+                .map(|i| {
+                    let t = &dev.manifest.tracks[*i];
+                    if !shown || t.analyze_path.is_empty() {
+                        return None;
                     }
+                    self.device_thumbs.get(&root, &t.analyze_path, t.artwork.as_deref())
                 })
-                .body(|body| {
-                    body.rows(20.0, rows.len(), |mut row| {
-                        let k = row.index();
-                        let t = &dev.manifest.tracks[rows[k]];
-                        row.set_selected(selection.contains(&t.device_path));
-                        row.col(|ui| {
-                            ui.label(RichText::new((k + 1).to_string()).color(theme::DIM));
-                        });
-                        row.col(|ui| {
-                            ui.label(t.meta.display_title());
-                        });
-                        row.col(|ui| {
-                            ui.label(&t.meta.artist);
-                        });
-                        row.col(|ui| {
-                            ui.label(&t.meta.album);
-                        });
-                        row.col(|ui| {
-                            ui.label(format_bpm(t.bpm));
-                        });
-                        row.col(|ui| {
-                            ui.label(&t.meta.key);
-                        });
-                        row.col(|ui| {
-                            ui.label(format_time(t.meta.duration_s));
-                        });
-                        row.col(|ui| {
-                            ui.label(RichText::new(&t.device_path).color(theme::DIM).size(11.0));
-                        });
-                        let r = row.response();
-                        let lib_id = lib_ids.get(&t.source).copied();
-                        if r.clicked() {
-                            let m = r.ctx.input(|i| i.modifiers);
-                            actions.push(DevAction::Click(t.device_path.clone(), m.command, m.shift));
-                        }
-                        if r.double_clicked() {
-                            if let Some(id) = lib_id {
-                                actions.push(DevAction::Load(id));
+                .collect()
+        };
+        let mut sort_by: Option<Col> = None;
+        let dev = self.devices_cache.get(&root).expect("read above");
+        let this = &*self;
+        if !rows.is_empty() {
+            let st = &this.prefs.settings;
+            let font = if st.list_bold { theme::bold(st.list_font) } else { egui::FontId::proportional(st.list_font) };
+            let row_h = browser::ROW_H + st.line_spacing.round();
+            ui.painter().rect_filled(ui.available_rect_before_wrap(), 0.0, theme::ROW_EVEN);
+            egui::ScrollArea::horizontal().id_salt("device_h").auto_shrink([false, false]).show(ui, |ui| {
+                ui.style_mut().text_styles.insert(egui::TextStyle::Body, font);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let order_key: Vec<u8> = cols.iter().map(|c| *c as u8).collect();
+                let mut table = TableBuilder::new(ui)
+                    .id_salt(("device-tracks", order_key))
+                    .striped(true)
+                    .resizable(true)
+                    .sense(Sense::click_and_drag())
+                    .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+                    .min_scrolled_height(0.0);
+                for c in &cols {
+                    table = table.column(c.column());
+                }
+                table = table.column(Column::remainder());
+                table
+                    .header(browser::ROW_H, |mut header| {
+                        for c in &cols {
+                            let (_, resp) = header.col(|ui| {
+                                browser::header_cell_bg(ui);
+                                let sorted = sort.filter(|s| s.0 == *c);
+                                ui.label(RichText::new(c.name()).color(if sorted.is_some() { theme::ACCENT } else { theme::HEADER_TEXT }).size(14.0));
+                                if let Some((_, asc)) = sorted {
+                                    let r = ui.max_rect();
+                                    ui.painter().text(egui::pos2(r.right() - 8.0, r.center().y), egui::Align2::RIGHT_CENTER, if asc { "↑" } else { "↓" }, egui::FontId::proportional(14.0), theme::ACCENT);
+                                }
+                            });
+                            if resp.clicked() {
+                                sort_by = Some(*c);
                             }
                         }
-                        // Drag device tracks into collection playlists (or onto the deck).
-                        if r.drag_started() {
-                            let ids: Vec<u32> = if selection.contains(&t.device_path) {
-                                rows.iter()
-                                    .map(|i| &dev.manifest.tracks[*i])
-                                    .filter(|x| selection.contains(&x.device_path))
-                                    .filter_map(|x| lib_ids.get(&x.source).copied())
-                                    .collect()
-                            } else {
-                                lib_id.into_iter().collect()
-                            };
-                            if !ids.is_empty() {
-                                r.dnd_set_drag_payload(DragTracks(ids));
+                        header.col(browser::header_cell_bg);
+                    })
+                    .body(|body| {
+                        body.rows(row_h, rows.len(), |mut row| {
+                            let k = row.index();
+                            let dt = &dev.manifest.tracks[rows[k]];
+                            let t = &dt.meta;
+                            let extra = extras[k].as_deref();
+                            row.set_selected(selection.contains(&dt.device_path));
+                            for c in &cols {
+                                row.col(|ui| match c {
+                                    Col::Index => {
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            ui.label(RichText::new((k + 1).to_string()).color(theme::DIM).size(14.0));
+                                        });
+                                    }
+                                    Col::Color => {
+                                        let r = ui.max_rect();
+                                        let bar = egui::Rect::from_center_size(r.center(), egui::vec2(4.0, r.height() - 6.0));
+                                        ui.painter().rect_filled(bar, 1.0, theme::track_color(t.color));
+                                    }
+                                    Col::Preview => {
+                                        let cell = ui.max_rect();
+                                        ui.painter().rect_filled(cell.expand2(egui::vec2(4.0, 0.0)), 0.0, egui::Color32::BLACK);
+                                        if let Some(x) = extra {
+                                            browser::list_thumb(ui, &x.thumb, this.prefs.wave_color());
+                                            if this.prefs.settings.preview_cue_markers {
+                                                browser::cue_markers(ui.painter(), cell, browser::preview_wave_rect(cell), &x.cues, t.duration_s);
+                                            }
+                                        }
+                                    }
+                                    Col::Artwork => {
+                                        if let Some(tex) = extra.and_then(|x| x.art.as_ref()) {
+                                            let r = ui.max_rect();
+                                            let h = (r.height() / r.width().max(1.0)).min(1.0);
+                                            let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.5 - h / 2.0), egui::pos2(1.0, 0.5 + h / 2.0));
+                                            ui.painter().image(tex.id(), r, uv, egui::Color32::WHITE);
+                                        }
+                                    }
+                                    Col::Rating => {
+                                        browser::stars(ui, t.rating, None);
+                                    }
+                                    _ => {
+                                        let text = c.text(t, this);
+                                        if c.right_aligned() {
+                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                ui.label(text);
+                                            });
+                                        } else {
+                                            ui.label(text);
+                                        }
+                                    }
+                                });
                             }
-                        }
-                        r.context_menu(|ui| {
-                            if ui.add_enabled(lib_id.is_some(), egui::Button::new("Load to Deck")).clicked() {
+                            row.col(|_| {});
+                            let r = row.response().on_hover_text_at_pointer(&dt.device_path);
+                            let lib_id = lib_ids.get(&dt.source).copied();
+                            if r.clicked() {
+                                let m = r.ctx.input(|i| i.modifiers);
+                                actions.push(DevAction::Click(dt.device_path.clone(), m.command, m.shift));
+                            }
+                            if r.double_clicked() {
                                 if let Some(id) = lib_id {
                                     actions.push(DevAction::Load(id));
                                 }
-                                ui.close();
                             }
-                            ui.separator();
-                            if ui.button("Select All").clicked() {
-                                actions.push(DevAction::SelectAll);
-                                ui.close();
-                            }
-                            if ui.button("Show in Finder").clicked() {
-                                actions.push(DevAction::Reveal(root.join(t.device_path.trim_start_matches('/'))));
-                                ui.close();
-                            }
-                            ui.separator();
-                            if ui.add_enabled(!busy, egui::Button::new("Remove from Device…")).clicked() {
-                                if !selection.contains(&t.device_path) {
-                                    actions.push(DevAction::Click(t.device_path.clone(), false, false));
+                            // Drag device tracks into collection playlists (or onto the deck).
+                            if r.drag_started() {
+                                let ids: Vec<u32> = if selection.contains(&dt.device_path) {
+                                    rows.iter()
+                                        .map(|i| &dev.manifest.tracks[*i])
+                                        .filter(|x| selection.contains(&x.device_path))
+                                        .filter_map(|x| lib_ids.get(&x.source).copied())
+                                        .collect()
+                                } else {
+                                    lib_id.into_iter().collect()
+                                };
+                                if !ids.is_empty() {
+                                    r.dnd_set_drag_payload(DragTracks(ids));
                                 }
-                                actions.push(DevAction::Remove);
-                                ui.close();
                             }
+                            r.context_menu(|ui| {
+                                if ui.add_enabled(lib_id.is_some(), egui::Button::new("Load to Deck")).clicked() {
+                                    if let Some(id) = lib_id {
+                                        actions.push(DevAction::Load(id));
+                                    }
+                                    ui.close();
+                                }
+                                ui.separator();
+                                if ui.button("Select All").clicked() {
+                                    actions.push(DevAction::SelectAll);
+                                    ui.close();
+                                }
+                                if ui.button("Show in Finder").clicked() {
+                                    actions.push(DevAction::Reveal(root.join(dt.device_path.trim_start_matches('/'))));
+                                    ui.close();
+                                }
+                                ui.separator();
+                                if ui.add_enabled(!busy, egui::Button::new("Remove from Device…")).clicked() {
+                                    if !selection.contains(&dt.device_path) {
+                                        actions.push(DevAction::Click(dt.device_path.clone(), false, false));
+                                    }
+                                    actions.push(DevAction::Remove);
+                                    ui.close();
+                                }
+                            });
                         });
                     });
-                });
+            });
+        }
+        // A click on a header sorts by it; a second one turns the order round, a third goes
+        // back to the drive's order.
+        if let Some(c) = sort_by {
+            let dev = self.device_cache(&root);
+            dev.sort = match dev.sort {
+                Some((s, true)) if s == c => Some((c, false)),
+                Some((s, false)) if s == c => None,
+                _ => Some((c, true)),
+            };
         }
 
         let paths: Vec<String> = {

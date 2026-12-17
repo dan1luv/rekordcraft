@@ -66,7 +66,7 @@ impl Col {
         vec![Col::Preview, Col::Artwork, Col::Title, Col::Artist, Col::Bpm, Col::Comment, Col::Rating, Col::Time, Col::Key, Col::DateAdded]
     }
 
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Col::Index => "#",
             Col::Color => "",
@@ -105,7 +105,7 @@ impl Col {
         }
     }
 
-    fn column(self) -> Column {
+    pub(crate) fn column(self) -> Column {
         match self {
             Col::Index => Column::exact(36.0),
             Col::Color => Column::exact(10.0),
@@ -128,7 +128,7 @@ impl Col {
         }
     }
 
-    fn text(self, t: &Track, app: &App) -> String {
+    pub(crate) fn text(self, t: &Track, app: &App) -> String {
         match self {
             Col::Index | Col::Color | Col::Rating | Col::Preview | Col::Artwork | Col::Info => String::new(),
             Col::Title => t.display_title(),
@@ -149,7 +149,7 @@ impl Col {
         }
     }
 
-    fn compare(self, a: &Track, b: &Track) -> Ordering {
+    pub(crate) fn compare(self, a: &Track, b: &Track) -> Ordering {
         let s = |x: &str, y: &str| x.to_lowercase().cmp(&y.to_lowercase());
         match self {
             Col::Index => Ordering::Equal,
@@ -176,7 +176,7 @@ impl Col {
         }
     }
 
-    fn right_aligned(self) -> bool {
+    pub(crate) fn right_aligned(self) -> bool {
         matches!(self, Col::Index | Col::Bpm | Col::Time | Col::Year | Col::Bitrate)
     }
 }
@@ -198,7 +198,7 @@ fn keys_match(a: (u8, char), b: (u8, char)) -> bool {
 }
 
 /// Height of a track row and of the header, as dense as rekordbox's list.
-const ROW_H: f32 = 16.0;
+pub(crate) const ROW_H: f32 = 16.0;
 /// Row height of the artwork list (rekordbox's second view button).
 const TALL_ROW_H: f32 = 40.0;
 
@@ -258,14 +258,14 @@ fn view_icon(ui: &mut egui::Ui, icon: ViewIcon, on: bool) -> egui::Response {
     resp
 }
 
-fn header_cell_bg(ui: &mut egui::Ui) {
+pub(crate) fn header_cell_bg(ui: &mut egui::Ui) {
     let r = ui.max_rect().expand2(egui::vec2(4.0, 0.0));
     ui.painter().rect_filled(r, 0.0, theme::HEADER);
     ui.painter().line_segment([r.right_top(), r.right_bottom()], egui::Stroke::new(1.0, egui::Color32::from_gray(0x14)));
 }
 
 /// The Preview column: the track's waveform in the player's colour mode.
-fn list_thumb(ui: &mut egui::Ui, t: &[u8], color: crate::waveform::WaveColor) {
+pub(crate) fn list_thumb(ui: &mut egui::Ui, t: &[u8], color: crate::waveform::WaveColor) {
     crate::waveform::list_thumb(ui.painter(), preview_wave_rect(ui.max_rect()), t, color);
 }
 
@@ -277,7 +277,7 @@ const ALPHA_PAUSE_S: f64 = 1.0;
 const PREVIEW_GUTTER: f32 = 22.0;
 
 /// Where the waveform sits in a Preview cell.
-fn preview_wave_rect(cell: egui::Rect) -> egui::Rect {
+pub(crate) fn preview_wave_rect(cell: egui::Rect) -> egui::Rect {
     egui::Rect::from_min_max(egui::pos2(cell.left() + PREVIEW_GUTTER, cell.top() + 1.5), egui::pos2(cell.right() - 3.0, cell.bottom() - 1.5))
 }
 
@@ -424,23 +424,10 @@ pub enum PreviewAt {
 /// (as in rekordbox), a hot cue marker plays from the cue, the ■ at the left stops it. `state`
 /// is (position 0–1, playing) when this row's track is in the preview player. Returns
 /// Some(Some(at)) to play, Some(None) to stop.
-fn preview_cell(ui: &mut egui::Ui, id: u32, state: Option<(f32, bool)>, cues: &[rekordcraft_core::anlz::Cue], duration_s: f32) -> Option<Option<PreviewAt>> {
-    let cell = ui.max_rect();
-    let r = preview_wave_rect(cell);
-    let resp = ui.interact(cell, ui.scope_id().with(("preview", id)), Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::PointingHand);
-    let p = ui.painter();
-    // The stop button in the gutter at the left: a ring with a square, while this row plays.
-    let stop = egui::Rect::from_center_size(egui::pos2(cell.left() + PREVIEW_GUTTER / 2.0, cell.center().y), egui::vec2(PREVIEW_GUTTER, cell.height()));
-    if state.is_some_and(|s| s.1) {
-        let c = stop.center();
-        let rad = (cell.height() / 2.0 - 2.5).clamp(4.0, 7.0);
-        let hot = resp.hover_pos().is_some_and(|h| stop.contains(h));
-        let col = if hot { egui::Color32::WHITE } else { egui::Color32::from_gray(0x9a) };
-        p.circle_stroke(c, rad, egui::Stroke::new(1.3, col));
-        p.rect_filled(egui::Rect::from_center_size(c, egui::vec2(rad * 0.75, rad * 0.75)), 0.5, col);
-    }
-    // Hot cues: a small lettered tag over the upper half of the waveform; hot loops also get a
-    // bar along the bottom. Memory cues: a red triangle at the top.
+/// Cue markers over a Preview cell's waveform `r`: hot cues as a small lettered tag over the
+/// upper half (hot loops also get a bar along the bottom), memory cues as a red triangle at the
+/// top. Returns the hot cue tags, for hovering and clicking.
+pub(crate) fn cue_markers<'a>(p: &egui::Painter, cell: egui::Rect, r: egui::Rect, cues: &'a [rekordcraft_core::anlz::Cue], duration_s: f32) -> Vec<(egui::Rect, &'a rekordcraft_core::anlz::Cue)> {
     let mut markers: Vec<(egui::Rect, &rekordcraft_core::anlz::Cue)> = Vec::new();
     if duration_s > 0.0 {
         let x_of = |ms: u32| r.left() + (ms as f32 / 1000.0 / duration_s).clamp(0.0, 1.0) * r.width();
@@ -470,6 +457,25 @@ fn preview_cell(ui: &mut egui::Ui, id: u32, state: Option<(f32, bool)>, cues: &[
             markers.push((tag.expand(1.5), c));
         }
     }
+    markers
+}
+
+fn preview_cell(ui: &mut egui::Ui, id: u32, state: Option<(f32, bool)>, cues: &[rekordcraft_core::anlz::Cue], duration_s: f32) -> Option<Option<PreviewAt>> {
+    let cell = ui.max_rect();
+    let r = preview_wave_rect(cell);
+    let resp = ui.interact(cell, ui.scope_id().with(("preview", id)), Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let p = ui.painter();
+    // The stop button in the gutter at the left: a ring with a square, while this row plays.
+    let stop = egui::Rect::from_center_size(egui::pos2(cell.left() + PREVIEW_GUTTER / 2.0, cell.center().y), egui::vec2(PREVIEW_GUTTER, cell.height()));
+    if state.is_some_and(|s| s.1) {
+        let c = stop.center();
+        let rad = (cell.height() / 2.0 - 2.5).clamp(4.0, 7.0);
+        let hot = resp.hover_pos().is_some_and(|h| stop.contains(h));
+        let col = if hot { egui::Color32::WHITE } else { egui::Color32::from_gray(0x9a) };
+        p.circle_stroke(c, rad, egui::Stroke::new(1.3, col));
+        p.rect_filled(egui::Rect::from_center_size(c, egui::vec2(rad * 0.75, rad * 0.75)), 0.5, col);
+    }
+    let markers = cue_markers(p, cell, r, cues, duration_s);
     // The playhead: a light green bar.
     if let Some((pos, _)) = state {
         let x = r.left() + pos.clamp(0.0, 1.0) * r.width();
@@ -2276,7 +2282,7 @@ fn column_menu(ui: &mut egui::Ui, cols: &[Col], here: Option<Col>, sorted: Col, 
 }
 
 /// Five clickable stars; returns the clicked star count.
-fn stars(ui: &mut egui::Ui, rating: u8, outline: Option<egui::Color32>) -> Option<u8> {
+pub(crate) fn stars(ui: &mut egui::Ui, rating: u8, outline: Option<egui::Color32>) -> Option<u8> {
     // Drawn as shapes sized to the cell, so all five always fit whatever the list font is.
     let avail = ui.available_rect_before_wrap();
     let gap = 2.0;

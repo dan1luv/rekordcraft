@@ -73,3 +73,87 @@ impl Thumbs {
         self.map.insert(id, Some(Arc::new(t)));
     }
 }
+
+/// What the track list shows of a track on a drive, read from the drive's own files: the
+/// waveform preview and cues from its ANLZ files, the cover from `PIONEER/Artwork`.
+pub struct DeviceExtra {
+    pub thumb: Vec<u8>,
+    pub cues: Vec<rekordcraft_core::anlz::Cue>,
+    pub art: Option<eframe::egui::TextureHandle>,
+}
+
+/// One track on a drive to read: the drive, the ANLZ `.DAT` path and the cover path, both as
+/// the drive's database gives them (`/PIONEER/…`).
+pub struct DeviceRequest {
+    pub root: PathBuf,
+    pub analyze_path: String,
+    pub artwork: Option<String>,
+}
+
+/// [`DeviceExtra`]s, read in the background and kept by drive and ANLZ path until the drive
+/// is read again.
+pub struct DeviceThumbs {
+    map: HashMap<(PathBuf, String), Option<Arc<DeviceExtra>>>,
+    tx: Sender<DeviceRequest>,
+    rx: Receiver<((PathBuf, String), DeviceExtra)>,
+}
+
+fn on_drive(root: &std::path::Path, path: &str) -> PathBuf {
+    root.join(path.trim_start_matches('/'))
+}
+
+fn read_device_extra(ctx: &eframe::egui::Context, r: &DeviceRequest) -> DeviceExtra {
+    let dat = on_drive(&r.root, &r.analyze_path);
+    let read = |ext: &str| std::fs::read(dat.with_extension(ext)).unwrap_or_default();
+    let (a, cues) = rekordcraft_core::anlz::read_device(&read("DAT"), &read("EXT"), &read("2EX"));
+    // The 240-pixel cover next to the small one, when the drive has it.
+    let art = r.artwork.as_deref().and_then(|p| {
+        let small = on_drive(&r.root, p);
+        let medium = small.with_file_name(format!("{}_m.jpg", small.file_stem()?.to_string_lossy()));
+        let bytes = std::fs::read(&medium).or_else(|_| std::fs::read(&small)).ok()?;
+        let rgba = image::load_from_memory(&bytes).ok()?.to_rgba8();
+        let size = [rgba.width() as usize, rgba.height() as usize];
+        let ci = eframe::egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
+        Some(ctx.load_texture(format!("devart{}", small.display()), ci, eframe::egui::TextureOptions::LINEAR))
+    });
+    DeviceExtra { thumb: a.list_thumb(), cues, art }
+}
+
+impl DeviceThumbs {
+    pub fn new(ctx: eframe::egui::Context) -> Self {
+        let (tx, req) = channel::<DeviceRequest>();
+        let (done, rx) = channel();
+        std::thread::spawn(move || {
+            for r in req {
+                let extra = read_device_extra(&ctx, &r);
+                if done.send(((r.root, r.analyze_path), extra)).is_err() {
+                    break;
+                }
+                ctx.request_repaint();
+            }
+        });
+        DeviceThumbs { map: HashMap::new(), tx, rx }
+    }
+
+    pub fn poll(&mut self) {
+        for (key, extra) in self.rx.try_iter() {
+            self.map.insert(key, Some(Arc::new(extra)));
+        }
+    }
+
+    /// What was read for a track, asking for it if it was not yet.
+    pub fn get(&mut self, root: &std::path::Path, analyze_path: &str, artwork: Option<&str>) -> Option<Arc<DeviceExtra>> {
+        let key = (root.to_path_buf(), analyze_path.to_string());
+        if let Some(v) = self.map.get(&key) {
+            return v.clone();
+        }
+        self.map.insert(key, None);
+        let _ = self.tx.send(DeviceRequest { root: root.to_path_buf(), analyze_path: analyze_path.to_string(), artwork: artwork.map(str::to_string) });
+        None
+    }
+
+    /// Forget a drive's tracks (it was read again, written or unplugged).
+    pub fn forget(&mut self, root: &std::path::Path) {
+        self.map.retain(|k, _| k.0 != root);
+    }
+}
