@@ -1231,12 +1231,17 @@ impl App {
                 Msg::AppleMusicLoaded(r) => self.am_loaded(r),
                 Msg::AppleMusicEdited(p, r) => self.am_edited(p, r),
                 Msg::ThreeBand(id, Ok(w)) => {
-                    if let Some(mut a) = self.lib.load_analysis(id).filter(|a| a.detail.len() == w.detail.len()) {
+                    // The same track's analysis: older waveforms may differ in length by a point.
+                    if let Some(mut a) = self.lib.load_analysis(id).filter(|a| a.wave < w.wave || a.detail.len() == w.detail.len()) {
                         a.three_band = w.three_band;
                         a.three_band_preview = w.three_band_preview;
                         a.detail = w.detail;
                         a.color_detail = w.color_detail;
                         a.wave = w.wave;
+                        a.preview = w.preview;
+                        a.tiny_preview = w.tiny_preview;
+                        a.color_preview = w.color_preview;
+                        a.wave_gain = w.wave_gain;
                         let _ = self.lib.store_analysis(id, &a);
                         self.thumbs.update(id, &a);
                         self.cache_waveform(id, Arc::new(a));
