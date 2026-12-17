@@ -68,13 +68,18 @@ pub struct Analysis {
     /// to rekordbox's, [`WAVE`] = current. Older ones are recomputed from the audio.
     #[serde(default)]
     pub wave: u8,
+    /// Low, mid and high gain of the 3-band waveforms in percent (`PWVC`), as rekordbox
+    /// computes it; `None` in analyses made before [`WAVE`] 3.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wave_gain: Option<[u16; 3]>,
 }
 
 /// The current [`Analysis::timeline`].
 pub const TIMELINE: u8 = 1;
 
-/// The current [`Analysis::wave`].
-pub const WAVE: u8 = 2;
+/// The current [`Analysis::wave`]: 3 = every waveform computed as rekordbox computes it
+/// ([`crate::wave_creator`]).
+pub const WAVE: u8 = 3;
 
 /// Columns of [`Analysis::list_thumb`].
 pub const THUMB_COLS: usize = 100;
@@ -531,9 +536,13 @@ impl Accumulator {
     }
 }
 
+fn is_mp3(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("mp3"))
+}
+
 /// Samples of silence before the decoded audio on rekordbox's timeline (see [`decode_file`]).
 fn lead_samples(path: &Path, delay: Option<u32>) -> usize {
-    match path.extension().is_some_and(|e| e.eq_ignore_ascii_case("mp3")) {
+    match is_mp3(path) {
         true => delay.unwrap_or(0) as usize + lame_info_frame(path).unwrap_or(0),
         false => 0,
     }
@@ -620,6 +629,9 @@ pub fn decode_file(path: &Path, mut sink: impl FnMut(&[f32], usize, u32)) -> Res
     // rekordbox (and the players) never trim an MP3's encoder delay, and they play a LAME
     // info frame as a frame of silence. Grids and cues are only portable on their timeline,
     // so put back what the demuxer trimmed and add that frame.
+    // The same goes for the encoder padding at the end: rekordbox decodes it, so the
+    // waveforms keep their length (rekordbox's are ceil(frames · 150 / rate) points).
+    let mp3 = is_mp3(path);
     let mut lead = lead_samples(path, track.delay);
     let mut decoder = symphonia::default::get_codecs()
         .make_audio_decoder(&params, &AudioDecoderOptions::default())
@@ -628,7 +640,7 @@ pub fn decode_file(path: &Path, mut sink: impl FnMut(&[f32], usize, u32)) -> Res
     let mut buf: Vec<f32> = Vec::new();
     let mut any = false;
     loop {
-        let packet = match format.next_packet() {
+        let mut packet = match format.next_packet() {
             Ok(Some(p)) => p,
             Ok(None) => break,
             Err(SymError::IoError(e))
@@ -640,6 +652,9 @@ pub fn decode_file(path: &Path, mut sink: impl FnMut(&[f32], usize, u32)) -> Res
         };
         if packet.track_id != track_id {
             continue;
+        }
+        if mp3 {
+            packet.trim_end = Default::default();
         }
         let audio = match decoder.decode(&packet) {
             Ok(a) => a,
@@ -680,6 +695,7 @@ pub fn detect_phrases(a: &Analysis) -> Option<crate::phrase::Phrases> {
 /// Decode a file and analyse it. `known_bpm` (e.g. from tags) skips tempo detection.
 pub fn analyze_file(path: &Path, known_bpm: Option<f32>) -> Result<Analysis> {
     let mut acc: Option<Accumulator> = None;
+    let mut waves = RbWaves::default();
     let mut sample_rate = 44_100;
     let bit_depth = decode_file(path, |buf, channels, rate| {
         sample_rate = rate;
@@ -687,10 +703,12 @@ pub fn analyze_file(path: &Path, known_bpm: Option<f32>) -> Result<Analysis> {
         for frame in buf.chunks_exact(channels) {
             acc.push(frame.iter().sum::<f32>() / channels as f32);
         }
+        waves.push(buf, channels, rate);
     })?;
     let acc = acc.ok_or_else(|| anyhow!("no audio decoded"))?;
     let duration_s = acc.pos as f64 / f64::from(sample_rate);
     let mut a = build(&acc, duration_s, known_bpm);
+    waves.store(&mut a);
     if ANALYZE_KEY.load(std::sync::atomic::Ordering::Relaxed) {
         a.key = crate::key::detect_key(&acc.key_signal, sample_rate as f32 / acc.decim as f32);
     }
@@ -700,27 +718,50 @@ pub fn analyze_file(path: &Path, known_bpm: Option<f32>) -> Result<Analysis> {
     Ok(a)
 }
 
+/// Every waveform of a file as rekordbox computes it, fed the decoded audio as it comes.
+#[derive(Default)]
+struct RbWaves(Option<crate::wave_creator::WaveCreator>, Vec<[i16; 2]>);
+
+impl RbWaves {
+    fn push(&mut self, buf: &[f32], channels: usize, rate: u32) {
+        let creator = self.0.get_or_insert_with(|| crate::wave_creator::WaveCreator::new(rate));
+        // rekordbox's analyser takes 16-bit samples; truncating matches its bytes best.
+        let s16 = |x: f32| (f64::from(x) * 32768.0).trunc().clamp(-32768.0, 32767.0) as i16;
+        let right = usize::from(channels > 1);
+        self.1.clear();
+        self.1.extend(buf.chunks_exact(channels).map(|f| [s16(f[0]), s16(f[right])]));
+        creator.push(&self.1);
+    }
+
+    /// Put the waveforms into `a`, in the fields of the same format.
+    fn store(self, a: &mut Analysis) {
+        let Some(creator) = self.0 else { return };
+        let w = creator.finish();
+        a.preview = w.pwav;
+        a.tiny_preview = w.pwv2;
+        a.detail = w.pwv3;
+        a.color_detail = w.pwv5.as_chunks::<2>().0.iter().map(|&b| u16::from_be_bytes(b)).collect();
+        a.color_preview = w.pwv4;
+        a.three_band = w.pwv7;
+        a.three_band_preview = w.pwv6;
+        a.wave_gain = Some(w.pwvc);
+        a.wave = WAVE;
+    }
+}
+
 /// Waveform columns at 150/s, each made of SUB onset frames.
 fn columns(frames: &[Frame]) -> Vec<Frame> {
     frames.chunks(SUB as usize).map(merge).collect()
 }
 
-/// Compute only the 3-band waveforms of a file into an existing analysis (keeps grid edits).
+/// Compute only the waveforms of a file into an existing analysis (keeps grid edits).
 pub fn fill_three_band(path: &Path, a: &mut Analysis) -> Result<()> {
-    let mut acc: Option<Accumulator> = None;
-    decode_file(path, |buf, channels, rate| {
-        let acc = acc.get_or_insert_with(|| Accumulator { nov: None, ..Accumulator::new(rate) });
-        for frame in buf.chunks_exact(channels) {
-            acc.push(frame.iter().sum::<f32>() / channels as f32);
-        }
-    })?;
-    let acc = acc.ok_or_else(|| anyhow!("no audio decoded"))?;
-    let cols = columns(&acc.frames);
-    let (detail, preview) = three_band_waveforms(&cols);
-    a.three_band = detail;
-    a.three_band_preview = preview;
-    (a.detail, a.color_detail) = detail_waveforms(&cols);
-    a.wave = WAVE;
+    let mut waves = RbWaves::default();
+    decode_file(path, |buf, channels, rate| waves.push(buf, channels, rate))?;
+    if waves.0.is_none() {
+        return Err(anyhow!("no audio decoded"));
+    }
+    waves.store(a);
     if a.phrases.is_none() {
         a.phrases = detect_phrases(a);
     }
@@ -784,15 +825,6 @@ pub fn wave_columns(path: &Path) -> Result<Vec<[f32; 5]>> {
 }
 
 fn build(acc: &Accumulator, duration_s: f64, known_bpm: Option<f32>) -> Analysis {
-    let cols = columns(&acc.frames);
-
-    let norm = percentile(cols.iter().map(|c| c.peak), 0.995).max(1e-6);
-    let (detail, color_detail) = detail_waveforms(&cols);
-    let preview = bucketed(&cols, 400, |c| mono_byte(c, norm, 31.0));
-    let tiny_preview = bucketed(&cols, 100, |c| (((c.peak / norm).min(1.0) * 15.0).round() as u8) & 0x0f);
-    let color_preview = (0..1200).flat_map(|i| color_preview_column(&cols, i, 1200, norm)).collect();
-    let (three_band, three_band_preview) = three_band_waveforms(&cols);
-
     let nov = acc.nov.as_ref().expect("novelty");
     let bpm = match known_bpm.filter(|b| (40.0..=300.0).contains(b)) {
         Some(b) => b,
@@ -806,17 +838,11 @@ fn build(acc: &Accumulator, duration_s: f64, known_bpm: Option<f32>) -> Analysis
         bit_depth: 0,
         bpm,
         beats,
-        preview,
-        tiny_preview,
-        detail,
-        color_detail,
-        color_preview,
+        // The waveforms come from [`RbWaves`].
         key: None,
-        three_band,
-        three_band_preview,
         phrases: None,
         timeline: TIMELINE,
-        wave: WAVE,
+        ..Analysis::default()
     }
 }
 
@@ -824,89 +850,6 @@ fn build(acc: &Accumulator, duration_s: f64, known_bpm: Option<f32>) -> Analysis
 fn band_rms(c: &Frame) -> [f32; 3] {
     let n = c.n.max(1) as f32;
     [(c.low / n).sqrt(), (c.mid / n).sqrt(), (c.high / n).sqrt()]
-}
-
-/// 3-band waveforms for the `.2EX` file.
-///
-/// Detail: all bands share one scale, so a quiet high band stays small next to the bass
-/// (as in the player). Preview: 1200 bucket means, each band scaled on its own.
-fn three_band_waveforms(cols: &[Frame]) -> (Vec<u8>, Vec<u8>) {
-    let rms: Vec<[f32; 3]> = cols.iter().map(band_rms).collect();
-    let norm = percentile(rms.iter().map(|b| b[0].max(b[1]).max(b[2])), 0.995).max(1e-6);
-    // Mid and high are lifted a little: their RMS is lower than the bass for the same loudness.
-    let gain = [1.4f32, 1.3, 2.0];
-    let detail: Vec<u8> = rms
-        .iter()
-        .flat_map(|b| (0..3).map(move |k| ((b[k] * gain[k] / norm).min(1.0) * 120.0).round() as u8))
-        .collect();
-
-    let n = rms.len();
-    let mut means = vec![[0f32; 3]; 1200];
-    for (i, m) in means.iter_mut().enumerate() {
-        let r = bucket_range(n, 1200, i);
-        let len = r.len().max(1) as f32;
-        for b in &rms[r] {
-            for k in 0..3 {
-                m[k] += b[k] / len;
-            }
-        }
-    }
-    let mut preview = vec![0u8; 1200 * 3];
-    for k in 0..3 {
-        let top = percentile(means.iter().map(|m| m[k]), 0.98).max(1e-6);
-        for (i, m) in means.iter().enumerate() {
-            preview[i * 3 + k] = ((m[k] / top).min(1.6) * 40.0).round() as u8;
-        }
-    }
-    (detail, preview)
-}
-
-fn percentile(values: impl Iterator<Item = f32>, p: f32) -> f32 {
-    let mut v: Vec<f32> = values.collect();
-    if v.is_empty() {
-        return 0.0;
-    }
-    v.sort_by(|a, b| a.total_cmp(b));
-    v[((v.len() - 1) as f32 * p) as usize]
-}
-
-fn whiteness(c: &Frame) -> u8 {
-    let total = c.low + c.mid + c.high;
-    if total <= 0.0 {
-        return 0;
-    }
-    let brightness = (c.mid + 2.0 * c.high) / total;
-    (brightness * 7.0).round().clamp(1.0, 7.0) as u8
-}
-
-fn mono_byte(c: &Frame, norm: f32, max: f32) -> u8 {
-    let h = ((c.peak / norm).min(1.0) * max).round() as u8;
-    h | (whiteness(c) << 5)
-}
-
-/// The 150/s detail waveforms (`PWV3` mono bytes and `PWV5` colour words), fitted to
-/// rekordbox's own on 60 tracks of the collection (`bench_wave` example): the height goes with
-/// the square of the column's peak against the track's loudest (99.9th percentile), and the
-/// colour mixes the octave bands of [`COLOR_BANDS`].
-fn detail_waveforms(cols: &[Frame]) -> (Vec<u8>, Vec<u16>) {
-    let norm = percentile(cols.iter().map(|c| c.peak), 0.999).max(1e-6);
-    let height = |c: &Frame| ((c.peak / norm).min(1.0).powi(2) * 31.0).round() as u8;
-    let mono = cols.iter().map(|c| height(c) | (whiteness(c) << 5)).collect();
-    let color = cols.iter().map(|c| color_word(c, u16::from(height(c)))).collect();
-    (mono, color)
-}
-
-fn color_word(c: &Frame, h: u16) -> u16 {
-    let [l, m, hi] = c.rgb.map(f32::sqrt);
-    let top = l.max(m).max(hi).max(1e-9);
-    let q = |x: f32| ((x / top) * 7.0).round() as u16;
-    (q(l) << 13) | (q(m) << 10) | (q(hi) << 7) | (h << 2)
-}
-
-fn bucket_range(len: usize, n: usize, i: usize) -> std::ops::Range<usize> {
-    let start = i * len / n;
-    let end = ((i + 1) * len / n).max(start + 1).min(len.max(1));
-    start.min(len)..end.min(len)
 }
 
 fn merge(cols: &[Frame]) -> Frame {
@@ -923,18 +866,6 @@ fn merge(cols: &[Frame]) -> Frame {
         f.n += c.n;
     }
     f
-}
-
-fn bucketed(cols: &[Frame], n: usize, f: impl Fn(&Frame) -> u8) -> Vec<u8> {
-    (0..n).map(|i| f(&merge(&cols[bucket_range(cols.len(), n, i)]))).collect()
-}
-
-fn color_preview_column(cols: &[Frame], i: usize, n: usize, norm: f32) -> [u8; 6] {
-    let c = merge(&cols[bucket_range(cols.len(), n, i)]);
-    let count = c.n.max(1) as f32;
-    let scale = |x: f32| (((x / count).sqrt() / norm) * 255.0).round().clamp(0.0, 255.0) as u8;
-    let peak = ((c.peak / norm).min(1.0) * 255.0).round() as u8;
-    [scale(c.sq), peak, scale(c.low + c.mid), scale(c.low), scale(c.mid), scale(c.high)]
 }
 
 #[cfg(test)]
@@ -972,10 +903,13 @@ pub(crate) mod tests {
 
     pub(crate) fn analyze_samples(samples: &[f32], sr: u32, known_bpm: Option<f32>) -> Analysis {
         let mut acc = Accumulator::new(sr);
+        let mut waves = RbWaves::default();
         for x in samples {
             acc.push(*x);
         }
+        waves.push(samples, 1, sr);
         let mut a = build(&acc, samples.len() as f64 / f64::from(sr), known_bpm);
+        waves.store(&mut a);
         a.sample_rate = sr;
         a.bit_depth = 16;
         a
@@ -1123,5 +1057,8 @@ pub(crate) mod tests {
         assert_eq!(a.color_preview.len(), 1200 * 6);
         assert_eq!(a.detail.len(), 20 * 150);
         assert_eq!(a.color_detail.len(), a.detail.len());
+        assert_eq!(a.three_band.len(), 3 * a.detail.len());
+        assert_eq!(a.three_band_preview.len(), 1200 * 3);
+        assert!(a.wave_gain.is_some());
     }
 }

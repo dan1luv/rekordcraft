@@ -18,3 +18,4 @@ pub mod rbxml;
 pub mod smart;
 pub mod tags;
 pub mod tidy;
+pub mod wave_creator;
