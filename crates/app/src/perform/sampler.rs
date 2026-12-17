@@ -99,6 +99,17 @@ fn slot_gain(k: usize) -> &'static Control {
     &C.get_or_init(|| (1..=SLOTS).map(|n| e().controls.add(&format!("[Sampler{n}]"), "rekordcraft_slot_gain", GAIN, 1.0, false)).collect())[k]
 }
 
+/// A slot's play mode (Loop?) after a track is loaded: a sample's Track Type sets it, a normal
+/// track keeps the slot's own.
+fn loop_after_load(t: rekordcraft_core::library::TrackType, looping: bool) -> bool {
+    use rekordcraft_core::library::TrackType;
+    match t {
+        TrackType::Normal => looping,
+        TrackType::OneShot => false,
+        TrackType::Loop => true,
+    }
+}
+
 impl App {
     /// The track in a slot of the shown bank.
     fn slot_track(&self, k: usize) -> Option<u32> {
@@ -121,6 +132,14 @@ impl App {
 
     fn set_slot_track(&mut self, k: usize, id: Option<u32>) {
         let i = usize::from(self.prefs.perf_sampler_bank) * SLOTS + k;
+        if let Some(t) = id.and_then(|id| self.lib.track(id)) {
+            let bit = self.bit(k);
+            if loop_after_load(t.track_type, self.slot_loop(k)) {
+                self.prefs.perf_sampler_loop |= bit;
+            } else {
+                self.prefs.perf_sampler_loop &= !bit;
+            }
+        }
         if self.prefs.perf_sampler.len() < SLOTS * BANKS {
             self.prefs.perf_sampler.resize(SLOTS * BANKS, 0);
         }
@@ -901,6 +920,17 @@ fn speaker_off(p: &egui::Painter, c: Pos2, s: f32, col: Color32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// rekordbox's Track Type (track list > right click): a Oneshot or Loop sample loaded into a
+    /// slot sets the slot's play mode; a normal track leaves the slot's mode as it was.
+    #[test]
+    fn a_sample_track_sets_the_slot_play_mode_as_rekordbox() {
+        use rekordcraft_core::library::TrackType;
+        assert!(loop_after_load(TrackType::Loop, false));
+        assert!(!loop_after_load(TrackType::OneShot, true));
+        assert!(loop_after_load(TrackType::Normal, true));
+        assert!(!loop_after_load(TrackType::Normal, false));
+    }
 
     #[test]
     fn a_slot_plays_at_the_panel_gain_times_its_own_per_bank() {

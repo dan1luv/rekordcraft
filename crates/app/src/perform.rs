@@ -9,6 +9,7 @@ mod mpl;
 mod padfx;
 mod sampler;
 
+use rekordcraft_engine::fx::SAMPLER_ROUTE;
 use crate::audio::{self, CueChange, Player};
 use crate::waveform::{self, DetailInput};
 use crate::{theme, App};
@@ -877,7 +878,9 @@ impl App {
         self.perf_tick(ui);
         self.key_sync();
         let four = self.perf_four();
-        let order: &[u8] = if four { &[1, 2, 3, 4] } else { &[1, 2] };
+        let st = &self.prefs.settings;
+        let four_order = wave_order(self.perf_vertical(), st.wave_order_custom, st.wave_order_h, st.wave_order_v);
+        let order: &[u8] = if four { &four_order } else { &[1, 2] };
         let w = ui.available_width();
         let u = w / 1383.0;
         let sz = self.perf_sizes(w);
@@ -1177,7 +1180,7 @@ impl App {
         // 2 s down a two-deck lane, 4.1 s down a four-deck one, at its default zoom).
         let k = if four { 0.516 } else { 0.25 };
         let lanes: Vec<(u8, f32, f32)> = if four {
-            [3u8, 1, 2, 4].iter().enumerate().map(|(j, n)| (*n, 26.5 + 47.2 * j as f32 - 21.0, 26.5 + 47.2 * j as f32 + 21.0)).collect()
+            order.iter().enumerate().map(|(j, n)| (*n, 26.5 + 47.2 * j as f32 - 21.0, 26.5 + 47.2 * j as f32 + 21.0)).collect()
         } else {
             vec![(1, 2.5, 95.5), (2, 97.5, 189.5)]
         };
@@ -3674,31 +3677,32 @@ fn fx_rows(ui: &mut egui::Ui, r: Rect, u: f32) {
             p.line_segment([g.p(ox - 2.0, 0.0), g.p(ox - 2.0, 40.0)], Stroke::new(1.0, Color32::BLACK));
         }
         p.text(g.p(ox + 8.0, y1), egui::Align2::LEFT_CENTER, name, theme::bold(8.5 * u), Color32::from_gray(0x80));
-        // Channel assign: 1 2 S over 3 4 M, one at a time as on rekordbox.
-        for (k, (label, route)) in [("1", Some(0)), ("2", Some(1)), ("S", None), ("3", Some(2)), ("4", Some(3)), ("M", Some(4))].into_iter().enumerate() {
+        // Channel assign: 1 2 S over 3 4 M. As in rekordbox 7, decks and the sampler add up
+        // (1, 2 and S lit together); M, the whole mix, goes alone.
+        for (k, (label, route)) in [("1", 0usize), ("2", 1), ("S", SAMPLER_ROUTE), ("3", 2), ("4", 3), ("M", 4)].into_iter().enumerate() {
             let x = ox + 72.0 + 19.0 * (k % 3) as f32;
             let y = if k < 3 { y1 + 1.5 } else { y2 - 1.5 };
             let b = g.r(x, y - 8.0, x + 18.0, y + 8.0);
             let resp = ui.interact(b, ui.scope_id().with(("fx-assign", n, k)), Sense::click());
-            let lit = route.is_some_and(|i: usize| unit.routes[i].get_bool());
-            match route {
-                None => {
-                    resp.on_hover_text("The sampler is not ready yet");
-                }
-                Some(i) => {
-                    if resp.clicked() {
-                        for (j, c) in unit.routes.iter().enumerate().take(5) {
-                            e().set(c, (j == i && !lit) as u8 as f64);
-                        }
+            let lit = unit.routes[route].get_bool();
+            if resp.clicked() {
+                for (j, on) in fx_assign(&unit.routes.iter().map(|c| c.get_bool()).collect::<Vec<_>>(), route).into_iter().enumerate() {
+                    if on != unit.routes[j].get_bool() {
+                        e().set(&unit.routes[j], on as u8 as f64);
                     }
-                    let tip = if i == 4 { "The master output".to_string() } else { format!("Deck {}", i + 1) };
-                    resp.on_hover_text(tip);
                 }
             }
-            // rekordbox's assign grid: dark boxes edge to edge, the one in use blue.
+            // rekordbox's own tooltips.
+            let tip = match route {
+                4 => "FX assign (Master): Click M to apply FX to Master.".to_string(),
+                SAMPLER_ROUTE => "FX assign (Sampler): Click S to apply FX to Sampler.".to_string(),
+                i => format!("FX assign (Deck): Deck {}", i + 1),
+            };
+            resp.on_hover_text(tip);
+            // rekordbox's assign grid: dark boxes edge to edge, the ones in use blue.
             let fill = if lit { theme::ACCENT } else if resp_hover(ui, b) { BTN_HOVER } else { Color32::from_gray(0x2a) };
             p.rect_filled(b.shrink(0.6), 0.0, fill);
-            let col = if route.is_none() { Color32::from_gray(0x60) } else { Color32::WHITE };
+            let col = Color32::WHITE;
             p.text(b.center(), egui::Align2::CENTER_CENTER, label, small.clone(), col);
         }
         // Multi / single FX mode, as rekordbox's: the mode in use filled blue, the other framed.
@@ -4672,9 +4676,59 @@ fn meter_color(k: usize, n: usize) -> Color32 {
     }
 }
 
+/// The four decks' Enlarged Waveforms in order (Preferences › View › Enlarged Waveform). Auto,
+/// as rekordbox 7: 1-2-3-4 in the horizontal layouts, 3-1-2-4 (the mixer's strips) down the
+/// Vertical one. Custom: `h` / `v` pick 0 "1-2-3-4" or 1 "3-1-2-4".
+fn wave_order(vertical: bool, custom: bool, h: u8, v: u8) -> [u8; 4] {
+    let pick = if custom { if vertical { v } else { h } } else { vertical as u8 };
+    if pick == 1 { [3, 1, 2, 4] } else { [1, 2, 3, 4] }
+}
+
+/// An FX unit's routes after its assign button `route` is clicked: decks and the sampler toggle
+/// and add up (and leave M), M toggles alone (and clears the rest), as in rekordbox 7.
+fn fx_assign(now: &[bool], route: usize) -> Vec<bool> {
+    const M: usize = 4;
+    let mut out = now.to_vec();
+    if route == M {
+        let on = !now[M];
+        for (j, o) in out.iter_mut().enumerate() {
+            *o = j == M && on;
+        }
+    } else {
+        out[route] = !now[route];
+        out[M] = false;
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Preferences › View › Enlarged Waveform: Auto stacks 1-2-3-4 across and 3-1-2-4 down
+    /// the Vertical layout's column; Custom picks either order for each.
+    #[test]
+    fn enlarged_waveform_order_as_rekordbox() {
+        assert_eq!(wave_order(false, false, 1, 0), [1, 2, 3, 4]);
+        assert_eq!(wave_order(true, false, 1, 0), [3, 1, 2, 4]);
+        assert_eq!(wave_order(false, true, 1, 0), [3, 1, 2, 4]);
+        assert_eq!(wave_order(true, true, 1, 0), [1, 2, 3, 4]);
+    }
+
+    /// rekordbox 7's FX assign: 1, 2 and S light together; M goes alone.
+    #[test]
+    fn fx_assign_adds_decks_and_the_sampler_as_rekordbox() {
+        let none = [false; 7];
+        let a = fx_assign(&none, 0);
+        let a = fx_assign(&a, 1);
+        let a = fx_assign(&a, SAMPLER_ROUTE);
+        assert_eq!(a, vec![true, true, false, false, false, false, true]);
+        let m = fx_assign(&a, 4);
+        assert_eq!(m, vec![false, false, false, false, true, false, false], "M alone");
+        let d = fx_assign(&m, 2);
+        assert_eq!(d, vec![false, false, true, false, false, false, false], "a deck leaves M");
+        assert_eq!(fx_assign(&d, 2), none.to_vec(), "a second click turns it off");
+    }
 
     #[test]
     fn load_resets_grid_history_on_track_change() {

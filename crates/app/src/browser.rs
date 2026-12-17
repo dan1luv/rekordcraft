@@ -355,6 +355,16 @@ const LOADED_GREEN: egui::Color32 = egui::Color32::from_rgb(0x6c, 0xe0, 0x4a);
 
 /// The status column, as rekordbox's: ? for a file that isn't there, ★ once analysed, then
 /// CUE for a track with cues — or ▶ for the track in the deck, ♪ for the one previewing.
+/// rekordbox's Track Type mark in the list's first column.
+fn track_type_mark(t: rekordcraft_core::library::TrackType) -> Option<&'static str> {
+    use rekordcraft_core::library::TrackType;
+    match t {
+        TrackType::Normal => None,
+        TrackType::OneShot => Some("→"),
+        TrackType::Loop => Some("↩"),
+    }
+}
+
 fn status_marks(ui: &mut egui::Ui, t: &rekordcraft_core::library::Track, in_deck: bool, perf_deck: Option<u8>, previewing: bool, missing: bool) {
     let r = ui.max_rect();
     let p = ui.painter();
@@ -550,6 +560,7 @@ pub(crate) enum RowAction {
     /// Listen from the artwork's play button, only while the pointer stays on it.
     ArtPreview(u32, PreviewAt),
     SetRatingSelected(u8),
+    SetTrackType(rekordcraft_core::library::TrackType),
     Tag(u32, bool),
     /// Add the selection to the Tag List (true) or take it out.
     TagList(bool),
@@ -1127,7 +1138,13 @@ impl App {
                         let id = rows[i];
                         let Some(t) = this.lib.track(id) else { return };
                         row.set_selected(this.selection.contains(&id));
-                        row.col(|_| {});
+                        // A sample's Track Type, in rekordbox's first column: → Oneshot, ↩ Loop.
+                        row.col(|ui| {
+                            if let Some(mark) = track_type_mark(t.track_type) {
+                                let r = ui.max_rect();
+                                ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, mark, egui::FontId::proportional(11.0), egui::Color32::from_gray(0x96));
+                            }
+                        });
                         let in_perf = perf_decks.iter().find(|d| d.1 == id).map(|d| d.0);
                         row.col(|ui| status_marks(ui, t, Some(id) == deck_id, in_perf, preview.is_some_and(|p| p.0 == id && p.2), this.missing.contains(&id)));
                         for c in &cols {
@@ -1612,6 +1629,18 @@ impl App {
                 }
             }
         });
+        ui.menu_button("Track Type", |ui| {
+            theme::rb_menu_style(ui);
+            use rekordcraft_core::library::TrackType;
+            let now = self.lib.track(id).map(|t| t.track_type).unwrap_or_default();
+            for (t, label) in [(TrackType::OneShot, "Oneshot Sample"), (TrackType::Loop, "Loop Sample"), (TrackType::Normal, "Normal Track")] {
+                // As rekordbox's: the track's current type is the greyed-out item.
+                if ui.add_enabled(t != now, egui::Button::new(label)).clicked() {
+                    actions.push(RowAction::SetTrackType(t));
+                    ui.close();
+                }
+            }
+        });
         ui.menu_button("My Tag", |ui| {
             let sel: Vec<u32> = if self.selection.is_empty() { vec![id] } else { self.selection.iter().copied().collect() };
             for c in &self.lib.my_tags {
@@ -1759,6 +1788,14 @@ impl App {
                 for id in sel {
                     if let Some(t) = self.lib.track_mut(id) {
                         t.rating = r;
+                    }
+                }
+                self.save();
+            }
+            RowAction::SetTrackType(ty) => {
+                for id in sel {
+                    if let Some(t) = self.lib.track_mut(id) {
+                        t.track_type = ty;
                     }
                 }
                 self.save();

@@ -168,7 +168,6 @@ ACTIVE CENSOR: левый столбец REV ROLL, TRANS 1/4, ECHO, V.BRAKE 3/4 
 - Кнопка Play сэмплерной деки: Shift+клик останавливает все слоты.
 - Цвет кнопок слотов: Preferences > View > Color > SAMPLER color, «Sync with Frequency». Цвет можно выбрать правым кликом.
 - В Gate при отпускании воспроизведение ставится на паузу («pauses»).
-- Тип слота можно сменить в списке треков: правый клик > [Track Type].
 - Режим Q для HOT CUE / LOOP / SAMPLER(LOOP) выбирается в Preferences > Controller > Others > [Mode]:
   - галочка: срабатывает сразу, позиция сдвигается так, чтобы доля не сбилась;
   - без галочки: срабатывает на следующей доле, как у нас.
@@ -186,6 +185,7 @@ ACTIVE CENSOR: левый столбец REV ROLL, TRANS 1/4, ECHO, V.BRAKE 3/4 
 - MEMORY CUE: до 10 точек на трек. Цвет метки, комментарий правым кликом, петля становится активной (красной).
 - HOT CUE: до 16 на трек. Правый клик открывает комментарий и цвет. Клик во время петли сохраняет HOT CUE LOOP.
 - Cue Point Sampler: удерживать CUE — играет, отпустить — возврат на точку cue.
+- Track Type (правый клик по треку): Oneshot Sample / Loop Sample / Normal Track; образец задаёт режим слота, в который его загрузили.
 - Конвертация Memory Cue в Hot Cue: правый клик по треку.
 - Analysis Lock: замок в панели GRID EDIT.
 

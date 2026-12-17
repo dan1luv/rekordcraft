@@ -57,6 +57,25 @@ pub struct Track {
     /// The beat grid came from rekordbox: re-analysis keeps it.
     #[serde(default)]
     pub rekordbox_grid: bool,
+    /// rekordbox's Track Type: a normal track, or a Oneshot / Loop sample.
+    #[serde(default, skip_serializing_if = "TrackType::is_normal")]
+    pub track_type: TrackType,
+}
+
+/// rekordbox's Track Type (track list > right click > Track Type). A sample loaded into a
+/// sampler slot sets the slot's play mode; the list shows → for Oneshot and ↩ for Loop.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TrackType {
+    #[default]
+    Normal,
+    OneShot,
+    Loop,
+}
+
+impl TrackType {
+    pub fn is_normal(&self) -> bool {
+        *self == TrackType::Normal
+    }
 }
 
 impl Track {
