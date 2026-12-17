@@ -189,6 +189,39 @@ impl Smooth {
     const SNAP_S: f64 = 0.05;
     /// Share of the gap to the engine's position closed at each of its buffers.
     const PULL: f64 = 0.25;
+
+    /// The playhead the GUI shows at `now`, from the last one and the engine's position `raw`;
+    /// `speed` is how fast the deck moves (seconds of track per second), `moving` whether to
+    /// carry it forward at all.
+    fn step(prev: Option<Smooth>, raw: f64, now: std::time::Instant, speed: f64, moving: bool) -> Smooth {
+        let shown = match prev {
+            Some(s) if moving => {
+                // Never carry forward more than a few buffers, should the engine stall.
+                let dt = now.duration_since(s.at).as_secs_f64().min(0.1);
+                let ahead = s.shown + dt * speed;
+                if raw == s.raw {
+                    // Between buffers, but never far from where the engine stands: a stalled
+                    // engine (or a held track) is not run past.
+                    ahead.clamp(raw - Smooth::SNAP_S, raw + Smooth::SNAP_S)
+                } else if (raw - ahead).abs() > Smooth::SNAP_S {
+                    raw
+                } else {
+                    ahead + (raw - ahead) * Smooth::PULL
+                }
+            }
+            _ => raw,
+        };
+        Smooth { shown, at: now, raw }
+    }
+
+    /// The speed the playhead is carried forward at: the tempo, backwards in reverse; while the
+    /// jog holds the track (`scratch2_enable`), the jog's own speed, as the engine plays it.
+    fn speed(rate_ratio: f64, reverse: bool, scratching: bool, scratch: f64) -> f64 {
+        if scratching {
+            return scratch;
+        }
+        (if reverse { -1.0 } else { 1.0 }) * rate_ratio
+    }
 }
 
 impl Player {
@@ -318,26 +351,12 @@ impl Player {
         let raw = self.c().playposition.get() * self.duration_s();
         let now = std::time::Instant::now();
         let c = self.c();
-        let speed = if c.reverse.get_bool() { -1.0 } else { 1.0 } * c.rate_ratio.get();
+        let speed = Smooth::speed(c.rate_ratio.get(), c.reverse.get_bool(), c.p.scratch2_enable.get_bool(), c.p.scratch2.get());
         let moving = self.is_playing() && self.scrub.is_none() && speed != 0.0;
-        let shown = match self.smooth.get() {
-            Some(s) if moving => {
-                // Never carry forward more than a few buffers, should the engine stall.
-                let dt = now.duration_since(s.at).as_secs_f64().min(0.1);
-                let ahead = s.shown + dt * speed;
-                if raw == s.raw {
-                    ahead
-                } else if (raw - ahead).abs() > Smooth::SNAP_S {
-                    raw
-                } else {
-                    ahead + (raw - ahead) * Smooth::PULL
-                }
-            }
-            _ => raw,
-        };
-        let shown = shown.clamp(0.0, self.duration_s());
-        self.smooth.set(Some(Smooth { shown, at: now, raw }));
-        shown
+        let mut s = Smooth::step(self.smooth.get(), raw, now, speed, moving);
+        s.shown = s.shown.clamp(0.0, self.duration_s());
+        self.smooth.set(Some(s));
+        s.shown
     }
 
     pub fn duration_s(&self) -> f64 {
@@ -656,6 +675,34 @@ fn wav_header(rate: u32, data: u32) -> [u8; 44] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The jog held still while playing (vinyl mode): the engine stands, so the waveform must
+    /// stand too, not run on at the tempo and jump back when the jog is let go.
+    #[test]
+    fn a_held_jog_holds_the_waveform() {
+        let t0 = std::time::Instant::now();
+        let mut s: Option<Smooth> = None;
+        let mut shown = 0.0;
+        // 60 screen frames over a second, the engine's position fixed at 10 s, the deck still
+        // playing at normal speed with the jog touched (scratch speed 0).
+        for k in 0..60 {
+            let now = t0 + std::time::Duration::from_millis(16 * k);
+            let next = Smooth::step(s, 10.0, now, Smooth::speed(1.0, false, true, 0.0), true);
+            shown = next.shown;
+            s = Some(next);
+        }
+        assert!((shown - 10.0).abs() < 1e-6, "the waveform ran on to {shown}");
+        // Whatever the speed, the shown position never runs far from the engine's while it
+        // does not move (an engine stall).
+        let mut s: Option<Smooth> = None;
+        for k in 0..60 {
+            let now = t0 + std::time::Duration::from_millis(16 * k);
+            let next = Smooth::step(s, 10.0, now, 1.0, true);
+            shown = next.shown;
+            s = Some(next);
+        }
+        assert!(shown - 10.0 <= Smooth::SNAP_S + 1e-9, "ran {} s ahead of the engine", shown - 10.0);
+    }
 
     #[test]
     fn recording_reports_dropped_frames() {
