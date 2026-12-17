@@ -720,7 +720,7 @@ impl App {
 
     /// Tracks dragged from the list load into the deck they are dropped on.
     fn deck_drop(&mut self, ui: &mut egui::Ui, rect: egui::Rect, n: u8) {
-        if !egui::DragAndDrop::has_payload_of_type::<crate::DragTracks>(ui.ctx()) {
+        if !crate::dragging_loadable(ui.ctx()) {
             return;
         }
         let over = ui.input(|i| i.pointer.hover_pos().is_some_and(|p| rect.contains(p)));
@@ -729,7 +729,7 @@ impl App {
         }
         ui.painter().rect_stroke(rect.shrink(1.0), 0.0, egui::Stroke::new(2.0, theme::ACCENT), egui::StrokeKind::Inside);
         if ui.input(|i| i.pointer.any_released()) {
-            if let Some(id) = egui::DragAndDrop::take_payload::<crate::DragTracks>(ui.ctx()).and_then(|p| p.0.first().copied()) {
+            if let Some(id) = self.take_loadable(ui.ctx()) {
                 self.with_deck(n, |s| s.load_into_deck(id));
             }
         }

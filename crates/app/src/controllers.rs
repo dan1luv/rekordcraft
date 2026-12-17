@@ -219,7 +219,7 @@ impl App {
     }
 
     fn controller_action(&mut self, a: AppAction) {
-        if self.ctl.moves != 0 && matches!(a, AppAction::LoadSelected { .. } | AppAction::LoadIntoFirstStopped | AppAction::GoToItem) {
+        if self.ctl.moves != 0 && !matches!(self.view, crate::View::Device(_)) && matches!(a, AppAction::LoadSelected { .. } | AppAction::LoadIntoFirstStopped | AppAction::GoToItem) {
             let rows = self.visible_tracks();
             if let Some(action) = self.controller_move(&rows) {
                 self.apply_row_action(action, &rows, self.current_playlist());
@@ -227,7 +227,7 @@ impl App {
         }
         match a {
             AppAction::LoadSelected { group, play } => {
-                let Some(id) = self.selected_track() else { return };
+                let Some(id) = self.controller_track() else { return };
                 if group == "[PreviewDeck1]" {
                     self.load_preview(id, play);
                 } else if let Some(n) = group.strip_prefix("[Channel").and_then(|g| g.strip_suffix(']')).and_then(|n| n.parse::<u8>().ok()) {
@@ -239,7 +239,12 @@ impl App {
             AppAction::LoadIntoFirstStopped => self.load_first_stopped(),
             AppAction::SelectTrack(n) => self.ctl.moves += n,
             AppAction::MoveVertical(n) if !self.ctl.tree_focus => self.ctl.moves += n,
-            AppAction::MoveVertical(n) | AppAction::SelectPlaylist(n) => self.step_playlist(n),
+            AppAction::MoveVertical(n) | AppAction::SelectPlaylist(n) => {
+                // In a drive's list the tree is the drive's.
+                if !self.device_step_node(n) {
+                    self.step_playlist(n);
+                }
+            }
             AppAction::ScrollVertical(n) => self.ctl.moves += n * 10,
             AppAction::MoveFocus(_) | AppAction::MoveHorizontal(_) => self.tree_press(),
             AppAction::ToggleSidebarItem => {
@@ -306,8 +311,17 @@ impl App {
         }
     }
 
+    /// The track the controller loads: the drive list's under the cursor when a drive is
+    /// shown, else the collection list's selected one.
+    fn controller_track(&mut self) -> Option<u32> {
+        if matches!(self.view, crate::View::Device(_)) {
+            return self.device_controller_track();
+        }
+        self.selected_track()
+    }
+
     fn load_first_stopped(&mut self) {
-        let Some(id) = self.selected_track() else { return };
+        let Some(id) = self.controller_track() else { return };
         if !self.performance() {
             self.load_into_deck(id);
             return;
@@ -599,4 +613,51 @@ fn regression_sampler_load() {
     app.anchor = Some(id);
     app.controller_action(AppAction::LoadSelected { group: "[Sampler1]".into(), play: true });
     assert_eq!(app.prefs.perf_sampler.first(), Some(&id));
+}
+
+#[test]
+fn browse_and_load_in_a_drives_list() {
+    use rekordcraft_core::export::{DeviceManifest, DevicePlaylist, DeviceTrack};
+    use rekordcraft_core::library::{Library, Track};
+    let _guard = crate::audio::ENGINE_TEST.lock().unwrap();
+    let mut app = crate::App::test_app();
+    let drive = tempfile::tempdir().unwrap();
+    let root = drive.path().to_path_buf();
+    std::fs::create_dir_all(root.join("Contents")).unwrap();
+    std::fs::write(root.join("Contents/b.mp3"), b"").unwrap();
+    // One track whose file is in the collection, one only on the drive (rekordbox's).
+    let in_lib = app.lib.add_track(Track { path: "/music/a.mp3".into(), analyzed: true, ..Default::default() });
+    let dt = |source: std::path::PathBuf, device: &str| DeviceTrack {
+        device_path: device.into(),
+        source,
+        meta: Track { title: device.into(), duration_s: 60.0, ..Default::default() },
+        bpm: 120.0,
+        analyze_path: String::new(),
+        artwork: None,
+        from_rekordbox: false,
+    };
+    let manifest = DeviceManifest {
+        tracks: vec![dt("/music/a.mp3".into(), "/Contents/a.mp3"), dt(root.join("Contents/b.mp3"), "/Contents/b.mp3")],
+        playlists: vec![DevicePlaylist { folder: vec![], name: "Set".into(), tracks: vec!["/Contents/b.mp3".into()], from_rekordbox: true }],
+        ..Default::default()
+    };
+    app.device_cache(&root).manifest = manifest;
+    app.view = crate::View::Device(root.clone());
+
+    // The browse knob walks the drive's rows; LOAD takes the one it is on.
+    app.controller_action(AppAction::SelectTrack(1));
+    app.controller_action(AppAction::LoadSelected { group: "[Channel1]".into(), play: false });
+    assert_eq!(app.perf.decks[0].track, Some(in_lib));
+    app.controller_action(AppAction::SelectTrack(1));
+    app.controller_action(AppAction::LoadSelected { group: "[Channel2]".into(), play: false });
+    let drive_id = app.perf.decks[1].track.expect("the drive's own track loads");
+    assert!(Library::is_drive_track(drive_id));
+    assert_eq!(app.lib.track(drive_id).unwrap().path, root.join("Contents/b.mp3"));
+
+    // In the tree, the knob steps over the drive's nodes.
+    app.ctl.tree_focus = true;
+    app.controller_action(AppAction::MoveVertical(1));
+    assert_eq!(app.device_cache(&root).node, crate::DevNode::Playlist(0));
+    app.controller_action(AppAction::MoveVertical(5));
+    assert_eq!(app.device_cache(&root).node, crate::DevNode::Playlist(0), "stops at the last node");
 }

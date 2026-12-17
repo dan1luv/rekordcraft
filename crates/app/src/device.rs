@@ -7,7 +7,7 @@ use egui_extras::{Column, TableBuilder};
 use std::path::{Path, PathBuf};
 
 use crate::browser::{self, Col};
-use crate::{theme, App, Confirm, DevNode, DeviceCache, DragTracks};
+use crate::{theme, App, Confirm, DevNode, DeviceCache, DragDriveTrack, DragTracks, View};
 
 pub(crate) fn chrono_today() -> String {
     chrono::Local::now().format("%Y-%m-%d").to_string()
@@ -50,6 +50,8 @@ impl App {
                 has_db: pdb.exists() && !ours,
                 node: DevNode::All,
                 sort: None,
+                cursor: None,
+                scroll: None,
                 history: rekordcraft_core::export::device_history(root),
             }
         })
@@ -148,15 +150,12 @@ impl App {
 
         // The same columns as the collection's list, filled from the drive: its database for the
         // texts, its ANLZ files for the waveform and cues, its covers.
-        let mut rows = rows;
-        if let Some((col, asc)) = dev.sort {
-            let tracks = &dev.manifest.tracks;
-            rows.sort_by(|a, b| {
-                let o = col.compare(&tracks[*a].meta, &tracks[*b].meta);
-                if asc { o } else { o.reverse() }
-            });
-        }
+        let rows = Self::sorted(dev, rows);
         let sort = dev.sort;
+        // A controller's browse knob moves over the rows.
+        self.device_controller_move(&root, &rows);
+        let dev = self.devices_cache.get_mut(&root).expect("read above");
+        let scroll_row = dev.scroll.take();
         let extras: Vec<Option<std::sync::Arc<crate::thumbs::DeviceExtra>>> = {
             let dev = self.devices_cache.get(&root).expect("read above");
             let shown = cols.iter().any(|c| matches!(c, Col::Preview | Col::Artwork));
@@ -189,6 +188,9 @@ impl App {
                     .sense(Sense::click_and_drag())
                     .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
                     .min_scrolled_height(0.0);
+                if let Some(r) = scroll_row {
+                    table = table.scroll_to_row(r, Some(egui::Align::Center));
+                }
                 for c in &cols {
                     table = table.column(c.column());
                 }
@@ -274,7 +276,10 @@ impl App {
                                 actions.push(lib_id.map_or(DevAction::LoadDrive(rows[k]), DevAction::Load));
                             }
                             // Drag device tracks into collection playlists (or onto the deck).
-                            if r.drag_started() {
+                            if r.drag_started() && lib_id.is_none() {
+                                // Not in the collection: it can only go onto a deck.
+                                r.dnd_set_drag_payload(DragDriveTrack { root: root.clone(), index: rows[k] });
+                            } else if r.drag_started() {
                                 let ids: Vec<u32> = if selection.contains(&dt.device_path) {
                                     rows.iter()
                                         .map(|i| &dev.manifest.tracks[*i])
@@ -343,6 +348,7 @@ impl App {
         for a in actions {
             match a {
                 DevAction::Click(path, cmd, shift) => {
+                    self.device_cache(&root).cursor = Some(path.clone());
                     if shift {
                         let anchor = self.device_selection.iter().filter_map(|s| paths.iter().position(|p| p == s)).min();
                         let to = paths.iter().position(|p| *p == path);
@@ -384,11 +390,22 @@ impl App {
     /// on the drive, with the grid, waveforms and cues of the drive's analysis files. It
     /// stays out of the collection; edits to it last for the session.
     pub(crate) fn load_from_drive(&mut self, root: &Path, i: usize) {
-        let Some(dt) = self.device_cache(root).manifest.tracks.get(i).cloned() else { return };
+        if let Some(id) = self.device_track_id(root, i) {
+            self.load_into_deck(id);
+        }
+    }
+
+    /// The id a deck loads a track of the drive by: its collection id when its file is in
+    /// the collection, else a session-only track read from the drive.
+    pub(crate) fn device_track_id(&mut self, root: &Path, i: usize) -> Option<u32> {
+        let dt = self.device_cache(root).manifest.tracks.get(i).cloned()?;
+        if let Some(t) = self.lib.tracks.iter().find(|t| t.path == dt.source) {
+            return Some(t.id);
+        }
         let path = root.join(dt.device_path.trim_start_matches('/'));
         if !path.is_file() {
             self.status = format!("Not on the drive: {}", dt.device_path);
-            return;
+            return None;
         }
         let dat = root.join(dt.analyze_path.trim_start_matches('/'));
         let read = |ext: &str| if dt.analyze_path.is_empty() { Vec::new() } else { std::fs::read(dat.with_extension(ext)).unwrap_or_default() };
@@ -406,8 +423,82 @@ impl App {
         if t.bpm <= 0.0 {
             t.bpm = a.bpm;
         }
-        let id = self.lib.add_drive_track(t, a);
-        self.load_into_deck(id);
+        Some(self.lib.add_drive_track(t, a))
+    }
+
+    /// Manifest indices of a node's rows in the order the list shows them.
+    fn sorted(dev: &DeviceCache, mut rows: Vec<usize>) -> Vec<usize> {
+        if let Some((col, asc)) = dev.sort {
+            let tracks = &dev.manifest.tracks;
+            rows.sort_by(|a, b| {
+                let o = col.compare(&tracks[*a].meta, &tracks[*b].meta);
+                if asc { o } else { o.reverse() }
+            });
+        }
+        rows
+    }
+
+    /// The rows of the drive's list as shown.
+    fn device_list(&mut self, root: &Path) -> Vec<usize> {
+        let dev = self.device_cache(root);
+        let rows = Self::device_rows(dev, dev.node);
+        Self::sorted(dev, rows)
+    }
+
+    /// Move the controller's browse cursor over the drive's list by the knob's pending steps:
+    /// the row it reaches is selected and scrolled into view.
+    fn device_controller_move(&mut self, root: &Path, rows: &[usize]) {
+        if self.ctl.moves == 0 || !self.has_keys() {
+            return;
+        }
+        let by = std::mem::take(&mut self.ctl.moves);
+        if rows.is_empty() {
+            return;
+        }
+        let dev = self.device_cache(root);
+        let cur = dev.cursor.as_ref().and_then(|c| rows.iter().position(|i| &dev.manifest.tracks[*i].device_path == c));
+        let next = match cur {
+            None => 0,
+            Some(p) => (p as i64 + i64::from(by)).clamp(0, rows.len() as i64 - 1) as usize,
+        };
+        let path = dev.manifest.tracks[rows[next]].device_path.clone();
+        dev.cursor = Some(path.clone());
+        dev.scroll = Some(next);
+        self.device_selection.clear();
+        self.device_selection.insert(path);
+    }
+
+    /// The drive track a controller loads: the row under its browse cursor (after any steps
+    /// not drawn yet), else the first selected one. `None` outside a drive's list.
+    pub(crate) fn device_controller_track(&mut self) -> Option<u32> {
+        let View::Device(root) = self.view.clone() else { return None };
+        let rows = self.device_list(&root);
+        self.device_controller_move(&root, &rows);
+        let selection = self.device_selection.clone();
+        let dev = self.device_cache(&root);
+        let at = |p: &String| rows.iter().copied().find(|i| &dev.manifest.tracks[*i].device_path == p);
+        let i = dev.cursor.as_ref().filter(|c| selection.contains(*c)).and_then(at).or_else(|| selection.iter().find_map(at))?;
+        self.device_track_id(&root, i)
+    }
+
+    /// The browse knob in the tree of a drive: steps over All Tracks, its playlists, history
+    /// and hot cue bank lists, opening each in the list.
+    pub(crate) fn device_step_node(&mut self, by: i32) -> bool {
+        let View::Device(root) = self.view.clone() else { return false };
+        let dev = self.device_cache(&root);
+        let mut nodes = vec![DevNode::All];
+        nodes.extend((0..dev.manifest.playlists.len()).map(DevNode::Playlist));
+        nodes.extend((0..dev.history.len()).map(DevNode::History));
+        nodes.extend((0..dev.manifest.hot_cue_banks.len()).map(DevNode::Bank));
+        let cur = nodes.iter().position(|n| *n == dev.node).unwrap_or(0);
+        let next = (cur as i64 + i64::from(by)).clamp(0, nodes.len() as i64 - 1) as usize;
+        if next != cur {
+            dev.node = nodes[next];
+            dev.cursor = None;
+            dev.scroll = Some(0);
+            self.device_selection.clear();
+        }
+        true
     }
 
     /// Unmount a drive and drop what was read from it.

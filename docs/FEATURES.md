@@ -105,7 +105,8 @@ Everything rekordcraft does, in detail. Back to the [README](../README.md).
 - **Device view:**
   - shows the playlists and tracks on the drive and its free space;
   - the track list has the collection list's columns (the ones chosen there), filled from the drive itself: texts from its database, the Preview waveform with hot cue letters and memory cues from the track's ANLZ files, the cover from `PIONEER/Artwork`; a click on a column header sorts by it, a second click reverses, a third goes back to the drive's order; the path on the drive shows on hover;
-  - a double-click (or Load to Deck) loads a drive track into the player; a track that is not in the collection is played from the drive with the drive's beat grid, waveforms and cues, as rekordbox does, without adding it to the collection (edits to it last until the app is closed, and it does not go into the history);
+  - a double-click (or Load to Deck) loads a drive track into the player; a track that is not in the collection is played from the drive with the drive's beat grid, waveforms and cues, as rekordbox does, without adding it to the collection (edits to it last until the app is closed, and it does not go into the history); drive tracks can also be dragged onto a deck;
+  - a DJ controller browses a drive as it browses the collection: the browse knob moves over the drive's list (with SHIFT, over All Tracks and the drive's playlists, history and hot cue bank lists) and LOAD loads the track under it, from the drive when it is not in the collection;
   - removes tracks or playlists from the drive;
   - Eject; on Windows it is the system's safe removal (as Explorer's Eject: a program with a file open on the drive keeps it, and the message names it);
   - on Windows only external drives are listed: removable ones (USB sticks, SD cards) and drives on USB, FireWire or SD buses (SSDs in USB cases report themselves fixed); internal disks, network shares and optical drives are not;

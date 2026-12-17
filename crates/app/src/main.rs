@@ -623,6 +623,41 @@ impl Default for Prefs {
 /// Drag-and-drop payloads.
 #[derive(Clone)]
 pub struct DragTracks(pub Vec<u32>);
+/// Whether something a deck can load is being dragged: collection tracks or a drive's track.
+pub fn dragging_loadable(ctx: &egui::Context) -> bool {
+    egui::DragAndDrop::has_payload_of_type::<DragTracks>(ctx) || egui::DragAndDrop::has_payload_of_type::<DragDriveTrack>(ctx)
+}
+
+/// Take what was dropped on a deck: the first collection track's id, or a drive's track.
+pub fn take_drop(ctx: &egui::Context) -> Option<Result<u32, DragDriveTrack>> {
+    if let Some(p) = egui::DragAndDrop::take_payload::<DragTracks>(ctx) {
+        return p.0.first().copied().map(Ok);
+    }
+    egui::DragAndDrop::take_payload::<DragDriveTrack>(ctx).map(|d| Err((*d).clone()))
+}
+
+impl App {
+    /// The id a deck loads for a drop ([`take_drop`]).
+    pub(crate) fn resolve_drop(&mut self, x: Result<u32, DragDriveTrack>) -> Option<u32> {
+        match x {
+            Ok(id) => Some(id),
+            Err(d) => self.device_track_id(&d.root, d.index),
+        }
+    }
+
+    /// Take what was dropped on a deck and the id to load it by.
+    pub(crate) fn take_loadable(&mut self, ctx: &egui::Context) -> Option<u32> {
+        take_drop(ctx).and_then(|x| self.resolve_drop(x))
+    }
+}
+
+/// A track of a drive that is not in the collection: it can only be loaded on a deck.
+#[derive(Clone)]
+pub struct DragDriveTrack {
+    pub root: PathBuf,
+    /// Index into the drive's manifest tracks.
+    pub index: usize,
+}
 #[derive(Clone)]
 pub struct DragNode(pub u32);
 
@@ -637,6 +672,9 @@ pub struct DeviceCache {
     pub node: DevNode,
     /// The column the list is sorted by and whether ascending; `None` keeps the drive's order.
     pub sort: Option<(browser::Col, bool)>,
+    /// The row a controller's browse knob is on (its device path), and a row to scroll to.
+    pub cursor: Option<String>,
+    pub scroll: Option<usize>,
 }
 
 /// A node under a drive in the Devices tree, as in rekordbox.
