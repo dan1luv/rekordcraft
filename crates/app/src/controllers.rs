@@ -219,6 +219,7 @@ impl App {
     }
 
     fn controller_action(&mut self, a: AppAction) {
+        self.controller_to_devices();
         if self.ctl.moves != 0 && !matches!(self.view, crate::View::Device(_)) && matches!(a, AppAction::LoadSelected { .. } | AppAction::LoadIntoFirstStopped | AppAction::GoToItem) {
             let rows = self.visible_tracks();
             if let Some(action) = self.controller_move(&rows) {
@@ -308,6 +309,19 @@ impl App {
         self.perf_load(n, id);
         if self.perf.decks[i].track == Some(id) {
             self.perf.decks[i].clone_from = Some(src);
+        }
+    }
+
+    /// With the Devices section open, the controller browses a drive even before one of its
+    /// nodes was clicked: the list shows the export target (else the first drive).
+    fn controller_to_devices(&mut self) {
+        let section = crate::sidebar::shown_section(self.prefs.sidebar_section, &self.prefs.settings.hidden_sections);
+        if section != crate::sidebar::Section::Devices || matches!(self.view, crate::View::Device(_)) {
+            return;
+        }
+        let drive = self.target_device.clone().filter(|d| self.devices.contains(d)).or_else(|| self.devices.first().cloned());
+        if let Some(d) = drive {
+            self.set_view(crate::View::Device(d));
         }
     }
 
@@ -642,7 +656,19 @@ fn browse_and_load_in_a_drives_list() {
         ..Default::default()
     };
     app.device_cache(&root).manifest = manifest;
-    app.view = crate::View::Device(root.clone());
+    // The Devices section open, the list still on the collection: the knob browses the drive.
+    app.devices = vec![root.clone()];
+    app.prefs.sidebar_section = crate::sidebar::Section::Devices;
+    app.view = crate::View::Collection;
+
+    // First the tree knob, before any click: it steps the drive's nodes, not the playlists.
+    app.ctl.tree_focus = true;
+    app.controller_action(AppAction::MoveVertical(1));
+    assert!(app.view == crate::View::Device(root.clone()), "the list shows the drive");
+    assert_eq!(app.device_cache(&root).node, crate::DevNode::Playlist(0));
+    app.controller_action(AppAction::MoveVertical(-1));
+    assert_eq!(app.device_cache(&root).node, crate::DevNode::All);
+    app.ctl.tree_focus = false;
 
     // The browse knob walks the drive's rows; LOAD takes the one it is on.
     app.controller_action(AppAction::SelectTrack(1));

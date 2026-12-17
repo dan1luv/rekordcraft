@@ -481,22 +481,31 @@ impl App {
         self.device_track_id(&root, i)
     }
 
-    /// The browse knob in the tree of a drive: steps over All Tracks, its playlists, history
-    /// and hot cue bank lists, opening each in the list.
+    /// The browse knob in the Devices tree: steps over each drive's All Tracks, playlists,
+    /// history and hot cue bank lists, in the order of the tree, opening each in the list.
     pub(crate) fn device_step_node(&mut self, by: i32) -> bool {
         let View::Device(root) = self.view.clone() else { return false };
-        let dev = self.device_cache(&root);
-        let mut nodes = vec![DevNode::All];
-        nodes.extend((0..dev.manifest.playlists.len()).map(DevNode::Playlist));
-        nodes.extend((0..dev.history.len()).map(DevNode::History));
-        nodes.extend((0..dev.manifest.hot_cue_banks.len()).map(DevNode::Bank));
-        let cur = nodes.iter().position(|n| *n == dev.node).unwrap_or(0);
+        let mut nodes: Vec<(PathBuf, DevNode)> = Vec::new();
+        for d in self.devices.clone() {
+            let dev = self.device_cache(&d);
+            nodes.push((d.clone(), DevNode::All));
+            nodes.extend((0..dev.manifest.playlists.len()).map(|i| (d.clone(), DevNode::Playlist(i))));
+            nodes.extend((0..dev.history.len()).map(|i| (d.clone(), DevNode::History(i))));
+            nodes.extend((0..dev.manifest.hot_cue_banks.len()).map(|i| (d.clone(), DevNode::Bank(i))));
+        }
+        let here = self.device_cache(&root).node;
+        let Some(cur) = nodes.iter().position(|(d, n)| *d == root && *n == here) else { return true };
         let next = (cur as i64 + i64::from(by)).clamp(0, nodes.len() as i64 - 1) as usize;
         if next != cur {
-            dev.node = nodes[next];
+            let (d, node) = nodes[next].clone();
+            let dev = self.device_cache(&d);
+            dev.node = node;
             dev.cursor = None;
             dev.scroll = Some(0);
             self.device_selection.clear();
+            if d != root {
+                self.view = View::Device(d);
+            }
         }
         true
     }

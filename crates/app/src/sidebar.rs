@@ -156,7 +156,7 @@ impl Section {
 
 /// The section the sidebar shows: the saved one, or Playlists when it is hidden or one of the
 /// sections rekordcraft no longer shows.
-fn shown_section(saved: Section, hidden: &[Section]) -> Section {
+pub(crate) fn shown_section(saved: Section, hidden: &[Section]) -> Section {
     if Section::ALL.contains(&saved) && !hidden.contains(&saved) {
         saved
     } else {
