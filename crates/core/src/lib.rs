@@ -10,6 +10,7 @@ pub mod artwork;
 pub mod export;
 pub mod key;
 pub mod library;
+pub mod masterdb;
 pub mod mp3;
 pub mod onelib;
 pub mod pdb;
