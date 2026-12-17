@@ -74,8 +74,10 @@ the drive (`on_device(root, device_path)`), so `file_type_code()` and `display_t
 ## Export of library tracks (`export_track`)
 
 Before choosing a device path for a library track not yet on the drive: look for a
-`from_rekordbox` track with the same file name (last path component, case-insensitive) and the
-same size as the source file. If found, map `source → that device path` in
+`from_rekordbox` track with the same file name (last path component, case-insensitive), the
+same size as the source file and the same contents (`same_contents`: whole up to 2 MiB, else 16
+blocks of 64 KiB spread over the file, both ends included; 1 MiB read per file, as this runs on
+every export to the drive). If found, map `source → that device path` in
 `source_to_device` and return `Ok(false)` (nothing copied, no ANLZ written, the manifest entry
 untouched). Playlists and banks then point to it through the usual mapping.
 
@@ -126,6 +128,8 @@ A helper makes a "rekordbox drive": export a small library, then delete `rekordc
    `export.pdb` byte for byte; `check_device` has no problems.
 2. `same_song_is_not_copied_again` — library track with the same file name and size as a
    rekordbox track → `report.copied == 0`, the playlist points to the rekordbox path.
+   `same_name_and_size_with_other_contents_is_copied`: the same name and size with other bytes
+   → copied as a track of its own.
 3. `sync_keeps_rekordbox_items` — after adoption, `sync_plan` with an empty `add` lists no
    rekordbox playlist or track.
 4. `remove_works_on_rekordbox_items` — replaces the current refuse test: removing a rekordbox
@@ -143,5 +147,5 @@ Coverage target: 70 %+ of the changed code (core).
   the PRD). Mitigation: the backup, and the field-by-field test.
 - **Long rows**: real rekordbox artist/album rows with far offsets — handled by `read_named`.
 - **rekordbox desktop**: may not treat the rewritten drive as its own (out of scope).
-- **Duplicate detection** by name + size can miss a re-encoded copy (then it is copied, as
-  before) — never a wrong match in practice.
+- **Duplicate detection** by name + size + sampled contents can miss a re-encoded copy (then it
+  is copied, as before); a change only between the compared blocks would go unseen.
