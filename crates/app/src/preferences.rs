@@ -651,6 +651,26 @@ impl App {
                 if let Some(f) = import {
                     self.import_rekordbox(&f);
                 }
+                let mut sync_now = false;
+                card(ui, "rekordbox library", |ui| {
+                    toggle(ui, &mut self.prefs.settings.rekordbox_library, "Show rekordbox's library and keep it up to date");
+                    toggle(ui, &mut self.prefs.settings.rekordbox_browse, "Keep browse settings synchronized (columns, their order and widths, sort, tree width; taken at start when rekordbox changed them)");
+                    ui.horizontal(|ui| {
+                        ui.add_space(30.0);
+                        ui.label(
+                            RichText::new("rekordbox's tracks and playlist tree, read from its own library on this computer whenever rekordbox changes it. rekordbox's library is only read.")
+                                .size(12.0)
+                                .color(Color32::from_gray(0xa8)),
+                        );
+                    });
+                    ui.horizontal(|ui| {
+                        ui.add_space(30.0);
+                        sync_now = ui.button("Read now").clicked();
+                    });
+                });
+                if sync_now {
+                    self.check_rekordbox(true);
+                }
                 card(ui, "Auto Relocate Search Folders", |ui| {
                     let s = &mut self.prefs.settings;
                     check(ui, &mut s.relocate_music, "Music");

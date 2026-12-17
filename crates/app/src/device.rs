@@ -182,7 +182,7 @@ impl App {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 let order_key: Vec<u8> = cols.iter().map(|c| *c as u8).collect();
                 let mut table = TableBuilder::new(ui)
-                    .id_salt(("device-tracks", order_key))
+                    .id_salt(("device-tracks", order_key, self.prefs.layout_gen))
                     .striped(true)
                     .resizable(true)
                     .sense(Sense::click_and_drag())
@@ -192,7 +192,7 @@ impl App {
                     table = table.scroll_to_row(r, Some(egui::Align::Center));
                 }
                 for c in &cols {
-                    table = table.column(c.column());
+                    table = table.column(c.column_at(self.prefs.column_widths.iter().find(|w| w.0 == *c).map(|w| w.1)));
                 }
                 table = table.column(Column::remainder());
                 table

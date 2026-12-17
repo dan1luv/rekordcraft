@@ -5,7 +5,7 @@
 
 use anyhow::{bail, Context, Result};
 use quick_xml::events::{BytesStart, Event};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::analysis::GridSection;
@@ -43,6 +43,9 @@ pub struct RbTrack {
 /// A playlist or folder of the XML playlist tree.
 #[derive(Debug, Default, Clone)]
 pub struct RbNode {
+    /// rekordbox's own id for the node (`djmdPlaylist.ID`, read from `master.db`); empty
+    /// from an XML export.
+    pub id: String,
     pub name: String,
     pub folder: bool,
     pub children: Vec<RbNode>,
@@ -311,35 +314,7 @@ impl Library {
     /// analysis exists (see `take_imported_grid`).
     pub fn import_rekordbox(&mut self, rb: &RbCollection) -> ImportReport {
         let mut report = ImportReport::default();
-        let mut by_key: HashMap<String, u32> = HashMap::new();
-        for x in &rb.tracks {
-            let path = x.location.canonicalize().unwrap_or_else(|_| x.location.clone());
-            let id = match self.track_by_path(&path) {
-                Some(id) => {
-                    report.updated.push(id);
-                    id
-                }
-                None if path.is_file() => {
-                    let mut t = crate::library::read_tags(&path);
-                    t.path = path.clone();
-                    t.date_added = x.date_added.clone();
-                    let id = self.add_track(t);
-                    self.refresh_artwork(id);
-                    report.added.push(id);
-                    id
-                }
-                None => {
-                    report.missing.push(x.location.clone());
-                    continue;
-                }
-            };
-            if let Some(t) = self.track_mut(id) {
-                apply(t, x);
-            }
-            self.apply_imported_grid(id);
-            by_key.insert(x.id.clone(), id);
-            by_key.insert(x.location.to_string_lossy().into_owned(), id);
-        }
+        let by_key = self.import_rb_tracks(rb, &mut report, false);
         if let Some(old) = self.rekordbox_import_folder().map(|p| p.id) {
             self.delete_node(old);
         }
@@ -359,6 +334,120 @@ impl Library {
         report
     }
 
+    /// Mirror rekordbox's own library (read from its `master.db`): its tracks come in or are
+    /// updated as by an import, and its playlist tree sits at the top of the tree as rekordbox
+    /// has it, without an import folder. Each playlist and folder is matched to the one made
+    /// last time by rekordbox's id, so it keeps its place and id here; ones rekordbox no longer
+    /// has are removed, and playlists made in rekordcraft are left alone. A track's analysis
+    /// is rewritten only when rekordbox's beat grid for it changed. The folder an XML import
+    /// made (the same playlists, from before) is replaced.
+    pub fn sync_rekordbox(&mut self, rb: &RbCollection) -> ImportReport {
+        let mut report = ImportReport::default();
+        let by_key = self.import_rb_tracks(rb, &mut report, true);
+        if let Some(old) = self.rekordbox_import_folder().map(|p| p.id) {
+            self.delete_node(old);
+            self.rekordbox_import_folder_id = None;
+        }
+        let mut order: Vec<u32> = Vec::new();
+        for n in &rb.playlists {
+            report.playlists += self.sync_rb_node(n, 0, &by_key, &mut order);
+        }
+        // Gone from rekordbox: removed; what the user put inside such a folder moves up.
+        let keep: HashSet<u32> = order.iter().copied().collect();
+        let gone: Vec<u32> = self.playlists.iter().filter(|p| p.rekordbox_id.is_some() && !keep.contains(&p.id)).map(|p| p.id).collect();
+        for g in &gone {
+            let up = self.playlists.iter().find(|p| p.id == *g).map(|p| p.parent).unwrap_or(0);
+            for p in self.playlists.iter_mut().filter(|p| p.parent == *g && p.rekordbox_id.is_none()) {
+                p.parent = up;
+            }
+        }
+        for g in gone {
+            self.delete_node(g);
+        }
+        // rekordbox's order (the tree shows children in list order), then rekordcraft's own.
+        let pos: HashMap<u32, usize> = order.iter().enumerate().map(|(i, id)| (*id, i)).collect();
+        self.playlists.sort_by_key(|p| pos.get(&p.id).copied().unwrap_or(usize::MAX));
+        report
+    }
+
+    fn sync_rb_node(&mut self, n: &RbNode, parent: u32, by_key: &HashMap<String, u32>, order: &mut Vec<u32>) -> usize {
+        let found = self.playlists.iter().find(|p| p.rekordbox_id.as_deref() == Some(n.id.as_str()) && !n.id.is_empty()).map(|p| p.id);
+        let id = match found {
+            Some(id) => {
+                if let Some(p) = self.playlist_mut(id) {
+                    p.name = n.name.clone();
+                    p.parent = parent;
+                    p.is_folder = n.folder;
+                }
+                id
+            }
+            None => {
+                let id = self.create_node(&n.name, parent, n.folder);
+                if let Some(p) = self.playlist_mut(id) {
+                    p.rekordbox_id = Some(n.id.clone());
+                }
+                id
+            }
+        };
+        order.push(id);
+        if n.folder {
+            return n.children.iter().map(|c| self.sync_rb_node(c, id, by_key, order)).sum();
+        }
+        let ids: Vec<u32> = n.keys.iter().filter_map(|k| by_key.get(k)).copied().collect();
+        if let Some(p) = self.playlist_mut(id) {
+            p.track_ids = ids;
+        }
+        1
+    }
+
+    /// Bring the collection's tracks in (new files added, known ones take rekordbox's data);
+    /// returns rekordbox's track keys mapped to ids here. `grids_once`: take a track's beat
+    /// grid only when it differs from the one taken last time.
+    fn import_rb_tracks(&mut self, rb: &RbCollection, report: &mut ImportReport, grids_once: bool) -> HashMap<String, u32> {
+        let mut by_key: HashMap<String, u32> = HashMap::new();
+        let mut by_path: HashMap<PathBuf, u32> = self.tracks.iter().map(|t| (t.path.clone(), t.id)).collect();
+        for x in &rb.tracks {
+            let path = x.location.canonicalize().unwrap_or_else(|_| x.location.clone());
+            let id = match by_path.get(&path).copied() {
+                Some(id) => {
+                    report.updated.push(id);
+                    id
+                }
+                None if path.is_file() => {
+                    let mut t = crate::library::read_tags(&path);
+                    t.path = path.clone();
+                    t.date_added = x.date_added.clone();
+                    let id = self.add_track(t);
+                    by_path.insert(path.clone(), id);
+                    self.refresh_artwork(id);
+                    report.added.push(id);
+                    id
+                }
+                None => {
+                    report.missing.push(x.location.clone());
+                    continue;
+                }
+            };
+            let grid_hash = grid_hash(&x.grid);
+            let same_grid = grids_once && self.rekordbox_grids.get(&id) == Some(&grid_hash);
+            if let Some(t) = self.track_mut(id) {
+                apply(t, x);
+                if same_grid {
+                    t.imported_grid.clear();
+                }
+            }
+            if !same_grid {
+                self.apply_imported_grid(id);
+                if grids_once && !x.grid.is_empty() {
+                    self.rekordbox_grids.insert(id, grid_hash);
+                }
+            }
+            by_key.insert(x.id.clone(), id);
+            by_key.insert(x.location.to_string_lossy().into_owned(), id);
+        }
+        by_key
+    }
+
     fn add_rb_node(&mut self, n: &RbNode, parent: u32, by_key: &HashMap<String, u32>) -> usize {
         let id = self.create_node(&n.name, parent, n.folder);
         if n.folder {
@@ -375,6 +464,18 @@ impl Library {
         }
         1
     }
+}
+
+/// A beat grid's fingerprint, to tell whether rekordbox changed it.
+fn grid_hash(grid: &[GridSection]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for g in grid {
+        g.start_ms.to_bits().hash(&mut h);
+        g.bpm.to_bits().hash(&mut h);
+        g.number.hash(&mut h);
+    }
+    h.finish()
 }
 
 /// rekordbox's data wins over what is here; empty XML fields keep ours.
@@ -410,6 +511,8 @@ fn apply(t: &mut Track, x: &RbTrack) {
     if x.duration_s > 0.0 && t.duration_s <= 0.0 {
         t.duration_s = x.duration_s;
     }
+    // rekordbox's Date Added, so the collection sorts by it as rekordbox's does.
+    set(&mut t.date_added, &x.date_added);
     t.rating = x.rating;
     t.color = x.color;
     if !x.cues.is_empty() {
@@ -664,6 +767,53 @@ mod tests {
         let r = lib.import_rekordbox(&rb);
         assert_eq!((r.added.len(), r.updated.len()), (0, 1));
         assert_eq!(lib.playlists.iter().filter(|p| p.name == IMPORT_FOLDER).count(), 1);
+    }
+
+    #[test]
+    fn mirrors_rekordbox_playlists_at_the_top_by_their_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a.wav");
+        let b = dir.path().join("b.wav");
+        write_wav(&a, 5);
+        write_wav(&b, 5);
+        let mut lib = Library::open(&dir.path().join("lib")).unwrap();
+        // Tracks already here keep their ids but take rekordbox's Date Added.
+        let known = lib.add_track(Track { path: a.canonicalize().unwrap(), date_added: "2026-12-03".into(), ..Default::default() });
+        let mine = lib.create_node("Made here", 0, false);
+        // An earlier XML import's folder holds the same playlists: it goes.
+        lib.import_rekordbox(&RbCollection { tracks: vec![], playlists: vec![RbNode { name: "Old".into(), ..Default::default() }] });
+        let track = |id: &str, p: &Path, date: &str| RbTrack { id: id.into(), location: p.to_path_buf(), title: id.into(), date_added: date.into(), ..Default::default() };
+        let node = |id: &str, name: &str, keys: &[&str]| RbNode { id: id.into(), name: name.into(), keys: keys.iter().map(|k| k.to_string()).collect(), ..Default::default() };
+        let mut rb = RbCollection {
+            tracks: vec![track("1", &a, "2024-02-23"), track("2", &b, "2024-03-01")],
+            playlists: vec![
+                node("p1", "First", &["2", "1"]),
+                RbNode { id: "f".into(), name: "Folder".into(), folder: true, children: vec![node("p2", "Inner", &["1"])], ..Default::default() },
+                node("p3", "Last", &[]),
+            ],
+        };
+        let r = lib.sync_rekordbox(&rb);
+        assert_eq!((r.added.len(), r.updated.len(), r.playlists), (1, 1, 3));
+        assert!(lib.rekordbox_import_folder().is_none() && !lib.playlists.iter().any(|p| p.name == IMPORT_FOLDER), "the XML import folder is replaced");
+        assert_eq!(lib.track(known).unwrap().date_added, "2024-02-23", "rekordbox's Date Added");
+        let top: Vec<&str> = lib.children(0).iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(top, ["First", "Folder", "Last", "Made here"], "rekordbox's tree at the top in its order, then rekordcraft's own");
+        let first = lib.children(0)[0];
+        let b_id = r.added[0];
+        assert_eq!(first.track_ids, vec![b_id, known]);
+        let (first_id, folder_id) = (first.id, lib.children(0)[1].id);
+        assert_eq!(lib.children(folder_id)[0].name, "Inner");
+
+        // rekordbox renames one, moves "Last" to the front and deletes the folder: the same
+        // playlists here follow, by rekordbox's ids.
+        rb.playlists = vec![node("p3", "Last", &["1"]), node("p1", "First renamed", &["1"])];
+        let r = lib.sync_rekordbox(&rb);
+        assert_eq!((r.added.len(), r.updated.len()), (0, 2));
+        let top: Vec<(String, u32)> = lib.children(0).iter().map(|p| (p.name.clone(), p.id)).collect();
+        assert_eq!(top[1], ("First renamed".to_string(), first_id), "same playlist, renamed");
+        assert_eq!(top.iter().map(|t| t.0.as_str()).collect::<Vec<_>>(), ["Last", "First renamed", "Made here"]);
+        assert!(lib.playlists.iter().all(|p| p.id != folder_id), "gone from rekordbox, gone here");
+        assert!(lib.playlists.iter().any(|p| p.id == mine), "rekordcraft's own playlist stays");
     }
 
     #[test]

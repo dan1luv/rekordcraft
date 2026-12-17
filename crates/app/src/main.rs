@@ -313,6 +313,15 @@ pub struct Prefs {
     /// MIDI / HID controllers by device: mapping, on or off, settings.
     #[serde(default)]
     pub controllers: std::collections::BTreeMap<String, controllers::ControllerPref>,
+    /// Track list column widths taken from rekordbox (others use their defaults).
+    pub column_widths: Vec<(browser::Col, f32)>,
+    /// Bumped when widths come from rekordbox, so the list and the tree start from them.
+    pub layout_gen: u32,
+    /// The tree's width, from rekordbox.
+    pub sidebar_width: Option<f32>,
+    /// rekordbox's browse layout as last taken, so it is taken again only when rekordbox's
+    /// changed and changes made here stand otherwise.
+    pub rekordbox_browse: Option<String>,
 }
 
 /// What the Preferences window sets, grouped as rekordbox groups it.
@@ -385,6 +394,12 @@ pub struct Settings {
     // DJ System › Device
     pub remove_playlist_tracks: bool,
     pub auto_import_history: bool,
+    /// Advanced › rekordbox library: show rekordbox's own library (its tracks and playlist
+    /// tree) and keep it up to date whenever rekordbox changes it.
+    pub rekordbox_library: bool,
+    /// Advanced › rekordbox library: take rekordbox's browse settings (the track list's
+    /// columns, their order and widths, its sort, the tree's width) when rekordbox changed them.
+    pub rekordbox_browse: bool,
     // Advanced
     pub rekordbox_xml: Option<PathBuf>,
     pub color_names: Vec<String>,
@@ -447,6 +462,8 @@ impl Default for Settings {
             cdj_divisions_phrase: true,
             remove_playlist_tracks: true,
             auto_import_history: false,
+            rekordbox_library: true,
+            rekordbox_browse: true,
             rekordbox_xml: None,
             color_names: ["Pink", "Red", "Orange", "Yellow", "Green", "Aqua", "Blue", "Purple"].iter().map(|s| s.to_string()).collect(),
             tag_list_remove_on_load: false,
@@ -615,6 +632,10 @@ impl Default for Prefs {
             perf_censors: Default::default(),
             settings: Settings::default(),
             controllers: Default::default(),
+            column_widths: Vec::new(),
+            layout_gen: 0,
+            sidebar_width: None,
+            rekordbox_browse: None,
             sidebar_section: sidebar::Section::Playlists,
         }
     }
@@ -771,6 +792,8 @@ pub struct App {
     grid_cells: Option<deck::GridCells>,
     prefs: Prefs,
     last_device_scan: f64,
+    /// rekordbox's library is being read on a thread.
+    rekordbox_reading: bool,
     ctl: controllers::Ctl,
     /// My Tag filter: tracks must carry all of these.
     tag_filter: BTreeSet<u32>,
@@ -902,6 +925,7 @@ impl App {
         let cli_paths: Vec<PathBuf> = std::env::args().skip(1).map(PathBuf::from).filter(|p| p.exists()).collect();
         let mut app = Self::from_state(cc, lib, prefs, devices, root, status);
         app.menubar = menubar::MenuBar::install(cc);
+        app.apply_rekordbox_browse();
         app.initialize(cli_paths);
         update::clean_up();
         if app.prefs.settings.check_updates {
@@ -959,6 +983,7 @@ impl App {
             grid_cells: None,
             prefs,
             last_device_scan: 0.0,
+            rekordbox_reading: false,
             ctl: controllers::Ctl::default(),
             tag_filter: BTreeSet::new(),
             attr_edit: None,
@@ -1063,6 +1088,38 @@ impl App {
         }
     }
 
+    /// rekordbox's browse settings (`browseSetting.xml`), as rbxport takes them at start: the
+    /// collection list's visible columns in rekordbox's order with their widths, its sort, and
+    /// the tree's width. Taken only when rekordbox's differ from what was taken last time.
+    fn apply_rekordbox_browse(&mut self) {
+        if !self.prefs.settings.rekordbox_browse {
+            return;
+        }
+        let Some(l) = rekordcraft_core::rbbrowse::read() else { return };
+        let key = format!("{l:?}");
+        if self.prefs.rekordbox_browse.as_deref() == Some(key.as_str()) {
+            if let Some((c, asc)) = l.sort.and_then(|(id, asc)| browser::Col::from_rekordbox(id).map(|c| (c, asc))) {
+                self.sort = (c, asc);
+            }
+            return;
+        }
+        let cols: Vec<(browser::Col, f32)> = l.columns.iter().filter(|c| c.visible).filter_map(|c| browser::Col::from_rekordbox(c.id).map(|k| (k, c.width))).collect();
+        if cols.iter().any(|c| c.0 == browser::Col::Title) {
+            let mut seen = Vec::new();
+            self.prefs.columns = cols.iter().map(|c| c.0).filter(|c| if seen.contains(c) { false } else { seen.push(*c); true }).collect();
+            self.prefs.column_widths = cols;
+        }
+        if let Some((c, asc)) = l.sort.and_then(|(id, asc)| browser::Col::from_rekordbox(id).map(|c| (c, asc))) {
+            self.sort = (c, asc);
+        }
+        if l.tree_width.is_some() {
+            self.prefs.sidebar_width = l.tree_width;
+        }
+        self.prefs.layout_gen += 1;
+        self.prefs.rekordbox_browse = Some(key);
+        self.save_prefs();
+    }
+
     fn save_prefs(&self) {
         #[cfg(test)]
         if self.lib.root().as_os_str().is_empty() {
@@ -1140,28 +1197,66 @@ impl App {
     /// Bring in a rekordbox collection XML: tracks, grids, cues and the playlist tree.
     fn import_rekordbox(&mut self, file: &std::path::Path) {
         match rekordcraft_core::rbxml::read(file) {
-            Ok(rb) => self.import_rekordbox_collection(&rb, ""),
+            Ok(rb) => self.import_rekordbox_collection(&rb),
             Err(e) => self.status = format!("Could not import {}: {e:#}", file.display()),
         }
     }
 
-    /// Bring in rekordbox's own library on this computer (its `master.db`, read from a copy),
-    /// without an XML export: tracks, grids, cues and the playlist tree.
+    /// Read rekordbox's own library again now (File › Import › Import rekordbox Library).
     pub(crate) fn import_rekordbox_library(&mut self) {
+        self.check_rekordbox(true);
+    }
+
+    /// rekordbox's library is mirrored like rbxport shows it: at start and whenever rekordbox
+    /// changes its files, it is read on a thread (from a copy) and its tracks and playlist tree
+    /// are synced (`Library::sync_rekordbox`). `now`: read it even if unchanged, and say so
+    /// when there is none.
+    pub(crate) fn check_rekordbox(&mut self, now: bool) {
+        if self.rekordbox_reading || (!now && !self.prefs.settings.rekordbox_library) {
+            return;
+        }
         let Some(loc) = rekordcraft_core::masterdb::locate() else {
-            self.status = "No rekordbox library found on this computer".into();
+            if now {
+                self.status = "No rekordbox library found on this computer".into();
+            }
             return;
         };
-        match rekordcraft_core::masterdb::read(&loc) {
-            Ok((rb, notes)) => {
-                let skipped = if notes.smart_playlists > 0 { format!("; {} intelligent playlists left out", notes.smart_playlists) } else { String::new() };
-                self.import_rekordbox_collection(&rb, &skipped);
+        if !now && self.lib.rekordbox_synced.as_deref() == Some(rekordcraft_core::masterdb::signature(&loc).as_str()) {
+            return;
+        }
+        self.rekordbox_reading = true;
+        self.jobs.rekordbox_read(loc);
+    }
+
+    fn rekordbox_read(&mut self, r: Result<(rekordcraft_core::rbxml::RbCollection, rekordcraft_core::masterdb::ReadNotes, String), String>) {
+        self.rekordbox_reading = false;
+        let (rb, notes, sig) = match r {
+            Ok(x) => x,
+            Err(e) => {
+                self.status = format!("Could not read the rekordbox library: {e}");
+                return;
             }
-            Err(e) => self.status = format!("Could not read the rekordbox library {}: {e:#}", loc.db.display()),
+        };
+        let r = self.lib.sync_rekordbox(&rb);
+        self.lib.rekordbox_synced = Some(sig);
+        for id in &r.updated {
+            self.waveform_cache.remove(id);
+        }
+        let mut msg = format!("rekordbox library: {} tracks ({} new), {} playlists", r.added.len() + r.updated.len(), r.added.len(), r.playlists);
+        if !r.missing.is_empty() {
+            msg.push_str(&format!("; {} files not found (e.g. {})", r.missing.len(), r.missing[0].display()));
+        }
+        if notes.smart_playlists > 0 {
+            msg.push_str(&format!("; {} intelligent playlists left out", notes.smart_playlists));
+        }
+        self.status = msg;
+        self.save();
+        if !r.added.is_empty() {
+            self.analyze(r.added);
         }
     }
 
-    fn import_rekordbox_collection(&mut self, rb: &rekordcraft_core::rbxml::RbCollection, note: &str) {
+    fn import_rekordbox_collection(&mut self, rb: &rekordcraft_core::rbxml::RbCollection) {
         let r = self.lib.import_rekordbox(rb);
         for id in &r.updated {
             self.waveform_cache.remove(id);
@@ -1178,7 +1273,6 @@ impl App {
         if !r.missing.is_empty() {
             msg.push_str(&format!("; {} files not found (e.g. {})", r.missing.len(), r.missing[0].display()));
         }
-        msg.push_str(note);
         self.status = msg;
         self.save();
         self.analyze(r.added);
@@ -1307,6 +1401,7 @@ impl App {
                         self.cache_waveform(id, Arc::new(a));
                     }
                 }
+                Msg::RekordboxRead(r) => self.rekordbox_read(r),
                 Msg::ThreeBand(_, Err(e)) => self.status = format!("3-band waveform failed: {e}"),
             }
         }
@@ -1953,6 +2048,7 @@ impl eframe::App for App {
             let t0 = std::time::Instant::now();
             self.rescan_devices();
             self.diag.scan_ms = t0.elapsed().as_secs_f32() * 1000.0;
+            self.check_rekordbox(false);
         }
         self.sync_hot_cue_prefs();
         self.controllers_tick(now);
@@ -2020,9 +2116,9 @@ impl eframe::App for App {
                 .frame(theme::side_frame())
                 .show(ui, |ui| self.sidebar_strip_only(ui));
         } else {
-            egui::Panel::left("sidebar")
+            egui::Panel::left(format!("sidebar-{}", self.prefs.layout_gen))
                 .resizable(true)
-                .default_size(305.0)
+                .default_size(self.prefs.sidebar_width.unwrap_or(305.0))
                 .frame(theme::side_frame())
                 .show(ui, |ui| {
                     self.sidebar_w = ui.available_width();

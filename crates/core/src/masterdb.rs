@@ -9,6 +9,9 @@
 //! The way to the key and the database follows rbxport (`crates/rbl-db/src/key.rs` and
 //! `locate.rs`), Copyright (C) the rbxport authors, GPL-2.0-or-later.
 //!
+//! [`crate::library::Library::sync_rekordbox`] mirrors what is read here; the app does that at
+//! start and whenever [`signature`] changes, so rekordbox's playlists simply show up.
+//!
 //! The library is only read: `master.db` and its `-wal`/`-shm` files are copied to a temporary
 //! folder and the copy is opened read-only, so rekordbox may stay open and nothing of its
 //! library can change.
@@ -253,9 +256,9 @@ pub(crate) fn read_conn(c: &rusqlite::Connection, share: &Path) -> Result<(RbCol
                 0 => {
                     let mut e = entries.remove(id).unwrap_or_default();
                     e.sort_by_key(|x| x.0);
-                    out.push(RbNode { name: name.clone(), keys: e.into_iter().map(|x| x.1).collect(), ..Default::default() });
+                    out.push(RbNode { id: id.clone(), name: name.clone(), keys: e.into_iter().map(|x| x.1).collect(), ..Default::default() });
                 }
-                1 => out.push(RbNode { name: name.clone(), folder: true, children: children(id, nodes, entries, notes), ..Default::default() }),
+                1 => out.push(RbNode { id: id.clone(), name: name.clone(), folder: true, children: children(id, nodes, entries, notes), ..Default::default() }),
                 4 => notes.smart_playlists += 1,
                 _ => {}
             }
@@ -276,6 +279,19 @@ fn grid(share: &Path, rel: &str) -> Vec<crate::analysis::GridSection> {
         return Vec::new();
     }
     a.sections()
+}
+
+/// The library files' sizes and times: changes when rekordbox writes its library.
+pub fn signature(loc: &Location) -> String {
+    let mut out = String::new();
+    for ext in ["", "-wal"] {
+        let p = PathBuf::from(format!("{}{ext}", loc.db.display()));
+        if let Ok(m) = std::fs::metadata(&p) {
+            let t = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis());
+            out.push_str(&format!("{}:{}:{t};", p.display(), m.len()));
+        }
+    }
+    out
 }
 
 #[cfg(test)]

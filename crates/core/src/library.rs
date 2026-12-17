@@ -2,7 +2,7 @@
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::analysis::Analysis;
@@ -121,6 +121,10 @@ pub struct Playlist {
     /// by [`Library::refresh_smart`] whenever the collection changes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub smart: Option<crate::smart::Rules>,
+    /// The playlist or folder of rekordbox's own library this one mirrors (its `djmdPlaylist`
+    /// id): [`Library::sync_rekordbox`] keeps it as rekordbox has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rekordbox_id: Option<String>,
 }
 
 impl Playlist {
@@ -224,6 +228,14 @@ pub struct Library {
     // Never adopt a user-created folder after the legacy migration.
     #[serde(default)]
     xml_folder_migrated: bool,
+    /// rekordbox's library as last mirrored: its files' size and time, so it is read again
+    /// only when rekordbox has changed it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rekordbox_synced: Option<String>,
+    /// The beat grid last taken from rekordbox for each track (a hash), so a sync rewrites a
+    /// track's analysis only when rekordbox's grid changed.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub(crate) rekordbox_grids: HashMap<u32, u64>,
     #[serde(skip)]
     root: PathBuf,
     /// Tracks loaded straight from a drive, with their analysis from the drive's files: for
@@ -440,6 +452,7 @@ impl Library {
             parent,
             is_folder,
             smart: None,
+            rekordbox_id: None,
         });
         self.next_playlist_id
     }
