@@ -15,6 +15,7 @@ use std::sync::mpsc::{channel, Receiver};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Cmd {
     Preferences,
+    ImportRekordbox,
     /// Windows: the window's own Full Screen and Exit (macOS has system items for both).
     #[cfg_attr(not(windows), allow(dead_code))]
     FullScreen,
@@ -125,6 +126,7 @@ impl MenuBar {
                 &item("Import Track…", Cmd::ImportTracks, None),
                 &item("Import Folder…", Cmd::ImportFolder, None),
                 &item("Import Playlist…", Cmd::ImportPlaylist, None),
+                &item("Import rekordbox Library", Cmd::ImportRekordbox, None),
             ],
         )
         .ok()?;
@@ -387,6 +389,7 @@ impl App {
                 let picked = rfd::FileDialog::new().add_filter("Audio", &rekordcraft_core::library::AUDIO_EXTENSIONS).pick_files();
                 self.import(picked.unwrap_or_default());
             }
+            Cmd::ImportRekordbox => self.import_rekordbox_library(),
             Cmd::ImportFolder => {
                 if let Some(dir) = rfd::FileDialog::new().pick_folder() {
                     self.import(vec![dir]);

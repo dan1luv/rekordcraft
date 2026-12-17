@@ -1139,14 +1139,30 @@ impl App {
 
     /// Bring in a rekordbox collection XML: tracks, grids, cues and the playlist tree.
     fn import_rekordbox(&mut self, file: &std::path::Path) {
-        let rb = match rekordcraft_core::rbxml::read(file) {
-            Ok(rb) => rb,
-            Err(e) => {
-                self.status = format!("Could not import {}: {e:#}", file.display());
-                return;
-            }
+        match rekordcraft_core::rbxml::read(file) {
+            Ok(rb) => self.import_rekordbox_collection(&rb, ""),
+            Err(e) => self.status = format!("Could not import {}: {e:#}", file.display()),
+        }
+    }
+
+    /// Bring in rekordbox's own library on this computer (its `master.db`, read from a copy),
+    /// without an XML export: tracks, grids, cues and the playlist tree.
+    pub(crate) fn import_rekordbox_library(&mut self) {
+        let Some(loc) = rekordcraft_core::masterdb::locate() else {
+            self.status = "No rekordbox library found on this computer".into();
+            return;
         };
-        let r = self.lib.import_rekordbox(&rb);
+        match rekordcraft_core::masterdb::read(&loc) {
+            Ok((rb, notes)) => {
+                let skipped = if notes.smart_playlists > 0 { format!("; {} intelligent playlists left out", notes.smart_playlists) } else { String::new() };
+                self.import_rekordbox_collection(&rb, &skipped);
+            }
+            Err(e) => self.status = format!("Could not read the rekordbox library {}: {e:#}", loc.db.display()),
+        }
+    }
+
+    fn import_rekordbox_collection(&mut self, rb: &rekordcraft_core::rbxml::RbCollection, note: &str) {
+        let r = self.lib.import_rekordbox(rb);
         for id in &r.updated {
             self.waveform_cache.remove(id);
         }
@@ -1162,6 +1178,7 @@ impl App {
         if !r.missing.is_empty() {
             msg.push_str(&format!("; {} files not found (e.g. {})", r.missing.len(), r.missing[0].display()));
         }
+        msg.push_str(note);
         self.status = msg;
         self.save();
         self.analyze(r.added);
