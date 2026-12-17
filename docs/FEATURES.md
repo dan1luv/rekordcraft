@@ -1,4 +1,4 @@
-# Features (0.10.0)
+# Features (0.11.0)
 
 Everything rekordcraft does, in detail. Back to the [README](../README.md).
 
