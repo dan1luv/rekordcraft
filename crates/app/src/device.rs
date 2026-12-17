@@ -25,6 +25,8 @@ pub(crate) fn device_name(root: &Path) -> String {
 enum DevAction {
     Click(String, bool, bool),
     Load(u32),
+    /// A track that is not in the collection: loaded from the drive itself.
+    LoadDrive(usize),
     Remove,
     Reveal(PathBuf),
     SelectAll,
@@ -269,9 +271,7 @@ impl App {
                                 actions.push(DevAction::Click(dt.device_path.clone(), m.command, m.shift));
                             }
                             if r.double_clicked() {
-                                if let Some(id) = lib_id {
-                                    actions.push(DevAction::Load(id));
-                                }
+                                actions.push(lib_id.map_or(DevAction::LoadDrive(rows[k]), DevAction::Load));
                             }
                             // Drag device tracks into collection playlists (or onto the deck).
                             if r.drag_started() {
@@ -289,10 +289,8 @@ impl App {
                                 }
                             }
                             r.context_menu(|ui| {
-                                if ui.add_enabled(lib_id.is_some(), egui::Button::new("Load to Deck")).clicked() {
-                                    if let Some(id) = lib_id {
-                                        actions.push(DevAction::Load(id));
-                                    }
+                                if ui.button("Load to Deck").clicked() {
+                                    actions.push(lib_id.map_or(DevAction::LoadDrive(rows[k]), DevAction::Load));
                                     ui.close();
                                 }
                                 ui.separator();
@@ -361,6 +359,7 @@ impl App {
                     }
                 }
                 DevAction::Load(id) => self.load_into_deck(id),
+                DevAction::LoadDrive(i) => self.load_from_drive(&root, i),
                 DevAction::SelectAll => self.device_selection = paths.iter().cloned().collect(),
                 DevAction::Reveal(p) => {
                     crate::platform::reveal(&p);
@@ -379,6 +378,36 @@ impl App {
         if eject {
             self.eject_device(&root);
         }
+    }
+
+    /// Load a track of the drive that is not in the collection, as rekordbox does: the file
+    /// on the drive, with the grid, waveforms and cues of the drive's analysis files. It
+    /// stays out of the collection; edits to it last for the session.
+    pub(crate) fn load_from_drive(&mut self, root: &Path, i: usize) {
+        let Some(dt) = self.device_cache(root).manifest.tracks.get(i).cloned() else { return };
+        let path = root.join(dt.device_path.trim_start_matches('/'));
+        if !path.is_file() {
+            self.status = format!("Not on the drive: {}", dt.device_path);
+            return;
+        }
+        let dat = root.join(dt.analyze_path.trim_start_matches('/'));
+        let read = |ext: &str| if dt.analyze_path.is_empty() { Vec::new() } else { std::fs::read(dat.with_extension(ext)).unwrap_or_default() };
+        let (mut a, cues) = rekordcraft_core::anlz::read_device(&read("DAT"), &read("EXT"), &read("2EX"));
+        a.duration_s = f64::from(dt.meta.duration_s);
+        a.sample_rate = dt.meta.sample_rate;
+        a.bit_depth = dt.meta.bit_depth;
+        if a.beats.is_empty() {
+            a.bpm = dt.bpm;
+        }
+        let mut t = dt.meta.clone();
+        t.path = path;
+        t.cues = cues;
+        t.has_artwork = false;
+        if t.bpm <= 0.0 {
+            t.bpm = a.bpm;
+        }
+        let id = self.lib.add_drive_track(t, a);
+        self.load_into_deck(id);
     }
 
     /// Unmount a drive and drop what was read from it.
