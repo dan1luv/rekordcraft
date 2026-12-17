@@ -312,8 +312,29 @@ pub fn read_device(dat: &[u8], ext: &[u8], two_ex: &[u8]) -> (Analysis, Vec<Cue>
             match &tag {
                 b"PWAV" => a.preview = body.to_vec(),
                 b"PWV2" => a.tiny_preview = body.to_vec(),
+                b"PWV3" => a.detail = body.to_vec(),
                 b"PWV4" => a.color_preview = body.to_vec(),
+                b"PWV5" => a.color_detail = body.as_chunks::<2>().0.iter().map(|x| u16::from_be_bytes(*x)).collect(),
                 b"PWV6" => a.three_band_preview = body.to_vec(),
+                b"PWV7" => a.three_band = body.to_vec(),
+                b"PWVC" => {
+                    let g: Vec<u16> = body.as_chunks::<2>().0.iter().map(|x| u16::from_be_bytes(*x)).collect();
+                    if let [low, mid, high] = g[..] {
+                        a.wave_gain = Some([low, mid, high]);
+                    }
+                }
+                b"PQTZ" => {
+                    a.beats = body
+                        .as_chunks::<8>()
+                        .0
+                        .iter()
+                        .map(|b| crate::analysis::Beat {
+                            number: u16::from_be_bytes([b[0], b[1]]),
+                            tempo: u16::from_be_bytes([b[2], b[3]]),
+                            time_ms: u32::from_be_bytes([b[4], b[5], b[6], b[7]]),
+                        })
+                        .collect();
+                }
                 b"PCO2" => cues.extend(read_pco2(body)),
                 b"PCOB" => pcob.extend(read_pcob(body)),
                 _ => {}
@@ -324,6 +345,10 @@ pub fn read_device(dat: &[u8], ext: &[u8], two_ex: &[u8]) -> (Analysis, Vec<Cue>
     if cues.is_empty() {
         cues = pcob;
     }
+    // The drive's files are rekordbox's own: current timeline and waveforms.
+    a.timeline = crate::analysis::TIMELINE;
+    a.wave = crate::analysis::WAVE;
+    a.bpm = a.grid_bpm() as f32;
     (a, cues)
 }
 
@@ -381,6 +406,13 @@ mod tests {
     fn device_analysis_reads_back_what_was_written() {
         let mut a = Analysis { preview: (0..400).map(|i| (i % 32) as u8).collect(), color_preview: vec![7; 1200 * 6], ..Default::default() };
         a.three_band_preview = vec![3; 1200 * 3];
+        a.beats = vec![
+            crate::analysis::Beat { number: 1, tempo: 12800, time_ms: 500 },
+            crate::analysis::Beat { number: 2, tempo: 12800, time_ms: 969 },
+        ];
+        a.detail = vec![9; 150 * 4];
+        a.color_detail = vec![0x1234; 150 * 4];
+        a.three_band = vec![5; 150 * 4 * 3];
         let cues = vec![
             Cue { comment: "Drop".into(), ..Cue::point(1, 1500) },
             Cue { loop_end_ms: Some(9000), ..Cue::point(5, 8000) },
@@ -390,6 +422,12 @@ mod tests {
         let ext = build_ext("/Contents/a.mp3", &a, &cues);
         let two = build_2ex("/Contents/a.mp3", &a);
         let (back, mut got) = read_device(&dat, &ext, &two);
+        assert_eq!(back.beats.len(), 2);
+        assert_eq!((back.beats[1].number, back.beats[1].tempo, back.beats[1].time_ms), (2, 12800, 969));
+        assert_eq!(back.detail, a.detail);
+        assert_eq!(back.color_detail, a.color_detail);
+        assert_eq!(back.three_band, a.three_band);
+        assert_eq!(back.wave_gain, Some([80, 100, 100]));
         assert_eq!(back.preview, a.preview);
         assert_eq!(back.color_preview, a.color_preview);
         assert_eq!(back.three_band_preview.len(), 1200 * 3);
