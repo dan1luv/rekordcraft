@@ -37,6 +37,8 @@ pub struct Ctl {
     reopen: BTreeSet<String>,
     /// Whether the chosen audio output was there at the last scan (None before the first).
     output_seen: Option<bool>,
+    /// The audio outputs, as last listed in the background (None before the first list).
+    outputs: OutputList,
     /// Rows the track list's selection is to move.
     pub moves: i32,
     /// The mapping's navigation moves through the playlists rather than the tracks.
@@ -47,6 +49,36 @@ pub struct Ctl {
     pub tree_scroll: bool,
     /// The controller chosen in Preferences › Controller.
     pub chosen: Option<String>,
+}
+
+/// The system's audio outputs, listed on a thread of its own: listing them takes CoreAudio
+/// several milliseconds, too long to do every two seconds inside a frame.
+#[derive(Default)]
+struct OutputList {
+    list: std::sync::Arc<std::sync::Mutex<Option<Vec<String>>>>,
+    busy: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl OutputList {
+    /// The last list (None before the first), and a fresh one started unless one is running.
+    fn get(&self, ctx: &egui::Context) -> Option<Vec<String>> {
+        use std::sync::atomic::Ordering::{Acquire, Release};
+        if !self.busy.swap(true, Acquire) {
+            let (list, busy, ctx) = (self.list.clone(), self.busy.clone(), ctx.clone());
+            let spawned = std::thread::Builder::new().name("audio outputs".into()).spawn(move || {
+                let first = list.lock().unwrap().is_none();
+                *list.lock().unwrap() = Some(audio::output_devices());
+                busy.store(false, Release);
+                if first {
+                    ctx.request_repaint();
+                }
+            });
+            if spawned.is_err() {
+                self.busy.store(false, Release);
+            }
+        }
+        self.list.lock().unwrap().clone()
+    }
 }
 
 fn file_of(m: &rekordcraft_control::mapping::Mapping) -> String {
@@ -80,7 +112,11 @@ impl App {
                 return;
             }
             let dir = rekordcraft_core::library::Library::default_root().join("controllers");
-            self.ctl.manager = Some(Controllers::start(audio::engine().controls.clone(), &dir));
+            let m = Controllers::start(audio::engine().controls.clone(), &dir);
+            // Redraw when a controller moves something, not on a timer.
+            let ctx = self.ctx.clone();
+            m.set_waker(move || ctx.request_repaint());
+            self.ctl.manager = Some(m);
             self.ctl.last_scan = f64::NEG_INFINITY;
         }
         if now - self.ctl.last_scan > 2.0 {
@@ -98,10 +134,6 @@ impl App {
         let actions = self.ctl.manager.as_ref().map(|m| m.take_app_actions()).unwrap_or_default();
         for a in actions {
             self.controller_action(a);
-        }
-        if !self.ctl.open.is_empty() {
-            // Keep the screen following the controller.
-            self.ctx.request_repaint_after(std::time::Duration::from_millis(30));
         }
     }
 
@@ -130,8 +162,9 @@ impl App {
         }
         // A controller with its own sound card (as the DDJ-RB): play through it, master on
         // channels 1–2 and headphones on 3–4, as rekordbox does, unless an output was chosen.
-        if self.prefs.settings.output_device.is_none() && !devices.is_empty() {
-            let outputs = audio::output_devices();
+        let need = self.prefs.settings.output_device.is_some() || !devices.is_empty();
+        let outputs = if need { self.ctl.outputs.get(&self.ctx) } else { None };
+        if let Some(outputs) = outputs.as_ref().filter(|_| self.prefs.settings.output_device.is_none() && !devices.is_empty()) {
             let card = devices.iter().find_map(|d| {
                 let want = d.name.to_lowercase();
                 outputs.iter().find(|name| {
@@ -152,8 +185,8 @@ impl App {
         }
         // The chosen output (a controller's sound card) plugged in again, or only after start:
         // its stream died or never opened on it, so open it again, as rekordbox picks it up.
-        if let Some(want) = self.prefs.settings.output_device.clone() {
-            let here = audio::output_devices().contains(&want);
+        if let (Some(want), Some(outputs)) = (self.prefs.settings.output_device.clone(), outputs.as_ref()) {
+            let here = outputs.contains(&want);
             if self.ctl.output_seen == Some(false) && here {
                 audio::reopen_output();
                 self.status = format!("Audio through {want} again");

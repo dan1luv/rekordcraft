@@ -688,6 +688,10 @@ pub struct Engine {
     /// The audio-thread half, kept here so the output can be opened again on another device.
     core: Mutex<Option<Arc<Mutex<Core>>>>,
     error: Mutex<Option<String>>,
+    /// Channels given a keylock stretcher. One is made when a track is first loaded into
+    /// the channel, not at start: each holds about 1.5 MB, and most of the 21 channels (the
+    /// sampler's 16, the preview, decks 3–4) often never play.
+    stretched: Vec<AtomicBool>,
 }
 
 impl Engine {
@@ -713,7 +717,7 @@ impl Engine {
             decks.push(dc.clone());
             let q = Arc::new(ArrayQueue::new(256));
             notices.push(q.clone());
-            cores.push(Deck::new(dc, q, Some(signalsmith_stretch::Stretch::preset_default(2, 48_000))));
+            cores.push(Deck::new(dc, q, None));
         }
         for (item, v) in [("num_decks", NUM_DECKS), ("num_samplers", NUM_SAMPLERS), ("num_preview_decks", NUM_PREVIEW)] {
             let c = reg.add("[App]", item, Behavior::Plain, v as f64, false);
@@ -765,7 +769,8 @@ impl Engine {
             sampler_bus: vec![0.0; MAX_FRAMES * 2],
             seq: seq::SeqCore::new(seqc.clone(), seq_recorded.clone()),
         };
-        let engine = Engine { controls: reg, master, decks, fx: fxc, cfx: cfxc, seq: seqc, seq_recorded, shared, output: Mutex::new(None), mirror_out: Mutex::new(None), core: Mutex::new(None), error: Mutex::new(None) };
+        let stretched = decks.iter().map(|_| AtomicBool::new(false)).collect();
+        let engine = Engine { controls: reg, master, decks, fx: fxc, cfx: cfxc, seq: seqc, seq_recorded, shared, output: Mutex::new(None), mirror_out: Mutex::new(None), core: Mutex::new(None), error: Mutex::new(None), stretched };
         (engine, core)
     }
 
@@ -790,7 +795,7 @@ impl Engine {
             Ok(o) => {
                 // Keylock stretchers are made for one output rate; remake them for another.
                 if o.rate != old_rate {
-                    for i in 0..self.decks.len() {
+                    for i in (0..self.decks.len()).filter(|&i| self.stretched[i].load(Relaxed)) {
                         let st = signalsmith_stretch::Stretch::preset_default(2, o.rate);
                         let _ = self.shared.cmds.push((i, DeckCmd::Stretch(st)));
                     }
@@ -850,6 +855,13 @@ impl Engine {
         self.collect();
         let i = ch.index();
         let switching = matches!(cmd, DeckCmd::Load { .. } | DeckCmd::Unload);
+        // The channel's keylock stretcher, made with its first track (here, off the audio thread).
+        if matches!(cmd, DeckCmd::Load { .. }) && !self.stretched[i].load(Relaxed) {
+            let rate = self.output.lock().unwrap().as_ref().map_or(48_000, |o| o.rate);
+            if self.shared.cmds.push((i, DeckCmd::Stretch(signalsmith_stretch::Stretch::preset_default(2, rate)))).is_ok() {
+                self.stretched[i].store(true, Relaxed);
+            }
+        }
         if switching {
             self.shared.pending_tracks[i].fetch_add(1, Relaxed);
         }
