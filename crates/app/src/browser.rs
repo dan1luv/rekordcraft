@@ -105,6 +105,42 @@ impl Col {
         }
     }
 
+    /// The rekordbox column (`browseSetting.xml` id) this one is.
+    pub fn from_rekordbox(id: u32) -> Option<Col> {
+        use rekordcraft_core::rbbrowse::id;
+        Some(match id {
+            id::NUMBER => Col::Index,
+            id::COLOR => Col::Color,
+            id::PREVIEW => Col::Preview,
+            id::ARTWORK => Col::Artwork,
+            id::TITLE => Col::Title,
+            id::ARTIST => Col::Artist,
+            id::ALBUM => Col::Album,
+            id::GENRE => Col::Genre,
+            id::LABEL => Col::Label,
+            id::REMIXER => Col::Remixer,
+            id::BPM => Col::Bpm,
+            id::KEY => Col::Key,
+            id::TIME => Col::Time,
+            id::RATING => Col::Rating,
+            id::COMMENT => Col::Comment,
+            id::YEAR => Col::Year,
+            id::BITRATE => Col::Bitrate,
+            id::FILE_TYPE => Col::FileType,
+            id::DATE_ADDED => Col::DateAdded,
+            _ => return None,
+        })
+    }
+
+    /// The column at a width taken from rekordbox, else at its own.
+    pub(crate) fn column_at(self, width: Option<f32>) -> Column {
+        match (self, width) {
+            (Col::Index | Col::Color | Col::Preview | Col::Rating, Some(w)) => Column::exact(w),
+            (_, Some(w)) => Column::initial(w).at_least(20.0).clip(true),
+            (c, None) => c.column(),
+        }
+    }
+
     pub(crate) fn column(self) -> Column {
         match self {
             Col::Index => Column::exact(36.0),
@@ -1083,7 +1119,7 @@ impl App {
             // The widths belong to an order of columns: a new order starts from the defaults.
             let order_key: Vec<u8> = cols.iter().map(|c| *c as u8).collect();
             let mut table = TableBuilder::new(ui)
-                .id_salt(("tracks", order_key))
+                .id_salt(("tracks", order_key, self.prefs.layout_gen))
                 .striped(true)
                 .resizable(true)
                 .sense(Sense::click_and_drag())
@@ -1103,7 +1139,7 @@ impl App {
                 table = table.column(match c {
                     Col::Artwork if tall => Column::exact(TALL_ROW_H),
                     c if c.fits() && fit.is_some_and(|f| f.is_none_or(|f| f == *c)) => c.column().auto_size_this_frame(true),
-                    c => c.column(),
+                    c => c.column_at(self.prefs.column_widths.iter().find(|w| w.0 == *c).map(|w| w.1)),
                 });
             }
             table = table.column(Column::remainder());

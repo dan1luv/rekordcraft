@@ -15,6 +15,7 @@ pub mod mp3;
 pub mod onelib;
 pub mod pdb;
 pub mod phrase;
+pub mod rbbrowse;
 pub mod rbxml;
 pub mod smart;
 pub mod tags;

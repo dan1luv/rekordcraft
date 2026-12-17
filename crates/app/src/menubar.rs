@@ -126,7 +126,7 @@ impl MenuBar {
                 &item("Import Track…", Cmd::ImportTracks, None),
                 &item("Import Folder…", Cmd::ImportFolder, None),
                 &item("Import Playlist…", Cmd::ImportPlaylist, None),
-                &item("Import rekordbox Library", Cmd::ImportRekordbox, None),
+                &item("Read rekordbox Library Now", Cmd::ImportRekordbox, None),
             ],
         )
         .ok()?;

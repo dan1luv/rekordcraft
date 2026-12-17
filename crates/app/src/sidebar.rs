@@ -528,8 +528,8 @@ impl App {
                         }
                     }
                     Section::RekordboxXml => {
-                        if tree_row_ex(ui, 0, None, "Import rekordbox library", None, false, Sense::click())
-                            .on_hover_text("Read rekordbox's library on this computer directly, no XML export needed: tracks, beat grids, cues and playlists. rekordbox's library is only read; it may stay open.")
+                        if tree_row_ex(ui, 0, None, "Read rekordbox library now", None, false, Sense::click())
+                            .on_hover_text("rekordbox's tracks and playlists show up by themselves and follow rekordbox's changes (Preferences › Advanced › rekordbox library). This reads it again now. rekordbox's library is only read; it may stay open.")
                             .clicked()
                         {
                             self.import_rekordbox_library();

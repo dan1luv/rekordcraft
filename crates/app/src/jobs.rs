@@ -1,5 +1,7 @@
 //! Background work: analysis on a worker pool, export on its own thread.
 
+use rekordcraft_core::masterdb::ReadNotes;
+use rekordcraft_core::rbxml::RbCollection;
 use eframe::egui;
 use rekordcraft_core::analysis::{analyze_file, Analysis};
 use rekordcraft_core::applemusic::{edit::Edit, AmLibrary};
@@ -19,6 +21,8 @@ pub enum Msg {
     AppleMusicLoaded(Result<AmLibrary, String>),
     /// A Music playlist edit finished: its tracks as Music now has them.
     AppleMusicEdited(String, Result<Vec<String>, String>),
+    /// rekordbox's own library, read on a thread, with the signature of its files.
+    RekordboxRead(Result<(RbCollection, ReadNotes, String), String>),
 }
 
 #[derive(Clone, Default)]
@@ -74,6 +78,17 @@ impl Jobs {
         std::thread::spawn(move || {
             let r = rekordcraft_core::applemusic::read().map_err(|e| format!("{e:#}"));
             let _ = tx.send(Msg::AppleMusicLoaded(r));
+            ctx.request_repaint();
+        });
+    }
+
+    /// Read rekordbox's own library (`master.db`, from a copy).
+    pub fn rekordbox_read(&self, loc: rekordcraft_core::masterdb::Location) {
+        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        std::thread::spawn(move || {
+            let sig = rekordcraft_core::masterdb::signature(&loc);
+            let r = rekordcraft_core::masterdb::read(&loc).map(|(rb, n)| (rb, n, sig)).map_err(|e| format!("{e:#}"));
+            let _ = tx.send(Msg::RekordboxRead(r));
             ctx.request_repaint();
         });
     }
