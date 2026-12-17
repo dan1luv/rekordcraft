@@ -15,8 +15,6 @@ use crate::pdb::{Database, ExtDatabase};
 const KEY: &str = "r8gddnr4k847830ar6cqzbkk0el6qytmb3trbbx805jm74vez64i5o8fnrqryqls";
 const SCHEMA: &str = include_str!("../assets/pioneer/onelibrary.sql");
 
-/// Bits rekordbox sets for a track analysed with a constant beat grid.
-const ANALYSED_BITS: i64 = 57;
 /// Same value on every track rekordbox 7.3 exports.
 const CONTENT_LINK: i64 = 788_224;
 
@@ -106,9 +104,9 @@ fn opt(id: u32) -> Option<i64> {
     (id != 0).then_some(i64::from(id))
 }
 
-/// A stable number standing for this library in `masterDbId` / `myTagMasterDBID`.
+/// The number standing for this library in `masterDbId` / `myTagMasterDBID`.
 fn master_db_id() -> i64 {
-    i64::from(b"rekordcraft".iter().fold(0x811c_9dc5u32, |h, b| (h ^ u32::from(*b)).wrapping_mul(0x0100_0193)) >> 1)
+    i64::from(crate::pdb::MASTER_DB_ID)
 }
 
 fn fill(c: &Connection, db: &Database, ext: &ExtDatabase) -> rusqlite::Result<()> {
@@ -179,7 +177,7 @@ fn fill(c: &Connection, db: &Database, ext: &ExtDatabase) -> rusqlite::Result<()
                 master,
                 t.id,
                 t.analyze_path,
-                ANALYSED_BITS,
+                i64::from(crate::pdb::ANALYSED_BITS),
                 CONTENT_LINK,
             ],
         )?;

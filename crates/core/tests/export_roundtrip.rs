@@ -197,6 +197,23 @@ fn import_analyze_export_read_back() {
         assert_eq!(n("select numberOfContents from property"), 3);
         let path: String = c.query_row("select path from content where title like 'Kick 128%'", [], |r| r.get(0)).unwrap();
         assert_eq!(path, "/Contents/UnknownArtist/UnknownAlbum/Kick 128.wav");
+        // The track rows carry the same masterContentId, masterDbId and analysedBits as the
+        // library (as on rekordbox's exports), the date added in string slot 15 (what the
+        // players show as DATE ADDED) and KUVO publishing on in slot 6.
+        let mut st = c.prepare("select content_id, masterContentId, masterDbId, analysedBits, dateAdded from content").unwrap();
+        let content: Vec<(i64, i64, i64, i64, String)> =
+            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).unwrap().map(Result::unwrap).collect();
+        for (id, master_content, master_db, bits, added) in content {
+            let row = tracks.iter().find(|t| t.contains(&format!(" id: TrackId({id}),"))).unwrap_or_else(|| panic!("track {id}"));
+            let field = |name: &str| row.split(&format!(" {name}: ")).nth(1).unwrap().split(',').next().unwrap().to_string();
+            assert_eq!(field("unknown2"), master_content.to_string());
+            assert_eq!(i64::from(field("unknown3").parse::<u16>().unwrap()) | i64::from(field("unknown4").parse::<u16>().unwrap()) << 16, master_db);
+            assert_eq!(field("unknown5"), bits.to_string());
+            assert!(!added.is_empty());
+            assert!(field("analyze_date").contains(&format!("\"{added}\"")), "slot 15 is the date added: {row}");
+            assert!(field("kuvo_public").contains("\"ON\""), "{row}");
+            assert!(field("autoload_hotcues").contains("\"ON\""), "{row}");
+        }
     }
 
     // A player records history into export.pdb; the next export must keep it, and the app
