@@ -282,9 +282,125 @@ fn pssi(p: &crate::phrase::Phrases) -> Section {
     Section { tag: *b"PSSI", header: b[..0x14].to_vec(), body: b[0x14..].to_vec() }
 }
 
+/// The sections of an ANLZ file: tag, header after the common 12 bytes, and body. Stops at
+/// the first section that does not fit.
+fn sections(bytes: &[u8]) -> Vec<([u8; 4], &[u8], &[u8])> {
+    let be = |at: usize| bytes.get(at..at + 4).map(|b| u32::from_be_bytes(b.try_into().unwrap()) as usize);
+    let mut out = Vec::new();
+    if bytes.get(..4) != Some(b"PMAI") {
+        return out;
+    }
+    let mut o = be(4).unwrap_or(0);
+    while let (Some(head), Some(total)) = (be(o + 4), be(o + 8)) {
+        if head < 12 || total < head || o + total > bytes.len() {
+            break;
+        }
+        out.push((bytes[o..o + 4].try_into().unwrap(), &bytes[o + 12..o + head], &bytes[o + head..o + total]));
+        o += total;
+    }
+    out
+}
+
+/// What a track list shows of a track on a drive, read from its analysis files there
+/// (`ANLZ0000.DAT`, `.EXT`, `.2EX`): the waveform previews and the cues.
+pub fn read_device(dat: &[u8], ext: &[u8], two_ex: &[u8]) -> (Analysis, Vec<Cue>) {
+    let mut a = Analysis::default();
+    let mut cues = Vec::new();
+    let mut pcob = Vec::new();
+    for bytes in [dat, ext, two_ex] {
+        for (tag, _, body) in sections(bytes) {
+            match &tag {
+                b"PWAV" => a.preview = body.to_vec(),
+                b"PWV2" => a.tiny_preview = body.to_vec(),
+                b"PWV4" => a.color_preview = body.to_vec(),
+                b"PWV6" => a.three_band_preview = body.to_vec(),
+                b"PCO2" => cues.extend(read_pco2(body)),
+                b"PCOB" => pcob.extend(read_pcob(body)),
+                _ => {}
+            }
+        }
+    }
+    // Older exports have only the PCOB lists.
+    if cues.is_empty() {
+        cues = pcob;
+    }
+    (a, cues)
+}
+
+fn be32(b: &[u8], at: usize) -> Option<u32> {
+    b.get(at..at + 4).map(|x| u32::from_be_bytes(x.try_into().unwrap()))
+}
+
+/// The entries of a cue list body: each starts with its tag and the header and entry lengths.
+fn entries<'a>(body: &'a [u8], tag: &[u8; 4]) -> Vec<&'a [u8]> {
+    let mut out = Vec::new();
+    let mut o = 0;
+    while body.get(o..o + 4) == Some(tag) {
+        let Some(len) = be32(body, o + 8).map(|l| l as usize).filter(|l| *l >= 0x1c && o + l <= body.len()) else { break };
+        out.push(&body[o..o + len]);
+        o += len;
+    }
+    out
+}
+
+fn cue_at(hot_cue: u32, kind: u8, time_ms: u32, end: u32) -> Cue {
+    Cue { loop_end_ms: (kind == 2 && end != u32::MAX).then_some(end), ..Cue::point(hot_cue, time_ms) }
+}
+
+fn read_pcob(body: &[u8]) -> Vec<Cue> {
+    entries(body, b"PCPT")
+        .into_iter()
+        .filter_map(|e| {
+            let mut c = cue_at(be32(e, 0x0c)?, *e.get(0x1c)?, be32(e, 0x20)?, be32(e, 0x24)?);
+            c.active_loop = be32(e, 0x10) == Some(4);
+            Some(c)
+        })
+        .collect()
+}
+
+fn read_pco2(body: &[u8]) -> Vec<Cue> {
+    entries(body, b"PCP2")
+        .into_iter()
+        .filter_map(|e| {
+            let mut c = cue_at(be32(e, 0x0c)?, *e.get(0x10)?, be32(e, 0x14)?, be32(e, 0x18)?);
+            let n = be32(e, 0x28).unwrap_or(0) as usize;
+            if let Some(utf16) = e.get(0x2c..0x2c + n) {
+                let units: Vec<u16> = utf16.as_chunks::<2>().0.iter().map(|u| u16::from_be_bytes(*u)).take_while(|u| *u != 0).collect();
+                c.comment = String::from_utf16_lossy(&units);
+            }
+            Some(c)
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn device_analysis_reads_back_what_was_written() {
+        let mut a = Analysis { preview: (0..400).map(|i| (i % 32) as u8).collect(), color_preview: vec![7; 1200 * 6], ..Default::default() };
+        a.three_band_preview = vec![3; 1200 * 3];
+        let cues = vec![
+            Cue { comment: "Drop".into(), ..Cue::point(1, 1500) },
+            Cue { loop_end_ms: Some(9000), ..Cue::point(5, 8000) },
+            Cue::point(0, 300),
+        ];
+        let dat = build_dat("/Contents/a.mp3", &a, &cues, 0);
+        let ext = build_ext("/Contents/a.mp3", &a, &cues);
+        let two = build_2ex("/Contents/a.mp3", &a);
+        let (back, mut got) = read_device(&dat, &ext, &two);
+        assert_eq!(back.preview, a.preview);
+        assert_eq!(back.color_preview, a.color_preview);
+        assert_eq!(back.three_band_preview.len(), 1200 * 3);
+        got.sort_by_key(|c| (c.hot_cue, c.time_ms));
+        assert_eq!(got, vec![Cue::point(0, 300), cues[0].clone(), cues[1].clone()]);
+        // Only the PCOB lists (older exports): hot cues A–C from the DAT, the memory cue.
+        let (_, mut old) = read_device(&dat, &[], &[]);
+        old.sort_by_key(|c| (c.hot_cue, c.time_ms));
+        assert_eq!(old, vec![Cue::point(0, 300), Cue::point(1, 1500)]);
+        assert!(read_device(b"junk", &[], &[]).1.is_empty());
+    }
 
     #[test]
     fn one_active_loop_per_track_as_rekordbox() {

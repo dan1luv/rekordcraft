@@ -635,6 +635,8 @@ pub struct DeviceCache {
     pub history: Vec<(String, Vec<PathBuf>)>,
     /// The node of the drive's tree being browsed.
     pub node: DevNode,
+    /// The column the list is sorted by and whether ascending; `None` keeps the drive's order.
+    pub sort: Option<(browser::Col, bool)>,
 }
 
 /// A node under a drive in the Devices tree, as in rekordbox.
@@ -701,6 +703,8 @@ pub struct App {
     waveform_cache: HashMap<u32, Arc<Analysis>>,
     artwork: HashMap<u32, Option<egui::TextureHandle>>,
     pub thumbs: thumbs::Thumbs,
+    /// Waveform previews, cues and covers of tracks on drives, from the drives' files.
+    pub device_thumbs: thumbs::DeviceThumbs,
     renaming: Option<(u32, String)>,
     rename_needs_focus: bool,
     editing: Option<browser::TrackEdit>,
@@ -898,6 +902,7 @@ impl App {
             waveform_cache: HashMap::new(),
             artwork: HashMap::new(),
             thumbs: thumbs::Thumbs::new(root.clone(), cc.egui_ctx.clone()),
+            device_thumbs: thumbs::DeviceThumbs::new(cc.egui_ctx.clone()),
             renaming: None,
             rename_needs_focus: false,
             editing: None,
@@ -1883,6 +1888,7 @@ impl eframe::App for App {
             self.toggle_recording();
         }
         self.thumbs.poll();
+        self.device_thumbs.poll();
         self.poll_preview();
         let ctx = ui.ctx().clone();
 
