@@ -623,6 +623,20 @@ fn freq(out: &[f32]) -> f64 {
 }
 
 #[test]
+fn a_keylock_stretcher_comes_with_the_first_track() {
+    let (e, mut core) = Engine::offline();
+    assert!(e.stretched.iter().all(|s| !s.load(Relaxed)), "none at start");
+    let ch = Channel::Sampler(3);
+    e.send(ch, DeckCmd::Load { samples: tone(1.0, 440.0), rate: RATE });
+    e.send(ch, DeckCmd::Load { samples: tone(1.0, 440.0), rate: RATE });
+    let made: Vec<usize> = (0..e.stretched.len()).filter(|&i| e.stretched[i].load(Relaxed)).collect();
+    assert_eq!(made, [ch.index()], "only the loaded channel, once");
+    run(&mut core, 64);
+    assert!(core.decks[ch.index()].keylock_ready());
+    assert!(!core.decks[Channel::Sampler(4).index()].keylock_ready());
+}
+
+#[test]
 fn keylock_keeps_the_key() {
     let (e, mut core) = Engine::offline();
     load_with_grid(&e, &mut core, Channel::Deck(1), 120.0);

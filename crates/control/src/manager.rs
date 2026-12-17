@@ -66,7 +66,17 @@ pub struct Controllers {
     status: Arc<Mutex<BTreeMap<String, Status>>>,
     /// What the controller thread last found plugged in.
     found: Arc<Mutex<Option<Vec<Device>>>>,
+    /// Called on the controller thread when a controller sent something or the app has work.
+    waker: Waker,
 }
+
+type Waker = Arc<Mutex<Option<Box<dyn Fn() + Send>>>>;
+
+/// The shortest time between two wake-ups of the app (a jog wheel sends hundreds a second).
+const WAKE_EVERY: Duration = Duration::from_millis(8);
+/// One more wake-up this long after the last input: what the audio thread did with it (a
+/// hot cue set, a track started) shows a buffer or two later.
+const WAKE_AFTER: Duration = Duration::from_millis(60);
 
 /// Where the bundled mappings are: next to the app (`Contents/Resources/controllers` on macOS,
 /// `controllers` beside the program elsewhere), or in the source tree when run from it.
@@ -105,11 +115,13 @@ impl Controllers {
         let found = Arc::new(Mutex::new(None));
         let fd = found.clone();
         let hid_maps: Vec<Mapping> = mappings.iter().filter(|m| m.protocol == Protocol::Hid).cloned().collect();
+        let waker: Waker = Arc::new(Mutex::new(None));
+        let wk = waker.clone();
         std::thread::Builder::new()
             .name("controllers".into())
-            .spawn(move || run(rx, reg, sf, st, fd, hid_maps))
+            .spawn(move || run(rx, reg, sf, st, fd, hid_maps, wk))
             .expect("controller thread");
-        Controllers { surface, mappings, broken, tx, status, found }
+        Controllers { surface, mappings, broken, tx, status, found, waker }
     }
 
     /// Controllers plugged in, as the controller thread last found them (every two seconds):
@@ -191,6 +203,12 @@ impl Controllers {
 
     pub fn take_app_actions(&self) -> Vec<AppAction> {
         self.surface.take_app_actions()
+    }
+
+    /// Have `wake` called (on the controller thread) when a controller sends something or
+    /// there are app actions to take, so the app can redraw only then.
+    pub fn set_waker(&self, wake: impl Fn() + Send + 'static) {
+        *self.waker.lock().unwrap() = Some(Box::new(wake));
     }
 }
 
@@ -289,10 +307,14 @@ fn run(
     status: Arc<Mutex<BTreeMap<String, Status>>>,
     found: Arc<Mutex<Option<Vec<Device>>>>,
     hid_maps: Vec<Mapping>,
+    waker: Waker,
 ) {
     let mut live: BTreeMap<String, Live> = BTreeMap::new();
     let mut hid = hidapi::HidApi::new().ok();
     let mut last_scan: Option<Instant> = None;
+    let mut woke: Option<Instant> = None;
+    let mut unwoken = false;
+    let mut follow_up = false;
     loop {
         if last_scan.is_none_or(|t| t.elapsed() >= Duration::from_secs(2)) {
             last_scan = Some(Instant::now());
@@ -332,6 +354,7 @@ fn run(
         }
         let start = Instant::now();
         let mut gone = Vec::new();
+        let mut heard = false;
         for (key, l) in live.iter_mut() {
             let mut n = 0u64;
             match &l.io {
@@ -359,6 +382,7 @@ fn run(
                 }
             }
             l.session.tick();
+            heard |= n > 0;
             if n > 0 {
                 if let Some(s) = status.lock().unwrap().get_mut(key) {
                     s.messages_in += n;
@@ -367,6 +391,17 @@ fn run(
             flush(l, &status, key);
         }
         surface.process(&reg);
+        unwoken |= heard || surface.has_app_actions();
+        let since = woke.map(|t| t.elapsed());
+        let due = (unwoken && since.is_none_or(|t| t >= WAKE_EVERY)) || (follow_up && since.is_some_and(|t| t >= WAKE_AFTER));
+        if due {
+            if let Some(wake) = waker.lock().unwrap().as_ref() {
+                wake();
+            }
+            woke = Some(Instant::now());
+            follow_up = unwoken;
+            unwoken = false;
+        }
         for (key, e) in gone {
             if let Some(mut l) = live.remove(&key) {
                 l.session.shutdown();

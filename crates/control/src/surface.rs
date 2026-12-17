@@ -308,6 +308,11 @@ impl Surface {
         }
     }
 
+    /// Whether there are app actions waiting.
+    pub fn has_app_actions(&self) -> bool {
+        !self.app_queue.lock().unwrap().is_empty()
+    }
+
     /// The app's work, oldest first (UI thread).
     pub fn take_app_actions(&self) -> Vec<AppAction> {
         std::mem::take(&mut *self.app_queue.lock().unwrap())

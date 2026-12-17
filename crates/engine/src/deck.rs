@@ -502,6 +502,12 @@ impl Deck {
         }
     }
 
+    /// Whether the deck has its keylock stretcher.
+    #[cfg(test)]
+    pub(crate) fn keylock_ready(&self) -> bool {
+        self.keylock.stretch.is_some()
+    }
+
     // ---- beat grid ----
 
     /// The position as a fractional beat index into the grid, extrapolating past its ends.
