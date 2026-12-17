@@ -156,6 +156,49 @@ impl Section {
 
 /// The section the sidebar shows: the saved one, or Playlists when it is hidden or one of the
 /// sections rekordcraft no longer shows.
+/// Keys the open state of a drive's tree rows is kept under (by the sidebar and the
+/// controller's cursor alike).
+pub(crate) fn dev_open_id(d: &std::path::Path) -> egui::Id {
+    egui::Id::unique(("dev-open", d))
+}
+pub(crate) fn dev_playlists_id(d: &std::path::Path) -> egui::Id {
+    egui::Id::unique(("dev-pl-open", d))
+}
+pub(crate) fn dev_histories_id(d: &std::path::Path) -> egui::Id {
+    egui::Id::unique(("dev-hist-open", d))
+}
+pub(crate) fn dev_banks_id(d: &std::path::Path) -> egui::Id {
+    egui::Id::unique(("dev-bank-open", d))
+}
+pub(crate) fn dev_folder_id(d: &std::path::Path, path: &[String]) -> egui::Id {
+    egui::Id::unique(("dev-folder", d, path))
+}
+
+/// One level of a drive's playlist folders as rows of the controller's tree: subfolders
+/// first (and inside them when open), then its playlists, as `device_folder` draws them.
+fn device_folder_items(ctx: &egui::Context, k: usize, d: &std::path::Path, playlists: &[(Vec<String>, String, usize)], prefix: &[String], out: &mut Vec<(TreeItem, bool)>) {
+    let mut subs: Vec<&String> = Vec::new();
+    for (f, _, _) in playlists {
+        if f.len() > prefix.len() && f.starts_with(prefix) && !subs.contains(&&f[prefix.len()]) {
+            subs.push(&f[prefix.len()]);
+        }
+    }
+    for sub in subs {
+        let mut path = prefix.to_vec();
+        path.push(sub.clone());
+        let key = dev_folder_id(d, &path);
+        out.push((TreeItem::DevToggle(k, key), true));
+        if ctx.data_mut(|x| *x.get_persisted_mut_or(key, true)) {
+            device_folder_items(ctx, k, d, playlists, &path, out);
+        }
+    }
+    for (i, (f, _, _)) in playlists.iter().enumerate() {
+        if f.as_slice() == prefix {
+            out.push((TreeItem::DevNode(k, DevNode::Playlist(i)), false));
+        }
+    }
+}
+
 pub(crate) fn shown_section(saved: Section, hidden: &[Section]) -> Section {
     if Section::ALL.contains(&saved) && !hidden.contains(&saved) {
         saved
@@ -368,10 +411,14 @@ impl App {
         }
     }
 
-    /// The rows of the playlist tree the controller's cursor walks, in the order shown, each
-    /// with whether it is a folder.
+    /// The rows of the shown section's tree that the controller's cursor walks, in the order
+    /// shown, each with whether it opens and closes (a folder) rather than opening in the list.
     pub(crate) fn tree_items(&self, ctx: &egui::Context) -> Vec<(TreeItem, bool)> {
         let mut out = Vec::new();
+        if shown_section(self.prefs.sidebar_section, &self.prefs.settings.hidden_sections) == Section::Devices {
+            self.device_tree_items(ctx, &mut out);
+            return out;
+        }
         if self.prefs.column_view {
             return out;
         }
@@ -385,6 +432,37 @@ impl App {
             out.extend(nodes.iter().map(|n| (TreeItem::Node(n.id), n.is_folder)));
         }
         out
+    }
+
+    /// The Devices tree's rows as [`Self::devices_section`] draws them.
+    fn device_tree_items(&self, ctx: &egui::Context, out: &mut Vec<(TreeItem, bool)>) {
+        let open = |key: egui::Id, default: bool| ctx.data_mut(|x| *x.get_persisted_mut_or(key, default));
+        for (k, d) in self.devices.iter().enumerate() {
+            out.push((TreeItem::DevToggle(k, dev_open_id(d)), true));
+            if !open(dev_open_id(d), true) {
+                continue;
+            }
+            let dev = self.devices_cache.get(d);
+            let playlists: Vec<(Vec<String>, String, usize)> =
+                dev.map(|c| c.manifest.playlists.iter().map(|p| (p.folder.clone(), p.name.clone(), 0)).collect()).unwrap_or_default();
+            let history = dev.map_or(0, |c| c.history.len());
+            let banks = dev.map_or(0, |c| c.manifest.hot_cue_banks.len());
+            out.push((TreeItem::DevNode(k, DevNode::All), false));
+            out.push((TreeItem::DevToggle(k, dev_playlists_id(d)), true));
+            if open(dev_playlists_id(d), true) {
+                device_folder_items(ctx, k, d, &playlists, &[], out);
+            }
+            out.push((TreeItem::DevToggle(k, dev_histories_id(d)), true));
+            if open(dev_histories_id(d), false) {
+                out.extend((0..history).map(|i| (TreeItem::DevNode(k, DevNode::History(i)), false)));
+            }
+            if self.prefs.settings.hot_cue_bank_lists {
+                out.push((TreeItem::DevToggle(k, dev_banks_id(d)), true));
+                if open(dev_banks_id(d), false) {
+                    out.extend((0..banks).map(|i| (TreeItem::DevNode(k, DevNode::Bank(i)), false)));
+                }
+            }
+        }
     }
 
     /// The controller's browse cursor: a blue frame on its tree row, scrolled into view.
@@ -879,7 +957,7 @@ impl App {
             empty_note(ui, "Connect a USB drive or SD card");
         }
         let busy = self.jobs.busy();
-        for d in self.devices.clone() {
+        for (k, d) in self.devices.clone().into_iter().enumerate() {
             let name = crate::device::device_name(&d);
             let (tracks, playlists, history, banks, space) = {
                 let dev = self.device_cache(&d);
@@ -890,7 +968,7 @@ impl App {
             };
             let node = self.devices_cache.get(&d).map(|c| c.node).unwrap_or_default();
             let here = self.view == View::Device(d.clone());
-            let open_key = egui::Id::unique(("dev-open", &d));
+            let open_key = dev_open_id(&d);
             let open = ui.ctx().data_mut(|x| *x.get_persisted_mut_or(open_key, true));
 
             // The drive's row: ▼ drive icon, name, then ⊖ to eject on the right.
@@ -910,6 +988,7 @@ impl App {
             } else if r.clicked() {
                 ui.ctx().data_mut(|x| x.insert_persisted(open_key, !open));
             }
+            self.mark_cursor(ui, &r, TreeItem::DevToggle(k, open_key));
             drop_export(ui, &r, &d, actions);
             r.context_menu(|ui| {
                 theme::rb_menu_style(ui);
@@ -951,29 +1030,32 @@ impl App {
             if r.clicked() {
                 actions.push(Action::DeviceNode(d.clone(), DevNode::All));
             }
+            self.mark_cursor(ui, &r, TreeItem::DevNode(k, DevNode::All));
             drop_export(ui, &r, &d, actions);
 
-            let pk = egui::Id::unique(("dev-pl-open", &d));
+            let pk = dev_playlists_id(&d);
             let p_open = ui.ctx().data_mut(|x| *x.get_persisted_mut_or(pk, true));
             let r = tree_row_ex(ui, 1, Some(p_open), "📁 Playlists", None, false, Sense::click());
             if r.clicked() {
                 ui.ctx().data_mut(|x| x.insert_persisted(pk, !p_open));
             }
+            self.mark_cursor(ui, &r, TreeItem::DevToggle(k, pk));
             drop_export(ui, &r, &d, actions);
             if p_open {
                 if playlists.is_empty() {
                     let r = tree_row_ex(ui, 2, None, "(none — drop playlists here)", None, false, Sense::hover());
                     drop_export(ui, &r, &d, actions);
                 }
-                self.device_folder(ui, &d, &playlists, &[], 2, here.then_some(node), actions);
+                self.device_folder(ui, (k, &d), &playlists, &[], 2, here.then_some(node), actions);
             }
 
-            let hk = egui::Id::unique(("dev-hist-open", &d));
+            let hk = dev_histories_id(&d);
             let h_open = ui.ctx().data_mut(|x| *x.get_persisted_mut_or(hk, false));
             let r = tree_row_ex(ui, 1, Some(h_open), "📁 Histories", Some(history.len()), false, Sense::click());
             if r.clicked() {
                 ui.ctx().data_mut(|x| x.insert_persisted(hk, !h_open));
             }
+            self.mark_cursor(ui, &r, TreeItem::DevToggle(k, hk));
             r.context_menu(|ui| {
                 theme::rb_menu_style(ui);
                 if ui.add_enabled(!history.is_empty(), egui::Button::new("Import All to History")).clicked() {
@@ -990,6 +1072,7 @@ impl App {
                     if r.clicked() {
                         actions.push(Action::DeviceNode(d.clone(), DevNode::History(i)));
                     }
+                    self.mark_cursor(ui, &r, TreeItem::DevNode(k, DevNode::History(i)));
                     r.context_menu(|ui| {
                         theme::rb_menu_style(ui);
                         if ui.button("Import to History").clicked() {
@@ -1002,12 +1085,13 @@ impl App {
             if !self.prefs.settings.hot_cue_bank_lists {
                 continue;
             }
-            let bk = egui::Id::unique(("dev-bank-open", &d));
+            let bk = dev_banks_id(&d);
             let b_open = ui.ctx().data_mut(|x| *x.get_persisted_mut_or(bk, false));
             let r = tree_row_ex(ui, 1, Some(b_open), "📁 Hot Cue Bank Lists", Some(banks.len()), false, Sense::click());
             if r.clicked() {
                 ui.ctx().data_mut(|x| x.insert_persisted(bk, !b_open));
             }
+            self.mark_cursor(ui, &r, TreeItem::DevToggle(k, bk));
             if b_open {
                 if banks.is_empty() {
                     tree_row_ex(ui, 2, None, "(none exported)", None, false, Sense::hover());
@@ -1017,6 +1101,7 @@ impl App {
                     if r.clicked() {
                         actions.push(Action::DeviceNode(d.clone(), DevNode::Bank(i)));
                     }
+                    self.mark_cursor(ui, &r, TreeItem::DevNode(k, DevNode::Bank(i)));
                 }
             }
         }
@@ -1027,7 +1112,7 @@ impl App {
     fn device_folder(
         &mut self,
         ui: &mut egui::Ui,
-        d: &std::path::Path,
+        (k, d): (usize, &std::path::Path),
         playlists: &[(Vec<String>, String, usize)],
         prefix: &[String],
         depth: usize,
@@ -1043,14 +1128,15 @@ impl App {
         for sub in subs {
             let mut path = prefix.to_vec();
             path.push(sub.clone());
-            let key = egui::Id::unique(("dev-folder", d, &path));
+            let key = dev_folder_id(d, &path);
             let open = ui.ctx().data_mut(|x| *x.get_persisted_mut_or(key, true));
             let r = tree_row_ex(ui, depth, Some(open), &format!("📁 {sub}"), None, false, Sense::click());
             if r.clicked() {
                 ui.ctx().data_mut(|x| x.insert_persisted(key, !open));
             }
+            self.mark_cursor(ui, &r, TreeItem::DevToggle(k, key));
             if open {
-                self.device_folder(ui, d, playlists, &path, depth + 1, node, actions);
+                self.device_folder(ui, (k, d), playlists, &path, depth + 1, node, actions);
             }
         }
         for (i, (f, name, n)) in playlists.iter().enumerate() {
@@ -1061,6 +1147,7 @@ impl App {
             if r.clicked() {
                 actions.push(Action::DeviceNode(d.to_path_buf(), DevNode::Playlist(i)));
             }
+            self.mark_cursor(ui, &r, TreeItem::DevNode(k, DevNode::Playlist(i)));
             r.context_menu(|ui| {
                 theme::rb_menu_style(ui);
                 if ui.button("Import to Playlists").clicked() {

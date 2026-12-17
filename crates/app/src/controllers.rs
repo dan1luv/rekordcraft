@@ -240,12 +240,7 @@ impl App {
             AppAction::LoadIntoFirstStopped => self.load_first_stopped(),
             AppAction::SelectTrack(n) => self.ctl.moves += n,
             AppAction::MoveVertical(n) if !self.ctl.tree_focus => self.ctl.moves += n,
-            AppAction::MoveVertical(n) | AppAction::SelectPlaylist(n) => {
-                // In a drive's list the tree is the drive's.
-                if !self.device_step_node(n) {
-                    self.step_playlist(n);
-                }
-            }
+            AppAction::MoveVertical(n) | AppAction::SelectPlaylist(n) => self.step_playlist(n),
             AppAction::ScrollVertical(n) => self.ctl.moves += n * 10,
             AppAction::MoveFocus(_) | AppAction::MoveHorizontal(_) => self.tree_press(),
             AppAction::ToggleSidebarItem => {
@@ -357,22 +352,43 @@ impl App {
         // From the tracks (SHIFT + turn), start at the playlist they show.
         let from = if self.ctl.tree_focus { self.ctl.tree_cursor } else { None };
         self.ctl.tree_focus = true;
-        let cur = from.or_else(|| self.view_item()).and_then(|c| items.iter().position(|x| x.0 == c)).unwrap_or(0) as i32;
+        // A cursor left in another section's tree (the section was switched) starts over from
+        // what the list shows, else from the top.
+        let at = |c: Option<TreeItem>| c.and_then(|c| items.iter().position(|x| x.0 == c));
+        let cur = at(from).or_else(|| at(self.view_item())).unwrap_or(0) as i32;
         let (item, folder) = items[(cur + by).clamp(0, items.len() as i32 - 1) as usize];
         self.ctl.tree_cursor = Some(item);
         self.ctl.tree_scroll = true;
         match item {
             TreeItem::All => self.set_view(View::Collection),
             TreeItem::Node(id) if !folder => self.set_view(View::Playlist(id)),
+            TreeItem::DevNode(k, node) => self.open_device_node(k, node),
             _ => {}
         }
     }
 
+    /// Show a drive's node in the track list.
+    fn open_device_node(&mut self, k: usize, node: crate::DevNode) {
+        let Some(d) = self.devices.get(k).cloned() else { return };
+        let dev = self.device_cache(&d);
+        if dev.node != node {
+            dev.node = node;
+            dev.cursor = None;
+            dev.scroll = Some(0);
+            self.device_selection.clear();
+        }
+        self.set_view(View::Device(d));
+    }
+
     /// The tree row of what the track list shows.
     fn view_item(&self) -> Option<TreeItem> {
-        match self.view {
+        match &self.view {
             View::Collection => Some(TreeItem::All),
-            View::Playlist(id) => Some(TreeItem::Node(id)),
+            View::Playlist(id) => Some(TreeItem::Node(*id)),
+            View::Device(d) => {
+                let k = self.devices.iter().position(|x| x == d)?;
+                Some(TreeItem::DevNode(k, self.devices_cache.get(d).map(|c| c.node).unwrap_or_default()))
+            }
             _ => None,
         }
     }
@@ -380,15 +396,13 @@ impl App {
     /// The browse knob pressed: from the tracks into the tree; in the tree, a folder (or the
     /// Playlists row) opens or closes, and a playlist takes the cursor to its tracks.
     fn tree_press(&mut self) {
-        // A drive's tree has no folders to open here: the press goes between the tree and the
-        // list of the node the knob is on.
-        if matches!(self.view, View::Device(_)) {
-            self.ctl.tree_focus = !self.ctl.tree_focus;
-            return;
-        }
         if !self.ctl.tree_focus {
+            // Into the tree of the shown section, on the row of what the list shows (else its
+            // first row).
+            let items = self.tree_items(&self.ctx.clone());
+            let here = self.view_item().filter(|v| items.iter().any(|x| x.0 == *v));
             self.ctl.tree_focus = true;
-            self.ctl.tree_cursor = self.view_item().or(Some(TreeItem::Playlists));
+            self.ctl.tree_cursor = here.or_else(|| items.first().map(|x| x.0));
             self.ctl.tree_scroll = true;
             return;
         }
@@ -400,11 +414,17 @@ impl App {
     /// Open or close the folder (or the Playlists row) under the tree cursor; false when the
     /// cursor is not on one.
     fn toggle_tree_item(&mut self) -> bool {
-        // The cursor of the collection's tree is not shown in a drive's.
-        if matches!(self.view, View::Device(_)) {
-            return false;
-        }
         let id = match self.ctl.tree_cursor {
+            Some(TreeItem::DevToggle(_, key)) => {
+                // A drive's rows start open except Histories and Hot Cue Bank Lists.
+                let default = self.devices.iter().any(|d| key == super::sidebar::dev_open_id(d) || key == super::sidebar::dev_playlists_id(d))
+                    || !self.devices.iter().any(|d| key == super::sidebar::dev_histories_id(d) || key == super::sidebar::dev_banks_id(d));
+                self.ctx.data_mut(|d| {
+                    let open = *d.get_persisted_mut_or(key, default);
+                    d.insert_persisted(key, !open);
+                });
+                return true;
+            }
             Some(TreeItem::Playlists) => super::sidebar::section_open_id("playlists"),
             Some(TreeItem::Node(n)) if self.lib.playlists.iter().any(|p| p.id == n && p.is_folder) => super::sidebar::open_id(n),
             _ => return false,
@@ -582,6 +602,12 @@ impl App {
 /// A row of the playlist tree that the controller's browse cursor can stand on.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum TreeItem {
+    /// A row of the Devices tree that opens and closes (the drive, its Playlists, Histories
+    /// and Hot Cue Bank Lists rows, a playlist folder): the drive's index in the list of
+    /// connected drives and the key its open state is kept under.
+    DevToggle(usize, egui::Id),
+    /// A node of a drive that opens in the track list.
+    DevNode(usize, crate::DevNode),
     All,
     /// The Playlists section row.
     Playlists,
@@ -671,15 +697,16 @@ fn browse_and_load_in_a_drives_list() {
     app.prefs.sidebar_section = crate::sidebar::Section::Devices;
     app.view = crate::View::Collection;
 
-    // First the tree knob, before any click: it steps the drive's nodes, not the playlists.
+    // First the tree knob, before any click: it walks the drive's tree (drive, All Tracks,
+    // Playlists, the playlist), not the collection's playlists.
     app.ctl.tree_focus = true;
-    app.controller_action(AppAction::MoveVertical(1));
+    app.controller_action(AppAction::MoveVertical(2));
     assert!(app.view == crate::View::Device(root.clone()), "the list shows the drive");
     assert_eq!(app.device_cache(&root).node, crate::DevNode::Playlist(0));
-    app.controller_action(AppAction::MoveVertical(-1));
+    app.controller_action(AppAction::MoveVertical(-2));
     assert_eq!(app.device_cache(&root).node, crate::DevNode::All);
     // Pressing the knob goes into the node's tracks, and back up to the tree.
-    app.controller_action(AppAction::MoveVertical(1));
+    app.controller_action(AppAction::MoveVertical(2));
     app.controller_action(AppAction::MoveFocus(1));
     assert!(!app.ctl.tree_focus, "into the playlist's tracks");
     assert_eq!(app.device_cache(&root).node, crate::DevNode::Playlist(0));
@@ -687,10 +714,20 @@ fn browse_and_load_in_a_drives_list() {
     app.controller_action(AppAction::LoadSelected { group: "[Channel1]".into(), play: false });
     assert!(app.perf.decks[0].track.is_some_and(Library::is_drive_track), "the playlist's track loads");
     app.controller_action(AppAction::MoveFocus(1));
-    assert!(app.ctl.tree_focus, "back to the tree");
-    app.controller_action(AppAction::ToggleSidebarItem);
-    assert!(app.ctl.tree_focus);
+    assert!(app.ctl.tree_focus, "back to the tree, on the playlist");
+    assert_eq!(app.ctl.tree_cursor, Some(TreeItem::DevNode(0, crate::DevNode::Playlist(0))));
+    // On a row that opens and closes, the press folds it and the cursor stays in the tree.
+    let pl = TreeItem::DevToggle(0, crate::sidebar::dev_playlists_id(&root));
     app.controller_action(AppAction::MoveVertical(-1));
+    assert_eq!(app.ctl.tree_cursor, Some(pl));
+    app.controller_action(AppAction::MoveFocus(1));
+    assert!(app.ctl.tree_focus);
+    let ctx = app.ctx.clone();
+    assert!(!app.tree_items(&ctx).iter().any(|x| matches!(x.0, TreeItem::DevNode(_, crate::DevNode::Playlist(_)))), "Playlists folded");
+    app.controller_action(AppAction::MoveFocus(1));
+    assert!(app.tree_items(&ctx).iter().any(|x| matches!(x.0, TreeItem::DevNode(_, crate::DevNode::Playlist(_)))), "and opened again");
+    app.controller_action(AppAction::MoveVertical(-1));
+    assert_eq!(app.device_cache(&root).node, crate::DevNode::All);
     app.ctl.tree_focus = false;
 
     // The browse knob walks the drive's rows; LOAD takes the one it is on.
@@ -703,10 +740,18 @@ fn browse_and_load_in_a_drives_list() {
     assert!(Library::is_drive_track(drive_id));
     assert_eq!(app.lib.track(drive_id).unwrap().path, root.join("Contents/b.mp3"));
 
-    // In the tree, the knob steps over the drive's nodes.
+    // In the tree, the knob steps over the drive's rows and stops at the last.
     app.ctl.tree_focus = true;
     app.controller_action(AppAction::MoveVertical(1));
+    assert_eq!(app.ctl.tree_cursor, Some(pl));
+    app.controller_action(AppAction::MoveVertical(1));
     assert_eq!(app.device_cache(&root).node, crate::DevNode::Playlist(0));
-    app.controller_action(AppAction::MoveVertical(5));
-    assert_eq!(app.device_cache(&root).node, crate::DevNode::Playlist(0), "stops at the last node");
+    let last = *app.tree_items(&ctx).last().unwrap();
+    app.controller_action(AppAction::MoveVertical(50));
+    assert_eq!(app.ctl.tree_cursor, Some(last.0), "stops at the last row");
+
+    // Back in the Playlists section the knob walks the collection's tree, not the drive's.
+    app.prefs.sidebar_section = crate::sidebar::Section::Playlists;
+    app.controller_action(AppAction::MoveVertical(1));
+    assert!(app.ctl.tree_cursor.is_some_and(|c| !matches!(c, TreeItem::DevNode(..) | TreeItem::DevToggle(..))), "the collection's tree");
 }
