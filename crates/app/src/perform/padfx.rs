@@ -112,13 +112,20 @@ pub fn pad(bank: u8, k: usize) -> &'static Pad {
 /// The number on a pad's right, as rekordbox writes it: 1/16 … 3/4, whole beats without "/1".
 pub fn value_label(p: &Pad) -> String {
     match (p.beat, p.value) {
-        (Some(b), _) if b >= 1.0 => format!("{}", b as u32),
-        (Some(b), _) => match b {
-            x if (x - 0.75).abs() < 1e-9 => "3/4".to_string(),
-            x => format!("1/{}", (1.0 / x).round() as u32),
-        },
+        (Some(b), _) => beat_label(b),
         (None, Some(v)) => v.to_string(),
         (None, None) => String::new(),
+    }
+}
+
+/// A beat as rekordbox writes it: 1/16 … 1/2, 3/4, then whole beats.
+pub fn beat_label(b: f64) -> String {
+    if b >= 1.0 {
+        format!("{}", b as u32)
+    } else if (b - 0.75).abs() < 1e-9 {
+        "3/4".to_string()
+    } else {
+        format!("1/{}", (1.0 / b).round() as u32)
     }
 }
 
@@ -162,5 +169,14 @@ pub fn set(i: usize, c: &DeckControls, p: &Pad, on: bool) {
             e().set(&slot.loaded_effect, (n + 1) as f64);
             e().set(&slot.enabled, 1.0);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn beats_are_written_as_rekordbox_writes_them() {
+        let got: Vec<String> = [1.0 / 16.0, 0.5, 0.75, 1.0, 32.0].map(super::beat_label).into();
+        assert_eq!(got, ["1/16", "1/2", "3/4", "1", "32"]);
     }
 }

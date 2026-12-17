@@ -146,7 +146,7 @@ pub struct Prefs {
     pub beat_count: waveform::BeatCount,
     /// A click on the full waveform also sets the cue point there while paused (PLAY and CUE).
     pub click_wave_cue: bool,
-    /// Active Loop Playback: the track's first memory loop engages when playback reaches it.
+    /// Active Loop Playback: the track's active loop engages when playback reaches it.
     pub active_loop: bool,
     /// Show the My Tag panel above the track list.
     pub my_tag_panel: bool,
@@ -284,6 +284,12 @@ pub struct Prefs {
     /// The slot BPM's /2 and x2, per slot of the four banks: the file's BPM times 2^n.
     #[serde(default)]
     pub perf_sampler_bpm_shift: Vec<i8>,
+    /// Each slot's GAIN (linear, 1 = 0 dB), per slot of the four banks.
+    #[serde(default)]
+    pub perf_sampler_slot_gain: Vec<f32>,
+    /// Each slot's colour (0 = rekordbox's purple, 1–16 its palette), per slot of the four banks.
+    #[serde(default)]
+    pub perf_sampler_color: Vec<u8>,
     /// The sampler's Q: slots start on the next beat, and the sequencer records on its grid.
     #[serde(default)]
     pub perf_sampler_q: bool,
@@ -352,6 +358,18 @@ pub struct Settings {
     pub selected_center: bool,
     /// View › Display Type: highlight the tracks played this session.
     pub highlight_played: bool,
+    /// View › Display Type › Switch JOG Display: false CURRENT CUE / SLIP, true HOT CUE COUNTDOWN.
+    pub jog_countdown: bool,
+    /// View › Color › SAMPLER color: the slot buttons in the track's frequency colour instead
+    /// of each slot's own (Fixed, rekordbox's default).
+    pub sampler_color_sync: bool,
+    /// Preferences › Advanced › Other › HOT CUE: Smart Cue (calling a hot cue makes it the cue
+    /// point) and Gate Cue (on a stopped deck a hot cue plays only while held). Both off, as
+    /// rekordbox's defaults.
+    pub smart_cue: bool,
+    pub gate_cue: bool,
+    /// View › Layout › Browser panel: hot cues and memory cues on the Preview column's waveform.
+    pub preview_cue_markers: bool,
     /// Advanced › rekordbox xml: write the beat grids (BPM change points) into an exported XML.
     pub xml_grid: bool,
     // DJ System › General: shown on the players, written to the drive on export.
@@ -410,6 +428,11 @@ impl Default for Settings {
             phrase_overview: true,
             selected_center: false,
             highlight_played: false,
+            jog_countdown: false,
+            sampler_color_sync: false,
+            smart_cue: false,
+            gate_cue: false,
+            preview_cue_markers: true,
             xml_grid: true,
             cdj_wave_color: 1,
             cdj_wave_left: false,
@@ -574,6 +597,8 @@ impl Default for Prefs {
             perf_sampler_gate: 0,
             perf_sampler_mt_off: 0,
             perf_sampler_bpm_shift: Vec::new(),
+            perf_sampler_slot_gain: Vec::new(),
+            perf_sampler_color: Vec::new(),
             perf_sampler_q: false,
             perf_sampler_master: false,
             perf_sampler_bars: 1,
@@ -727,6 +752,13 @@ pub struct App {
     played: std::collections::HashSet<u32>,
     /// Row of the track list to scroll to on the next frame (keyboard selection).
     list_scroll: Option<usize>,
+    /// Scroll the keyboard selection to the top of the list (Alphabet Search does).
+    list_scroll_top: bool,
+    /// The track list was the last thing clicked: typed letters search it (Alphabet Search)
+    /// instead of working the players.
+    list_focus: bool,
+    /// Alphabet Search: the letters typed so far and when the last one came.
+    alpha: (String, f64),
     /// Ctrl+F: put the cursor in the search field on the next frame.
     focus_search: bool,
     /// Master level to go back to when Mute is pressed again.
@@ -892,6 +924,9 @@ impl App {
             prefs_open: false,
             played: Default::default(),
             list_scroll: None,
+            list_scroll_top: false,
+            list_focus: false,
+            alpha: (String::new(), 0.0),
             focus_search: false,
             unmute_to: None,
             prefs_cat: 0,
@@ -1845,6 +1880,7 @@ impl eframe::App for App {
             self.rescan_devices();
             self.diag.scan_ms = t0.elapsed().as_secs_f32() * 1000.0;
         }
+        self.sync_hot_cue_prefs();
         self.controllers_tick(now);
         if now - self.missing_checked > 30.0 {
             self.missing_checked = now;

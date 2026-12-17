@@ -3975,6 +3975,487 @@
                     <script-binding />
                 </options>
             </control>
+            <!-- rekordcraft: the DDJ-RB has eight pads a deck (the DDJ-SB2 four): pads 5-8. -->
+            <control>
+                <group>[Channel1]</group>
+                <key>PioneerDDJSB2.hotCueButtons</key>
+                <description>Hot-Cue 5 Deck 1, Button: PAD5 (in HOT-CUE-Mode, Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x04</midino>
+                <options>
+                    <script-binding />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>PioneerDDJSB2.clearHotCueButtons</key>
+                <description>Clear Hot-Cue 5 Deck 1, Button: SHIFT &amp; PAD5 (in HOT-CUE-Mode, Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x0C</midino>
+                <options>
+                    <script-binding />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>PioneerDDJSB2.hotCueButtons</key>
+                <description>Hot-Cue 5 Deck 2, Button: PAD5 (in HOT-CUE-Mode, Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x04</midino>
+                <options>
+                    <script-binding />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>PioneerDDJSB2.clearHotCueButtons</key>
+                <description>Clear Hot-Cue 5 Deck 2, Button: SHIFT &amp; PAD5 (in HOT-CUE-Mode, Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x0C</midino>
+                <options>
+                    <script-binding />
+                </options>
+            </control>
+            <control>
+                <group>[Channel3]</group>
+                <key>PioneerDDJSB2.hotCueButtons</key>
+                <description>Hot-Cue 5 Deck 3, Button: PAD5 (in HOT-CUE-Mode, Deck 3 active)</description>
+                <status>0x99</status>
+                <midino>0x04</midino>
+                <options>
+                    <script-binding />
+                </options>
+            </control>
+            <control>
+                <group>[Channel3]</group>
+                <key>PioneerDDJSB2.clearHotCueButtons</key>
+                <description>Clear Hot-Cue 5 Deck 3, Button: SHIFT &amp; PAD5 (in HOT-CUE-Mode, Deck 3 active)</description>
+                <status>0x99</status>
+                <midino>0x0C</midino>
+                <options>
+                    <script-binding />
+                </options>
+            </control>
+            <control>
+                <group>[Channel4]</group>
+                <key>PioneerDDJSB2.hotCueButtons</key>
+                <description>Hot-Cue 5 Deck 4, Button: PAD5 (in HOT-CUE-Mode, Deck 4 active)</description>
+                <status>0x9A</status>
+                <midino>0x04</midino>
+                <options>
+                    <script-binding />
+                </options>
+            </control>
+            <control>
+                <group>[Channel4]</group>
+                <key>PioneerDDJSB2.clearHotCueButtons</key>
+                <description>Clear Hot-Cue 5 Deck 4, Button: SHIFT &amp; PAD5 (in HOT-CUE-Mode, Deck 4 active)</description>
+                <status>0x9A</status>
+                <midino>0x0C</midino>
+                <options>
+                    <script-binding />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>PioneerDDJSB2.hotCueButtons</key>
+                <description>Hot-Cue 6 Deck 1, Button: PAD6 (in HOT-CUE-Mode, Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x05</midino>
+                <options>
+                    <script-binding />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>PioneerDDJSB2.clearHotCueButtons</key>
+                <description>Clear Hot-Cue 6 Deck 1, Button: SHIFT &amp; PAD6 (in HOT-CUE-Mode, Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x0D</midino>
+                <options>
+                    <script-binding />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>PioneerDDJSB2.hotCueButtons</key>
+                <description>Hot-Cue 6 Deck 2, Button: PAD6 (in HOT-CUE-Mode, Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x05</midino>
+                <options>
+                    <script-binding />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>PioneerDDJSB2.clearHotCueButtons</key>
+                <description>Clear Hot-Cue 6 Deck 2, Button: SHIFT &amp; PAD6 (in HOT-CUE-Mode, Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x0D</midino>
+                <options>
+                    <script-binding />
+                </options>
+            </control>
+            <control>
+                <group>[Channel3]</group>
+                <key>PioneerDDJSB2.hotCueButtons</key>
+                <description>Hot-Cue 6 Deck 3, Button: PAD6 (in HOT-CUE-Mode, Deck 3 active)</description>
+                <status>0x99</status>
+                <midino>0x05</midino>
+                <options>
+                    <script-binding />
+                </options>
+            </control>
+            <control>
+                <group>[Channel3]</group>
+                <key>PioneerDDJSB2.clearHotCueButtons</key>
+                <description>Clear Hot-Cue 6 Deck 3, Button: SHIFT &amp; PAD6 (in HOT-CUE-Mode, Deck 3 active)</description>
+                <status>0x99</status>
+                <midino>0x0D</midino>
+                <options>
+                    <script-binding />
+                </options>
+            </control>
+            <control>
+                <group>[Channel4]</group>
+                <key>PioneerDDJSB2.hotCueButtons</key>
+                <description>Hot-Cue 6 Deck 4, Button: PAD6 (in HOT-CUE-Mode, Deck 4 active)</description>
+                <status>0x9A</status>
+                <midino>0x05</midino>
+                <options>
+                    <script-binding />
+                </options>
+            </control>
+            <control>
+                <group>[Channel4]</group>
+                <key>PioneerDDJSB2.clearHotCueButtons</key>
+                <description>Clear Hot-Cue 6 Deck 4, Button: SHIFT &amp; PAD6 (in HOT-CUE-Mode, Deck 4 active)</description>
+                <status>0x9A</status>
+                <midino>0x0D</midino>
+                <options>
+                    <script-binding />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>PioneerDDJSB2.hotCueButtons</key>
+                <description>Hot-Cue 7 Deck 1, Button: PAD7 (in HOT-CUE-Mode, Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x06</midino>
+                <options>
+                    <script-binding />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>PioneerDDJSB2.clearHotCueButtons</key>
+                <description>Clear Hot-Cue 7 Deck 1, Button: SHIFT &amp; PAD7 (in HOT-CUE-Mode, Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x0E</midino>
+                <options>
+                    <script-binding />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>PioneerDDJSB2.hotCueButtons</key>
+                <description>Hot-Cue 7 Deck 2, Button: PAD7 (in HOT-CUE-Mode, Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x06</midino>
+                <options>
+                    <script-binding />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>PioneerDDJSB2.clearHotCueButtons</key>
+                <description>Clear Hot-Cue 7 Deck 2, Button: SHIFT &amp; PAD7 (in HOT-CUE-Mode, Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x0E</midino>
+                <options>
+                    <script-binding />
+                </options>
+            </control>
+            <control>
+                <group>[Channel3]</group>
+                <key>PioneerDDJSB2.hotCueButtons</key>
+                <description>Hot-Cue 7 Deck 3, Button: PAD7 (in HOT-CUE-Mode, Deck 3 active)</description>
+                <status>0x99</status>
+                <midino>0x06</midino>
+                <options>
+                    <script-binding />
+                </options>
+            </control>
+            <control>
+                <group>[Channel3]</group>
+                <key>PioneerDDJSB2.clearHotCueButtons</key>
+                <description>Clear Hot-Cue 7 Deck 3, Button: SHIFT &amp; PAD7 (in HOT-CUE-Mode, Deck 3 active)</description>
+                <status>0x99</status>
+                <midino>0x0E</midino>
+                <options>
+                    <script-binding />
+                </options>
+            </control>
+            <control>
+                <group>[Channel4]</group>
+                <key>PioneerDDJSB2.hotCueButtons</key>
+                <description>Hot-Cue 7 Deck 4, Button: PAD7 (in HOT-CUE-Mode, Deck 4 active)</description>
+                <status>0x9A</status>
+                <midino>0x06</midino>
+                <options>
+                    <script-binding />
+                </options>
+            </control>
+            <control>
+                <group>[Channel4]</group>
+                <key>PioneerDDJSB2.clearHotCueButtons</key>
+                <description>Clear Hot-Cue 7 Deck 4, Button: SHIFT &amp; PAD7 (in HOT-CUE-Mode, Deck 4 active)</description>
+                <status>0x9A</status>
+                <midino>0x0E</midino>
+                <options>
+                    <script-binding />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>PioneerDDJSB2.hotCueButtons</key>
+                <description>Hot-Cue 8 Deck 1, Button: PAD8 (in HOT-CUE-Mode, Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x07</midino>
+                <options>
+                    <script-binding />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>PioneerDDJSB2.clearHotCueButtons</key>
+                <description>Clear Hot-Cue 8 Deck 1, Button: SHIFT &amp; PAD8 (in HOT-CUE-Mode, Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x0F</midino>
+                <options>
+                    <script-binding />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>PioneerDDJSB2.hotCueButtons</key>
+                <description>Hot-Cue 8 Deck 2, Button: PAD8 (in HOT-CUE-Mode, Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x07</midino>
+                <options>
+                    <script-binding />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>PioneerDDJSB2.clearHotCueButtons</key>
+                <description>Clear Hot-Cue 8 Deck 2, Button: SHIFT &amp; PAD8 (in HOT-CUE-Mode, Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x0F</midino>
+                <options>
+                    <script-binding />
+                </options>
+            </control>
+            <control>
+                <group>[Channel3]</group>
+                <key>PioneerDDJSB2.hotCueButtons</key>
+                <description>Hot-Cue 8 Deck 3, Button: PAD8 (in HOT-CUE-Mode, Deck 3 active)</description>
+                <status>0x99</status>
+                <midino>0x07</midino>
+                <options>
+                    <script-binding />
+                </options>
+            </control>
+            <control>
+                <group>[Channel3]</group>
+                <key>PioneerDDJSB2.clearHotCueButtons</key>
+                <description>Clear Hot-Cue 8 Deck 3, Button: SHIFT &amp; PAD8 (in HOT-CUE-Mode, Deck 3 active)</description>
+                <status>0x99</status>
+                <midino>0x0F</midino>
+                <options>
+                    <script-binding />
+                </options>
+            </control>
+            <control>
+                <group>[Channel4]</group>
+                <key>PioneerDDJSB2.hotCueButtons</key>
+                <description>Hot-Cue 8 Deck 4, Button: PAD8 (in HOT-CUE-Mode, Deck 4 active)</description>
+                <status>0x9A</status>
+                <midino>0x07</midino>
+                <options>
+                    <script-binding />
+                </options>
+            </control>
+            <control>
+                <group>[Channel4]</group>
+                <key>PioneerDDJSB2.clearHotCueButtons</key>
+                <description>Clear Hot-Cue 8 Deck 4, Button: SHIFT &amp; PAD8 (in HOT-CUE-Mode, Deck 4 active)</description>
+                <status>0x9A</status>
+                <midino>0x0F</midino>
+                <options>
+                    <script-binding />
+                </options>
+            </control>
+            <control>
+                <group>[Sampler5]</group>
+                <key>start_play</key>
+                <description>Sampler 5 play, Button: PAD5 (in SAMPLER-Mode, Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x34</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Sampler5]</group>
+                <key>stop</key>
+                <description>Sampler 5 stop, Button: SHIFT &amp; PAD5 (in SAMPLER-Mode, Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x3C</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Sampler5]</group>
+                <key>start_play</key>
+                <description>Sampler 5 play, Button: PAD5 (in SAMPLER-Mode, Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x34</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Sampler5]</group>
+                <key>stop</key>
+                <description>Sampler 5 stop, Button: SHIFT &amp; PAD5 (in SAMPLER-Mode, Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x3C</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Sampler6]</group>
+                <key>start_play</key>
+                <description>Sampler 6 play, Button: PAD6 (in SAMPLER-Mode, Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x35</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Sampler6]</group>
+                <key>stop</key>
+                <description>Sampler 6 stop, Button: SHIFT &amp; PAD6 (in SAMPLER-Mode, Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x3D</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Sampler6]</group>
+                <key>start_play</key>
+                <description>Sampler 6 play, Button: PAD6 (in SAMPLER-Mode, Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x35</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Sampler6]</group>
+                <key>stop</key>
+                <description>Sampler 6 stop, Button: SHIFT &amp; PAD6 (in SAMPLER-Mode, Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x3D</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Sampler7]</group>
+                <key>start_play</key>
+                <description>Sampler 7 play, Button: PAD7 (in SAMPLER-Mode, Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x36</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Sampler7]</group>
+                <key>stop</key>
+                <description>Sampler 7 stop, Button: SHIFT &amp; PAD7 (in SAMPLER-Mode, Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x3E</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Sampler7]</group>
+                <key>start_play</key>
+                <description>Sampler 7 play, Button: PAD7 (in SAMPLER-Mode, Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x36</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Sampler7]</group>
+                <key>stop</key>
+                <description>Sampler 7 stop, Button: SHIFT &amp; PAD7 (in SAMPLER-Mode, Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x3E</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Sampler8]</group>
+                <key>start_play</key>
+                <description>Sampler 8 play, Button: PAD8 (in SAMPLER-Mode, Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x37</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Sampler8]</group>
+                <key>stop</key>
+                <description>Sampler 8 stop, Button: SHIFT &amp; PAD8 (in SAMPLER-Mode, Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x3F</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Sampler8]</group>
+                <key>start_play</key>
+                <description>Sampler 8 play, Button: PAD8 (in SAMPLER-Mode, Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x37</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Sampler8]</group>
+                <key>stop</key>
+                <description>Sampler 8 stop, Button: SHIFT &amp; PAD8 (in SAMPLER-Mode, Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x3F</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
         </controls>
         <outputs />
     </controller>

@@ -31,6 +31,12 @@ pub struct Hotcue {
 
 pub struct PerfControls {
     pub hotcues: Vec<Hotcue>,
+    /// rekordbox's Gate Cue (Preferences › Advanced › Other › HOT CUE): a hot cue on a stopped
+    /// deck plays only while held and goes back to it when let go. Off (rekordbox's default)
+    /// the deck plays on.
+    pub gate_cue: Arc<Control>,
+    /// rekordbox's Smart Cue: calling a hot cue makes it the cue point.
+    pub smart_cue: Arc<Control>,
     pub sync_enabled: Arc<Control>,
     /// 0 not the leader, 1 leader picked automatically, 2 leader chosen by the user.
     pub sync_leader: Arc<Control>,
@@ -117,6 +123,8 @@ impl PerfControls {
             pitch_adjust: r.add(group, "pitch_adjust", Behavior::pot(-12.0, 12.0), 0.0, false),
             slice: ev("rekordcraft_slice", Behavior::Plain, -1.0),
             slice_size: r.add(group, "rekordcraft_slice_size", Behavior::Plain, 0.5, false),
+            gate_cue: r.add(group, "rekordcraft_gate_cue", Behavior::Plain, 0.0, false),
+            smart_cue: r.add(group, "rekordcraft_smart_cue", Behavior::Plain, 0.0, false),
         };
         // Old names (Mixxx < 2.4).
         r.alias(ConfigKey::new(group, "sync_master"), p.sync_leader.key.clone());
@@ -256,6 +264,17 @@ impl Deck {
         true
     }
 
+    /// Smart Cue on: hot cue `i`, just called, becomes the cue point.
+    fn smart_cue(&mut self, i: usize) {
+        if !self.c.p.smart_cue.get_bool() {
+            return;
+        }
+        if let Some((a, _)) = self.hotcue(i) {
+            self.c.cue_point.publish(a * 2.0);
+            self.notify(Notice::CuePoint(a));
+        }
+    }
+
     /// Handle the controls of this module. Returns whether `id` was one of them.
     pub(crate) fn perf_event(&mut self, id: ControlId, v: f64) -> bool {
         let c = self.c.clone();
@@ -270,11 +289,16 @@ impl Deck {
                         }
                     } else if self.is_playing() {
                         self.hotcue_goto(i);
+                        self.smart_cue(i);
                     } else if self.hotcue_goto(i) {
-                        // Stopped: play from it while held, as a CDJ does.
-                        self.perf.hot_held = Some(i);
+                        self.smart_cue(i);
                         self.set_playing(true);
-                        p.hotcues[i].enabled.publish(2.0);
+                        // Stopped: with Gate Cue (or Mixxx's preview) it plays from the cue
+                        // while held; otherwise it plays on, as rekordbox's default.
+                        if matches!(role, Role::Preview) || p.gate_cue.get_bool() {
+                            self.perf.hot_held = Some(i);
+                            p.hotcues[i].enabled.publish(2.0);
+                        }
                     }
                 }
                 Role::Activate | Role::Preview => {

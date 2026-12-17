@@ -296,6 +296,11 @@ impl App {
             radio(ui, &mut self.prefs.camelot, false, "Classic");
             radio(ui, &mut self.prefs.camelot, true, "Alphanumeric");
         });
+        card(ui, "Switch JOG Display", |ui| {
+            let s = &mut self.prefs.settings;
+            radio(ui, &mut s.jog_countdown, false, "Current CUE / SLIP");
+            radio(ui, &mut s.jog_countdown, true, "HOT CUE COUNTDOWN");
+        });
     }
 
     fn page_layout(&mut self, ui: &mut egui::Ui) {
@@ -324,6 +329,7 @@ impl App {
             ui.separator();
             sub(ui, "Browser panel");
             check(ui, &mut self.prefs.show_palette, "Playlist Palette");
+            check(ui, &mut s.preview_cue_markers, "Display Cue Markers on Preview");
             check(ui, &mut s.playlist_search, "Playlist search filter");
             check(ui, &mut s.all_tracks_in_playlists, "Display All Tracks in the Playlists");
             check(ui, &mut s.tree_counts, "Display the number of tracks in a playlist on the Tree View");
@@ -370,6 +376,11 @@ impl App {
             if c != self.prefs.wave_color() {
                 self.prefs.set_wave_color(c);
             }
+        });
+        let s = &mut self.prefs.settings;
+        card(ui, "SAMPLER color", |ui| {
+            radio(ui, &mut s.sampler_color_sync, true, "Sync with Frequency");
+            radio(ui, &mut s.sampler_color_sync, false, "Fixed");
         });
     }
 
@@ -678,6 +689,11 @@ impl App {
                 card(ui, "Updates", |ui| {
                     check(ui, &mut self.prefs.settings.check_updates, "Check for a new version at start (pre-releases included)");
                 });
+                card(ui, "HOT CUE", |ui| {
+                    let s = &mut self.prefs.settings;
+                    toggle(ui, &mut s.smart_cue, "Overwrite the current Cue with a Hot Cue (Smart Cue)");
+                    toggle(ui, &mut s.gate_cue, "Gate playback during Pause (Gate Cue)");
+                });
                 card(ui, "Computer name", |ui| {
                     let host = crate::platform::computer_name();
                     ui.horizontal(|ui| {
@@ -701,6 +717,7 @@ impl App {
                 s.line_spacing = d.line_spacing;
                 s.selected_center = d.selected_center;
                 s.highlight_played = d.highlight_played;
+                s.jog_countdown = d.jog_countdown;
                 self.prefs.camelot = false;
             }
             (0, 1) => {
@@ -709,6 +726,7 @@ impl App {
                 s.hidden_sections.clear();
                 s.hot_cue_bank_lists = true;
                 s.playlist_search = true;
+                s.preview_cue_markers = true;
                 s.all_tracks_in_playlists = true;
                 s.tree_counts = true;
                 self.prefs.show_palette = true;

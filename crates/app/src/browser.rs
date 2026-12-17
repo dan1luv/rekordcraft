@@ -269,6 +269,9 @@ fn list_thumb(ui: &mut egui::Ui, t: &[u8], color: crate::waveform::WaveColor) {
     crate::waveform::list_thumb(ui.painter(), preview_wave_rect(ui.max_rect()), t, color);
 }
 
+/// Alphabet Search: a pause this long (seconds) starts a new search.
+const ALPHA_PAUSE_S: f64 = 1.0;
+
 /// Room at the left of a Preview cell for the stop button, kept free in every row (as in
 /// rekordbox), so the waveform never moves.
 const PREVIEW_GUTTER: f32 = 22.0;
@@ -580,6 +583,22 @@ fn prepare_preview(players: [&crate::audio::Player; 2], live: bool) -> bool {
         player.set_playing(false);
     }
     true
+}
+
+#[test]
+fn alphabet_search_takes_letters_only_while_the_list_has_the_keyboard() {
+    let _guard = crate::audio::ENGINE_TEST.lock().unwrap();
+    let mut app = crate::App::test_app();
+    let none = egui::Modifiers::NONE;
+    assert!(!app.alpha_takes(egui::Key::C, none), "the list was not clicked: C is CUE");
+    app.list_focus = true;
+    app.prefs.mode = crate::perform::Mode::Performance;
+    assert!(!app.alpha_takes(egui::Key::C, none), "no Alphabet Search in PERFORMANCE");
+    app.prefs.mode = crate::perform::Mode::Export;
+    assert!(app.alpha_takes(egui::Key::C, none) && app.alpha_takes(egui::Key::C, egui::Modifiers::SHIFT));
+    assert!(app.alpha_takes(egui::Key::Num2, none));
+    assert!(!app.alpha_takes(egui::Key::O, egui::Modifiers::COMMAND), "⌘O stays Import");
+    assert!(!app.alpha_takes(egui::Key::Space, none) && !app.alpha_takes(egui::Key::ArrowDown, none));
 }
 
 #[test]
@@ -983,7 +1002,13 @@ impl App {
         }
 
         let mut actions: Vec<RowAction> = Vec::new();
+        // A click in the list gives it the keyboard (Alphabet Search); one elsewhere takes it.
+        let list_rect = ui.available_rect_before_wrap();
+        if let Some(at) = ui.input(|i| i.pointer.primary_pressed().then(|| i.pointer.interact_pos()).flatten()) {
+            self.list_focus = list_rect.contains(at);
+        }
         self.keyboard(ui, &rows, playlist, &mut actions);
+        self.alphabet_search(ui, &rows, &mut actions);
 
         // The artwork list: taller rows with a large cover and the short info.
         let tall = self.prefs.artwork_view;
@@ -1024,6 +1049,7 @@ impl App {
         let attrs_on = !self.prefs.hidden_attrs.is_empty();
         let mut funnel_at: Option<egui::Pos2> = None;
         let scroll_row = self.list_scroll.take();
+        let scroll_top = std::cell::RefCell::new(std::mem::take(&mut self.list_scroll_top));
         let this = &*self;
         // The columns can be wider than the panel: scroll sideways, as in rekordbox.
         // Even rows on near black; the table stripes the odd ones.
@@ -1046,7 +1072,8 @@ impl App {
             // Keyboard selection stays in view; centred with Preferences › View › "Show the
             // selected track in the center".
             if let Some(r) = scroll_row {
-                table = table.scroll_to_row(r, st.selected_center.then_some(egui::Align::Center));
+                let align = if std::mem::take(&mut *scroll_top.borrow_mut()) { Some(egui::Align::TOP) } else { st.selected_center.then_some(egui::Align::Center) };
+                table = table.scroll_to_row(r, align);
             }
             // rekordbox's two narrow first columns: the filter funnel (empty on the rows), then
             // the track's status marks.
@@ -1128,7 +1155,7 @@ impl App {
                                         None => {}
                                     }
                                     let here = preview.filter(|p| p.0 == id);
-                                    if let Some(a) = preview_cell(ui, id, here.map(|p| (p.1, p.2)), &t.cues, t.duration_s) {
+                                    if let Some(a) = preview_cell(ui, id, here.map(|p| (p.1, p.2)), if this.prefs.settings.preview_cue_markers { &t.cues } else { &[] }, t.duration_s) {
                                         actions.push(RowAction::Preview(id, a));
                                     }
                                 }
@@ -1433,6 +1460,49 @@ impl App {
                 actions.push(RowAction::Load(a));
             }
         }
+    }
+
+    /// Alphabet Search (EXPORT mode, as rekordbox): letters typed while the list has the
+    /// keyboard select the first track whose sorted column starts with them, scrolled to the
+    /// top. A pause of a second starts a new search; with no match the selection stays.
+    fn alphabet_search(&mut self, ui: &egui::Ui, rows: &[u32], actions: &mut Vec<RowAction>) {
+        if self.performance() || !self.list_focus || ui.ctx().text_edit_focused() || self.editing.is_some() || self.confirm.is_some() || !self.has_keys() {
+            return;
+        }
+        let (typed, now) = ui.input(|i| {
+            let text: String = i
+                .events
+                .iter()
+                .filter_map(|e| match e {
+                    egui::Event::Text(t) if !i.modifiers.command && !i.modifiers.ctrl => Some(t.as_str()),
+                    _ => None,
+                })
+                .collect();
+            (text, i.time)
+        });
+        if typed.trim().is_empty() {
+            return;
+        }
+        if now - self.alpha.1 > ALPHA_PAUSE_S {
+            self.alpha.0.clear();
+        }
+        self.alpha.0.push_str(&typed.to_lowercase());
+        self.alpha.1 = now;
+        let col = if self.sort.0 == Col::Index { Col::Title } else { self.sort.0 };
+        let want = self.alpha.0.clone();
+        let hit = rows.iter().position(|id| self.lib.track(*id).is_some_and(|t| col.text(t, self).to_lowercase().starts_with(&want)));
+        if let Some(k) = hit {
+            actions.push(RowAction::Click { id: rows[k], cmd: false, shift: false });
+            self.list_scroll = Some(k);
+            self.list_scroll_top = true;
+        }
+    }
+
+    /// Whether a key goes to Alphabet Search rather than to the players: a letter or digit,
+    /// with no ⌘ / Ctrl / Alt, while the track list has the keyboard in EXPORT mode.
+    pub(crate) fn alpha_takes(&self, key: egui::Key, m: egui::Modifiers) -> bool {
+        let name = key.name();
+        self.list_focus && !self.performance() && !m.command && !m.ctrl && !m.alt && name.len() == 1 && name.chars().all(|c| c.is_ascii_alphanumeric())
     }
 
     fn row_menu(&self, ui: &mut egui::Ui, id: u32, playlist: Option<u32>, actions: &mut Vec<RowAction>) {

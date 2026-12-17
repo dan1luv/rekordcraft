@@ -394,7 +394,8 @@ fn hotcue_set_jump_preview_clear() {
     assert_eq!(h.enabled.get(), 1.0);
     assert!((h.position.get() / 2.0 - 6.0 * f64::from(RATE)).abs() < 1.0);
     assert_eq!(e.take_notice(Channel::Deck(1)), Some(perform::Notice::HotCue { n: 3, at: Some((6.0 * f64::from(RATE), None)) }));
-    // Stopped elsewhere: plays while held, back to it on release.
+    // Stopped elsewhere, with Gate Cue on: plays while held, back to it on release.
+    e.set(&d.p.gate_cue, 1.0);
     e.set(&d.playposition, 0.5);
     run(&mut core, 64);
     e.set(&h.activate, 1.0);
@@ -421,6 +422,56 @@ fn hotcue_set_jump_preview_clear() {
     h.position.publish(2.0 * 48_000.0);
     run(&mut core, 64);
     assert_eq!(e.take_notice(Channel::Deck(1)), None);
+}
+
+#[test]
+fn a_hot_cue_on_a_stopped_deck_plays_on_as_rekordbox() {
+    // rekordbox 7 with Gate Cue off (its default): the deck jumps to the hot cue and plays,
+    // and goes on playing when the pad is let go.
+    let (e, mut core) = Engine::offline();
+    load_with_grid(&e, &mut core, Channel::Deck(1), 120.0);
+    let d = e.deck(Channel::Deck(1));
+    let h = &d.p.hotcues[0];
+    e.set(&d.playposition, 0.1);
+    run(&mut core, 64);
+    e.set(&h.activate, 1.0);
+    e.set(&h.activate, 0.0);
+    e.set(&d.playposition, 0.5);
+    run(&mut core, 64);
+    e.set(&h.activate, 1.0);
+    run(&mut core, 4800);
+    e.set(&h.activate, 0.0);
+    run(&mut core, 24_000);
+    assert_eq!(d.play.get(), 1.0);
+    assert!(secs(&e, Channel::Deck(1)) > 6.5);
+}
+
+#[test]
+fn smart_cue_moves_the_cue_point_to_the_hot_cue_called() {
+    // rekordbox 7's Smart Cue ("Overwrite the current Cue with a Hot Cue"): calling a hot
+    // cue makes it the cue point; off, the cue point stays.
+    let (e, mut core) = Engine::offline();
+    load_with_grid(&e, &mut core, Channel::Deck(1), 120.0);
+    let d = e.deck(Channel::Deck(1));
+    let h = &d.p.hotcues[0];
+    e.set(&d.playposition, 0.1);
+    run(&mut core, 64);
+    e.set(&h.activate, 1.0);
+    e.set(&h.activate, 0.0);
+    run(&mut core, 64);
+    let cue_was = d.cue_point.get();
+    e.set(&d.playposition, 0.5);
+    e.set(&d.play, 1.0);
+    run(&mut core, 64);
+    e.set(&h.activate, 1.0);
+    e.set(&h.activate, 0.0);
+    run(&mut core, 64);
+    assert_eq!(d.cue_point.get(), cue_was);
+    e.set(&d.p.smart_cue, 1.0);
+    e.set(&h.activate, 1.0);
+    e.set(&h.activate, 0.0);
+    run(&mut core, 64);
+    assert!((d.cue_point.get() - h.position.get()).abs() < 1.0);
 }
 
 #[test]

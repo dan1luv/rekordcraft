@@ -83,8 +83,8 @@ fn import_analyze_export_read_back() {
     std::fs::write(lib.artwork_path(ids[0]), jpg).unwrap();
     lib.track_mut(ids[0]).unwrap().has_artwork = true;
     lib.track_mut(ids[1]).unwrap().cues = vec![
-        rekordcraft_core::anlz::Cue { hot_cue: 1, time_ms: 500, loop_end_ms: Some(1000), comment: "Intro".into() },
-        rekordcraft_core::anlz::Cue { hot_cue: 0, time_ms: 2000, loop_end_ms: Some(4000), comment: String::new() },
+        rekordcraft_core::anlz::Cue { hot_cue: 1, time_ms: 500, loop_end_ms: Some(1000), comment: "Intro".into(), active_loop: false },
+        rekordcraft_core::anlz::Cue { hot_cue: 0, time_ms: 2000, loop_end_ms: Some(4000), comment: String::new(), active_loop: true },
     ];
 
     // A Hot Cue Bank List with the hot cue of the second track.
@@ -129,6 +129,7 @@ fn import_analyze_export_read_back() {
     assert!(tracks.iter().any(|s| s.contains("/Contents/UnknownArtist/UnknownAlbum/Kick 128.wav")));
 
     // Every track's audio and analysis files exist and parse.
+    let mut pcpt = Vec::new();
     for t in &tracks {
         let start = t.find("/PIONEER/USBANLZ/").unwrap();
         let rel = &t[start + 1..t[start..].find(".DAT").unwrap() + start + 4];
@@ -146,8 +147,19 @@ fn import_analyze_export_read_back() {
                 o += u32::from_be_bytes(bytes[o + 8..o + 12].try_into().unwrap()) as usize;
             }
             assert_eq!(o, bytes.len(), "{}", p.display());
+            // The cue entries alone do parse: keep them to check the active loop below.
+            if ext == "DAT" {
+                for at in bytes.windows(4).enumerate().filter(|(_, w)| *w == b"PCPT").map(|(i, _)| i) {
+                    pcpt.push(rekordcraft_core_test_cue(&bytes[at..]));
+                }
+            }
         }
     }
+    // The memory loop marked active has PCPT status 4; the other cues 0.
+    let active: Vec<_> = pcpt.iter().filter(|c| c.status == 4).collect();
+    assert_eq!(active.len(), 1, "{pcpt:?}");
+    assert_eq!((active[0].hot_cue, active[0].time, active[0].loop_time), (0, 2000, 4000));
+    assert!(pcpt.iter().all(|c| c.status == 0 || c.status == 4));
     assert!(device.join("Contents/UnknownArtist/UnknownAlbum/Kick 120.wav").exists());
 
     // 3-band waveform file next to the others.
@@ -404,7 +416,7 @@ fn rekordbox_drive(tmp: &Path) -> (Library, std::path::PathBuf, Vec<u32>) {
         t.year = 2021;
     }
     lib.track_mut(ids[1]).unwrap().cues =
-        vec![rekordcraft_core::anlz::Cue { hot_cue: 1, time_ms: 500, loop_end_ms: Some(1000), comment: "Intro".into() }];
+        vec![rekordcraft_core::anlz::Cue { hot_cue: 1, time_ms: 500, loop_end_ms: Some(1000), comment: "Intro".into(), active_loop: false }];
     let folder = lib.create_node("Club", 0, true);
     let pl = lib.create_node("Warmup", folder, false);
     lib.playlist_mut(pl).unwrap().track_ids = ids.clone();
@@ -669,4 +681,9 @@ fn failed_device_write_keeps_audio_and_analysis() {
     assert_eq!(std::fs::read(&t.source).unwrap(), audio);
     assert_eq!(std::fs::read(&dat).unwrap(), analysis);
     assert_eq!(pdb_of(&dev), before);
+}
+
+/// A `PCPT` entry read by rekordcrate.
+fn rekordcraft_core_test_cue(bytes: &[u8]) -> rekordcrate::anlz::Cue {
+    rekordcrate::anlz::Cue::read(&mut Cursor::new(bytes)).unwrap()
 }
