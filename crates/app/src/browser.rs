@@ -616,6 +616,9 @@ fn alphabet_search_takes_letters_only_while_the_list_has_the_keyboard() {
     assert!(app.alpha_takes(egui::Key::Num2, none));
     assert!(!app.alpha_takes(egui::Key::O, egui::Modifiers::COMMAND), "⌘O stays Import");
     assert!(!app.alpha_takes(egui::Key::Space, none) && !app.alpha_takes(egui::Key::ArrowDown, none));
+    // Loading a track (a double-click in the list) gives the keyboard back to the player.
+    app.load_into_deck(1);
+    assert!(!app.alpha_takes(egui::Key::C, none), "C right after loading is CUE");
 }
 
 #[test]
