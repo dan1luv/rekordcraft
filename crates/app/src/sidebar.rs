@@ -311,11 +311,18 @@ pub(crate) fn tree_row_ex(ui: &mut egui::Ui, depth: usize, open: Option<bool>, l
     let h = 19.0;
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), h), sense);
     let p = ui.painter();
-    if selected {
-        p.rect_filled(rect, 0.0, theme::ROW_SELECTED);
+    // The background is a shape of its own, kept so the browse cursor can light the row the
+    // same way (see `mark_cursor`).
+    let bg = if selected {
+        egui::Shape::rect_filled(rect, 0.0, theme::ROW_SELECTED)
     } else if resp.hovered() {
-        p.rect_filled(rect, 0.0, egui::Color32::from_gray(0x2a));
-    }
+        egui::Shape::rect_filled(rect, 0.0, egui::Color32::from_gray(0x2a))
+    } else {
+        egui::Shape::Noop
+    };
+    let idx = p.add(bg);
+    ui.ctx().data_mut(|d| d.insert_temp(resp.id.with("row-bg"), (idx, rect)));
+    let p = ui.painter();
     let mut x = rect.left() + 12.0 + depth as f32 * 14.0;
     if let Some(open) = open {
         p.text(egui::pos2(x - 11.0, rect.center().y), egui::Align2::LEFT_CENTER, if open { "▼" } else { "▶" }, egui::FontId::proportional(8.5), theme::TEXT);
@@ -474,10 +481,25 @@ impl App {
             self.ctl.tree_cursor = Some(item);
             self.ctl.tree_focus = self.tree_item_folds(item);
         }
-        if !self.ctl.tree_focus || self.ctl.tree_cursor != Some(item) {
+        // While the knob is in the tree, its row is the one lit, as rekordbox lights a selected
+        // row: the same blue, no frame, and no other row of the tree lit.
+        if !self.ctl.tree_focus || !self.ctl.cursor_shown {
             return;
         }
-        ui.painter().rect_stroke(resp.rect, 0.0, egui::Stroke::new(1.5, theme::ACCENT), egui::StrokeKind::Inside);
+        let lit = self.ctl.tree_cursor == Some(item);
+        if let Some((idx, rect)) = ui.ctx().data(|d| d.get_temp::<(egui::layers::ShapeIdx, egui::Rect)>(resp.id.with("row-bg"))) {
+            let bg = if lit {
+                egui::Shape::rect_filled(rect, 0.0, theme::ROW_SELECTED)
+            } else if resp.hovered() {
+                egui::Shape::rect_filled(rect, 0.0, egui::Color32::from_gray(0x2a))
+            } else {
+                egui::Shape::Noop
+            };
+            ui.painter().set(idx, bg);
+        }
+        if !lit {
+            return;
+        }
         if std::mem::take(&mut self.ctl.tree_scroll) {
             resp.scroll_to_me(None);
         }
@@ -485,6 +507,8 @@ impl App {
 
     pub fn sidebar(&mut self, ui: &mut egui::Ui) {
         let mut actions = Vec::new();
+        // The knob's cursor lights its row only when that row is in the tree shown.
+        self.ctl.cursor_shown = self.ctl.tree_focus && self.ctl.tree_cursor.is_some_and(|c| self.tree_items(&ui.ctx().clone()).iter().any(|x| x.0 == c));
         // rekordbox's layout: a toolbar row along the top, the strip of section buttons on the
         // left, and the chosen section beside it.
         let full = ui.available_rect_before_wrap();
@@ -825,7 +849,14 @@ impl App {
             }
             let (pl_open, header) = section_row(ui, "playlists", "Playlists");
             self.mark_cursor(ui, &header, TreeItem::Playlists);
-            // As in rekordbox, new playlists and folders come from the row's right-click menu.
+            // ⊕ makes a playlist, as rekordbox's on the Playlists row.
+            let plus = egui::Rect::from_min_size(egui::pos2(header.rect.right() - 22.0, header.rect.top()), egui::vec2(18.0, header.rect.height()));
+            let mut plus_ui = ui.new_child(egui::UiBuilder::new().max_rect(plus));
+            let b = egui::Button::new(RichText::new("⊕").size(13.0).color(theme::TEXT)).frame(false);
+            if plus_ui.add(b).on_hover_text("Create New Playlist").clicked() {
+                actions.push(Action::NewNode { parent: 0, folder: false });
+            }
+            // The right-click menu has the rest: folders, intelligent playlists.
             header.context_menu(|ui| {
                theme::rb_menu_style(ui);
                 theme::rb_menu_style(ui);

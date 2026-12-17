@@ -43,6 +43,8 @@ pub struct Ctl {
     pub moves: i32,
     /// The mapping's navigation moves through the playlists rather than the tracks.
     pub tree_focus: bool,
+    /// The cursor's row is in the tree shown this frame (so it, not the list's, is lit).
+    pub cursor_shown: bool,
     /// The tree row the controller's cursor stands on, when it is in the tree.
     pub tree_cursor: Option<TreeItem>,
     /// Scroll the tree to the cursor's row on the next frame.
