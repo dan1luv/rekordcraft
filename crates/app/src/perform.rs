@@ -1365,12 +1365,12 @@ impl App {
                 }
             }
         }
-        if egui::DragAndDrop::has_payload_of_type::<crate::DragTracks>(ui.ctx()) && ui.input(|i| i.pointer.hover_pos().is_some_and(|p| r.contains(p))) {
+        if crate::dragging_loadable(ui.ctx()) && ui.input(|i| i.pointer.hover_pos().is_some_and(|p| r.contains(p))) {
             ui.painter().rect_stroke(r.shrink(1.0), 0.0, Stroke::new(2.0, theme::ACCENT), egui::StrokeKind::Inside);
             if ui.input(|i| i.pointer.any_released()) {
-                if let Some(id) = egui::DragAndDrop::take_payload::<crate::DragTracks>(ui.ctx()).and_then(|p| p.0.first().copied()) {
+                if let Some(x) = crate::take_drop(ui.ctx()) {
                     self.perf.focus = n;
-                    dropped = Some(id);
+                    dropped = Some(x);
                 }
             }
         }
@@ -1511,7 +1511,7 @@ impl App {
 
         // Browse: the header and the overview are all.
         if browse {
-            if let Some(id) = dropped {
+            if let Some(id) = dropped.and_then(|x| self.resolve_drop(x)) {
                 self.perf_load(n, id);
             }
             if let Some(from) = doubled {
@@ -1555,7 +1555,7 @@ impl App {
         }
         if self.perf.decks[i].grid_tab {
             self.perf_grid(ui, &low, right, i, pos, dur, loaded, track.as_ref(), a.clone());
-            if let Some(id) = dropped {
+            if let Some(id) = dropped.and_then(|x| self.resolve_drop(x)) {
                 self.perf_load(n, id);
             }
             if let Some(from) = doubled {
@@ -2516,7 +2516,7 @@ impl App {
                 }
             }
         }
-        if let Some(id) = dropped {
+        if let Some(id) = dropped.and_then(|x| self.resolve_drop(x)) {
             self.perf_load(n, id);
         }
         if let Some(from) = doubled {

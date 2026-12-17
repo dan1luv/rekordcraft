@@ -219,7 +219,8 @@ impl App {
     }
 
     fn controller_action(&mut self, a: AppAction) {
-        if self.ctl.moves != 0 && matches!(a, AppAction::LoadSelected { .. } | AppAction::LoadIntoFirstStopped | AppAction::GoToItem) {
+        self.controller_to_devices();
+        if self.ctl.moves != 0 && !matches!(self.view, crate::View::Device(_)) && matches!(a, AppAction::LoadSelected { .. } | AppAction::LoadIntoFirstStopped | AppAction::GoToItem) {
             let rows = self.visible_tracks();
             if let Some(action) = self.controller_move(&rows) {
                 self.apply_row_action(action, &rows, self.current_playlist());
@@ -227,7 +228,7 @@ impl App {
         }
         match a {
             AppAction::LoadSelected { group, play } => {
-                let Some(id) = self.selected_track() else { return };
+                let Some(id) = self.controller_track() else { return };
                 if group == "[PreviewDeck1]" {
                     self.load_preview(id, play);
                 } else if let Some(n) = group.strip_prefix("[Channel").and_then(|g| g.strip_suffix(']')).and_then(|n| n.parse::<u8>().ok()) {
@@ -306,8 +307,30 @@ impl App {
         }
     }
 
+    /// With the Devices section open, the controller browses a drive even before one of its
+    /// nodes was clicked: the list shows the export target (else the first drive).
+    fn controller_to_devices(&mut self) {
+        let section = crate::sidebar::shown_section(self.prefs.sidebar_section, &self.prefs.settings.hidden_sections);
+        if section != crate::sidebar::Section::Devices || matches!(self.view, crate::View::Device(_)) {
+            return;
+        }
+        let drive = self.target_device.clone().filter(|d| self.devices.contains(d)).or_else(|| self.devices.first().cloned());
+        if let Some(d) = drive {
+            self.set_view(crate::View::Device(d));
+        }
+    }
+
+    /// The track the controller loads: the drive list's under the cursor when a drive is
+    /// shown, else the collection list's selected one.
+    fn controller_track(&mut self) -> Option<u32> {
+        if matches!(self.view, crate::View::Device(_)) {
+            return self.device_controller_track();
+        }
+        self.selected_track()
+    }
+
     fn load_first_stopped(&mut self) {
-        let Some(id) = self.selected_track() else { return };
+        let Some(id) = self.controller_track() else { return };
         if !self.performance() {
             self.load_into_deck(id);
             return;
@@ -329,22 +352,48 @@ impl App {
         // From the tracks (SHIFT + turn), start at the playlist they show.
         let from = if self.ctl.tree_focus { self.ctl.tree_cursor } else { None };
         self.ctl.tree_focus = true;
-        let cur = from.or_else(|| self.view_item()).and_then(|c| items.iter().position(|x| x.0 == c)).unwrap_or(0) as i32;
-        let (item, folder) = items[(cur + by).clamp(0, items.len() as i32 - 1) as usize];
-        self.ctl.tree_cursor = Some(item);
+        // A cursor left in another section's tree (the section was switched) starts over from
+        // what the list shows, else from the top.
+        let at = |c: Option<TreeItem>| c.and_then(|c| items.iter().position(|x| x.0 == c));
+        let cur = at(from).or_else(|| at(self.view_item())).unwrap_or(0) as i32;
+        let to = (cur + by).clamp(0, items.len() as i32 - 1);
+        self.ctl.tree_cursor = Some(items[to as usize].0);
         self.ctl.tree_scroll = true;
+        // A fast turn comes as one step of several rows. The list shows what turning one row at
+        // a time would have left in it: the row reached, else the last one passed that opens
+        // in the list (a folder or the drive's row opens nothing).
+        let passed = if to >= cur { (cur + 1..=to).rev().collect::<Vec<_>>() } else { (to..cur).collect() };
+        let Some(&(item, folder)) = passed.iter().map(|&i| &items[i as usize]).find(|x| !x.1) else { return };
         match item {
             TreeItem::All => self.set_view(View::Collection),
             TreeItem::Node(id) if !folder => self.set_view(View::Playlist(id)),
+            TreeItem::DevNode(k, node) => self.open_device_node(k, node),
             _ => {}
         }
     }
 
+    /// Show a drive's node in the track list.
+    fn open_device_node(&mut self, k: usize, node: crate::DevNode) {
+        let Some(d) = self.devices.get(k).cloned() else { return };
+        let dev = self.device_cache(&d);
+        if dev.node != node {
+            dev.node = node;
+            dev.cursor = None;
+            dev.scroll = Some(0);
+            self.device_selection.clear();
+        }
+        self.set_view(View::Device(d));
+    }
+
     /// The tree row of what the track list shows.
     fn view_item(&self) -> Option<TreeItem> {
-        match self.view {
+        match &self.view {
             View::Collection => Some(TreeItem::All),
-            View::Playlist(id) => Some(TreeItem::Node(id)),
+            View::Playlist(id) => Some(TreeItem::Node(*id)),
+            View::Device(d) => {
+                let k = self.devices.iter().position(|x| x == d)?;
+                Some(TreeItem::DevNode(k, self.devices_cache.get(d).map(|c| c.node).unwrap_or_default()))
+            }
             _ => None,
         }
     }
@@ -353,8 +402,12 @@ impl App {
     /// Playlists row) opens or closes, and a playlist takes the cursor to its tracks.
     fn tree_press(&mut self) {
         if !self.ctl.tree_focus {
+            // Into the tree of the shown section, on the row of what the list shows (else its
+            // first row).
+            let items = self.tree_items(&self.ctx.clone());
+            let here = self.view_item().filter(|v| items.iter().any(|x| x.0 == *v));
             self.ctl.tree_focus = true;
-            self.ctl.tree_cursor = self.view_item().or(Some(TreeItem::Playlists));
+            self.ctl.tree_cursor = here.or_else(|| items.first().map(|x| x.0));
             self.ctl.tree_scroll = true;
             return;
         }
@@ -367,6 +420,16 @@ impl App {
     /// cursor is not on one.
     fn toggle_tree_item(&mut self) -> bool {
         let id = match self.ctl.tree_cursor {
+            Some(TreeItem::DevToggle(_, key)) => {
+                // A drive's rows start open except Histories and Hot Cue Bank Lists.
+                let default = self.devices.iter().any(|d| key == super::sidebar::dev_open_id(d) || key == super::sidebar::dev_playlists_id(d))
+                    || !self.devices.iter().any(|d| key == super::sidebar::dev_histories_id(d) || key == super::sidebar::dev_banks_id(d));
+                self.ctx.data_mut(|d| {
+                    let open = *d.get_persisted_mut_or(key, default);
+                    d.insert_persisted(key, !open);
+                });
+                return true;
+            }
             Some(TreeItem::Playlists) => super::sidebar::section_open_id("playlists"),
             Some(TreeItem::Node(n)) if self.lib.playlists.iter().any(|p| p.id == n && p.is_folder) => super::sidebar::open_id(n),
             _ => return false,
@@ -544,6 +607,12 @@ impl App {
 /// A row of the playlist tree that the controller's browse cursor can stand on.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum TreeItem {
+    /// A row of the Devices tree that opens and closes (the drive, its Playlists, Histories
+    /// and Hot Cue Bank Lists rows, a playlist folder): the drive's index in the list of
+    /// connected drives and the key its open state is kept under.
+    DevToggle(usize, egui::Id),
+    /// A node of a drive that opens in the track list.
+    DevNode(usize, crate::DevNode),
     All,
     /// The Playlists section row.
     Playlists,
@@ -599,4 +668,101 @@ fn regression_sampler_load() {
     app.anchor = Some(id);
     app.controller_action(AppAction::LoadSelected { group: "[Sampler1]".into(), play: true });
     assert_eq!(app.prefs.perf_sampler.first(), Some(&id));
+}
+
+#[test]
+fn browse_and_load_in_a_drives_list() {
+    use rekordcraft_core::export::{DeviceManifest, DevicePlaylist, DeviceTrack};
+    use rekordcraft_core::library::{Library, Track};
+    let _guard = crate::audio::ENGINE_TEST.lock().unwrap();
+    let mut app = crate::App::test_app();
+    let drive = tempfile::tempdir().unwrap();
+    let root = drive.path().to_path_buf();
+    std::fs::create_dir_all(root.join("Contents")).unwrap();
+    std::fs::write(root.join("Contents/b.mp3"), b"").unwrap();
+    // One track whose file is in the collection, one only on the drive (rekordbox's).
+    let in_lib = app.lib.add_track(Track { path: "/music/a.mp3".into(), analyzed: true, ..Default::default() });
+    let dt = |source: std::path::PathBuf, device: &str| DeviceTrack {
+        device_path: device.into(),
+        source,
+        meta: Track { title: device.into(), duration_s: 60.0, ..Default::default() },
+        bpm: 120.0,
+        analyze_path: String::new(),
+        artwork: None,
+        from_rekordbox: false,
+    };
+    let manifest = DeviceManifest {
+        tracks: vec![dt("/music/a.mp3".into(), "/Contents/a.mp3"), dt(root.join("Contents/b.mp3"), "/Contents/b.mp3")],
+        playlists: vec![DevicePlaylist { folder: vec![], name: "Set".into(), tracks: vec!["/Contents/b.mp3".into()], from_rekordbox: true }],
+        ..Default::default()
+    };
+    app.device_cache(&root).manifest = manifest;
+    // The Devices section open, the list still on the collection: the knob browses the drive.
+    app.devices = vec![root.clone()];
+    app.prefs.sidebar_section = crate::sidebar::Section::Devices;
+    app.view = crate::View::Collection;
+
+    // First the tree knob, before any click: it walks the drive's tree (drive, All Tracks,
+    // Playlists, the playlist), not the collection's playlists.
+    app.ctl.tree_focus = true;
+    app.controller_action(AppAction::MoveVertical(2));
+    assert!(app.view == crate::View::Device(root.clone()), "the list shows the drive");
+    assert_eq!(app.device_cache(&root).node, crate::DevNode::Playlist(0));
+    app.controller_action(AppAction::MoveVertical(-2));
+    assert_eq!(app.device_cache(&root).node, crate::DevNode::All);
+    // Pressing the knob goes into the node's tracks, and back up to the tree.
+    app.controller_action(AppAction::MoveVertical(2));
+    app.controller_action(AppAction::MoveFocus(1));
+    assert!(!app.ctl.tree_focus, "into the playlist's tracks");
+    assert_eq!(app.device_cache(&root).node, crate::DevNode::Playlist(0));
+    app.controller_action(AppAction::MoveVertical(1));
+    app.controller_action(AppAction::LoadSelected { group: "[Channel1]".into(), play: false });
+    assert!(app.perf.decks[0].track.is_some_and(Library::is_drive_track), "the playlist's track loads");
+    app.controller_action(AppAction::MoveFocus(1));
+    assert!(app.ctl.tree_focus, "back to the tree, on the playlist");
+    assert_eq!(app.ctl.tree_cursor, Some(TreeItem::DevNode(0, crate::DevNode::Playlist(0))));
+    // On a row that opens and closes, the press folds it and the cursor stays in the tree.
+    let pl = TreeItem::DevToggle(0, crate::sidebar::dev_playlists_id(&root));
+    app.controller_action(AppAction::MoveVertical(-1));
+    assert_eq!(app.ctl.tree_cursor, Some(pl));
+    app.controller_action(AppAction::MoveFocus(1));
+    assert!(app.ctl.tree_focus);
+    let ctx = app.ctx.clone();
+    assert!(!app.tree_items(&ctx).iter().any(|x| matches!(x.0, TreeItem::DevNode(_, crate::DevNode::Playlist(_)))), "Playlists folded");
+    app.controller_action(AppAction::MoveFocus(1));
+    assert!(app.tree_items(&ctx).iter().any(|x| matches!(x.0, TreeItem::DevNode(_, crate::DevNode::Playlist(_)))), "and opened again");
+    app.controller_action(AppAction::MoveVertical(-1));
+    assert_eq!(app.device_cache(&root).node, crate::DevNode::All);
+    app.ctl.tree_focus = false;
+
+    // The browse knob walks the drive's rows; LOAD takes the one it is on.
+    app.controller_action(AppAction::SelectTrack(1));
+    app.controller_action(AppAction::LoadSelected { group: "[Channel1]".into(), play: false });
+    assert_eq!(app.perf.decks[0].track, Some(in_lib));
+    app.controller_action(AppAction::SelectTrack(1));
+    app.controller_action(AppAction::LoadSelected { group: "[Channel2]".into(), play: false });
+    let drive_id = app.perf.decks[1].track.expect("the drive's own track loads");
+    assert!(Library::is_drive_track(drive_id));
+    assert_eq!(app.lib.track(drive_id).unwrap().path, root.join("Contents/b.mp3"));
+
+    // In the tree, the knob steps over the drive's rows and stops at the last.
+    app.ctl.tree_focus = true;
+    app.controller_action(AppAction::MoveVertical(1));
+    assert_eq!(app.ctl.tree_cursor, Some(pl));
+    app.controller_action(AppAction::MoveVertical(1));
+    assert_eq!(app.device_cache(&root).node, crate::DevNode::Playlist(0));
+    // A fast turn back up passes All Tracks on its way to the drive's row: the list shows it.
+    app.controller_action(AppAction::MoveVertical(-10));
+    assert_eq!(app.ctl.tree_cursor, Some(TreeItem::DevToggle(0, crate::sidebar::dev_open_id(&root))));
+    assert_eq!(app.device_cache(&root).node, crate::DevNode::All, "the last node passed opens");
+    app.controller_action(AppAction::MoveVertical(3));
+    assert_eq!(app.device_cache(&root).node, crate::DevNode::Playlist(0));
+    let last = *app.tree_items(&ctx).last().unwrap();
+    app.controller_action(AppAction::MoveVertical(50));
+    assert_eq!(app.ctl.tree_cursor, Some(last.0), "stops at the last row");
+
+    // Back in the Playlists section the knob walks the collection's tree, not the drive's.
+    app.prefs.sidebar_section = crate::sidebar::Section::Playlists;
+    app.controller_action(AppAction::MoveVertical(1));
+    assert!(app.ctl.tree_cursor.is_some_and(|c| !matches!(c, TreeItem::DevNode(..) | TreeItem::DevToggle(..))), "the collection's tree");
 }

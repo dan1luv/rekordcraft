@@ -226,9 +226,33 @@ pub struct Library {
     xml_folder_migrated: bool,
     #[serde(skip)]
     root: PathBuf,
+    /// Tracks loaded straight from a drive, with their analysis from the drive's files: for
+    /// this session only, never saved and not in the collection.
+    #[serde(skip)]
+    drive_tracks: Vec<(Track, Analysis)>,
 }
 
+/// Ids from here on are tracks loaded from a drive ([`Library::add_drive_track`]).
+pub const DRIVE_TRACK_IDS: u32 = 0x8000_0000;
+
 impl Library {
+    /// A track on a drive, to load on a deck without adding it to the collection. Its id
+    /// stays the same for the same file during the session.
+    pub fn add_drive_track(&mut self, mut t: Track, a: Analysis) -> u32 {
+        if let Some((have, _)) = self.drive_tracks.iter().find(|(x, _)| x.path == t.path) {
+            return have.id;
+        }
+        t.id = DRIVE_TRACK_IDS + self.drive_tracks.len() as u32;
+        t.analyzed = true;
+        let id = t.id;
+        self.drive_tracks.push((t, a));
+        id
+    }
+
+    pub fn is_drive_track(id: u32) -> bool {
+        id >= DRIVE_TRACK_IDS
+    }
+
     /// Default location: `~/Library/Application Support/rekordcraft` on macOS.
     /// A library left in the folder of the project's old name (`rekordrs`) is moved here.
     pub fn default_root() -> PathBuf {
@@ -273,10 +297,16 @@ impl Library {
     }
 
     pub fn track(&self, id: u32) -> Option<&Track> {
+        if Self::is_drive_track(id) {
+            return self.drive_tracks.iter().map(|(t, _)| t).find(|t| t.id == id);
+        }
         self.tracks.iter().find(|t| t.id == id)
     }
 
     pub fn track_mut(&mut self, id: u32) -> Option<&mut Track> {
+        if Self::is_drive_track(id) {
+            return self.drive_tracks.iter_mut().map(|(t, _)| t).find(|t| t.id == id);
+        }
         self.tracks.iter_mut().find(|t| t.id == id)
     }
 
@@ -290,6 +320,9 @@ impl Library {
 
     /// The stored analysis of a track, moved to the current timeline if it is older.
     pub fn load_analysis(&self, id: u32) -> Option<Analysis> {
+        if Self::is_drive_track(id) {
+            return self.drive_tracks.iter().find(|(t, _)| t.id == id).map(|(_, a)| a.clone());
+        }
         let mut a = Self::load_analysis_at(&self.root, id)?;
         if a.timeline < crate::analysis::TIMELINE {
             let lead = self.track(id).map_or(0.0, |t| crate::analysis::timeline_lead_s(&t.path));
@@ -318,6 +351,10 @@ impl Library {
     }
 
     pub fn store_analysis(&self, id: u32, a: &Analysis) -> Result<()> {
+        // A drive's track keeps the drive's analysis; nothing goes to the library.
+        if Self::is_drive_track(id) {
+            return Ok(());
+        }
         std::fs::write(self.analysis_path(id), serde_json::to_vec(a)?)?;
         Ok(())
     }
@@ -536,6 +573,10 @@ impl Library {
 
     /// Append a played track to today's history (not twice in a row).
     pub fn record_play(&mut self, track_id: u32) {
+        // History lists collection tracks; a track played straight from a drive is not one.
+        if Self::is_drive_track(track_id) {
+            return;
+        }
         let today = chrono::Local::now().format("%Y-%m-%d").to_string();
         let name = format!("HISTORY {today}");
         if let Some(h) = self.history.iter_mut().find(|h| h.name == name) {
@@ -699,6 +740,33 @@ pub fn read_tags(path: &Path) -> Track {
         t.title = t.display_title();
     }
     t
+}
+
+#[cfg(test)]
+mod drive_track_tests {
+    use super::*;
+
+    #[test]
+    fn drive_tracks_are_found_but_never_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut lib = Library::open(dir.path()).unwrap();
+        let t = Track { path: "/Volumes/USB/Contents/a.mp3".into(), title: "A".into(), ..Default::default() };
+        let a = Analysis { bpm: 128.0, ..Default::default() };
+        let id = lib.add_drive_track(t.clone(), a.clone());
+        assert!(Library::is_drive_track(id));
+        assert_eq!(lib.add_drive_track(t, a), id, "the same file keeps its id");
+        assert_eq!(lib.track(id).unwrap().title, "A");
+        assert!(lib.track(id).unwrap().analyzed);
+        assert_eq!(lib.load_analysis(id).unwrap().bpm, 128.0);
+        lib.track_mut(id).unwrap().rating = 3;
+        lib.store_analysis(id, &Analysis::default()).unwrap();
+        lib.record_play(id);
+        lib.save().unwrap();
+        assert!(!dir.path().join("analysis").join(format!("{id}.json")).exists());
+        let back = Library::open(dir.path()).unwrap();
+        assert!(back.track(id).is_none());
+        assert!(back.tracks.is_empty() && back.history.iter().all(|h| h.track_ids.is_empty()));
+    }
 }
 
 #[cfg(test)]
