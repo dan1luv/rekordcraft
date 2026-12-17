@@ -76,6 +76,7 @@ Everything rekordcraft does, in detail. Back to the [README](../README.md).
   - the "🏷 My Tag" panel tags selected tracks or filters the list (AND or OR);
   - tags can be created, renamed and deleted;
   - My Tag column and a submenu in the row context menu;
+  - Track Type in the row context menu (Oneshot Sample / Loop Sample / Normal Track), marked → / ↩ in the first column; a sample loaded into a sampler slot sets the slot's play mode;
   - tags are exported to `exportExt.pdb`.
 - **Playlists:** folders, nested to any depth. Drag a playlist onto a folder or onto the PLAYLISTS header to move it; rename, delete and export from the right-click menu.
 - **USB export:**

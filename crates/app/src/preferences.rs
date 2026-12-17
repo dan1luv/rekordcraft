@@ -296,6 +296,32 @@ impl App {
             radio(ui, &mut self.prefs.camelot, false, "Classic");
             radio(ui, &mut self.prefs.camelot, true, "Alphanumeric");
         });
+        card(ui, "Enlarged Waveform", |ui| {
+            let s = &mut self.prefs.settings;
+            radio(ui, &mut s.wave_order_custom, false, "Auto");
+            radio(ui, &mut s.wave_order_custom, true, "Custom");
+            // The four decks' order across and down, as rekordbox's two lists.
+            const ORDERS: [&str; 2] = ["1-2-3-4", "3-1-2-4"];
+            ui.add_enabled_ui(s.wave_order_custom, |ui| {
+                // Side by side, each half the card, as rekordbox's.
+                let lists = [("wave-order-h", "Horizontal layout", &mut s.wave_order_h), ("wave-order-v", "Vertical layout", &mut s.wave_order_v)];
+                ui.columns(2, |cols| {
+                    for (ui, (id, label, v)) in cols.iter_mut().zip(lists) {
+                        ui.horizontal(|ui| {
+                            ui.add_space(30.0);
+                            ui.label(RichText::new(label).size(11.0).color(Color32::from_gray(0xb0)));
+                        });
+                        dropdown(ui, id, ORDERS[usize::from(*v).min(1)], |ui| {
+                            for (k, o) in ORDERS.iter().enumerate() {
+                                if ui.selectable_label(usize::from(*v) == k, *o).clicked() {
+                                    *v = k as u8;
+                                }
+                            }
+                        });
+                    }
+                });
+            });
+        });
         card(ui, "Switch JOG Display", |ui| {
             let s = &mut self.prefs.settings;
             radio(ui, &mut s.jog_countdown, false, "Current CUE / SLIP");

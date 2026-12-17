@@ -368,6 +368,11 @@ pub struct Settings {
     /// rekordbox's defaults.
     pub smart_cue: bool,
     pub gate_cue: bool,
+    /// View › Display Type › Enlarged Waveform: Custom (else Auto) and the order of the four
+    /// decks' waveforms across (Horizontal) and down (Vertical): 0 "1-2-3-4", 1 "3-1-2-4".
+    pub wave_order_custom: bool,
+    pub wave_order_h: u8,
+    pub wave_order_v: u8,
     /// View › Layout › Browser panel: hot cues and memory cues on the Preview column's waveform.
     pub preview_cue_markers: bool,
     /// Advanced › rekordbox xml: write the beat grids (BPM change points) into an exported XML.
@@ -432,6 +437,9 @@ impl Default for Settings {
             sampler_color_sync: false,
             smart_cue: false,
             gate_cue: false,
+            wave_order_custom: false,
+            wave_order_h: 0,
+            wave_order_v: 0,
             preview_cue_markers: true,
             xml_grid: true,
             cdj_wave_color: 1,

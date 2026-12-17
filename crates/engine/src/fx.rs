@@ -32,8 +32,10 @@ pub const BUTTONS: usize = 2;
 pub const BEATS: [f64; 10] = [1.0 / 16.0, 1.0 / 8.0, 1.0 / 4.0, 1.0 / 2.0, 3.0 / 4.0, 1.0, 2.0, 4.0, 8.0, 16.0];
 pub const BEAT_LABELS: [&str; 10] = ["1/16", "1/8", "1/4", "1/2", "3/4", "1", "2", "4", "8", "16"];
 /// What a unit can be routed to.
-pub const ROUTES: [&str; 6] = ["[Channel1]", "[Channel2]", "[Channel3]", "[Channel4]", "[Master]", "[Headphone]"];
+pub const ROUTES: [&str; 7] = ["[Channel1]", "[Channel2]", "[Channel3]", "[Channel4]", "[Master]", "[Headphone]", "[Sampler]"];
 const MASTER_ROUTE: usize = 4;
+/// rekordbox's S: the unit on the sampler's players (`group_[Sampler]_enable`).
+pub const SAMPLER_ROUTE: usize = 6;
 /// Delay memory per slot, in frames: 5.4 s at 48 kHz.
 const RING_FRAMES: usize = 1 << 18;
 const MAX_RATE: f64 = 192_000.0;
@@ -1080,12 +1082,17 @@ impl FxCore {
         }
     }
 
-    /// The unit deck `n` (0-based) goes through, if any: the first active one routed to it.
+    /// The unit channel `n` (0-based: decks, preview decks, sampler players) goes through, if
+    /// any: the first active one routed to it (a sampler player by the S route).
     pub(crate) fn unit_for_deck(&mut self, n: usize, frames: usize) -> Option<usize> {
-        if n >= MASTER_ROUTE {
+        let route = if n < MASTER_ROUTE {
+            n
+        } else if n >= crate::NUM_DECKS + crate::NUM_PREVIEW {
+            SAMPLER_ROUTE
+        } else {
             return None;
-        }
-        let u = (0..UNITS).find(|&u| self.c.units[u].routes[n].get_bool() && !self.c.units[u].routes[MASTER_ROUTE].get_bool() && self.active(u))?;
+        };
+        let u = (0..UNITS).find(|&u| self.c.units[u].routes[route].get_bool() && !self.c.units[u].routes[MASTER_ROUTE].get_bool() && self.active(u))?;
         if !self.used[u] {
             self.bus[u][..frames * 2].fill(0.0);
             self.used[u] = true;
@@ -1339,6 +1346,25 @@ mod tests {
             core.process(&mut out, 2, 48_000);
         }
         assert!(out.iter().all(|x| x.abs() < 1e-3), "off when the pad is let go");
+    }
+
+    /// rekordbox's S assign button: the unit works on the sampler's players.
+    #[test]
+    fn units_work_on_the_sampler_through_the_engine() {
+        let (engine, mut core) = crate::Engine::offline();
+        let u = &engine.fx.units[0];
+        for r in &u.routes {
+            engine.set(r, 0.0);
+        }
+        engine.set(&u.routes[SAMPLER_ROUTE], 1.0);
+        engine.fx.load(&engine.controls, 0, 0, by_name("White Noise"));
+        engine.set(&u.slots[0].enabled, 1.0);
+        engine.set(&u.super1, 1.0);
+        let mut out = vec![0.0f32; 1024];
+        for _ in 0..5 {
+            core.process(&mut out, 2, 48_000);
+        }
+        assert!(out.iter().any(|x| x.abs() > 0.01), "noise on the sampler");
     }
 
     #[test]
