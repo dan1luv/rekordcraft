@@ -82,3 +82,14 @@ REA используем только для точечных вопросов: 
 - Какие таблицы rekordbox 7 обязательно заполняет; например, `history` и `columns` пишутся всегда?
 - Нужен ли `exportExt.pdb` для новых плееров, или хватает `export.pdb` + ANLZ.
 - Всё проверяется только на эталонном экспорте: 3–5 треков, плейлист, hot cue.
+
+## Поля строки трека (сверено с флешкой rekordbox 7, 909 треков, 2026-12-17)
+
+Сверка: `cargo run --release -p rekordcraft-core --example compare_pdb -- <export.pdb rekordbox> <папка библиотеки> <папка для нашего экспорта>`; `STATS=поле,…` показывает, как часто встречается каждое значение по типам файлов. `query_onelib` выполняет SQL над `exportLibrary.db` (только чтение).
+
+- `0x14` и `0x18`: MASTERCONTENTID и MASTERDBID, те же числа, что `masterContentId` и `masterDbId` в `exportLibrary.db` (совпадают на всех треках). Мы пишем id трека и `MASTER_DB_ID`.
+- `0x56`: `analysedBits` из `exportLibrary.db` (57 у 748 треков, 41 у 154, 105 у 7). Пишем 57.
+- Строки 2, 3, 4: счётчики обновлений `informationUpdateCount`, `analysisDataUpdateCount`, `cueUpdateCount` (совпадают с базой у 884, 798 и 797 треков из 896).
+- Строка 6 (`kuvo_public` в rekordcrate): `"ON"` на всех треках (`isKuvoDeliverStatusOn` = 1). Строка 7: автозагрузка хот-кью, `"ON"`.
+- Строка 10: `dateCreated`, строка 15: `dateAdded` (то, что плеер показывает как DATE ADDED). Совпадают с базой на всех 896 треках; раньше мы писали в 15 дату экспорта.
+- Битрейт WAV/AIFF: частота × глубина × каналы / 1000 с округлением вниз (2116 для 24 бит 44,1 кГц).

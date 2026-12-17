@@ -163,10 +163,13 @@ pub struct TrackRow {
     pub isrc: String,
     pub comment: String,
     pub mix_name: String,
+    /// String slot 15, what the players show and sort as DATE ADDED (rekordbox's `StockDate`,
+    /// `exportLibrary.db`'s `dateAdded`).
     pub date_added: String,
     pub release_date: String,
     pub analyze_path: String,
-    pub analyze_date: String,
+    /// String slot 10: the file's creation date (`dateCreated`).
+    pub date_created: String,
     pub filename: String,
     /// Path on the device, e.g. `/Contents/Artist/Album/file.mp3`.
     pub file_path: String,
@@ -179,6 +182,24 @@ fn put_u32(v: &mut [u8], at: usize, x: u32) {
     v[at..at + 4].copy_from_slice(&x.to_le_bytes());
 }
 
+/// `analysedBits` of a track rekordbox analysed with a constant beat grid, the most common
+/// value on its exports (748 of 909 tracks; 41 and 105 are the others). The track row's word at
+/// 0x56 and `exportLibrary.db`'s `content.analysedBits` hold the same number.
+pub(crate) const ANALYSED_BITS: u16 = 57;
+
+/// A stable number standing for this library: `masterDbId` in `exportLibrary.db`, `myTagMasterDBID`,
+/// and the word at 0x18 of each track row.
+pub(crate) const MASTER_DB_ID: u32 = {
+    let name = b"rekordcraft";
+    let mut h = 0x811c_9dc5u32;
+    let mut i = 0;
+    while i < name.len() {
+        h = (h ^ name[i] as u32).wrapping_mul(0x0100_0193);
+        i += 1;
+    }
+    h >> 1
+};
+
 fn encode_track(t: &TrackRow) -> Vec<u8> {
     const FIXED: usize = 0x5e;
     const NSTR: usize = 21;
@@ -189,9 +210,11 @@ fn encode_track(t: &TrackRow) -> Vec<u8> {
     put_u32(&mut v, 0x08, t.sample_rate);
     put_u32(&mut v, 0x0c, t.composer_id);
     put_u32(&mut v, 0x10, t.file_size);
-    put_u32(&mut v, 0x14, t.id.wrapping_mul(0x9e37_79b9) ^ t.file_size);
-    put_u16(&mut v, 0x18, 0xfa80);
-    put_u16(&mut v, 0x1a, 0x05e7);
+    // rekordbox's DJDBCONTENT columns MASTERCONTENTID and MASTERDBID: the same numbers as
+    // `exportLibrary.db`'s `masterContentId` and `masterDbId` (they agree on every track of a
+    // rekordbox 7 export).
+    put_u32(&mut v, 0x14, t.id);
+    put_u32(&mut v, 0x18, MASTER_DB_ID);
     put_u32(&mut v, 0x1c, t.artwork_id);
     put_u32(&mut v, 0x20, t.key_id);
     put_u32(&mut v, 0x24, t.original_artist_id);
@@ -209,7 +232,7 @@ fn encode_track(t: &TrackRow) -> Vec<u8> {
     put_u16(&mut v, 0x50, t.year);
     put_u16(&mut v, 0x52, t.sample_depth);
     put_u16(&mut v, 0x54, t.duration_s);
-    put_u16(&mut v, 0x56, 0x29);
+    put_u16(&mut v, 0x56, ANALYSED_BITS);
     v[0x58] = t.color_id;
     v[0x59] = t.rating;
     put_u16(&mut v, 0x5a, t.file_type);
@@ -220,20 +243,26 @@ fn encode_track(t: &TrackRow) -> Vec<u8> {
     let strings: [&str; NSTR] = [
         cut_chars(&t.isrc, 32),
         "",
+        // Slots 2-4: rekordbox's information, analysis and cue update counts
+        // (`exportLibrary.db`'s `informationUpdateCount`, `analysisDataUpdateCount`,
+        // `cueUpdateCount`).
         "3",
         if lossless { "2" } else { "3" },
         "",
+        // Slot 5: the KUVO message.
         "",
-        "",
+        // KUVO publishing on, as rekordbox writes it (`isKuvoDeliverStatusOn` = 1).
+        "ON",
+        // Hot cues load with the track.
         "ON",
         "",
         "",
-        &t.date_added,
+        &t.date_created,
         &t.release_date,
         cut_chars(&t.mix_name, 128),
         "",
         &t.analyze_path,
-        &t.analyze_date,
+        &t.date_added,
         cut_chars(&t.comment, 256),
         cut_chars(&t.title, 256),
         "",
@@ -1004,7 +1033,8 @@ pub fn read_tracks(file: &[u8]) -> Vec<TrackInfo> {
                 rating: *r.get(0x59)?,
                 isrc: string(r, 0),
                 comment: string(r, 16),
-                date_added: string(r, 10),
+                // Slot 15 is the date added (slot 10 the file's creation date).
+                date_added: Some(string(r, 15)).filter(|d| !d.is_empty()).unwrap_or_else(|| string(r, 10)),
                 analyze_path: string(r, 14),
                 artwork: name(&artwork, get_u32(r, 0x1c)),
             })

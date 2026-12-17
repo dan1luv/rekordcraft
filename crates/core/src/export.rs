@@ -1068,6 +1068,18 @@ impl Names {
     }
 }
 
+/// The bitrate (kbps) the track row carries. For uncompressed WAV and AIFF rekordbox writes
+/// rate × depth × channels / 1000 rounded down (2116 for 24-bit 44.1 kHz stereo), where the tag
+/// reader rounds (2117).
+fn device_bitrate(m: &Track) -> u32 {
+    let (rate, depth) = (u64::from(m.sample_rate), u64::from(m.bit_depth));
+    if !matches!(m.file_type_code(), 11 | 12) || rate == 0 || depth == 0 || m.bitrate == 0 {
+        return m.bitrate;
+    }
+    let channels = ((u64::from(m.bitrate) * 1000) as f64 / (rate * depth) as f64).round().max(1.0) as u64;
+    (rate * depth * channels / 1000) as u32
+}
+
 pub fn build_database(manifest: &DeviceManifest, today: &str) -> Database {
     let mut artists = Names::default();
     let mut genres = Names::default();
@@ -1117,7 +1129,7 @@ pub fn build_database(manifest: &DeviceManifest, today: &str) -> Database {
             rating: m.rating,
             sample_rate: if m.sample_rate == 0 { 44_100 } else { m.sample_rate },
             sample_depth: if m.bit_depth == 0 { 16 } else { m.bit_depth },
-            bitrate: m.bitrate,
+            bitrate: device_bitrate(m),
             file_size: m.file_size.min(u64::from(u32::MAX)) as u32,
             duration_s: m.duration_s.floor().clamp(0.0, 65535.0) as u16,
             tempo: (dt.bpm * 100.0).round() as u32,
@@ -1132,7 +1144,9 @@ pub fn build_database(manifest: &DeviceManifest, today: &str) -> Database {
             date_added: m.date_added.clone(),
             release_date: String::new(),
             analyze_path: dt.analyze_path.clone(),
-            analyze_date: today.to_string(),
+            // rekordcraft does not keep the file's creation date; rekordbox's is the date added
+            // on most tracks.
+            date_created: m.date_added.clone(),
             filename,
             file_path: dt.device_path.clone(),
         });
@@ -1379,6 +1393,16 @@ pub fn list_devices() -> Vec<PathBuf> {
 #[cfg(test)]
 mod setting_tests {
     use super::*;
+
+    #[test]
+    fn wav_bitrate_is_rounded_down_like_rekordbox() {
+        let t = |path: &str, bitrate, bit_depth| Track { path: path.into(), bitrate, bit_depth, sample_rate: 44_100, ..Default::default() };
+        // 44100 × 24 × 2 = 2116.8 kbps: rekordbox writes 2116, the tag reader says 2117.
+        assert_eq!(device_bitrate(&t("/m/a.wav", 2117, 24)), 2116);
+        assert_eq!(device_bitrate(&t("/m/a.aiff", 1411, 16)), 1411);
+        assert_eq!(device_bitrate(&t("/m/mono.wav", 1058, 24)), 1058);
+        assert_eq!(device_bitrate(&t("/m/a.mp3", 320, 16)), 320);
+    }
 
     #[cfg(target_os = "macos")]
     #[test]
