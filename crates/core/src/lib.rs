@@ -18,3 +18,5 @@ pub mod rbxml;
 pub mod smart;
 pub mod tags;
 pub mod tidy;
+#[cfg(windows)]
+pub mod windrive;

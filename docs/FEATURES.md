@@ -105,7 +105,8 @@ Everything rekordcraft does, in detail. Back to the [README](../README.md).
 - **Device view:**
   - shows the playlists and tracks on the drive and its free space;
   - removes tracks or playlists from the drive;
-  - Eject;
+  - Eject; on Windows it is the system's safe removal (as Explorer's Eject: a program with a file open on the drive keeps it, and the message names it);
+  - on Windows only external drives are listed: removable ones (USB sticks, SD cards) and drives on USB, FireWire or SD buses (SSDs in USB cases report themselves fixed); internal disks, network shares and optical drives are not;
   - on a drive rekordbox prepared, shows rekordbox's tracks, playlists and history; exports keep that library and back up its databases to `PIONEER/rekordbox/backup-<time>/` before the first write.
 
 The library is stored in `~/Library/Application Support/rekordcraft/` (Windows: `%APPDATA%\rekordcraft`). The project used to be called rekordrs: a library in `~/Library/Application Support/rekordrs/` is moved there on first start, and drives exported then (with `PIONEER/rekordrs.json`) are still recognised; the next export renames that file.
