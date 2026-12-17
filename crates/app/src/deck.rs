@@ -274,6 +274,9 @@ impl App {
     }
 
     pub fn load_into_deck(&mut self, id: u32) {
+        // The keyboard goes back to the players, as in rekordbox: CUE (C) right after a
+        // double-click in the list cues the track instead of starting an Alphabet Search.
+        self.list_focus = false;
         if self.performance() {
             let n = self.perf.focus;
             self.perf_load(n, id);

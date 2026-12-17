@@ -629,6 +629,7 @@ impl App {
 
     /// Load a track into Performance deck `n` (1–4).
     pub fn perf_load(&mut self, n: u8, id: u32) {
+        self.list_focus = false;
         let Some(t) = self.lib.track(id) else { return };
         let path = t.path.clone();
         let first_memory = t.cues.iter().filter(|c| c.hot_cue == 0).map(|c| c.time_ms).min();
