@@ -544,6 +544,28 @@ fn same_song_on_rekordbox_drive_is_not_copied_again() {
 }
 
 #[test]
+fn same_name_and_size_with_other_contents_is_copied() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut lib, device, ids) = rekordbox_drive(tmp.path());
+    // Another master of the song: same name and length, so the same size, other bytes.
+    let path = lib.track(ids[0]).unwrap().path.clone();
+    let before = std::fs::metadata(&path).unwrap().len();
+    write_wav(&path, 4.0, 125.0);
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), before);
+    let fresh = lib.create_node("Fresh", 0, false);
+    lib.playlist_mut(fresh).unwrap().track_ids = vec![ids[0]];
+    let req = ExportRequest { playlist_ids: vec![fresh], ..Default::default() };
+    let report = export_to_device(&lib, &device, &req, |_, _, _| {}).unwrap();
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    assert_eq!(report.copied, 1);
+    assert_eq!(report.device_tracks, 3);
+    let m = rekordcraft_core::export::device_library(&device);
+    let p = m.playlists.iter().find(|p| p.name == "Fresh").unwrap();
+    let rb = m.tracks.iter().find(|t| t.meta.artist == "Artist A" && t.from_rekordbox).unwrap();
+    assert_ne!(p.tracks, vec![rb.device_path.clone()], "the rekordbox copy is another file");
+}
+
+#[test]
 fn sync_keeps_rekordbox_items() {
     let tmp = tempfile::tempdir().unwrap();
     let (_lib, device, _) = rekordbox_drive(tmp.path());

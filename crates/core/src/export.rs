@@ -919,8 +919,9 @@ fn export_track(
     Ok(copied)
 }
 
-/// The rekordbox track on the drive with the same file as `track`: same file name (any case)
-/// and size.
+/// The rekordbox track on the drive with the same file as `track`: same file name (any case),
+/// size and contents ([`same_contents`]). A file of the same name and size that differs (tags
+/// edited in place, another master) is copied as a track of its own.
 fn rekordbox_copy(manifest: &DeviceManifest, track: &Track) -> Option<String> {
     let name = track.path.file_name()?.to_string_lossy().to_lowercase();
     let len = std::fs::metadata(&track.path).ok()?.len();
@@ -930,9 +931,34 @@ fn rekordbox_copy(manifest: &DeviceManifest, track: &Track) -> Option<String> {
         .filter(|t| t.from_rekordbox)
         .find(|t| {
             let same_name = t.device_path.rsplit('/').next().is_some_and(|n| n.to_lowercase() == name);
-            same_name && std::fs::metadata(&t.source).is_ok_and(|m| m.len() == len)
+            same_name && std::fs::metadata(&t.source).is_ok_and(|m| m.len() == len) && same_contents(&track.path, &t.source, len)
         })
         .map(|t| t.device_path.clone())
+}
+
+/// Whether two files of `len` bytes hold the same bytes. Files up to 2 MiB are compared
+/// whole; larger ones at 16 blocks of 64 KiB spread over the file, the first and the last
+/// included: tags sit at either end, and a different encode or master differs throughout.
+/// That reads 1 MiB of each file however long it is, as the check runs on every export to a
+/// drive rekordbox wrote and the copy is on a USB drive. Unreadable files are not the same.
+fn same_contents(a: &Path, b: &Path, len: u64) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    const BLOCK: u64 = 64 * 1024;
+    const BLOCKS: u64 = 16;
+    let (Ok(mut fa), Ok(mut fb)) = (std::fs::File::open(a), std::fs::File::open(b)) else { return false };
+    let ranges: Vec<(u64, u64)> = if len <= BLOCK * BLOCKS * 2 {
+        vec![(0, len)]
+    } else {
+        (0..BLOCKS).map(|i| (i * (len - BLOCK) / (BLOCKS - 1), BLOCK)).collect()
+    };
+    let (mut ba, mut bb) = (Vec::new(), Vec::new());
+    ranges.into_iter().all(|(at, n)| {
+        let read = |f: &mut std::fs::File, buf: &mut Vec<u8>| {
+            buf.clear();
+            f.seek(SeekFrom::Start(at)).is_ok() && f.by_ref().take(n).read_to_end(buf).is_ok_and(|got| got as u64 == n)
+        };
+        read(&mut fa, &mut ba) && read(&mut fb, &mut bb) && ba == bb
+    })
 }
 
 /// Where a track's analysis goes: its folder (from the path's hash, as rekordbox names it) and
@@ -1387,5 +1413,29 @@ mod setting_tests {
         // The rest of the files is untouched.
         let orig = SETTINGS_FILES[0].1;
         assert_eq!(&dev[..114], &orig[..114]);
+    }
+
+    /// Large files are compared at their ends and between: a tag edited at either end, or
+    /// other audio throughout, makes them differ; unreadable files never match.
+    #[test]
+    fn same_contents_sees_ends_and_body() {
+        let dir = tempfile::tempdir().unwrap();
+        let len = 5 * 1024 * 1024 + 123;
+        let bytes: Vec<u8> = (0..len).map(|i| (i * 7 % 251) as u8).collect();
+        let (a, b) = (dir.path().join("a.mp3"), dir.path().join("b.mp3"));
+        std::fs::write(&a, &bytes).unwrap();
+        std::fs::write(&b, &bytes).unwrap();
+        assert!(same_contents(&a, &b, len as u64));
+        for at in [10, len - 1, 7 * (len - 64 * 1024) / 15 + 100] {
+            let mut other = bytes.clone();
+            other[at] ^= 1;
+            std::fs::write(&b, &other).unwrap();
+            assert!(!same_contents(&a, &b, len as u64), "a change at {at}");
+        }
+        assert!(!same_contents(&a, &dir.path().join("gone.mp3"), len as u64));
+        // Small files are compared whole.
+        std::fs::write(&a, b"abcdef").unwrap();
+        std::fs::write(&b, b"abcdeg").unwrap();
+        assert!(!same_contents(&a, &b, 6));
     }
 }

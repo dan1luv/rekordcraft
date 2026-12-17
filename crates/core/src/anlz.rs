@@ -113,13 +113,13 @@ fn file(sections: &[Section]) -> Vec<u8> {
 /// `ANLZ0000.2EX`: the 3-band waveforms (CDJ-3000 and newer).
 ///
 /// Layout measured on rekordbox's own files: `PPTH`, `PWV7` (detail, 3 bytes per 1/150 s:
-/// low, mid, high), `PWV6` (1200-column preview, same byte order), `PWVC` (three u16 band
-/// settings; 80/100/100 is what rekordbox writes for most tracks).
+/// low, mid, high), `PWV6` (1200-column preview, same byte order), `PWVC` (the three bands'
+/// gain in percent, [`Analysis::wave_gain`]; 80/100/100 for analyses made before it).
 pub fn build_2ex(device_path: &str, a: &Analysis) -> Vec<u8> {
     let cols = (a.three_band.len() / 3) as u32;
     let pwv7 = Section::new(b"PWV7").h_u32(3).h_u32(cols).h_u32(0x0096_0000).body(a.three_band.clone());
     let pwv6 = Section::new(b"PWV6").h_u32(3).h_u32((a.three_band_preview.len() / 3) as u32).body(a.three_band_preview.clone());
-    let pwvc = Section::new(b"PWVC").h_u16(0).body([80u16, 100, 100].iter().flat_map(|x| x.to_be_bytes()).collect());
+    let pwvc = Section::new(b"PWVC").h_u16(0).body(a.wave_gain.unwrap_or([80, 100, 100]).iter().flat_map(|x| x.to_be_bytes()).collect());
     // Present, with these values, in every .2EX rekordbox 7.3 writes.
     let pvdi = Section::new(b"PVDI").h_u32(0x400).h_u32(0x5622_0001).h_u32(0);
     file(&[ppth(device_path), pwv7, pwv6, pwvc, pvdi])

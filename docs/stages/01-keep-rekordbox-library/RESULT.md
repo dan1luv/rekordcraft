@@ -9,8 +9,10 @@ Status: code done and tested on a copy of a real rekordbox drive; **not yet play
 - The first write to a rekordbox drive (export, Sync or removal) backs up its databases into
   `PIONEER/rekordbox/backup-<date time>/` and adopts its library: tracks, playlists and Hot Cue
   Bank Lists go into the manifest marked `from_rekordbox`; their audio, analysis and artwork stay.
-- A library track with the same file name and size as a rekordbox track is not copied; the
-  rekordbox copy is used.
+- A library track with the same file name, size and contents as a rekordbox track is not
+  copied; the rekordbox copy is used. Contents: files up to 2 MiB compared whole, larger ones at
+  16 blocks of 64 KiB spread over the file (both ends included), so a file with tags edited in
+  place or another master of the same size is copied as its own track.
 - Sync never plans to remove `from_rekordbox` items; Remove from Device works on them.
 - rekordbox's keys are written back as they were (not converted to Classic/Camelot).
 - The check after export finds analysis where each track's row says.
