@@ -380,6 +380,12 @@ impl App {
     /// The browse knob pressed: from the tracks into the tree; in the tree, a folder (or the
     /// Playlists row) opens or closes, and a playlist takes the cursor to its tracks.
     fn tree_press(&mut self) {
+        // A drive's tree has no folders to open here: the press goes between the tree and the
+        // list of the node the knob is on.
+        if matches!(self.view, View::Device(_)) {
+            self.ctl.tree_focus = !self.ctl.tree_focus;
+            return;
+        }
         if !self.ctl.tree_focus {
             self.ctl.tree_focus = true;
             self.ctl.tree_cursor = self.view_item().or(Some(TreeItem::Playlists));
@@ -394,6 +400,10 @@ impl App {
     /// Open or close the folder (or the Playlists row) under the tree cursor; false when the
     /// cursor is not on one.
     fn toggle_tree_item(&mut self) -> bool {
+        // The cursor of the collection's tree is not shown in a drive's.
+        if matches!(self.view, View::Device(_)) {
+            return false;
+        }
         let id = match self.ctl.tree_cursor {
             Some(TreeItem::Playlists) => super::sidebar::section_open_id("playlists"),
             Some(TreeItem::Node(n)) if self.lib.playlists.iter().any(|p| p.id == n && p.is_folder) => super::sidebar::open_id(n),
@@ -668,6 +678,19 @@ fn browse_and_load_in_a_drives_list() {
     assert_eq!(app.device_cache(&root).node, crate::DevNode::Playlist(0));
     app.controller_action(AppAction::MoveVertical(-1));
     assert_eq!(app.device_cache(&root).node, crate::DevNode::All);
+    // Pressing the knob goes into the node's tracks, and back up to the tree.
+    app.controller_action(AppAction::MoveVertical(1));
+    app.controller_action(AppAction::MoveFocus(1));
+    assert!(!app.ctl.tree_focus, "into the playlist's tracks");
+    assert_eq!(app.device_cache(&root).node, crate::DevNode::Playlist(0));
+    app.controller_action(AppAction::MoveVertical(1));
+    app.controller_action(AppAction::LoadSelected { group: "[Channel1]".into(), play: false });
+    assert!(app.perf.decks[0].track.is_some_and(Library::is_drive_track), "the playlist's track loads");
+    app.controller_action(AppAction::MoveFocus(1));
+    assert!(app.ctl.tree_focus, "back to the tree");
+    app.controller_action(AppAction::ToggleSidebarItem);
+    assert!(app.ctl.tree_focus);
+    app.controller_action(AppAction::MoveVertical(-1));
     app.ctl.tree_focus = false;
 
     // The browse knob walks the drive's rows; LOAD takes the one it is on.
