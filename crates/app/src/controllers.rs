@@ -356,9 +356,14 @@ impl App {
         // what the list shows, else from the top.
         let at = |c: Option<TreeItem>| c.and_then(|c| items.iter().position(|x| x.0 == c));
         let cur = at(from).or_else(|| at(self.view_item())).unwrap_or(0) as i32;
-        let (item, folder) = items[(cur + by).clamp(0, items.len() as i32 - 1) as usize];
-        self.ctl.tree_cursor = Some(item);
+        let to = (cur + by).clamp(0, items.len() as i32 - 1);
+        self.ctl.tree_cursor = Some(items[to as usize].0);
         self.ctl.tree_scroll = true;
+        // A fast turn comes as one step of several rows. The list shows what turning one row at
+        // a time would have left in it: the row reached, else the last one passed that opens
+        // in the list (a folder or the drive's row opens nothing).
+        let passed = if to >= cur { (cur + 1..=to).rev().collect::<Vec<_>>() } else { (to..cur).collect() };
+        let Some(&(item, folder)) = passed.iter().map(|&i| &items[i as usize]).find(|x| !x.1) else { return };
         match item {
             TreeItem::All => self.set_view(View::Collection),
             TreeItem::Node(id) if !folder => self.set_view(View::Playlist(id)),
@@ -745,6 +750,12 @@ fn browse_and_load_in_a_drives_list() {
     app.controller_action(AppAction::MoveVertical(1));
     assert_eq!(app.ctl.tree_cursor, Some(pl));
     app.controller_action(AppAction::MoveVertical(1));
+    assert_eq!(app.device_cache(&root).node, crate::DevNode::Playlist(0));
+    // A fast turn back up passes All Tracks on its way to the drive's row: the list shows it.
+    app.controller_action(AppAction::MoveVertical(-10));
+    assert_eq!(app.ctl.tree_cursor, Some(TreeItem::DevToggle(0, crate::sidebar::dev_open_id(&root))));
+    assert_eq!(app.device_cache(&root).node, crate::DevNode::All, "the last node passed opens");
+    app.controller_action(AppAction::MoveVertical(3));
     assert_eq!(app.device_cache(&root).node, crate::DevNode::Playlist(0));
     let last = *app.tree_items(&ctx).last().unwrap();
     app.controller_action(AppAction::MoveVertical(50));
