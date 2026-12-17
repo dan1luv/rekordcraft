@@ -227,6 +227,11 @@ impl App {
             // The key's place on the keyboard, so ЙЦУКЕН works like QWERTY.
             let key = physical_key.unwrap_or(key);
             let hit = |c: &Combo, shift: bool| c.key == key && c.command == m.command && c.ctrl == (m.ctrl && !m.command) && c.shift == shift;
+            // Typed into the track list: Alphabet Search has it (as rekordbox 7). Releases go
+            // on, so a key held down before the list was clicked is still let go.
+            if pressed && self.alpha_takes(key, m) {
+                continue;
+            }
 
             if pressed && !repeat {
                 if let Some((_, _, _, a)) = APP_KEYS.iter().find(|(_, _, c, _)| hit(c, m.shift)) {

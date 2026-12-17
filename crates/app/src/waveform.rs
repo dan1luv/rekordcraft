@@ -47,7 +47,7 @@ fn color_of(word: u16) -> (Color32, f32) {
     (c, h)
 }
 
-fn draw_cue_flag(p: &egui::Painter, x: f32, rect: Rect, cue: &Cue, top: bool) {
+fn draw_cue_flag(p: &egui::Painter, x: f32, rect: Rect, cue: &Cue, top: bool, through: bool) {
     let (color, label) = if cue.hot_cue > 0 {
         (hot_cue_color(cue.hot_cue), hot_cue_letter(cue.hot_cue).to_string())
     } else {
@@ -66,7 +66,15 @@ fn draw_cue_flag(p: &egui::Painter, x: f32, rect: Rect, cue: &Cue, top: bool) {
             Stroke::NONE,
         ));
     }
-    p.line_segment([Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())], Stroke::new(1.0, color.gamma_multiply(0.7)));
+    if through {
+        p.line_segment([Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())], Stroke::new(1.0, color.gamma_multiply(0.7)));
+    }
+}
+
+/// The line a cue draws down through the overview, as rekordbox 7: only the active loop has
+/// one, red from its flag to the time bar; other cues show just their flag.
+fn overview_line(cue: &Cue) -> Option<Color32> {
+    (cue.active_loop && cue.loop_end_ms.is_some()).then_some(MEMORY)
 }
 
 /// How waveforms are coloured, as the players offer it.
@@ -406,6 +414,24 @@ pub fn list_thumb(p: &egui::Painter, r: Rect, t: &[u8], color: WaveColor) {
     envelope(p, mid, pts);
 }
 
+/// A track's frequency colour from its list thumbnail: the RGB waveform's colour over the
+/// whole track, weighted by loudness (rekordbox's SAMPLER color › Sync with Frequency).
+pub fn thumb_color(t: &[u8]) -> Option<Color32> {
+    use rekordcraft_core::analysis::{THUMB_COLS, THUMB_STRIDE};
+    if t.len() < THUMB_COLS * THUMB_STRIDE {
+        return None;
+    }
+    let (mut rel, mut w) = ([0f32; 3], 0f32);
+    for c in t.as_chunks::<THUMB_STRIDE>().0 {
+        let h = f32::from(c[0]);
+        for j in 0..3 {
+            rel[j] += h * f32::from(c[1 + j]) / 100.0;
+        }
+        w += h;
+    }
+    (w > 0.0).then(|| overview_mix(WaveColor::Rgb, rel.map(|v| (v / w).powi(4))))
+}
+
 /// Fill a waveform mirrored around `mid` through the given (x, half-height, colour) points,
 /// as one mesh: heights and colours blend between points, with no seams between columns.
 fn envelope(p: &egui::Painter, mid: f32, pts: impl Iterator<Item = (f32, f32, Color32)>) {
@@ -573,7 +599,11 @@ pub fn overview(
         p.rect_filled(Rect::from_min_max(Pos2::new(x_of(s), rect.top()), Pos2::new(x_of(e), rect.bottom())), 0.0, loop_fill(on, 50));
     }
     for c in cues {
-        draw_cue_flag(&p, x_of(f64::from(c.time_ms) / 1000.0), Rect::from_min_max(rect.min, Pos2::new(rect.right(), ty)), c, true);
+        let x = x_of(f64::from(c.time_ms) / 1000.0);
+        if let Some(col) = overview_line(c) {
+            p.line_segment([Pos2::new(x, rect.top()), Pos2::new(x, ty)], Stroke::new(1.5, col));
+        }
+        draw_cue_flag(&p, x, Rect::from_min_max(rect.min, Pos2::new(rect.right(), ty)), c, true, false);
     }
     p.line_segment([Pos2::new(played_x, rect.top() + 6.0), Pos2::new(played_x, ty)], Stroke::new(1.5, Color32::WHITE));
 
@@ -900,7 +930,7 @@ pub fn detail(
             p.rect_filled(Rect::from_min_max(Pos2::new(x, rect.bottom() - 4.0), Pos2::new(xe, rect.bottom())), 0.0, color.gamma_multiply(0.7));
         }
         if x >= rect.left() - 12.0 && x <= rect.right() {
-            draw_cue_flag(&p, x, rect, c, half_of != Some(Half::Bottom));
+            draw_cue_flag(&p, x, rect, c, half_of != Some(Half::Bottom), true);
         }
     }
     if let Some(cp) = cue_point_s {
@@ -1112,4 +1142,23 @@ pub fn vertical(ui: &mut egui::Ui, rect: Rect, id: egui::Id, a: Option<&Analysis
 /// The bar counter's text for a deck (rekordbox's Beat Count Display).
 pub fn count_text(count: BeatCount, a: &Analysis, cues: &[Cue], position_s: f64) -> Option<String> {
     count.text(a, cues, position_s)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{overview_line, MEMORY};
+    use rekordcraft_core::anlz::Cue;
+
+    #[test]
+    fn only_the_active_loop_draws_a_line_through_the_overview_as_rekordbox() {
+        let mut c = Cue::point(0, 69_256);
+        assert_eq!(overview_line(&c), None);
+        c.loop_end_ms = Some(71_100);
+        assert_eq!(overview_line(&c), None);
+        c.active_loop = true;
+        assert_eq!(overview_line(&c), Some(MEMORY));
+        let mut hot = Cue::point(1, 1_000);
+        hot.loop_end_ms = Some(2_000);
+        assert_eq!(overview_line(&hot), None);
+    }
 }

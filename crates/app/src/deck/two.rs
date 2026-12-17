@@ -552,35 +552,59 @@ impl App {
             }
         }
 
-        // Tempo: − BPM + (drag the BPM sideways for fine steps), pitch bend while held.
+        // Tempo: − BPM + as rekordbox's: − / + step the tempo by 0.02 % (held: repeating
+        // clicks), a double-click on the BPM types one in; dragging it sideways fine-tunes.
         let base = v.track.as_ref().map(|t| f64::from(t.bpm)).filter(|b| *b > 0.0);
-        let step_bpm = |s: &mut Self, d: f64| {
-            if let Some(b) = base {
-                s.deck.tempo = ((b * s.deck.tempo + d) / b).clamp(0.5, 2.0);
-                s.deck.sync = false;
-            }
+        let step_pct = |s: &mut Self, steps: f64| {
+            s.deck.tempo = step_tempo(s.deck.tempo, steps);
+            s.deck.sync = false;
         };
-        if icon_box(ui, at(475.0, 505.0), "tempo-down", RowIcon::Minus, Some(BOX), enabled).on_hover_text("Tempo −0.1 BPM").clicked() {
-            step_bpm(self, -0.1);
+        if icon_box(ui, at(475.0, 505.0), "tempo-down", RowIcon::Minus, Some(BOX), enabled).on_hover_text("Decrease tempo").clicked() && base.is_some() {
+            step_pct(self, -1.0);
         }
         let bf = at(509.0, 573.0);
-        let r = ui.interact(bf, ui.scope_id().with("tempo-field"), if enabled { egui::Sense::click_and_drag() } else { egui::Sense::hover() });
-        ui.painter().rect_filled(bf, 2.0, BOX);
         let shown = base.map(|b| b * self.deck.tempo).unwrap_or(0.0);
-        let tc = if !enabled {
-            Color32::from_gray(0x60)
-        } else if (self.deck.tempo - 1.0).abs() > 1e-6 {
-            Color32::from_rgb(0xf0, 0xa0, 0x30)
+        if let Some(mut text) = self.deck.bpm_edit.take() {
+            // rekordbox's field: the BPM selected, Return sets it, Esc or a click away cancels.
+            let mut cu = ui.new_child(egui::UiBuilder::new().max_rect(bf));
+            let te = cu.add(egui::TextEdit::singleline(&mut text).desired_width(bf.width()).font(egui::FontId::proportional(12.0)).align(egui::Align2::CENTER_CENTER).background_color(BLUE));
+            if !te.has_focus() && !te.lost_focus() {
+                te.request_focus();
+                if let Some(mut st) = egui::TextEdit::load_state(ui.ctx(), te.id) {
+                    st.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(text.chars().count()))));
+                    st.store(ui.ctx(), te.id);
+                }
+                self.deck.bpm_edit = Some(text);
+            } else if te.lost_focus() {
+                if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    if let (Some(b), Ok(want)) = (base, text.trim().replace(',', ".").parse::<f64>()) {
+                        if want > 0.0 {
+                            self.deck.tempo = (want / b).clamp(0.5, 2.0);
+                            self.deck.sync = false;
+                        }
+                    }
+                }
+            } else {
+                self.deck.bpm_edit = Some(text);
+            }
         } else {
-            Color32::WHITE
-        };
-        ui.painter().text(bf.center(), egui::Align2::CENTER_CENTER, format!("{shown:.2}"), egui::FontId::proportional(12.0), tc);
-        if r.dragged() {
-            step_bpm(self, f64::from(r.drag_delta().x) * 0.01);
+            let r = ui.interact(bf, ui.scope_id().with("tempo-field"), if enabled { egui::Sense::click_and_drag() } else { egui::Sense::hover() });
+            ui.painter().rect_filled(bf, 2.0, BOX);
+            let tc = if enabled { Color32::WHITE } else { Color32::from_gray(0x60) };
+            ui.painter().text(bf.center(), egui::Align2::CENTER_CENTER, format!("{shown:.2}"), egui::FontId::proportional(12.0), tc);
+            if r.dragged() {
+                if let Some(b) = base {
+                    self.deck.tempo = ((b * self.deck.tempo + f64::from(r.drag_delta().x) * 0.01) / b).clamp(0.5, 2.0);
+                    self.deck.sync = false;
+                }
+            }
+            if r.double_clicked() && base.is_some() {
+                self.deck.bpm_edit = Some(format!("{shown:.2}"));
+            }
+            r.on_hover_text("Tempo: double-click to type the BPM, drag sideways to fine-tune it");
         }
-        r.on_hover_text("Tempo: drag sideways to change it");
-        if icon_box(ui, at(578.0, 608.0), "tempo-up", RowIcon::Plus, Some(BOX), enabled).on_hover_text("Tempo +0.1 BPM").clicked() {
-            step_bpm(self, 0.1);
+        if icon_box(ui, at(578.0, 608.0), "tempo-up", RowIcon::Plus, Some(BOX), enabled).on_hover_text("Increase tempo").clicked() && base.is_some() {
+            step_pct(self, 1.0);
         }
         let down = icon_box(ui, at(634.0, 671.0), "bend-down", RowIcon::BendDown, Some(BOX), enabled).on_hover_text("Pitch bend: slow down while held");
         let up = icon_box(ui, at(677.0, 716.0), "bend-up", RowIcon::BendUp, Some(BOX), enabled).on_hover_text("Pitch bend: speed up while held");
@@ -616,6 +640,7 @@ impl App {
         let x0 = side.left() + st.margin;
         let x1 = side.right() - st.margin - 1.0;
         let mut delete: Option<Cue> = None;
+        let mut active: Option<Cue> = None;
         match self.deck.side_tab {
             SideTab::Memory | SideTab::HotCue => {
                 let hot = self.deck.side_tab == SideTab::HotCue;
@@ -642,12 +667,25 @@ impl App {
                         x += 12.0;
                     }
                     let f = egui::FontId::proportional(st.font);
-                    ui.painter().text(egui::pos2(x, row.center().y), egui::Align2::LEFT_CENTER, fmt_cue_time(c.time_ms), f.clone(), Color32::WHITE);
+                    let tr = ui.painter().text(egui::pos2(x, row.center().y), egui::Align2::LEFT_CENTER, fmt_cue_time(c.time_ms), f.clone(), Color32::WHITE);
+                    let mut name_x = x + 56.0;
+                    // A loop: rekordbox's loop icon, orange, red for the active loop; a click on
+                    // it sets or clears that.
+                    let mut icon_clicked = false;
+                    if c.loop_end_ms.is_some() {
+                        let ir = egui::Rect::from_center_size(egui::pos2(tr.right() + 9.0, row.center().y), Vec2::new(14.0, row_h - 2.0));
+                        let iresp = ui.interact(ir, ui.scope_id().with(("two-cue-active", i)), egui::Sense::click()).on_hover_text("Set Active Loop");
+                        crate::perform::loop_icon(ui.painter(), ir.center(), 5.0, if c.active_loop { crate::perform::RED } else { crate::perform::LOOP });
+                        icon_clicked = iresp.clicked();
+                        name_x = name_x.max(ir.right() + 4.0);
+                    }
                     let name = if c.loop_end_ms.is_some() && c.comment.is_empty() { "Loop".to_string() } else { c.comment.clone() };
-                    ui.painter().text(egui::pos2(x + 56.0, row.center().y), egui::Align2::LEFT_CENTER, name, f, Color32::WHITE);
+                    ui.painter().text(egui::pos2(name_x, row.center().y), egui::Align2::LEFT_CENTER, name, f, Color32::WHITE);
                     let xresp = ui.interact(xr, ui.scope_id().with(("two-cue-del", i)), egui::Sense::click());
                     draw_icon(ui.painter(), xr, Icon::SmallCross, if xresp.hovered() { Color32::WHITE } else { Color32::from_gray(0xc0) });
-                    if xresp.clicked() {
+                    if icon_clicked {
+                        active = Some(c.clone());
+                    } else if xresp.clicked() {
                         delete = Some(c.clone());
                     } else if resp.clicked() {
                         self.trigger_cue(c);
@@ -683,6 +721,12 @@ impl App {
         if let Some(d) = delete {
             if let Some(cues) = self.deck_cues_mut() {
                 cues.retain(|c| *c != d);
+            }
+            self.save();
+        }
+        if let Some(a) = active {
+            if let Some(cues) = self.deck_cues_mut() {
+                rekordcraft_core::anlz::toggle_active_loop(cues, a.hot_cue, a.time_ms);
             }
             self.save();
         }
@@ -832,5 +876,28 @@ impl App {
             .find(|&k| decks[k].c().p.sync_mode.get() >= 2.0)
             .or_else(|| (0..decks.len()).filter(loaded).find(|&k| decks[k].player.is_playing()))
             .or_else(|| (0..decks.len()).find(loaded))
+    }
+}
+
+/// The tempo − / + step of the 2 PLAYER layout, in percent (rekordbox's at ±6: 130.00 → 130.03).
+const TEMPO_STEP_PCT: f64 = 0.02;
+
+/// The tempo `steps` steps of [`TEMPO_STEP_PCT`] on, from the nearest step to `tempo`.
+fn step_tempo(tempo: f64, steps: f64) -> f64 {
+    let pct = ((tempo - 1.0) * 100.0 / TEMPO_STEP_PCT).round() + steps;
+    (1.0 + pct * TEMPO_STEP_PCT / 100.0).clamp(0.5, 2.0)
+}
+
+#[cfg(test)]
+mod tempo_tests {
+    use super::step_tempo;
+
+    #[test]
+    fn plus_steps_the_tempo_by_two_hundredths_of_a_percent_as_rekordbox() {
+        // rekordbox: 131.00 BPM, + → 131.03 (131 × 1.0002 = 131.0262).
+        let t = step_tempo(1.0, 1.0);
+        assert!((131.0 * t - 131.0262).abs() < 1e-9);
+        assert!((step_tempo(t, -1.0) - 1.0).abs() < 1e-12);
+        assert_eq!(step_tempo(2.0, 1.0), 2.0);
     }
 }

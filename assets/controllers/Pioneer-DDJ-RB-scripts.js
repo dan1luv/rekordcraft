@@ -101,6 +101,35 @@ PioneerDDJSB2.padLedControl = function(deck, groupNumber, shiftGroup, ledNumber,
     }
 };
 
+// The DDJ-RB has eight pads a deck, not the DDJ-SB2's four (rekordbox's table: HOT CUE 0x00-07,
+// SAMPLER 0x30-37, SHIFT +8): hot cues 5-8 light pads 5-8 rather than the SB2's SHIFT pad
+// group, and sampler slots 5-8 light theirs too.
+PioneerDDJSB2.hotCueLeds = function(value, group, control) {
+    for (var n = 1; n <= 8; n++) {
+        if (control === "hotcue_" + n + "_enabled") {
+            PioneerDDJSB2.sb2PadLedControl(group, PioneerDDJSB2.ledGroups.hotCue, false, n - 1, false, value);
+            PioneerDDJSB2.sb2PadLedControl(group, PioneerDDJSB2.ledGroups.hotCue, false, n - 1, true, value);
+        }
+    }
+};
+PioneerDDJSB2.samplerLeds = function(value, group, _control) {
+    var slot = parseInt(group.replace(/[^0-9]/g, ""), 10) - 1;
+    if (!(slot >= 0 && slot < 8)) {
+        return;
+    }
+    for (var channel = 0; channel < 4; channel++) {
+        PioneerDDJSB2.sb2PadLedControl(channel, PioneerDDJSB2.ledGroups.sampler, false, slot, false, value);
+        PioneerDDJSB2.sb2PadLedControl(channel, PioneerDDJSB2.ledGroups.sampler, false, slot, true, value);
+    }
+};
+PioneerDDJSB2.sb2BindNonDeckControlConnections = PioneerDDJSB2.bindNonDeckControlConnections;
+PioneerDDJSB2.bindNonDeckControlConnections = function(isUnbinding) {
+    PioneerDDJSB2.sb2BindNonDeckControlConnections(isUnbinding);
+    for (var n = 5; n <= 8; n++) {
+        PioneerDDJSB2.bindSamplerControlConnections("[Sampler" + n + "]", isUnbinding);
+    }
+};
+
 // FX1-1…3 and FX2-1…3 as rekordbox's DDJ-RB: a press turns that effect on or off (its LED
 // shows it), SHIFT and a press loads the next effect into the slot. The DDJ-SB2 mapping's
 // press only focused the effect and needed a long press to turn it on.

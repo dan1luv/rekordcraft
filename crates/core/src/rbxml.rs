@@ -235,6 +235,7 @@ fn cue_from(a: &HashMap<String, String>) -> Option<Cue> {
         time_ms: (start * 1000.0).round().max(0.0) as u32,
         loop_end_ms: end.filter(|e| kind == 4 && *e > start).map(|e| (e * 1000.0).round() as u32),
         comment: text(a, "Name"),
+        active_loop: false,
     })
 }
 
@@ -741,7 +742,7 @@ mod tests {
             t.title = "A <b> & \"c\"".into();
             t.rating = 4;
             t.color = 3;
-            t.cues = vec![Cue { hot_cue: 2, time_ms: 1500, loop_end_ms: None, comment: "drop".into() }, Cue { hot_cue: 0, time_ms: 4000, loop_end_ms: Some(6000), comment: String::new() }];
+            t.cues = vec![Cue { hot_cue: 2, time_ms: 1500, loop_end_ms: None, comment: "drop".into(), active_loop: false }, Cue { hot_cue: 0, time_ms: 4000, loop_end_ms: Some(6000), comment: String::new(), active_loop: false }];
             t.imported_grid = vec![GridSection { start_ms: 120.0, bpm: 125.0, number: 1 }];
         }
         let folder = lib.create_node("Sets", 0, true);

@@ -9,11 +9,13 @@
 //! (only while held), with its own Master Tempo, SYNC (Loop only) and BPM /2 x2, set in its
 //! editor (EDIT); the sampler's Q starts slots on the next beat.
 
-use super::{e, flat, knob, press, vfader, Look, DECK_BG};
+use super::{e, flat, knob_from, press, vfader, Look, DECK_BG};
 use crate::audio::Player;
 use crate::{theme, App};
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
+use rekordcraft_engine::control::{Behavior, Control};
 use rekordcraft_engine::Channel;
+use std::sync::{Arc, OnceLock};
 
 /// Slots in a bank and banks.
 pub const SLOTS: usize = 16;
@@ -46,6 +48,10 @@ pub struct Sampler {
     /// Slots clicked while another bank's sample played on them: they start once the shown
     /// bank's track has loaded.
     start_when_loaded: u16,
+    /// The bank whose slot gains the GAIN knobs show.
+    gain_bank: Option<u8>,
+    /// A slot gain changed and is not saved yet (saved once the knob is let go).
+    gain_dirty: bool,
 }
 
 impl Sampler {
@@ -62,7 +68,7 @@ impl Sampler {
 
 impl Default for Sampler {
     fn default() -> Self {
-        Sampler { players: (1..=SLOTS as u8).map(Player::sampler).collect(), pattern: Vec::new(), changed: false, sent: false, mode: SlotMode::Play, edit: None, start_when_loaded: 0 }
+        Sampler { players: (1..=SLOTS as u8).map(Player::sampler).collect(), pattern: Vec::new(), changed: false, sent: false, mode: SlotMode::Play, edit: None, start_when_loaded: 0, gain_bank: None, gain_dirty: false }
     }
 }
 
@@ -72,9 +78,25 @@ const BARS: [u8; 3] = [1, 2, 4];
 /// Saved sequences at most ("Up to eight sequences can be saved").
 const PATTERNS: usize = 8;
 
-/// The controls every slot shares follow slot 1's: the panel's GAIN, CUE and fader set those.
+/// The controls every slot shares follow slot 1's: the panel's CUE and fader set those.
 fn shared() -> &'static rekordcraft_engine::deck::DeckControls {
     e().deck(Channel::Sampler(1))
+}
+
+/// The panel's GAIN as rekordbox's knob: -12..+12 dB, unity at the centre.
+const GAIN: Behavior = Behavior::AudioTaper { min_db: -12.0, max_db: 12.0, neutral: 0.5 };
+
+/// The panel's GAIN (`[Sampler],pregain`, the app's own): it scales every slot.
+fn panel_gain() -> &'static Control {
+    static C: OnceLock<Arc<Control>> = OnceLock::new();
+    C.get_or_init(|| e().controls.add("[Sampler]", "pregain", GAIN, 1.0, false))
+}
+
+/// A slot's own GAIN (`[SamplerN],rekordcraft_slot_gain`), as the slot editor's knob. A slot
+/// plays at the panel's GAIN times its own, through the channel's `pregain`.
+fn slot_gain(k: usize) -> &'static Control {
+    static C: OnceLock<Vec<Arc<Control>>> = OnceLock::new();
+    &C.get_or_init(|| (1..=SLOTS).map(|n| e().controls.add(&format!("[Sampler{n}]"), "rekordcraft_slot_gain", GAIN, 1.0, false)).collect())[k]
 }
 
 impl App {
@@ -125,6 +147,55 @@ impl App {
 
     fn slot_mt(&self, k: usize) -> bool {
         self.prefs.perf_sampler_mt_off & self.bit(k) == 0
+    }
+
+    /// Slot `k`'s colour in the shown bank (its play button).
+    fn slot_color(&self, k: usize) -> Color32 {
+        let i = self.prefs.perf_sampler_color.get(usize::from(self.prefs.perf_sampler_bank) * SLOTS + k).copied().unwrap_or(0);
+        if i == 0 { PURPLE } else { SLOT_COLORS.get(usize::from(i) - 1).copied().unwrap_or(PURPLE) }
+    }
+
+    /// A slot's saved GAIN (linear; 1 is 0 dB).
+    fn stored_slot_gain(&self, k: usize) -> f64 {
+        self.prefs.perf_sampler_slot_gain.get(usize::from(self.prefs.perf_sampler_bank) * SLOTS + k).map_or(1.0, |g| f64::from(*g))
+    }
+
+    /// The slot channels' `pregain`: the panel's GAIN times the slot's. The knobs show the
+    /// shown bank's gains; a changed one is saved once the mouse is up.
+    fn sync_slot_gains(&mut self, pointer_down: bool) {
+        let bank = self.prefs.perf_sampler_bank;
+        if self.perf.sampler.gain_bank != Some(bank) {
+            for k in 0..SLOTS {
+                e().set(slot_gain(k), self.stored_slot_gain(k));
+            }
+            self.perf.sampler.gain_bank = Some(bank);
+        }
+        let panel = panel_gain().get();
+        for k in 0..SLOTS {
+            let g = slot_gain(k).get();
+            if (g - self.stored_slot_gain(k)).abs() > 1e-9 {
+                let i = usize::from(bank) * SLOTS + k;
+                if self.prefs.perf_sampler_slot_gain.len() < SLOTS * BANKS {
+                    self.prefs.perf_sampler_slot_gain.resize(SLOTS * BANKS, 1.0);
+                }
+                self.prefs.perf_sampler_slot_gain[i] = g as f32;
+                self.perf.sampler.gain_dirty = true;
+            }
+            // A sample of another bank still playing keeps its gain until it ends.
+            let pl = &self.perf.sampler.players[k];
+            if pl.is_playing() && pl.track_id != self.slot_track(k) {
+                continue;
+            }
+            let c = e().deck(Channel::Sampler(k as u8 + 1));
+            let want = c.pregain.behavior.filter(panel * g);
+            if c.pregain.get() != want {
+                e().set(&c.pregain, want);
+            }
+        }
+        if self.perf.sampler.gain_dirty && !pointer_down {
+            self.perf.sampler.gain_dirty = false;
+            self.save_prefs();
+        }
     }
 
     /// The slot BPM's /2 and x2 steps.
@@ -252,10 +323,11 @@ impl App {
             }
         }
         self.sequencer_tick();
+        self.sync_slot_gains(ctx.input(|i| i.pointer.any_down()));
         let s = shared();
         for n in 2..=SLOTS as u8 {
             let c = e().deck(Channel::Sampler(n));
-            for (from, to) in [(&s.pregain, &c.pregain), (&s.volume, &c.volume), (&s.pfl, &c.pfl)] {
+            for (from, to) in [(&s.volume, &c.volume), (&s.pfl, &c.pfl)] {
                 if to.get() != from.get() {
                     e().set(to, from.get());
                 }
@@ -299,7 +371,7 @@ impl App {
         // Centre: GAIN, CUE, the volume fader and the BPM.
         let cx = r.left() + 5.0 * u + 4.0 * slot_w + centre_w / 2.0 - 3.0 * u;
         let s = shared();
-        knob(ui, Pos2::new(cx - 12.0 * u, row0 + 7.0 * u), 6.5 * u, &s.pregain, "Sampler gain");
+        knob_from(ui, Pos2::new(cx - 12.0 * u, row0 + 7.0 * u), 6.5 * u, panel_gain(), "Sampler gain", Some(0.0));
         ui.painter().text(Pos2::new(cx - 12.0 * u, row0 + 18.0 * u), egui::Align2::CENTER_CENTER, "GAIN", egui::FontId::proportional(6.5 * u), Color32::from_gray(0xb0));
         let cue = Rect::from_center_size(Pos2::new(cx - 12.0 * u, row0 + 28.0 * u), Vec2::new(18.0 * u, 9.0 * u));
         if flat(ui, cue, ui.scope_id().with("sampler-cue"), &["CUE"], s.pfl.get_bool(), Look::Fill, 6.5 * u).on_hover_text("Sampler to the headphones").clicked() {
@@ -510,7 +582,8 @@ impl App {
         }
         // The play-mode button: purple with the mode's icon when loaded, grey when empty.
         let lit = playing || (id.is_some() && hover.is_some_and(|pt| play_b.contains(pt)));
-        let fill = if id.is_none() { Color32::from_gray(0x3a) } else if lit { Color32::from_rgb(0xb0, 0x60, 0xff) } else { PURPLE };
+        let own = if self.prefs.settings.sampler_color_sync { thumb.as_ref().and_then(|t| crate::waveform::thumb_color(t)) } else { None }.unwrap_or_else(|| self.slot_color(k));
+        let fill = if id.is_none() { Color32::from_gray(0x3a) } else if lit { own.gamma_multiply(1.35) } else { own };
         p.rect_filled(play_b, 1.5, fill);
         if id.is_some() {
             mode_icon(p, play_b.center(), u * 0.8, looping, gate, Color32::WHITE);
@@ -568,6 +641,47 @@ impl App {
             "Play mode (Oneshot): click to play the sample to its end, again to restart it; Shift-click stops it"
         };
         let resp = resp.on_hover_text(tip);
+        // rekordbox's colour menu on the play button's right-click: Reset, then a 4 × 4 palette.
+        let right_on_play = resp.secondary_clicked() && id.is_some() && hover.is_some_and(|pt| play_b.contains(pt));
+        let mut pick = None;
+        egui::Popup::from_response(&resp)
+            .id(ui.scope_id().with(("slot-color", k)))
+            .open_memory(right_on_play.then_some(egui::SetOpenCommand::Bool(true)))
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .at_pointer_fixed()
+            .show(|ui| {
+                theme::rb_menu_style(ui);
+                if ui.button("Reset").clicked() {
+                    pick = Some(0u8);
+                }
+                let sz = 18.0;
+                for row in 0..4 {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 3.0;
+                        for col in 0..4 {
+                            let n = row * 4 + col;
+                            let (r, cell) = ui.allocate_exact_size(Vec2::splat(sz), Sense::click());
+                            ui.painter().rect_filled(r, 1.5, SLOT_COLORS[n]);
+                            if cell.hovered() {
+                                ui.painter().rect_stroke(r, 1.5, Stroke::new(1.5, Color32::WHITE), egui::StrokeKind::Inside);
+                            }
+                            if cell.clicked() {
+                                pick = Some(n as u8 + 1);
+                            }
+                        }
+                    });
+                }
+            });
+        if let Some(c) = pick {
+            let i = usize::from(self.prefs.perf_sampler_bank) * SLOTS + k;
+            let v = &mut self.prefs.perf_sampler_color;
+            if v.len() <= i {
+                v.resize(i + 1, 0);
+            }
+            v[i] = c;
+            self.save_prefs();
+            egui::Popup::close_id(ui.ctx(), ui.scope_id().with(("slot-color", k)));
+        }
         let tool = over_mute || over_eject || over_edit;
         // Gate: it plays while the button is held.
         if gate && mode == SlotMode::Play && id.is_some() && ready && !tool {
@@ -679,21 +793,11 @@ impl App {
                 self.status = "Beat Sync error. Beat Sync is not available in Oneshot mode.".into();
             }
         }
-        // GAIN (the slot's own level is not ready yet) and the slot's BPM.
+        // The slot's GAIN and BPM.
         {
             let c = Pos2::new(r.left() + r.width() * 0.34, r.top() + r.height() * 0.47);
-            let rr = r.height() * 0.1;
-            let resp = ui.interact(Rect::from_center_size(c, Vec2::splat(rr * 2.4)), ui.scope_id().with("slot-gain"), Sense::hover());
-            let p = ui.painter();
-            p.circle_stroke(c, rr, Stroke::new(1.5 * u, Color32::from_gray(0x3a)));
-            let arc: Vec<Pos2> = (0..=16).map(|i| {
-                let a = (135.0 + 135.0 * i as f32 / 16.0).to_radians();
-                c + Vec2::new(a.cos(), a.sin()) * rr
-            }).collect();
-            p.add(egui::Shape::line(arc, Stroke::new(1.5 * u, theme::ACCENT)));
-            p.line_segment([c, c + Vec2::new(0.0, -rr)], Stroke::new(1.2 * u, Color32::WHITE));
-            p.text(Pos2::new(c.x, r.top() + r.height() * 0.66), egui::Align2::CENTER_CENTER, "GAIN", egui::FontId::proportional(6.0 * u), Color32::from_gray(0x9a));
-            resp.on_hover_text("Slot Gain (not ready yet): Adjust volume of sample audio.");
+            knob_from(ui, c, r.height() * 0.1, slot_gain(k), "Slot Gain: Adjust volume of sample audio.", Some(0.0));
+            ui.painter().text(Pos2::new(c.x, r.top() + r.height() * 0.66), egui::Align2::CENTER_CENTER, "GAIN", egui::FontId::proportional(6.0 * u), Color32::from_gray(0x9a));
         }
         let bpm = self.slot_bpm(k);
         ui.painter().text(Pos2::new(r.left() + r.width() * 0.67, r.top() + r.height() * 0.5), egui::Align2::CENTER_CENTER, if bpm > 0.0 { format!("{bpm:.2}") } else { "--.--".into() }, egui::FontId::proportional(11.0 * u), Color32::from_gray(0xc8));
@@ -711,8 +815,28 @@ impl App {
     }
 }
 
-/// rekordbox's slot colour.
-const PURPLE: Color32 = Color32::from_rgb(0x96, 0x3c, 0xe6);
+/// The slot's default colour (rekordbox's Reset).
+const PURPLE: Color32 = Color32::from_rgb(0x96, 0x2e, 0xd2);
+
+/// rekordbox's slot colour palette, its 4 × 4 menu row by row (sampled from the screen).
+const SLOT_COLORS: [Color32; 16] = [
+    Color32::from_rgb(0xb8, 0x3c, 0xac),
+    Color32::from_rgb(0x96, 0x2e, 0xd2),
+    Color32::from_rgb(0x8e, 0x61, 0xd2),
+    Color32::from_rgb(0x56, 0x62, 0xd2),
+    Color32::from_rgb(0x2c, 0x4e, 0xd2),
+    Color32::from_rgb(0x46, 0x96, 0xd2),
+    Color32::from_rgb(0x0b, 0xb9, 0xd2),
+    Color32::from_rgb(0x1e, 0x88, 0x7b),
+    Color32::from_rgb(0x13, 0x94, 0x64),
+    Color32::from_rgb(0x27, 0xbb, 0x17),
+    Color32::from_rgb(0x8a, 0xba, 0x17),
+    Color32::from_rgb(0x97, 0x9e, 0x07),
+    Color32::from_rgb(0xa2, 0x92, 0x09),
+    Color32::from_rgb(0xba, 0x56, 0x1b),
+    Color32::from_rgb(0xbe, 0x26, 0x25),
+    Color32::from_rgb(0xd2, 0x14, 0x68),
+];
 
 /// The play mode's icon: an arrow (One Shot) or a loop (Loop), dashed in Gate mode.
 fn mode_icon(p: &egui::Painter, c: Pos2, s: f32, looping: bool, gate: bool, col: Color32) {
@@ -772,4 +896,41 @@ fn speaker_off(p: &egui::Painter, c: Pos2, s: f32, col: Color32) {
     let st = Stroke::new(0.9 * s, col);
     p.line_segment([c + Vec2::new(1.5, -1.5) * s, c + Vec2::new(3.5, 1.5) * s], st);
     p.line_segment([c + Vec2::new(1.5, 1.5) * s, c + Vec2::new(3.5, -1.5) * s], st);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_slot_plays_at_the_panel_gain_times_its_own_per_bank() {
+        let _guard = crate::audio::ENGINE_TEST.lock().unwrap();
+        let mut app = crate::App::test_app();
+        let pregain = |n: u8| e().deck(Channel::Sampler(n)).pregain.get();
+        app.prefs.perf_sampler_bank = 0;
+        app.sync_slot_gains(false);
+        e().set(panel_gain(), 2.0);
+        e().set(slot_gain(2), 0.5);
+        app.sync_slot_gains(false);
+        assert!((pregain(3) - 1.0).abs() < 1e-9, "2 × 0.5");
+        assert!((pregain(1) - 2.0).abs() < 1e-9, "the panel alone");
+        // Another bank has its own gains, and coming back brings the first one's.
+        app.prefs.perf_sampler_bank = 1;
+        app.sync_slot_gains(false);
+        assert!((slot_gain(2).get() - 1.0).abs() < 1e-9);
+        assert!((pregain(3) - 2.0).abs() < 1e-9);
+        app.prefs.perf_sampler_bank = 0;
+        app.sync_slot_gains(false);
+        assert!((slot_gain(2).get() - 0.5).abs() < 1e-9);
+        // The product stays in the knob's range (+12 dB at most).
+        e().set(panel_gain(), 4.0);
+        e().set(slot_gain(2), 4.0);
+        app.sync_slot_gains(false);
+        assert!(pregain(3) < 4.0);
+        for k in 0..SLOTS {
+            e().set(slot_gain(k), 1.0);
+        }
+        e().set(panel_gain(), 1.0);
+        app.sync_slot_gains(false);
+    }
 }

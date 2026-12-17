@@ -33,12 +33,30 @@ pub struct Cue {
     pub loop_end_ms: Option<u32>,
     #[serde(default)]
     pub comment: String,
+    /// The track's active loop (rekordbox's red loop icon): players start it when playback
+    /// reaches it. One per track; `PCPT` status 4.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub active_loop: bool,
 }
 
 impl Cue {
     pub fn point(hot_cue: u32, time_ms: u32) -> Cue {
-        Cue { hot_cue, time_ms, loop_end_ms: None, comment: String::new() }
+        Cue { hot_cue, time_ms, loop_end_ms: None, comment: String::new(), active_loop: false }
     }
+}
+
+/// rekordbox's loop icon on a saved loop: a click makes it the track's active loop (the
+/// one before loses it), a click on the active one turns it off. Cues that are not loops
+/// are left alone.
+pub fn toggle_active_loop(cues: &mut [Cue], hot_cue: u32, time_ms: u32) {
+    let Some(i) = cues.iter().position(|c| c.hot_cue == hot_cue && c.time_ms == time_ms && c.loop_end_ms.is_some()) else {
+        return;
+    };
+    let on = !cues[i].active_loop;
+    for c in cues.iter_mut() {
+        c.active_loop = false;
+    }
+    cues[i].active_loop = on;
 }
 
 struct Section {
@@ -147,7 +165,8 @@ fn pcob(kind: u32, cues: &[Cue], hot: std::ops::RangeInclusive<u32>) -> Section 
         e.extend(0x1cu32.to_be_bytes());
         e.extend(0x38u32.to_be_bytes());
         e.extend(c.hot_cue.to_be_bytes());
-        e.extend(0u32.to_be_bytes()); // status
+        // Status: 4 marks the active loop (as rekordcrate and crate-digger read it), else 0.
+        e.extend((if c.active_loop && c.loop_end_ms.is_some() { 4u32 } else { 0 }).to_be_bytes());
         e.extend(0x0001_0000u32.to_be_bytes());
         let (prev, next) = if kind == 1 {
             (0xffff, 0xffff)
@@ -268,6 +287,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn one_active_loop_per_track_as_rekordbox() {
+        let lp = |hot_cue, t| Cue { loop_end_ms: Some(t + 1000), ..Cue::point(hot_cue, t) };
+        let mut cues = vec![lp(0, 0), lp(0, 5000), Cue::point(0, 9000), lp(2, 7000)];
+        toggle_active_loop(&mut cues, 0, 0);
+        assert!(cues[0].active_loop);
+        // Another loop takes it over, a hot cue loop too.
+        toggle_active_loop(&mut cues, 0, 5000);
+        assert_eq!(cues.iter().map(|c| c.active_loop).collect::<Vec<_>>(), [false, true, false, false]);
+        toggle_active_loop(&mut cues, 2, 7000);
+        assert_eq!(cues.iter().map(|c| c.active_loop).collect::<Vec<_>>(), [false, false, false, true]);
+        // A cue that is no loop cannot be one; a second click turns it off.
+        toggle_active_loop(&mut cues, 0, 9000);
+        assert!(cues[3].active_loop && !cues[2].active_loop);
+        toggle_active_loop(&mut cues, 2, 7000);
+        assert!(cues.iter().all(|c| !c.active_loop));
+    }
+
+    #[test]
     fn folder_hash_matches_rekordbox() {
         assert_eq!(
             anlz_dir("/Contents/Loopmasters/UnknownAlbum/Demo Track 1.mp3"),
@@ -298,7 +335,7 @@ mod tests {
     fn layout_matches_rekordbox() {
         let a = crate::analysis::tests::synthetic_analysis();
         let mut cues: Vec<Cue> = (1..=8).map(|n| Cue::point(n, n * 1000)).collect();
-        cues.push(Cue { hot_cue: 0, time_ms: 500, loop_end_ms: None, comment: "Cue 1".into() });
+        cues.push(Cue { hot_cue: 0, time_ms: 500, loop_end_ms: None, comment: "Cue 1".into(), active_loop: false });
         cues.push(Cue::point(0, 9000));
 
         let dat = sections(&build_dat("/Contents/a.mp3", &a, &cues, 1152 * 10));

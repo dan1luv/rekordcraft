@@ -174,6 +174,52 @@ mod tests {
         s.receive(&[0x90, 0x36, 0]);
     }
 
+    /// The DDJ-RB has eight pads a deck (rekordbox's table: HOT CUE 0x00–07, SHIFT +8 deletes;
+    /// SAMPLER 0x30–37 plays slot 1–8, SHIFT +8 stops), not the DDJ-SB2's four: pads 5–8 call
+    /// and light hot cues E–H and play sampler slots 5–8.
+    #[test]
+    fn ddj_rb_has_eight_hot_cue_and_sampler_pads() {
+        let dir = bundled();
+        let (maps, _) = crate::mapping::scan(&dir, &dir);
+        let m = maps.into_iter().find(|m| m.name == "Pioneer DDJ-RB").expect("DDJ-RB mapping");
+        let (engine, _core) = rekordcraft_engine::Engine::offline();
+        let reg = engine.controls.clone();
+        let surface = crate::surface::Surface::register(&reg);
+        let mut s = crate::session::Session::new(m, reg.clone(), Some(surface.clone()), Default::default(), "DDJ-RB", None);
+        assert!(s.scripts_running());
+        let press = |s: &mut crate::session::Session, st: u8, no: u8| {
+            s.receive(&[st, no, 127]);
+            s.tick();
+            s.receive(&[st, no, 0]);
+            s.tick();
+        };
+        let seq = |g: &str, k: &str| reg.find(g, k).map(|c| c.seq()).expect(k);
+        for (st, deck) in [(0x97u8, "[Channel1]"), (0x98, "[Channel2]")] {
+            for n in 5..=8u8 {
+                let before = seq(deck, &format!("hotcue_{n}_activate"));
+                press(&mut s, st, n - 1);
+                assert_ne!(seq(deck, &format!("hotcue_{n}_activate")), before, "{deck} pad {n} did not call hot cue {n}");
+                let before = seq(deck, &format!("hotcue_{n}_clear"));
+                press(&mut s, st, n - 1 + 8);
+                assert_ne!(seq(deck, &format!("hotcue_{n}_clear")), before, "{deck} SHIFT + pad {n} did not delete hot cue {n}");
+                let g = format!("[Sampler{n}]");
+                let before = seq(&g, "start_play");
+                press(&mut s, st, 0x30 + n - 1);
+                assert_ne!(seq(&g, "start_play"), before, "{deck} SAMPLER pad {n} did not play slot {n}");
+                let before = seq(&g, "stop");
+                press(&mut s, st, 0x38 + n - 1);
+                assert_ne!(seq(&g, "stop"), before, "{deck} SHIFT + SAMPLER pad {n} did not stop slot {n}");
+            }
+        }
+        // A set hot cue H lights pad 8 of the deck (and its SHIFT note), as pads 1–4 do.
+        s.take_sent();
+        engine.set(&reg.find("[Channel1]", "hotcue_8_enabled").expect("hotcue_8_enabled"), 1.0);
+        s.tick();
+        let sent = s.take_sent();
+        assert!(sent.contains(&vec![0x97, 0x07, 0x7F]), "pad 8 not lit: {sent:02x?}");
+        assert!(sent.contains(&vec![0x97, 0x0F, 0x7F]), "SHIFT pad 8 not lit: {sent:02x?}");
+    }
+
     /// The DDJ-RB mapping does what rekordbox's DDJ-RB table says (docs/re-notes/controller.md).
     #[test]
     fn ddj_rb_follows_rekordbox() {

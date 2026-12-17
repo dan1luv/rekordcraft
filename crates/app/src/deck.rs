@@ -70,6 +70,8 @@ pub struct Deck {
     pub side_tab: SideTab,
     /// Playback speed set by the tempo controls (1 = the track's own BPM).
     pub tempo: f64,
+    /// The BPM being typed in (a double-click on the BPM field opens it).
+    pub bpm_edit: Option<String>,
     /// Pitch bend while a bend button is held (1 = none).
     pub bend: f64,
     /// BEAT SYNC: follow the tempo of the MASTER deck.
@@ -121,6 +123,7 @@ impl Default for Deck {
             loop_in: None,
             side_tab: SideTab::Memory,
             tempo: 1.0,
+            bpm_edit: None,
             bend: 1.0,
             sync: false,
             tempo_master: false,
@@ -222,8 +225,11 @@ pub fn player_layout_menu(ui: &mut egui::Ui, current: PlayerLayout) -> Option<Pl
     picked.filter(|l| *l != current)
 }
 
-/// Seconds after which a played track goes into the history.
-pub(crate) const HISTORY_AFTER_S: f64 = 5.0;
+/// Seconds of playback after which a track goes into the history: "played for 1 minute or
+/// more" (rekordbox manual, Histories).
+pub(crate) const HISTORY_AFTER_S: f64 = 60.0;
+/// Seconds after which the track list shows a track as played.
+pub(crate) const PLAYED_AFTER_S: f64 = 5.0;
 
 fn fmt_clock(s: f64) -> String {
     let s = s.max(0.0);
@@ -406,11 +412,19 @@ impl App {
         }
     }
 
+    /// A hot cue called, as rekordbox's: on a stopped deck it plays on, or with Gate Cue only
+    /// while held (back to the cue when let go); with Smart Cue it becomes the cue point.
     fn hot_cue_pressed(&mut self, c: &Cue, playing: bool) {
         self.trigger_cue(c);
+        let start = f64::from(c.time_ms) / 1000.0;
+        if self.prefs.settings.smart_cue {
+            self.deck.cue_point = start;
+        }
         if !playing {
             self.player.set_playing(true);
-            self.deck.hold = Some(Hold::HotCue { start: f64::from(c.time_ms) / 1000.0, resume: false });
+            if self.prefs.settings.gate_cue {
+                self.deck.hold = Some(Hold::HotCue { start, resume: false });
+            }
         }
     }
 
@@ -615,13 +629,14 @@ impl App {
             self.hold_released();
         }
 
-        // History: a track counts as played after a few seconds of real playback.
+        // A track counts as played after a few seconds of real playback, and goes into the
+        // history after a minute.
         if v.playing && self.deck.hold.is_none() {
             self.deck.played_s += f64::from(ui.input(|i| i.stable_dt).min(0.1));
-            if !self.deck.recorded && self.deck.played_s >= HISTORY_AFTER_S {
-                if let Some(id) = id {
+            if let Some(id) = id.filter(|_| self.deck.played_s >= PLAYED_AFTER_S) {
+                self.played.insert(id);
+                if !self.deck.recorded && self.deck.played_s >= HISTORY_AFTER_S {
                     self.lib.record_play(id);
-                    self.played.insert(id);
                     self.deck.recorded = true;
                     self.save();
                 }
@@ -1819,13 +1834,14 @@ impl App {
         }
     }
 
-    /// Active Loop Playback: engage the track's first memory loop when playback runs into it.
+    /// Active Loop Playback: engage the track's active loop (the red loop icon) when playback
+    /// runs into it.
     fn active_loop(&mut self, v: &View) {
         let prev = std::mem::replace(&mut self.deck.last_pos, v.pos);
         if !self.prefs.active_loop || !v.playing || v.looping.is_some() || self.deck.scrub.is_some() {
             return;
         }
-        let Some((a, b)) = v.cues.iter().filter(|c| c.hot_cue == 0).filter_map(|c| c.loop_end_ms.map(|e| (c.time_ms, e))).min_by_key(|l| l.0) else {
+        let Some((a, b)) = v.cues.iter().filter(|c| c.active_loop).find_map(|c| c.loop_end_ms.map(|e| (c.time_ms, e))) else {
             return;
         };
         let (a, b) = (f64::from(a) / 1000.0, f64::from(b) / 1000.0);

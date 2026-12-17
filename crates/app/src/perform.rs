@@ -40,8 +40,8 @@ const CUE_ON: Color32 = Color32::from_rgb(0xe8, 0xa6, 0x32);
 const CUE_DIM: Color32 = Color32::from_rgb(0x6e, 0x55, 0x2a);
 const PLAY_DIM: Color32 = Color32::from_rgb(0x2f, 0x6a, 0x32);
 const RANGE: Color32 = Color32::from_rgb(0x4c, 0xc0, 0x5a);
-const LOOP: Color32 = Color32::from_rgb(0xf0, 0x8c, 0x1e);
-const RED: Color32 = Color32::from_rgb(0xe0, 0x30, 0x30);
+pub(crate) const LOOP: Color32 = Color32::from_rgb(0xf0, 0x8c, 0x1e);
+pub(crate) const RED: Color32 = Color32::from_rgb(0xe0, 0x30, 0x30);
 
 /// The tempo range's colour under the BPM, as rekordbox's: ±6 green, ±10 and WIDE red, ±16 grey.
 fn range_color(range: f64) -> Color32 {
@@ -362,6 +362,7 @@ impl App {
                 }
             }
             Mode::Export => {
+                release_fx_tick(&self.ctx, true);
                 self.perf.sampler.stop_all();
                 for d in &mut self.perf.decks {
                     d.player.unload();
@@ -542,6 +543,7 @@ impl App {
         let col_w = (x1 - x0 - 4.0) / 2.0;
         let mut call = None;
         let mut delete = None;
+        let mut active = None;
         let mut comment: Option<(u32, String)> = None;
         for k in 0..MEM_CELLS {
             let (cx, cy) = (x0 + (k / MEM_PER_COL) as f32 * (col_w + 4.0), 20.0 + (k % MEM_PER_COL) as f32 * 28.0);
@@ -549,14 +551,21 @@ impl App {
             ui.painter().rect_filled(b, 1.5, PAD_BG);
             let Some(cue) = cues.get(top + k) else { continue };
             let resp = ui.interact(b, ui.scope_id().with(("mem-cell", cue.time_ms)), Sense::click());
-            let fmt = |ms: u32| format!("{:02}:{:02}:{:03}", ms / 60_000, ms / 1000 % 60, ms % 1000);
-            let time = match cue.loop_end_ms {
-                Some(e) => format!("{} – {}", fmt(cue.time_ms), fmt(e)),
-                None => fmt(cue.time_ms),
-            };
-            let tc = if cue.loop_end_ms.is_some() { LOOP } else { Color32::WHITE };
+            // The start time in white; a loop adds rekordbox's loop icon after it, orange, red
+            // when it is the active loop, and a click on it sets (or clears) that.
+            let time = format!("{:02}:{:02}:{:03}", cue.time_ms / 60_000, cue.time_ms / 1000 % 60, cue.time_ms % 1000);
             let font = egui::FontId::proportional(15.0 * ls);
-            let tr = ui.painter().text(Pos2::new(b.left() + 30.0 * ls, b.center().y), egui::Align2::LEFT_CENTER, time, font.clone(), tc);
+            let mut tr = ui.painter().text(Pos2::new(b.left() + 30.0 * ls, b.center().y), egui::Align2::LEFT_CENTER, time, font.clone(), Color32::WHITE);
+            if cue.loop_end_ms.is_some() {
+                let ir = Rect::from_center_size(Pos2::new(tr.right() + 21.0 * ls, b.center().y), Vec2::new(22.0 * ls, 20.0 * ls));
+                let iresp = ui.interact(ir, ui.scope_id().with(("mem-active", cue.time_ms)), Sense::click()).on_hover_text("Set Active Loop");
+                loop_icon(ui.painter(), ir.center(), 7.0 * ls, if cue.active_loop { RED } else { LOOP });
+                if iresp.clicked() {
+                    active = Some(cue.time_ms);
+                    continue;
+                }
+                tr = tr.union(ir);
+            }
             let del = Rect::from_center_size(Pos2::new(b.right() - 14.0 * ls, b.center().y), Vec2::splat(16.0 * ls));
             let cr = Rect::from_min_max(Pos2::new(tr.right() + 14.0 * ls, b.top()), Pos2::new(del.left() - 4.0, b.bottom()));
             let editing = self.perf.decks[i].mem_edit.as_ref().is_some_and(|(t, _)| *t == cue.time_ms);
@@ -605,6 +614,9 @@ impl App {
         if let Some(t) = delete {
             self.edit_memory_cue(i, |cues| cues.retain(|c| !(c.hot_cue == 0 && c.time_ms == t)));
         }
+        if let Some(t) = active {
+            self.edit_memory_cue(i, |cues| rekordcraft_core::anlz::toggle_active_loop(cues, 0, t));
+        }
         if let Some((t, text)) = comment {
             self.edit_memory_cue(i, |cues| {
                 if let Some(c) = cues.iter_mut().find(|c| c.hot_cue == 0 && c.time_ms == t) {
@@ -645,11 +657,31 @@ impl App {
         self.perf.decks.iter().filter_map(|d| d.track).collect()
     }
 
+    /// Preferences › Advanced › Other › HOT CUE on the decks' hot cues in the engine, which
+    /// controllers use in both modes. Every frame, whatever the mode.
+    pub(crate) fn sync_hot_cue_prefs(&self) {
+        // Not running yet: nothing to set, and the engine is not started for it.
+        if !crate::audio::engine_running() {
+            return;
+        }
+        let (gate, smart) = (self.prefs.settings.gate_cue as u8 as f64, self.prefs.settings.smart_cue as u8 as f64);
+        for i in 0..4 {
+            let c = e().deck(rekordcraft_engine::Channel::Deck(i as u8 + 1));
+            if c.p.gate_cue.get() != gate {
+                e().set(&c.p.gate_cue, gate);
+            }
+            if c.p.smart_cue.get() != smart {
+                e().set(&c.p.smart_cue, smart);
+            }
+        }
+    }
+
     /// Per frame, for each deck: finished loads, the grid and cues to the engine, cue
     /// changes back to the library, play history.
     fn perf_tick(&mut self, ui: &egui::Ui) {
         self.sampler_tick(ui.ctx());
         self.mpl_tick(ui.ctx());
+        release_fx_tick(ui.ctx(), false);
         let dt = f64::from(ui.input(|i| i.stable_dt).min(0.1));
         for i in 0..4 {
             if let Some(err) = self.perf.decks[i].player.poll() {
@@ -715,10 +747,13 @@ impl App {
             // History: played for a while.
             if d.player.is_playing() {
                 d.played_s += dt;
+                if d.played_s >= crate::deck::PLAYED_AFTER_S {
+                    self.played.insert(id);
+                }
+                let d = &mut self.perf.decks[i];
                 if !d.recorded && d.played_s >= crate::deck::HISTORY_AFTER_S {
                     d.recorded = true;
                     self.lib.record_play(id);
-                    self.played.insert(id);
                     self.save();
                 }
             }
@@ -733,12 +768,28 @@ impl App {
             if self.perf.decks[src].track != self.perf.decks[i].track {
                 continue;
             }
-            let (at, playing) = (self.perf.decks[src].player.position_s(), self.perf.decks[src].player.is_playing());
-            let d = &self.perf.decks[i];
-            d.player.seek(at);
-            d.player.set_playing(playing);
+            self.copy_deck_state(src, i);
         }
         self.update_recording_status();
+    }
+
+    /// INSTANT DOUBLES: deck `to` takes deck `from`'s playback and settings (rekordbox:
+    /// position, loop, tempo, key shift, slip, quantize, pad mode; playing if it plays).
+    pub(crate) fn copy_deck_state(&mut self, from: usize, to: usize) {
+        let (a, b) = (self.perf.decks[from].c(), self.perf.decks[to].c());
+        for (x, y) in [(&a.rate, &b.rate), (&a.keylock, &b.keylock), (&a.p.pitch_adjust, &b.p.pitch_adjust), (&a.quantize, &b.quantize), (&a.p.slip_enabled, &b.p.slip_enabled)] {
+            e().set(y, x.get());
+        }
+        let at = self.perf.decks[from].player.position_s();
+        self.perf.decks[to].player.seek(at);
+        e().set(&b.loop_start, a.loop_start.get());
+        e().set(&b.loop_end, a.loop_end.get());
+        e().set(&b.loop_enabled, a.loop_enabled.get());
+        self.perf.decks[to].player.set_playing(self.perf.decks[from].player.is_playing());
+        let (mode, page) = (self.perf.decks[from].pad_mode, self.perf.decks[from].pad_page);
+        let d = &mut self.perf.decks[to];
+        d.pad_mode = mode;
+        d.pad_page = page;
     }
 
     fn update_recording_status(&mut self) {
@@ -1301,6 +1352,16 @@ impl App {
         }
         // Tracks dropped on the deck load into it (after drawing).
         let mut dropped = None;
+        // INSTANT DOUBLES: another deck's title dropped here (rekordbox).
+        let mut doubled = None;
+        if egui::DragAndDrop::payload::<DragDeck>(ui.ctx()).is_some_and(|p| p.0 != n) && ui.input(|i| i.pointer.hover_pos().is_some_and(|p| r.contains(p))) {
+            ui.painter().rect_stroke(r.shrink(1.0), 0.0, Stroke::new(2.0, theme::ACCENT), egui::StrokeKind::Inside);
+            if ui.input(|i| i.pointer.any_released()) {
+                if let Some(from) = egui::DragAndDrop::take_payload::<DragDeck>(ui.ctx()) {
+                    doubled = Some(from.0);
+                }
+            }
+        }
         if egui::DragAndDrop::has_payload_of_type::<crate::DragTracks>(ui.ctx()) && ui.input(|i| i.pointer.hover_pos().is_some_and(|p| r.contains(p))) {
             ui.painter().rect_stroke(r.shrink(1.0), 0.0, Stroke::new(2.0, theme::ACCENT), egui::StrokeKind::Inside);
             if ui.input(|i| i.pointer.any_released()) {
@@ -1328,6 +1389,14 @@ impl App {
             }
             let tx = 112.0;
             let title_clip = head.r(tx, 0.0, 1010.0, 50.0);
+            if track.is_some() && loaded {
+                // Dragging the title onto another deck doubles this one there.
+                let resp = ui.interact(title_clip, ui.scope_id().with("title-drag"), Sense::drag());
+                resp.dnd_set_drag_payload(DragDeck(n));
+                if resp.dragged() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                }
+            }
             let tp = p.with_clip_rect(title_clip);
             match &track {
                 Some(t) => {
@@ -1368,10 +1437,7 @@ impl App {
         // KEY SYNC and the key shift under it.
         let key_on = self.perf.decks[i].key_sync;
         if flat(ui, head.r(1158.0, 21.0, 1276.0, 43.0), ui.scope_id().with("keysync"), &["KEY SYNC"], key_on, Look::Fill, 14.0 * hs).clicked() {
-            self.perf.decks[i].key_sync = !key_on;
-            if key_on {
-                e().set(&c.p.pitch_adjust, 0.0);
-            }
+            self.set_key_sync(!key_on);
         }
         {
             let y = 67.0;
@@ -1392,8 +1458,9 @@ impl App {
                     self.perf.decks[i].key_sync = false;
                     e().set(&c.p.pitch_adjust, 0.0);
                 }
+                let key_col = if self.key_matches(i) { theme::ACCENT } else { Color32::WHITE };
                 let p = ui.painter();
-                p.text(head.p(1205.0, y), egui::Align2::CENTER_CENTER, &key, theme::bold(17.0 * hs), Color32::WHITE);
+                p.text(head.p(1205.0, y), egui::Align2::CENTER_CENTER, &key, theme::bold(17.0 * hs), key_col);
                 p.text(head.p(1243.0, y), egui::Align2::CENTER_CENTER, if shift == 0 { "±0".to_string() } else { format!("{shift:+}") }, theme::bold(17.0 * hs), Color32::WHITE);
             }
         }
@@ -1444,6 +1511,9 @@ impl App {
             if let Some(id) = dropped {
                 self.perf_load(n, id);
             }
+            if let Some(from) = doubled {
+                self.instant_double(n, from);
+            }
             return;
         }
         // ---- lower part. Positions for the left-hand decks; right-hand decks mirror the pads,
@@ -1484,6 +1554,9 @@ impl App {
             self.perf_grid(ui, &low, right, i, pos, dur, loaded, track.as_ref(), a.clone());
             if let Some(id) = dropped {
                 self.perf_load(n, id);
+            }
+            if let Some(from) = doubled {
+                self.instant_double(n, from);
             }
             return;
         }
@@ -1664,10 +1737,14 @@ impl App {
                         press(&h.clear, false);
                     } else if !shift_key && down != was {
                         ui.data_mut(|d| d.insert_temp(pid, down));
-                        if down {
-                            let ctrl = if over_x { &h.clear } else if set { &h.gotoandplay } else { &h.activate };
-                            press(ctrl, true);
-                            press(ctrl, false);
+                        // As rekordbox: a set pad on a stopped deck plays on, or with Gate Cue
+                        // only while held (the engine's `activate` held down, let go on release);
+                        // an empty pad sets the cue.
+                        if down && over_x {
+                            press(&h.clear, true);
+                            press(&h.clear, false);
+                        } else {
+                            press(&h.activate, down);
                         }
                     }
                     if over_x {
@@ -1865,7 +1942,7 @@ impl App {
                                 e().set(&c.p.pitch_adjust, (now + step).clamp(-12.0, 12.0));
                             }
                             KeyPad::Sync => {
-                                d.key_sync = !key_on;
+                                self.set_key_sync(!key_on);
                             }
                             KeyPad::Reset => {
                                 d.key_sync = false;
@@ -2439,7 +2516,11 @@ impl App {
         if let Some(id) = dropped {
             self.perf_load(n, id);
         }
+        if let Some(from) = doubled {
+            self.instant_double(n, from);
+        }
     }
+
 
     /// GRID EDIT and PHRASE EDIT in rekordbox's 3-row block. The controls are Export mode's
     /// (`grid_panel`), run on this deck's track and grid state; the extra ones (the bar count,
@@ -2540,6 +2621,13 @@ impl App {
     /// the BPM, the tempo change and the tempo range (click the range for the next one).
     #[allow(clippy::too_many_arguments)]
     fn jog(&mut self, ui: &mut egui::Ui, c0: Pos2, r: f32, i: usize, loaded: bool, pos: f64, dur: f64, s: f32) {
+        // Switch JOG Display: HOT CUE COUNTDOWN wants the time to the next hot cue ahead.
+        let countdown = self.prefs.settings.jog_countdown;
+        let next_hot = self.perf.decks[i]
+            .track
+            .and_then(|id| self.lib.track(id))
+            .and_then(|t| t.cues.iter().filter(|c| c.hot_cue > 0).map(|c| f64::from(c.time_ms) / 1000.0 - pos).filter(|d| *d > 0.0).min_by(f64::total_cmp));
+        let playing = self.perf.decks[i].player.is_playing();
         let d = &mut self.perf.decks[i];
         let c = d.c();
         let id = ui.scope_id().with("jog");
@@ -2626,20 +2714,45 @@ impl App {
                 c0 + Vec2::new(a.cos(), a.sin()) * ring_r
             }).collect();
             p.add(egui::Shape::line(pts, Stroke::new(ring_w, Color32::WHITE)));
+            // The band between the blue circle and the white ring, where the cue mark sits.
+            let (inner, outer) = (r * 0.78 + 1.5 * s, ring_r - ring_w / 2.0 - 2.0 * s);
+            let band = Stroke::new(outer - inner, RED);
+            let mid = (inner + outer) / 2.0;
+            let slip = c.p.slip_enabled.get_bool();
+            if countdown {
+                // As rekordbox: a red arc from 12 o'clock, anticlockwise, as long as the way to
+                // the next hot cue out of 5 turns (one turn is 1.8 s); none further away.
+                if let Some(left) = next_hot.filter(|t| *t < 5.0 * 1.8) {
+                    let sweep = (left / (5.0 * 1.8)) as f32 * std::f32::consts::TAU;
+                    let top = -std::f32::consts::FRAC_PI_2;
+                    let n = ((sweep / std::f32::consts::TAU) * 96.0).ceil().max(2.0) as usize;
+                    let arc: Vec<Pos2> = (0..=n).map(|k| {
+                        let a = top - sweep * k as f32 / n as f32;
+                        c0 + Vec2::new(a.cos(), a.sin()) * mid
+                    }).collect();
+                    p.add(egui::Shape::line(arc, band));
+                    // Paused, the arc only changes on a seek, which redraws anyway.
+                    if playing {
+                        ui.ctx().request_repaint();
+                    }
+                }
+            } else if slip {
+                // SLIP on: the whole band turns red and the cue mark yellow (rekordbox).
+                p.circle_stroke(c0, mid, band);
+            }
             let cue = c.cue_point.get();
             let rate = c.track_samplerate.get();
-            if cue >= 0.0 && rate > 0.0 {
+            if !countdown && cue >= 0.0 && rate > 0.0 {
                 let a = angle(cue / 2.0 / rate);
                 let dir = Vec2::new(a.cos(), a.sin());
                 let tan = Vec2::new(-dir.y, dir.x);
                 // A square between the blue circle and the white ring, clear of the ring, as
                 // rekordbox's.
-                let (inner, outer) = (r * 0.78 + 1.5 * s, ring_r - ring_w / 2.0 - 2.0 * s);
-                let m = c0 + dir * (inner + outer) / 2.0;
+                let m = c0 + dir * mid;
                 let h = (outer - inner) / 2.0;
                 p.add(egui::Shape::convex_polygon(
                     vec![m - dir * h - tan * h, m - dir * h + tan * h, m + dir * h + tan * h, m + dir * h - tan * h],
-                    RED,
+                    if slip { SLIP_CUE } else { RED },
                     Stroke::NONE,
                 ));
             }
@@ -3073,44 +3186,61 @@ impl App {
         }
     }
 
-    /// KEY SYNC: shift a deck's key (at most a tritone) to the key of the tempo leader, or of
-    /// the other playing deck; minor and major keys meet at their relative key.
+    /// KEY SYNC, one switch for every deck as in rekordbox: whichever deck's button is pressed
+    /// turns it on or off on all of them. Turning it off keeps the shifted key.
+    pub(crate) fn set_key_sync(&mut self, on: bool) {
+        for d in &mut self.perf.decks {
+            d.key_sync = on;
+        }
+    }
+
+    /// The deck the others' keys follow: the tempo master, else the first playing deck.
+    fn key_reference(&self) -> Option<usize> {
+        let n = self.perf.decks.len();
+        let ready = |k: usize| self.perf.decks[k].player.is_ready();
+        (0..n)
+            .find(|&k| ready(k) && self.perf.decks[k].c().p.sync_mode.get() >= 2.0)
+            .or_else(|| (0..n).find(|&k| ready(k) && self.perf.decks[k].player.is_playing()))
+    }
+
+    /// A deck's key as it sounds: the track's key moved by the key shift.
+    fn sounding_key(&self, k: usize) -> Option<(usize, bool)> {
+        let d = &self.perf.decks[k];
+        let t = d.track.and_then(|id| self.lib.track(id))?;
+        let (pc, minor) = rekordcraft_core::key::parse_key(&t.key)?;
+        let shift = d.c().p.pitch_adjust.get().round() as i32;
+        Some(((pc as i32 + shift).rem_euclid(12) as usize, minor))
+    }
+
+    /// KEY SYNC: each deck other than the reference takes the smallest key shift (up first on
+    /// a tie) that makes its key compatible with the reference's; rekordbox does the same
+    /// (5A against 1B goes +1 to 12A, 7A goes +1 to 2A).
     fn key_sync(&mut self) {
-        let key_of = |app: &App, k: usize| -> Option<(usize, bool)> {
-            let d = &app.perf.decks[k];
-            let t = d.track.and_then(|id| app.lib.track(id))?;
-            let (pc, minor) = rekordcraft_core::key::parse_key(&t.key)?;
-            let shift = d.c().p.pitch_adjust.get().round() as i32;
-            Some(((pc as i32 + shift).rem_euclid(12) as usize, minor))
-        };
+        let Some(r) = self.key_reference() else { return };
+        let Some(target) = self.sounding_key(r) else { return };
         for k in 0..self.perf.decks.len() {
-            if !self.perf.decks[k].key_sync || !self.perf.decks[k].player.is_ready() {
+            if k == r || !self.perf.decks[k].key_sync || !self.perf.decks[k].player.is_ready() {
                 continue;
             }
-            let others = (0..self.perf.decks.len()).filter(|&j| j != k && self.perf.decks[j].player.is_ready());
-            let target = others
-                .map(|j| (self.perf.decks[j].c().p.sync_mode.get() >= 2.0, self.perf.decks[j].player.is_playing(), j))
-                .filter(|x| x.0 || x.1)
-                .max()
-                .map(|x| x.2);
-            let (Some(j), Some(own)) = (target, self.perf.decks[k].track.and_then(|id| self.lib.track(id)).and_then(|t| rekordcraft_core::key::parse_key(&t.key))) else {
+            let Some(own) = self.perf.decks[k].track.and_then(|id| self.lib.track(id)).and_then(|t| rekordcraft_core::key::parse_key(&t.key)) else {
                 continue;
             };
-            let Some((tpc, tminor)) = key_of(self, j) else { continue };
-            let want = match (own.1, tminor) {
-                (a, b) if a == b => tpc,
-                (true, false) => (tpc + 9) % 12,
-                _ => (tpc + 3) % 12,
-            };
-            let mut shift = (want as i32 - own.0 as i32).rem_euclid(12);
-            if shift > 6 {
-                shift -= 12;
-            }
+            let Some(shift) = key_sync_shift(own, target) else { continue };
             let c = self.perf.decks[k].c();
             if (c.p.pitch_adjust.get() - f64::from(shift)).abs() > 1e-6 {
                 e().set(&c.p.pitch_adjust, f64::from(shift));
             }
         }
+    }
+
+    /// Whether deck `k`'s key goes blue: KEY SYNC is off and its key is compatible with
+    /// another loaded deck's, as rekordbox shows it.
+    fn key_matches(&self, k: usize) -> bool {
+        if self.perf.decks[k].key_sync {
+            return false;
+        }
+        let Some(own) = self.sounding_key(k) else { return false };
+        (0..self.perf.decks.len()).any(|j| j != k && self.perf.decks[j].player.is_ready() && self.sounding_key(j).is_some_and(|o| keys_compatible(own, o)))
     }
 
     /// The top bar's mode switch.
@@ -3660,18 +3790,43 @@ fn fx_rows(ui: &mut egui::Ui, r: Rect, u: f32) {
         for lx in [bx - 6.0, ox + 582.0] {
             p.line_segment([g.p(lx, 2.0), g.p(lx, 38.0)], Stroke::new(1.0, Color32::from_gray(0x0a)));
         }
-        // As rekordbox: a black field framed in grey, its ⌄ beside it.
+        // As rekordbox: a black field framed in grey (the effect; a click fires it), its ⌄
+        // (VINYL BRAKE, ECHO, BACK SPIN) and ‹ beat › under it (1/16 … 32, 3/4 at first).
+        let (kind_id, beat_id) = (egui::Id::unique(("release-fx-kind", n)), egui::Id::unique(("release-fx-beat", n)));
+        let kind: usize = ui.data_mut(|d| *d.get_persisted_mut_or(kind_id, 0usize)).min(RELEASE_FX.len() - 1);
+        let beat_i: usize = ui.data_mut(|d| *d.get_persisted_mut_or(beat_id, 4usize)).min(RELEASE_BEATS.len() - 1);
         let bfx = g.r(bx, y1 - 7.0, bx + 76.0, y1 + 7.0);
-        p.rect_filled(bfx, 1.5, Color32::from_gray(0x0c));
+        let fire = ui.interact(bfx, ui.scope_id().with(("fx-release", n)), Sense::click());
+        p.rect_filled(bfx, 1.5, if fire.hovered() { BTN_HOVER } else { Color32::from_gray(0x0c) });
         p.rect_stroke(bfx, 1.5, Stroke::new(1.0, Color32::from_gray(0xb0)), egui::StrokeKind::Inside);
-        p.text(bfx.center(), egui::Align2::CENTER_CENTER, "VINYL BRAKE", small.clone(), Color32::WHITE);
+        p.text(bfx.center(), egui::Align2::CENTER_CENTER, RELEASE_FX[kind].0, small.clone(), Color32::WHITE);
+        if fire.on_hover_text("Release FX: ends the sound of the assigned deck with this effect over the beat below, then pauses it").clicked() {
+            release_fx_fire(ui, unit, kind, RELEASE_BEATS[beat_i]);
+        }
         let cell = g.r(bx + 77.5, y1 - 7.0, bx + 90.0, y1 + 7.0);
+        let mut cu = ui.new_child(egui::UiBuilder::new().max_rect(cell));
+        let btn = egui::Button::new("").fill(Color32::TRANSPARENT).stroke(Stroke::NONE).min_size(cell.size());
+        egui::containers::menu::MenuButton::from_button(btn).ui(&mut cu, |ui| {
+            ui.set_min_width(130.0);
+            theme::rb_menu_style(ui);
+            for (k, (label, ..)) in RELEASE_FX.iter().enumerate() {
+                if theme::menu_tick(ui, k == kind, true, label) {
+                    ui.data_mut(|d| d.insert_persisted(kind_id, k));
+                    ui.close();
+                }
+            }
+        });
         chevron_down(&p, cell.center(), 3.0 * u, Color32::WHITE);
-        chevron(&p, g.p(bx + 14.0, y2), 3.0 * u, false, Color32::WHITE);
-        p.text(g.p(bx + 38.0, y2), egui::Align2::CENTER_CENTER, "3/4", small.clone(), Color32::WHITE);
-        chevron(&p, g.p(bx + 62.0, y2), 3.0 * u, true, Color32::WHITE);
-        ui.interact(g.r(bx, y1 - 7.0, bx + 90.0, y2 + 7.0), ui.scope_id().with(("fx-release", n)), Sense::hover())
-            .on_hover_text("Release FX are not ready yet");
+        for (dx, right, by) in [(14.0, false, -1i64), (62.0, true, 1)] {
+            let c = g.p(bx + dx, y2);
+            let resp = ui.interact(Rect::from_center_size(c, Vec2::splat(12.0 * u)), ui.scope_id().with(("release-beat", n, right)), Sense::click());
+            if resp.clicked() {
+                let to = (beat_i as i64 + by).clamp(0, RELEASE_BEATS.len() as i64 - 1) as usize;
+                ui.data_mut(|d| d.insert_persisted(beat_id, to));
+            }
+            chevron(&p, c, 3.0 * u, right, if resp.hovered() { theme::ACCENT } else { Color32::WHITE });
+        }
+        p.text(g.p(bx + 38.0, y2), egui::Align2::CENTER_CENTER, padfx::beat_label(RELEASE_BEATS[beat_i]), small.clone(), Color32::WHITE);
         // rekordbox's tempo modes: AUTO (BPM auto mode, the deck's tempo) and TAP (BPM tap
         // mode, the tempo of the taps on TAP). Lit is the mode in use.
         let tap_bpm = &fx.units[n].tap_bpm;
@@ -3715,6 +3870,68 @@ fn fx_rows(ui: &mut egui::Ui, r: Rect, u: f32) {
         tresp.on_hover_text(tip);
         mode_btn(ui.painter(), tap, "TAP", tapping);
     }
+}
+
+/// The FX panel's release FX, as rekordbox's list: its name, the engine's effect standing in
+/// (BACK SPIN is the brake, as on the PAD FX pads) and that effect's settings.
+type FxParams = &'static [(&'static str, f64)];
+
+const RELEASE_FX: [(&str, &str, FxParams); 3] = [
+    ("VINYL BRAKE", "Vinyl Brake", &[("Mix", 1.0)]),
+    ("ECHO", "Echo", &[("Feedback", 0.6), ("Send", 1.0)]),
+    ("BACK SPIN", "Vinyl Brake", &[("Mix", 1.0)]),
+];
+
+/// The release FX's beats, as rekordbox steps them.
+const RELEASE_BEATS: [f64; 11] = [1.0 / 16.0, 1.0 / 8.0, 1.0 / 4.0, 1.0 / 2.0, 3.0 / 4.0, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0];
+
+/// Release FX fired: (deck, when to pause it).
+#[derive(Clone, Default)]
+struct ReleaseFx(Vec<(usize, f64)>);
+
+/// Fire release FX `kind` on the playing decks the FX unit is assigned to (all of them for the
+/// master): the deck's PAD FX unit runs the effect, and after `beats` the deck pauses.
+fn release_fx_fire(ui: &egui::Ui, unit: &rekordcraft_engine::fx::UnitControls, kind: usize, beats: f64) {
+    let (_, effect, params) = RELEASE_FX[kind];
+    let pad = padfx::Pad { name: RELEASE_FX[kind].0, beat: Some(beats.min(16.0)), value: None, release: true, color: Color32::WHITE, act: padfx::Act::Fx { effect, params } };
+    let now = ui.input(|i| i.time);
+    let master = unit.routes.get(4).is_some_and(|c| c.get_bool());
+    let mut fired = ui.data(|d| d.get_temp::<ReleaseFx>(egui::Id::unique("release-fx"))).unwrap_or_default();
+    for (i, route) in unit.routes.iter().enumerate().take(4) {
+        let c = e().deck(rekordcraft_engine::Channel::Deck(i as u8 + 1));
+        if !(master || route.get_bool()) || !c.play.get_bool() {
+            continue;
+        }
+        let bpm = c.bpm.get();
+        let secs = if bpm > 0.0 { beats * 60.0 / bpm } else { 0.5 };
+        padfx::set(i, c, &pad, true);
+        fired.0.retain(|(d, _)| *d != i);
+        fired.0.push((i, now + secs));
+    }
+    ui.data_mut(|d| d.insert_temp(egui::Id::unique("release-fx"), fired));
+}
+
+/// Release FX whose beats are over (all of them with `all`, on leaving PERFORMANCE): the deck
+/// pauses and its effect goes off. Run every frame of PERFORMANCE, whatever panels show.
+fn release_fx_tick(ctx: &egui::Context, all: bool) {
+    let id = egui::Id::unique("release-fx");
+    let Some(mut fired) = ctx.data(|d| d.get_temp::<ReleaseFx>(id)) else { return };
+    if fired.0.is_empty() {
+        return;
+    }
+    let now = ctx.input(|i| i.time);
+    fired.0.retain(|&(i, at)| {
+        if now < at && !all {
+            return true;
+        }
+        let c = e().deck(rekordcraft_engine::Channel::Deck(i as u8 + 1));
+        e().set(&c.play, 0.0);
+        let (name, effect, params) = RELEASE_FX[0];
+        padfx::set(i, c, &padfx::Pad { name, beat: None, value: None, release: true, color: Color32::WHITE, act: padfx::Act::Fx { effect, params } }, false);
+        false
+    });
+    ctx.request_repaint();
+    ctx.data_mut(|d| d.insert_temp(id, fired));
 }
 
 /// rekordbox's CFX choices (its `CFX_MULTI_SINGLE`, `CFX_DEFAULT_USER`, `CFX_USER_ID_0`,
@@ -4520,6 +4737,43 @@ mod tests {
 }
 
 #[test]
+fn key_sync_takes_the_nearest_compatible_key() {
+    let k = |c: &str| rekordcraft_core::key::parse_key(c).unwrap();
+    // Seen in rekordbox 7 with 1B on the master deck.
+    assert_eq!(key_sync_shift(k("5A"), k("1B")), Some(1), "5A goes to 12A");
+    assert_eq!(key_sync_shift(k("7A"), k("1B")), Some(1), "7A goes to 2A, up on a tie");
+    assert_eq!(key_sync_shift(k("12A"), k("1B")), Some(0), "already compatible");
+    assert!(keys_compatible(k("2A"), k("1B")) && keys_compatible(k("12A"), k("1B")) && !keys_compatible(k("5A"), k("1B")));
+}
+
+#[test]
+fn key_sync_is_one_switch_and_instant_doubles_copy_the_deck() {
+    let _guard = crate::audio::ENGINE_TEST.lock().unwrap();
+    let mut app = App::test_app();
+    app.set_key_sync(true);
+    assert!(app.perf.decks.iter().all(|d| d.key_sync));
+    let (a, b) = (app.perf.decks[0].c(), app.perf.decks[1].c());
+    e().set(&a.p.pitch_adjust, 3.0);
+    app.set_key_sync(false);
+    assert_eq!(a.p.pitch_adjust.get(), 3.0, "turning KEY SYNC off keeps the key");
+    e().set(&a.rate, 0.25);
+    e().set(&a.loop_start, 1000.0);
+    e().set(&a.loop_end, 9000.0);
+    e().set(&a.p.slip_enabled, 1.0);
+    app.perf.decks[0].pad_mode = PadMode::KeyShift;
+    app.copy_deck_state(0, 1);
+    assert_eq!((b.rate.get(), b.p.pitch_adjust.get(), b.p.slip_enabled.get()), (0.25, 3.0, 1.0));
+    assert_eq!((b.loop_start.get(), b.loop_end.get()), (1000.0, 9000.0));
+    assert!(app.perf.decks[1].pad_mode == PadMode::KeyShift);
+    for x in [&a.rate, &a.p.pitch_adjust, &a.p.slip_enabled, &b.rate, &b.p.pitch_adjust, &b.p.slip_enabled] {
+        e().set(x, 0.0);
+    }
+    for x in [&a.loop_start, &a.loop_end, &b.loop_start, &b.loop_end] {
+        e().set(x, -1.0);
+    }
+}
+
+#[test]
 fn recording_status_does_not_repeat_queued_press() {
     let _guard = crate::audio::ENGINE_TEST.lock().unwrap();
     let mut app = App::test_app();
@@ -4543,4 +4797,47 @@ fn regression_sampler_exit() {
     app.set_mode(Mode::Export);
     assert!(!e().seq.play.get_bool() && !e().seq.rec.get_bool());
     assert!(!app.perf.sampler.players[0].is_playing());
+}
+
+/// rekordbox's loop icon (a saved loop in the MEMORY list): a line from the right that turns
+/// back under itself, with an arrowhead at the top pointing left. `r` is half its width.
+pub(crate) fn loop_icon(p: &egui::Painter, c: Pos2, r: f32, color: Color32) {
+    let st = Stroke::new(r * 0.28, color);
+    let (top, bottom) = (c.y - r * 0.55, c.y + r * 0.55);
+    let turn = r * 0.55;
+    let right = c.x + r - turn;
+    let mut pts = vec![Pos2::new(c.x - r * 0.55, top), Pos2::new(right, top)];
+    pts.extend((1..=8).map(|k| {
+        let a = -std::f32::consts::FRAC_PI_2 + std::f32::consts::PI * k as f32 / 8.0;
+        Pos2::new(right + turn * a.cos(), c.y + turn * a.sin())
+    }));
+    pts.push(Pos2::new(c.x - r, bottom));
+    p.add(egui::Shape::line(pts, st));
+    let tip = Pos2::new(c.x - r, top);
+    p.add(egui::Shape::convex_polygon(vec![tip, Pos2::new(c.x - r * 0.35, top - r * 0.45), Pos2::new(c.x - r * 0.35, top + r * 0.45)], color, Stroke::NONE));
+}
+
+/// The cue mark on the jog while SLIP is on (rekordbox's yellow).
+const SLIP_CUE: Color32 = Color32::from_rgb(0xf0, 0xa8, 0x28);
+
+/// Drag-and-drop payload: a deck's title, for INSTANT DOUBLES.
+#[derive(Clone)]
+struct DragDeck(u8);
+
+/// A key's Camelot number (1–12), from its pitch class and whether it is minor.
+fn camelot_number((pc, minor): (usize, bool)) -> usize {
+    let major_pc = if minor { (pc + 3) % 12 } else { pc };
+    (7 * major_pc + 7) % 12 + 1
+}
+
+/// Keys rekordbox treats as compatible (its traffic light, and what KEY SYNC aims for): the
+/// same Camelot number or one next to it, minor or major.
+fn keys_compatible(a: (usize, bool), b: (usize, bool)) -> bool {
+    matches!((camelot_number(a) + 12 - camelot_number(b)) % 12, 0 | 1 | 11)
+}
+
+/// The KEY SYNC shift for a track in key `own` against the key `target`: the smallest one
+/// (−6…+6, up first on a tie) that makes the keys compatible.
+fn key_sync_shift(own: (usize, bool), target: (usize, bool)) -> Option<i32> {
+    (0..=6).flat_map(|m| if m == 0 { vec![0] } else { vec![m, -m] }).find(|&s| keys_compatible(((own.0 as i32 + s).rem_euclid(12) as usize, own.1), target))
 }

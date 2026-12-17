@@ -258,13 +258,15 @@ impl App {
 
     /// rekordbox's INSTANT DOUBLES: deck `n` gets deck `from`'s track, at its position and
     /// playing if it plays.
-    fn instant_double(&mut self, n: u8, from: u8) {
+    pub(crate) fn instant_double(&mut self, n: u8, from: u8) {
         let decks = if self.perf_four() { 4 } else { 2 };
         if n == from || n == 0 || from == 0 || n > decks || from > decks {
             return;
         }
         let (i, src) = (usize::from(n - 1), usize::from(from - 1));
         let Some(id) = self.perf.decks[src].track else { return };
+        // rekordbox turns KEY SYNC off for every deck.
+        self.set_key_sync(false);
         self.perf_load(n, id);
         if self.perf.decks[i].track == Some(id) {
             self.perf.decks[i].clone_from = Some(src);

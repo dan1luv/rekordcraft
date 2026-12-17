@@ -43,8 +43,8 @@
 **MEMORY CUE** (`djplay::MemoryCuePanel`, `MemoryCueTab`, `MemoryCueComp`): пункт меню режима пэдов
 («select the Pad/Memory Cue/Grid panel»); вместо пэдов список memory cue и memory loop трека, по четыре
 строки (`MemoryCuePanel1…4`) с полосой прокрутки. В строке: время (`lblCueTime`), комментарий («Add comments
-to the memory cue (loop)»), «Call Memory Cue(Loop)», «Delete Memory Cue(Loop)»; ещё есть «Set Active Loop» и цвет
-(«No Color») — их в rekordcraft нет. Кнопки «Set Memory Cue(Loop)», «Call Previous / Next Memory Cue».
+to the memory cue (loop)»), «Call Memory Cue(Loop)», «Delete Memory Cue(Loop)»; ещё есть «Set Active Loop» (у нас есть:
+значок петли после времени) и цвет («No Color») — цвета в rekordcraft нет. Кнопки «Set Memory Cue(Loop)», «Call Previous / Next Memory Cue».
 Настройка «Memory Cue Call Lock. Not available during playback» (`DeckMemoryCueCallLock`) — тоже нет.
 
 ## Чего в rekordcraft нет (по классам djplay)
@@ -74,7 +74,7 @@ error. Beat Sync is not available in Oneshot mode.»); GAIN слота и BPM с
 («Only available for Oneshot mode»), /2, x2. Подсказки — строки `Play mode (Oneshot):`, `Play mode (Loop):`,
 `Gate mode:`, `Master Tempo:`, `Slot Sync:`, `Adjustment of playback start point:`, `Sampler Quantize:` («Quantize
 On/Off button for the sampler deck.»); значки `samplerSlot_btnOneShot/Loop/GateMode_on/off.svg`.
-В rekordcraft: всё это, кроме GAIN слота и сдвига старта («not ready yet»). Loop — управление `repeat` деки
+В rekordcraft: всё это, кроме сдвига старта («not ready yet»); цвет кнопки слота — правым кликом (Reset и палитра 4 × 4). Loop — управление `repeat` деки
 (в конце дорожки дальше с начала). Q — `[SamplerSequencer] quantize`: слот стартует на следующей доле
 секвенсора, если он играет, иначе ведущей (или играющей) деки; блок движка режется на этой доле, так что
 старт точен до кадра; без играющей доли — сразу. Тот же Q квантует запись секвенсора.
