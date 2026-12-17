@@ -466,7 +466,12 @@ impl App {
     }
 
     /// The controller's browse cursor: a blue frame on its tree row, scrolled into view.
+    /// A click with the mouse moves it too: the knob and the mouse share one cursor, as in
+    /// rekordbox.
     fn mark_cursor(&mut self, ui: &egui::Ui, resp: &egui::Response, item: TreeItem) {
+        if resp.clicked() {
+            self.ctl.tree_cursor = Some(item);
+        }
         if !self.ctl.tree_focus || self.ctl.tree_cursor != Some(item) {
             return;
         }
