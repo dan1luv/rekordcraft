@@ -349,6 +349,7 @@ impl App {
             match a {
                 DevAction::Click(path, cmd, shift) => {
                     self.device_cache(&root).cursor = Some(path.clone());
+                    self.ctl.tree_focus = false;
                     if shift {
                         let anchor = self.device_selection.iter().filter_map(|s| paths.iter().position(|p| p == s)).min();
                         let to = paths.iter().position(|p| *p == path);

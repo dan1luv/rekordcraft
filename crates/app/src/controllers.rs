@@ -416,6 +416,16 @@ impl App {
         }
     }
 
+    /// Whether a tree row opens and closes (a folder, the Playlists row, a drive's rows that
+    /// hold others) rather than opening in the track list.
+    pub(crate) fn tree_item_folds(&self, item: TreeItem) -> bool {
+        match item {
+            TreeItem::Playlists | TreeItem::DevToggle(..) => true,
+            TreeItem::Node(n) => self.lib.playlists.iter().any(|p| p.id == n && p.is_folder),
+            TreeItem::All | TreeItem::DevNode(..) => false,
+        }
+    }
+
     /// Open or close the folder (or the Playlists row) under the tree cursor; false when the
     /// cursor is not on one.
     fn toggle_tree_item(&mut self) -> bool {

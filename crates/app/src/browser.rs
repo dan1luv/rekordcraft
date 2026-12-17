@@ -1708,6 +1708,8 @@ impl App {
         let sel = self.selected_ids(rows);
         match a {
             RowAction::Click { id, cmd, shift } => {
+                // A click on a track is the knob's press into the list: the knob browses the tracks.
+                self.ctl.tree_focus = false;
                 if shift {
                     if let (Some(a), Some(b)) = (
                         self.anchor.and_then(|a| rows.iter().position(|r| *r == a)),
