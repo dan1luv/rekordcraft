@@ -559,8 +559,8 @@ fn key_order(key: &str) -> (u8, u8, String) {
     }
 }
 
-/// A cell of the track list being edited in place, as rekordbox lets one: double-click a cell
-/// and keep the pointer on it a moment, and its text can be typed over.
+/// A cell of the track list being edited in place, as rekordbox lets one: with the track
+/// selected, one click on one of its cells and the cell's text can be typed over.
 pub struct InlineEdit {
     pub id: u32,
     pub col: Col,
@@ -577,9 +577,9 @@ impl Col {
     }
 }
 
-/// How long the pointer stays on a double-clicked cell before the cell opens for editing; when
-/// it leaves sooner, the double-click loads the track as usual.
-const INLINE_EDIT_DELAY: f64 = 1.0;
+/// How long after the click on a selected track's cell the cell opens: just past a
+/// double-click's reach (egui's is 0.3 s), so a double-click still loads the track instead.
+const INLINE_EDIT_DELAY: f64 = 0.32;
 
 /// Track information being edited in the Info window.
 pub struct TrackEdit {
@@ -1377,16 +1377,18 @@ impl App {
                                 .show(|ui| ui.label(label));
                         }
                         if resp.double_clicked() {
-                            // On a cell that can be edited, the double-click waits: the pointer
-                            // kept on the cell opens it for editing, moved away loads the track.
-                            let at = resp.interact_pointer_pos();
-                            let cell = at.and_then(|p| row_cells.iter().find(|(c, r)| c.editable() && r.contains(p)).copied());
-                            match cell {
-                                Some((c, r)) => pending.set(Some((id, c, now, r))),
-                                None => actions.push(RowAction::Load(id)),
-                            }
+                            pending.set(None);
+                            actions.push(RowAction::Load(id));
                         } else if resp.clicked() {
                             let m = resp.ctx.input(|i| i.modifiers);
+                            // One click on a cell of the track already selected (alone) opens it
+                            // for editing, as rekordbox does, once a double-click is ruled out.
+                            let only = this.selection.len() == 1 && this.selection.contains(&id);
+                            let at = resp.interact_pointer_pos();
+                            let cell = at.and_then(|p| row_cells.iter().find(|(c, r)| c.editable() && r.contains(p)).copied());
+                            if let (true, false, false, Some((c, r))) = (only, m.command, m.shift, cell) {
+                                pending.set(Some((id, c, now, r)));
+                            }
                             actions.push(RowAction::Click { id, cmd: m.command, shift: m.shift });
                         } else if resp.secondary_clicked() && !this.selection.contains(&id) {
                             actions.push(RowAction::Click { id, cmd: false, shift: false });
@@ -1404,12 +1406,9 @@ impl App {
         }
         self.inline_edit = inline;
         self.inline_pending = pending.get();
-        if let Some((id, col, at, cell)) = self.inline_pending {
-            let on_cell = ui.ctx().pointer_hover_pos().is_some_and(|p| cell.contains(p));
-            if !on_cell {
-                // The pointer left the cell: an ordinary double-click, which loads the track.
+        if let Some((id, col, at, _)) = self.inline_pending {
+            if !(self.selection.len() == 1 && self.selection.contains(&id)) {
                 self.inline_pending = None;
-                self.load_into_deck(id);
             } else if now - at >= INLINE_EDIT_DELAY {
                 self.inline_pending = None;
                 let text = self.lib.track(id).map(|t| match col {
