@@ -640,6 +640,7 @@ impl App {
         let x0 = side.left() + st.margin;
         let x1 = side.right() - st.margin - 1.0;
         let mut delete: Option<Cue> = None;
+        let mut edit: Option<u32> = None;
         let mut active: Option<Cue> = None;
         match self.deck.side_tab {
             SideTab::Memory | SideTab::HotCue => {
@@ -708,15 +709,27 @@ impl App {
                         ("Time", crate::format_time(t.duration_s)),
                         ("Rating", "★".repeat(t.rating as usize)),
                         ("Comment", t.comment.clone()),
+                        ("My Tag", t.tags.iter().filter_map(|id| self.lib.tag_name(*id)).collect::<Vec<_>>().join(", ")),
                     ];
+                    let n = lines.len();
                     for (i, (k, val)) in lines.into_iter().enumerate() {
                         let y = list_y + i as f32 * row_h + row_h / 2.0;
                         ui.painter().text(egui::pos2(x0 + 4.0, y), egui::Align2::LEFT_CENTER, k, egui::FontId::proportional(10.0), theme::DIM);
                         let clip = egui::Rect::from_min_max(egui::pos2(x0 + 56.0, y - 8.0), egui::pos2(x1, y + 8.0));
                         ui.painter().with_clip_rect(clip).text(egui::pos2(x0 + 56.0, y), egui::Align2::LEFT_CENTER, val, egui::FontId::proportional(11.0), Color32::WHITE);
                     }
+                    // Edit opens Track Information for the loaded track: its tags, rating,
+                    // colour and My Tags.
+                    let y = list_y + n as f32 * row_h + 4.0;
+                    let r = egui::Rect::from_min_size(egui::pos2(x0 + 4.0, y), egui::vec2(60.0, row_h.max(16.0)));
+                    if ui.put(r, egui::Button::new(RichText::new("Edit…").size(11.0))).on_hover_text("Track Information: tags, rating, colour, My Tag").clicked() {
+                        edit = Some(t.id);
+                    }
                 }
             }
+        }
+        if let Some(id) = edit {
+            self.open_editor(vec![id]);
         }
         if let Some(d) = delete {
             if let Some(cues) = self.deck_cues_mut() {

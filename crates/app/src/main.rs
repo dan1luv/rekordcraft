@@ -778,6 +778,10 @@ pub struct App {
     renaming: Option<(u32, String)>,
     rename_needs_focus: bool,
     editing: Option<browser::TrackEdit>,
+    /// A cell of the track list edited in place, and one about to open (track, column, when
+    /// it was clicked).
+    inline_edit: Option<browser::InlineEdit>,
+    inline_pending: Option<(u32, browser::Col, f64)>,
     confirm: Option<Confirm>,
     status: String,
     player: audio::Player,
@@ -987,6 +991,8 @@ impl App {
             renaming: None,
             rename_needs_focus: false,
             editing: None,
+            inline_edit: None,
+            inline_pending: None,
             confirm: None,
             status,
             player,
