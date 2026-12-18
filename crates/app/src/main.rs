@@ -781,7 +781,7 @@ pub struct App {
     /// A cell of the track list edited in place, and one about to open (track, column, when
     /// it was clicked).
     inline_edit: Option<browser::InlineEdit>,
-    inline_pending: Option<(u32, browser::Col, f64)>,
+    inline_pending: Option<(u32, browser::Col, f64, egui::Rect)>,
     confirm: Option<Confirm>,
     status: String,
     player: audio::Player,
