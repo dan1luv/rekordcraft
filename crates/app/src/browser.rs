@@ -566,6 +566,8 @@ pub struct InlineEdit {
     pub col: Col,
     pub text: String,
     focused: bool,
+    /// When the click that opened it came (a second press soon after is a double-click).
+    opened: f64,
     /// Finished: kept (`Some(true)`) or dropped.
     done: Option<bool>,
 }
@@ -577,9 +579,9 @@ impl Col {
     }
 }
 
-/// How long after the click on a selected track's cell the cell opens. A second press before
-/// then (a double-click on its way, which loads the track) calls it off.
-const INLINE_EDIT_DELAY: f64 = 0.2;
+/// A second press this soon after the click that opened a cell makes the two a double-click:
+/// the edit is dropped and the track loads, as a double-click does.
+const DOUBLE_CLICK_S: f64 = 0.3;
 
 /// Track information being edited in the Info window.
 pub struct TrackEdit {
@@ -1414,7 +1416,8 @@ impl App {
             let pressed = ui.ctx().input(|i| i.pointer.press_start_time()).is_some_and(|t| t > at);
             if pressed || !(self.selection.len() == 1 && self.selection.contains(&id)) {
                 self.inline_pending = None;
-            } else if now - at >= INLINE_EDIT_DELAY {
+            } else {
+                // The cell opens at once, on the click.
                 self.inline_pending = None;
                 let text = self.lib.track(id).map(|t| match col {
                     Col::Key => t.key.clone(),
@@ -1423,10 +1426,18 @@ impl App {
                     c => c.text(t, self),
                 });
                 if let Some(text) = text {
-                    self.inline_edit = Some(InlineEdit { id, col, text, focused: false, done: None });
+                    self.inline_edit = Some(InlineEdit { id, col, text, focused: false, opened: at, done: None });
                 }
+            }
+        }
+        // A second press soon after the click that opened the cell: it was a double-click.
+        if let Some(ie) = self.inline_edit.as_ref().filter(|e| now - e.opened < DOUBLE_CLICK_S) {
+            let (id, opened) = (ie.id, ie.opened);
+            if ui.ctx().input(|i| i.pointer.press_start_time()).is_some_and(|t| t > opened) {
+                self.inline_edit = None;
+                self.load_into_deck(id);
             } else {
-                ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(INLINE_EDIT_DELAY - (now - at)));
+                ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(DOUBLE_CLICK_S));
             }
         }
 
@@ -3156,7 +3167,7 @@ fn a_cell_edited_in_place_goes_in_as_a_track_edit() {
     app.lib = rekordcraft_core::library::Library::open(dir.path()).unwrap();
     app.prefs.settings.write_tags = false;
     let id = app.lib.add_track(Track { title: "Old".into(), year: 2020, ..Default::default() });
-    let edit = |col, text: &str, keep| (InlineEdit { id, col, text: text.into(), focused: true, done: Some(keep) }, keep);
+    let edit = |col, text: &str, keep| (InlineEdit { id, col, text: text.into(), focused: true, opened: 0.0, done: Some(keep) }, keep);
     let (ie, keep) = edit(Col::Title, "New", true);
     app.finish_inline_edit(ie, keep);
     assert_eq!(app.lib.track(id).unwrap().title, "New");
@@ -3179,7 +3190,7 @@ fn a_bpm_typed_in_the_list_retimes_the_grid_from_its_first_beat() {
     a.regrid(250.0, 120.0);
     a.beats[0].number = 3;
     app.lib.store_analysis(id, &a).unwrap();
-    let typed = |app: &mut App, v: &str| app.finish_inline_edit(InlineEdit { id, col: Col::Bpm, text: v.into(), focused: true, done: Some(true) }, true);
+    let typed = |app: &mut App, v: &str| app.finish_inline_edit(InlineEdit { id, col: Col::Bpm, text: v.into(), focused: true, opened: 0.0, done: Some(true) }, true);
     typed(&mut app, "125");
     let b = app.lib.load_analysis(id).unwrap();
     assert_eq!((b.beats[0].time_ms, b.beats[0].number, b.beats[0].tempo), (250, 3, 12500), "from the first beat, numbered as it was");
