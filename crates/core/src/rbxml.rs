@@ -314,7 +314,7 @@ impl Library {
     /// analysis exists (see `take_imported_grid`).
     pub fn import_rekordbox(&mut self, rb: &RbCollection) -> ImportReport {
         let mut report = ImportReport::default();
-        let by_key = self.import_rb_tracks(rb, &mut report, false);
+        let by_key = self.import_rb_tracks(rb, &mut report, false, None);
         if let Some(old) = self.rekordbox_import_folder().map(|p| p.id) {
             self.delete_node(old);
         }
@@ -342,19 +342,27 @@ impl Library {
     /// is rewritten only when rekordbox's beat grid for it changed. The folder an XML import
     /// made (the same playlists, from before) is replaced.
     pub fn sync_rekordbox(&mut self, rb: &RbCollection) -> ImportReport {
+        let base = self.rekordbox_base.take();
+        let theirs = crate::rbsync::Base::from_rb(rb);
         let mut report = ImportReport::default();
-        let by_key = self.import_rb_tracks(rb, &mut report, true);
+        let by_key = self.import_rb_tracks(rb, &mut report, true, base.as_ref());
         if let Some(old) = self.rekordbox_import_folder().map(|p| p.id) {
             self.delete_node(old);
             self.rekordbox_import_folder_id = None;
         }
-        let mut order: Vec<u32> = Vec::new();
+        let mut seen: Vec<u32> = Vec::new();
+        let mut adopt: HashSet<u32> = HashSet::new();
         for n in &rb.playlists {
-            report.playlists += self.sync_rb_node(n, 0, &by_key, &mut order);
+            report.playlists += self.sync_rb_node(n, 0, &by_key, &theirs, base.as_ref(), &mut seen, &mut adopt);
         }
         // Gone from rekordbox: removed; what the user put inside such a folder moves up.
-        let keep: HashSet<u32> = order.iter().copied().collect();
-        let gone: Vec<u32> = self.playlists.iter().filter(|p| p.rekordbox_id.is_some() && !keep.contains(&p.id)).map(|p| p.id).collect();
+        let keep: HashSet<u32> = seen.iter().copied().collect();
+        let gone: Vec<u32> = self
+            .playlists
+            .iter()
+            .filter(|p| p.rekordbox_id.as_ref().is_some_and(|rb| !theirs.playlists.contains_key(rb)) && !keep.contains(&p.id))
+            .map(|p| p.id)
+            .collect();
         for g in &gone {
             let up = self.playlists.iter().find(|p| p.id == *g).map(|p| p.parent).unwrap_or(0);
             for p in self.playlists.iter_mut().filter(|p| p.parent == *g && p.rekordbox_id.is_none()) {
@@ -364,38 +372,72 @@ impl Library {
         for g in gone {
             self.delete_node(g);
         }
-        // rekordbox's order (the tree shows children in list order), then rekordcraft's own.
-        let pos: HashMap<u32, usize> = order.iter().enumerate().map(|(i, id)| (*id, i)).collect();
-        self.playlists.sort_by_key(|p| pos.get(&p.id).copied().unwrap_or(usize::MAX));
+        // Where rekordbox's order changed, its children take rekordbox's order (the tree shows
+        // children in list order); rekordcraft's own ones there follow them.
+        for parent in adopt {
+            let slots: Vec<usize> = self.playlists.iter().enumerate().filter(|(_, p)| p.parent == parent).map(|(i, _)| i).collect();
+            let mut kids: Vec<crate::library::Playlist> = slots.iter().map(|i| self.playlists[*i].clone()).collect();
+            kids.sort_by_key(|p| p.rekordbox_id.as_ref().and_then(|rb| theirs.playlists.get(rb)).map_or(usize::MAX, |n| n.index));
+            for (slot, p) in slots.into_iter().zip(kids) {
+                self.playlists[slot] = p;
+            }
+        }
+        self.rekordbox_base = Some(theirs);
         report
     }
 
-    fn sync_rb_node(&mut self, n: &RbNode, parent: u32, by_key: &HashMap<String, u32>, order: &mut Vec<u32>) -> usize {
+    /// One node of rekordbox's tree. What rekordbox changed since the two last agreed (or
+    /// everything, the first time) is taken; what it did not change keeps this library's
+    /// version, which is written back later. A node deleted here that rekordbox did not change
+    /// stays deleted.
+    #[allow(clippy::too_many_arguments)]
+    fn sync_rb_node(
+        &mut self,
+        n: &RbNode,
+        parent: u32,
+        by_key: &HashMap<String, u32>,
+        theirs: &crate::rbsync::Base,
+        base: Option<&crate::rbsync::Base>,
+        seen: &mut Vec<u32>,
+        adopt: &mut HashSet<u32>,
+    ) -> usize {
+        let rb_state = theirs.playlists.get(&n.id);
+        let was = base.and_then(|b| b.playlists.get(&n.id));
+        let placed_there = was.is_none() || was.map(|w| (&w.name, &w.parent, w.index, w.folder)) != rb_state.map(|r| (&r.name, &r.parent, r.index, r.folder));
+        let tracks_there = was.is_none() || was.map(|w| &w.tracks) != rb_state.map(|r| &r.tracks);
         let found = self.playlists.iter().find(|p| p.rekordbox_id.as_deref() == Some(n.id.as_str()) && !n.id.is_empty()).map(|p| p.id);
         let id = match found {
             Some(id) => {
-                if let Some(p) = self.playlist_mut(id) {
-                    p.name = n.name.clone();
-                    p.parent = parent;
-                    p.is_folder = n.folder;
+                if placed_there {
+                    if let Some(p) = self.playlist_mut(id) {
+                        p.name = n.name.clone();
+                        p.parent = parent;
+                        p.is_folder = n.folder;
+                    }
+                    adopt.insert(parent);
                 }
                 id
             }
+            // Deleted here, unchanged there: the deletion is written to rekordbox later.
+            None if was.is_some() && !placed_there && !tracks_there => return 0,
             None => {
                 let id = self.create_node(&n.name, parent, n.folder);
                 if let Some(p) = self.playlist_mut(id) {
                     p.rekordbox_id = Some(n.id.clone());
                 }
+                adopt.insert(parent);
                 id
             }
         };
-        order.push(id);
+        seen.push(id);
         if n.folder {
-            return n.children.iter().map(|c| self.sync_rb_node(c, id, by_key, order)).sum();
+            return n.children.iter().map(|c| self.sync_rb_node(c, id, by_key, theirs, base, seen, adopt)).sum();
         }
-        let ids: Vec<u32> = n.keys.iter().filter_map(|k| by_key.get(k)).copied().collect();
-        if let Some(p) = self.playlist_mut(id) {
-            p.track_ids = ids;
+        if tracks_there || found.is_none() {
+            let ids: Vec<u32> = n.keys.iter().filter_map(|k| by_key.get(k)).copied().collect();
+            if let Some(p) = self.playlist_mut(id) {
+                p.track_ids = ids;
+            }
         }
         1
     }
@@ -403,7 +445,9 @@ impl Library {
     /// Bring the collection's tracks in (new files added, known ones take rekordbox's data);
     /// returns rekordbox's track keys mapped to ids here. `grids_once`: take a track's beat
     /// grid only when it differs from the one taken last time.
-    fn import_rb_tracks(&mut self, rb: &RbCollection, report: &mut ImportReport, grids_once: bool) -> HashMap<String, u32> {
+    /// `base` (a sync): a track's rating, colour and comment changed here and not in rekordbox
+    /// since the two last agreed stay as they are here.
+    fn import_rb_tracks(&mut self, rb: &RbCollection, report: &mut ImportReport, grids_once: bool, base: Option<&crate::rbsync::Base>) -> HashMap<String, u32> {
         let mut by_key: HashMap<String, u32> = HashMap::new();
         let mut by_path: HashMap<PathBuf, u32> = self.tracks.iter().map(|t| (t.path.clone(), t.id)).collect();
         for x in &rb.tracks {
@@ -430,8 +474,20 @@ impl Library {
             };
             let grid_hash = grid_hash(&x.grid);
             let same_grid = grids_once && self.rekordbox_grids.get(&id) == Some(&grid_hash);
+            let unchanged_there = base.and_then(|b| b.tracks.get(&x.id)) == Some(&crate::rbsync::TrackFields::of_rb(x));
             if let Some(t) = self.track_mut(id) {
+                let ours = (t.rating, t.color, t.comment.clone());
                 apply(t, x);
+                // Synced both ways, so taken as rekordbox has it, an empty comment too.
+                if grids_once {
+                    t.comment = x.comment.clone();
+                }
+                if unchanged_there {
+                    (t.rating, t.color, t.comment) = ours;
+                }
+                if grids_once {
+                    t.rekordbox_id = Some(x.id.clone());
+                }
                 if same_grid {
                     t.imported_grid.clear();
                 }

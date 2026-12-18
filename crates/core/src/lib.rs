@@ -16,6 +16,7 @@ pub mod onelib;
 pub mod pdb;
 pub mod phrase;
 pub mod rbbrowse;
+pub mod rbsync;
 pub mod rbxml;
 pub mod smart;
 pub mod tags;

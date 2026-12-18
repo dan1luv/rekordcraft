@@ -12,7 +12,7 @@
 //! [`crate::library::Library::sync_rekordbox`] mirrors what is read here; the app does that at
 //! start and whenever [`signature`] changes, so rekordbox's playlists simply show up.
 //!
-//! The library is only read: `master.db` and its `-wal`/`-shm` files are copied to a temporary
+//! Reading never touches rekordbox's files (writing back is [`crate::rbsync`]): `master.db` and its `-wal`/`-shm` files are copied to a temporary
 //! folder and the copy is opened read-only, so rekordbox may stay open and nothing of its
 //! library can change.
 

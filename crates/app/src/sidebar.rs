@@ -404,10 +404,8 @@ impl App {
     }
 
     fn flatten(&self, ctx: &egui::Context, parent: u32, depth: usize, out: &mut Vec<Node>) {
-        let mut kids = self.lib.children(parent);
-        // Folders first, then playlists, each in creation order (rekordbox keeps manual order;
-        // this keeps it stable and predictable).
-        kids.sort_by_key(|p| !p.is_folder);
+        // In list order, as rekordbox shows its tree (its `Seq`): folders and playlists mixed.
+        let kids = self.lib.children(parent);
         for p in kids {
             let open = ctx.data_mut(|d| *d.get_persisted_mut_or(open_id(p.id), true));
             let count = if p.is_folder { self.lib.children(p.id).len() } else { p.track_ids.len() };
@@ -553,7 +551,7 @@ impl App {
                     }
                     Section::RekordboxXml => {
                         if tree_row_ex(ui, 0, None, "Read rekordbox library now", None, false, Sense::click())
-                            .on_hover_text("rekordbox's tracks and playlists show up by themselves and follow rekordbox's changes (Preferences › Advanced › rekordbox library). This reads it again now. rekordbox's library is only read; it may stay open.")
+                            .on_hover_text("rekordbox's tracks and playlists show up by themselves and follow rekordbox's changes, and changes made here go back to rekordbox while it is closed (Preferences › Advanced › rekordbox library). This reads it again now.")
                             .clicked()
                         {
                             self.import_rekordbox_library();

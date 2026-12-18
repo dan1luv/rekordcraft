@@ -400,6 +400,9 @@ pub struct Settings {
     /// Advanced › rekordbox library: take rekordbox's browse settings (the track list's
     /// columns, their order and widths, its sort, the tree's width) when rekordbox changed them.
     pub rekordbox_browse: bool,
+    /// Advanced › rekordbox library: write changes made here (ratings, colours, comments,
+    /// playlists and folders) into rekordbox's library, while rekordbox is closed.
+    pub rekordbox_write: bool,
     // Advanced
     pub rekordbox_xml: Option<PathBuf>,
     pub color_names: Vec<String>,
@@ -464,6 +467,7 @@ impl Default for Settings {
             auto_import_history: false,
             rekordbox_library: true,
             rekordbox_browse: true,
+            rekordbox_write: true,
             rekordbox_xml: None,
             color_names: ["Pink", "Red", "Orange", "Yellow", "Green", "Aqua", "Blue", "Purple"].iter().map(|s| s.to_string()).collect(),
             tag_list_remove_on_load: false,
@@ -794,6 +798,12 @@ pub struct App {
     last_device_scan: f64,
     /// rekordbox's library is being read on a thread.
     rekordbox_reading: bool,
+    /// Changes are being written into rekordbox's library on a thread.
+    rekordbox_writing: bool,
+    /// rekordbox's library was copied aside before this session's first write.
+    rekordbox_backed_up: bool,
+    /// Said that changes wait for rekordbox to close (said once while they wait).
+    rekordbox_wait_said: bool,
     ctl: controllers::Ctl,
     /// My Tag filter: tracks must carry all of these.
     tag_filter: BTreeSet<u32>,
@@ -984,6 +994,9 @@ impl App {
             prefs,
             last_device_scan: 0.0,
             rekordbox_reading: false,
+            rekordbox_writing: false,
+            rekordbox_backed_up: false,
+            rekordbox_wait_said: false,
             ctl: controllers::Ctl::default(),
             tag_filter: BTreeSet::new(),
             attr_edit: None,
@@ -1222,10 +1235,54 @@ impl App {
             return;
         };
         if !now && self.lib.rekordbox_synced.as_deref() == Some(rekordcraft_core::masterdb::signature(&loc).as_str()) {
+            // rekordbox's side is as last read: write what was changed here, if anything.
+            self.write_rekordbox(loc);
+            return;
+        }
+        if self.rekordbox_writing {
             return;
         }
         self.rekordbox_reading = true;
         self.jobs.rekordbox_read(loc);
+    }
+
+    /// Changes made here go into rekordbox's library on a thread, while rekordbox is closed
+    /// (`rbsync::write`); the first write of a session copies rekordbox's library aside.
+    fn write_rekordbox(&mut self, loc: rekordcraft_core::masterdb::Location) {
+        if self.rekordbox_writing || !self.prefs.settings.rekordbox_write {
+            return;
+        }
+        let Some(wanted) = self.lib.rekordbox_changes() else {
+            self.rekordbox_wait_said = false;
+            return;
+        };
+        let Some(base) = self.lib.rekordbox_base.clone() else { return };
+        let backup = (!self.rekordbox_backed_up).then(|| Library::default_root().join("backups").join("rekordbox"));
+        self.rekordbox_writing = true;
+        self.jobs.rekordbox_write(loc, wanted, base, backup);
+    }
+
+    fn rekordbox_written(&mut self, r: Result<(rekordcraft_core::rbsync::Written, String), String>) {
+        self.rekordbox_writing = false;
+        match r {
+            Ok((w, sig)) => {
+                if w.backup.is_some() {
+                    self.rekordbox_backed_up = true;
+                }
+                self.lib.rekordbox_written(&w);
+                self.lib.rekordbox_synced = Some(sig);
+                self.rekordbox_wait_said = false;
+                self.status = format!("Saved to rekordbox's library ({} changes)", w.rows);
+                self.save();
+            }
+            Err(e) if e.contains("rekordbox is running") => {
+                if !self.rekordbox_wait_said {
+                    self.rekordbox_wait_said = true;
+                    self.status = "rekordbox is open: changes go to its library once it is closed".into();
+                }
+            }
+            Err(e) => self.status = format!("Could not write to rekordbox's library: {e}"),
+        }
     }
 
     fn rekordbox_read(&mut self, r: Result<(rekordcraft_core::rbxml::RbCollection, rekordcraft_core::masterdb::ReadNotes, String), String>) {
@@ -1402,6 +1459,7 @@ impl App {
                     }
                 }
                 Msg::RekordboxRead(r) => self.rekordbox_read(r),
+                Msg::RekordboxWritten(r) => self.rekordbox_written(r),
                 Msg::ThreeBand(_, Err(e)) => self.status = format!("3-band waveform failed: {e}"),
             }
         }

@@ -23,6 +23,8 @@ pub enum Msg {
     AppleMusicEdited(String, Result<Vec<String>, String>),
     /// rekordbox's own library, read on a thread, with the signature of its files.
     RekordboxRead(Result<(RbCollection, ReadNotes, String), String>),
+    /// Changes written into rekordbox's library, with the signature of its files after.
+    RekordboxWritten(Result<(rekordcraft_core::rbsync::Written, String), String>),
 }
 
 #[derive(Clone, Default)]
@@ -89,6 +91,16 @@ impl Jobs {
             let sig = rekordcraft_core::masterdb::signature(&loc);
             let r = rekordcraft_core::masterdb::read(&loc).map(|(rb, n)| (rb, n, sig)).map_err(|e| format!("{e:#}"));
             let _ = tx.send(Msg::RekordboxRead(r));
+            ctx.request_repaint();
+        });
+    }
+
+    /// Write this library's changes into rekordbox's (refused while rekordbox runs).
+    pub fn rekordbox_write(&self, loc: rekordcraft_core::masterdb::Location, wanted: rekordcraft_core::rbsync::Wanted, base: rekordcraft_core::rbsync::Base, backup: Option<PathBuf>) {
+        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        std::thread::spawn(move || {
+            let r = rekordcraft_core::rbsync::write(&loc, &wanted, &base, backup.as_deref()).map(|w| (w, rekordcraft_core::masterdb::signature(&loc))).map_err(|e| format!("{e:#}"));
+            let _ = tx.send(Msg::RekordboxWritten(r));
             ctx.request_repaint();
         });
     }
