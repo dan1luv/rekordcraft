@@ -21,7 +21,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::anlz::Cue;
-use crate::rbxml::{RbCollection, RbNode, RbTrack};
+use crate::rbxml::{RbCollection, RbNode, RbTagCategory, RbTrack};
 
 /// The Blowfish key rekordbox's agent wraps the passphrase with.
 const MAGIC: &[u8] = b"ZOwUlUZYqe9Rdm6j";
@@ -182,6 +182,33 @@ pub(crate) fn read_conn(c: &rusqlite::Connection, share: &Path) -> Result<(RbCol
             });
         }
     }
+    // My Tags: categories (Attribute 1 under root) and their tags (Attribute 0), by Seq.
+    let mut my_tags: Vec<RbTagCategory> = Vec::new();
+    let mut track_tags: HashMap<String, Vec<String>> = HashMap::new();
+    let has = |t: &str| c.query_row("select count(*) from sqlite_master where type = 'table' and name = ?1", [t], |r| r.get::<_, i64>(0)).unwrap_or(0) > 0;
+    if has("djmdMyTag") {
+        let mut st = c.prepare("select ID, coalesce(Name, ''), coalesce(Attribute, 0), coalesce(ParentID, ''), coalesce(Seq, 0) from djmdMyTag where coalesce(rb_local_deleted, 0) = 0 order by Seq, ID")?;
+        let rows: Vec<(String, String, i64, String)> = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<rusqlite::Result<_>>()?;
+        for (id, name, attr, parent) in &rows {
+            if *attr == 1 && parent == "root" {
+                my_tags.push(RbTagCategory { id: id.clone(), name: name.clone(), tags: Vec::new() });
+            }
+        }
+        for (id, name, attr, parent) in &rows {
+            if *attr == 0 {
+                if let Some(cat) = my_tags.iter_mut().find(|c| &c.id == parent) {
+                    cat.tags.push((id.clone(), name.clone()));
+                }
+            }
+        }
+        if has("djmdSongMyTag") {
+            let mut st = c.prepare("select ContentID, MyTagID from djmdSongMyTag where coalesce(rb_local_deleted, 0) = 0")?;
+            let mut rows = st.query([])?;
+            while let Some(r) = rows.next()? {
+                track_tags.entry(r.get(0)?).or_default().push(r.get(1)?);
+            }
+        }
+    }
     let mut tracks = Vec::new();
     {
         let mut st = c.prepare(
@@ -226,6 +253,7 @@ pub(crate) fn read_conn(c: &rusqlite::Connection, share: &Path) -> Result<(RbCol
                 date_added: s(r, 18)?,
                 grid,
                 cues: cues.remove(&id).unwrap_or_default(),
+                my_tags: track_tags.remove(&id).unwrap_or_default(),
                 id,
             });
         }
@@ -267,7 +295,7 @@ pub(crate) fn read_conn(c: &rusqlite::Connection, share: &Path) -> Result<(RbCol
         out
     }
     let playlists = children("root", &nodes, &mut entries, &mut notes);
-    Ok((RbCollection { tracks, playlists }, notes))
+    Ok((RbCollection { tracks, playlists, my_tags }, notes))
 }
 
 /// The beat grid of a track's analysis file (`AnalysisDataPath` is under `share`).

@@ -176,6 +176,9 @@ pub struct HistoryList {
 pub struct MyTag {
     pub id: u32,
     pub name: String,
+    /// The tag of rekordbox's own library this one is (its `djmdMyTag` id).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rekordbox_id: Option<String>,
 }
 
 /// A My Tag category ("column"). There are always four; they can be renamed.
@@ -184,10 +187,13 @@ pub struct TagCategory {
     pub id: u32,
     pub name: String,
     pub tags: Vec<MyTag>,
+    /// The category of rekordbox's own library this one is (its `djmdMyTag` id).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rekordbox_id: Option<String>,
 }
 
 /// Starting categories and tags, the same set a fresh rekordbox collection has.
-fn default_my_tags() -> Vec<TagCategory> {
+pub(crate) fn default_my_tags() -> Vec<TagCategory> {
     let cats: [(&str, &[&str]); 4] = [
         ("Genre", &["Acid House", "Deep House", "Techno", "Nu Disco", "Electro House", "Bass Music", "Trap"]),
         ("Components", &["Synth", "Vocal", "Beat", "Sub Bass", "Percussion", "Piano", "Dark", "Upper"]),
@@ -204,9 +210,10 @@ fn default_my_tags() -> Vec<TagCategory> {
                 .iter()
                 .map(|t| {
                     next += 1;
-                    MyTag { id: next - 1, name: t.to_string() }
+                    MyTag { id: next - 1, name: t.to_string(), rekordbox_id: None }
                 })
                 .collect(),
+            rekordbox_id: None,
         })
         .collect()
 }
@@ -636,7 +643,7 @@ impl Library {
     pub fn add_tag(&mut self, category: u32, name: &str) -> u32 {
         let id = self.my_tags.iter().flat_map(|c| &c.tags).map(|t| t.id).max().unwrap_or(0) + 1;
         if let Some(c) = self.my_tags.iter_mut().find(|c| c.id == category) {
-            c.tags.push(MyTag { id, name: name.to_string() });
+            c.tags.push(MyTag { id, name: name.to_string(), rekordbox_id: None });
         }
         id
     }
