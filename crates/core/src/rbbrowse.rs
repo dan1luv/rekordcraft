@@ -60,6 +60,40 @@ pub fn settings_dir() -> Option<PathBuf> {
     dir.is_dir().then_some(dir)
 }
 
+/// rekordbox's Auto Cue Level choices, in its Preferences' order (`AutoCueLeveldB` is the
+/// index): eight levels in dB, then MEMORY.
+pub const AUTO_CUE_LEVELS: [i8; 8] = [-36, -42, -48, -54, -60, -66, -72, -78];
+/// `AutoCueLeveldB` for MEMORY.
+pub const AUTO_CUE_MEMORY: u8 = 8;
+
+/// rekordbox's Auto Cue settings (Preferences › Controller › Deck), from its
+/// `rekordbox3.settings`: on or off for decks 1–4, and the level's index.
+pub fn auto_cue() -> Option<([bool; 4], u8)> {
+    parse_auto_cue(&std::fs::read_to_string(settings_dir()?.join("rekordbox3.settings")).ok()?)
+}
+
+/// The Auto Cue settings in a `rekordbox3.settings` (`<VALUE name="…" val="…"/>` entries).
+pub fn parse_auto_cue(text: &str) -> Option<([bool; 4], u8)> {
+    let value = |name: &str| -> Option<String> {
+        let key = format!("name=\"{name}\"");
+        let at = text.find(&key)? + key.len();
+        let rest = &text[at..];
+        let v = rest.find("val=\"")? + 5;
+        let end = rest[v..].find('"')?;
+        Some(rest[v..v + end].to_owned())
+    };
+    let mut on = [true; 4];
+    let mut found = false;
+    for (i, o) in on.iter_mut().enumerate() {
+        if let Some(v) = value(&format!("AutoCueEnableDeck{}", i + 1)) {
+            *o = v != "0";
+            found = true;
+        }
+    }
+    let level = value("AutoCueLeveldB").and_then(|v| v.parse::<u8>().ok()).filter(|l| *l <= AUTO_CUE_MEMORY).unwrap_or(4);
+    found.then_some((on, level))
+}
+
 /// This computer's rekordbox layout, if there is one.
 pub fn read() -> Option<Layout> {
     let file = settings_dir()?.join("browseSetting.xml");
@@ -130,5 +164,23 @@ mod tests {
         let cols: Vec<(u32, bool, f32)> = l.columns.iter().map(|c| (c.id, c.visible, c.width)).collect();
         assert_eq!(cols, [(20, true, 30.0), (68, true, 175.0), (42, false, 80.0), (21, true, 304.0)], "the collection's header only");
         assert!(parse("<SETTINGS/>").is_none());
+    }
+
+    #[test]
+    fn reads_auto_cue_from_rekordbox_settings() {
+        let text = r#"<VALUE name="AutoCueLeveldB" val="5"/><VALUE name="AutoCueEnableDeck1" val="0"/>
+            <VALUE name="AutoCueEnableDeck2" val="1"/><VALUE name="AutoCueEnableDeck3" val="0"/><VALUE name="AutoCueEnableDeck4" val="0"/>"#;
+        assert_eq!(parse_auto_cue(text), Some(([false, true, false, false], 5)));
+        assert_eq!(parse_auto_cue("<VALUE name=\"Other\" val=\"1\"/>"), None);
+    }
+
+    #[test]
+    fn finds_where_the_sound_starts() {
+        let mut a = crate::analysis::Analysis { three_band: vec![0; 3 * 600], ..Default::default() };
+        a.three_band[3 * 150 + 1] = 2; // a whisper at 1 s
+        a.three_band[3 * 300] = 100; // loud at 2 s
+        assert_eq!(crate::analysis::first_sound_s(&a, -78.0), Some(1.0));
+        assert_eq!(crate::analysis::first_sound_s(&a, -36.0), Some(2.0));
+        assert_eq!(crate::analysis::first_sound_s(&crate::analysis::Analysis::default(), -60.0), None);
     }
 }
