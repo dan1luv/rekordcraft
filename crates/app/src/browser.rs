@@ -3113,6 +3113,9 @@ mod tests {
 #[test]
 fn a_cell_edited_in_place_goes_in_as_a_track_edit() {
     let mut app = App::test_app();
+    // A library of its own: applying an edit saves it.
+    let dir = tempfile::tempdir().unwrap();
+    app.lib = rekordcraft_core::library::Library::open(dir.path()).unwrap();
     app.prefs.settings.write_tags = false;
     let id = app.lib.add_track(Track { title: "Old".into(), year: 2020, ..Default::default() });
     let edit = |col, text: &str, keep| (InlineEdit { id, col, text: text.into(), focused: true, done: Some(keep) }, keep);
