@@ -221,7 +221,6 @@ impl App {
             });
         });
         let previous = options.base;
-        let title = options.cached_base.and_then(|id| self.lib.track(id)).map(|t| t.display_title()).unwrap_or_default();
         ui.horizontal(|ui| {
             ui.add_space(6.0);
             for (base, text, width) in [(RelatedBase::List, "LIST", 64.0), (RelatedBase::Master, "MASTER", 64.0), (RelatedBase::A, "A", 20.0)] {
@@ -231,12 +230,13 @@ impl App {
                     options.base = base;
                 }
             }
+            if !options.manual || previous != options.base {
+                options.cached_base = self.related_base(options.base);
+            }
+            let title = options.cached_base.and_then(|id| self.lib.track(id)).map(|t| t.display_title()).unwrap_or_default();
             ui.add_space((ui.available_width() * 0.3).max(0.0));
             ui.add(egui::Label::new(format!("♪ : {title}")).truncate());
         });
-        if !options.manual || previous != options.base {
-            options.cached_base = self.related_base(options.base);
-        }
         ui.horizontal(|ui| {
             view_icon(ui, ViewIcon::List, false);
             egui::ComboBox::from_id_salt("related_source").selected_text(if options.current_list { "Текущий список" } else { "Сборник" }).show_ui(ui, |ui| {
@@ -254,33 +254,57 @@ impl App {
         ui.ctx().data_mut(|d| d.insert_temp(state_id, options.clone()));
         let ids = options.cached_base.and_then(|id| self.lib.track(id)).map_or_else(Vec::new, |base| self.related_tracks(base, &options));
         let mut action = None;
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            ui.painter().rect_filled(ui.clip_rect(), 0.0, egui::Color32::BLACK);
-            for id in &ids {
-                let Some(t) = self.lib.track(*id) else { continue };
-                let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 30.0), Sense::click_and_drag());
-                let selected = self.selection.contains(id);
-                let p = ui.painter();
-                if selected {
-                    p.rect_filled(rect, 0.0, theme::ROW_SELECTED);
-                } else if resp.hovered() {
-                    p.rect_filled(rect, 0.0, egui::Color32::from_gray(0x1e));
+        ui.spacing_mut().item_spacing.y = 0.0;
+        ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+        ui.painter().rect_filled(ui.available_rect_before_wrap(), 0.0, egui::Color32::BLACK);
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, TALL_ROW_H, ids.len(), |ui, range| {
+            for i in range {
+                let id = ids[i];
+                let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), TALL_ROW_H), Sense::click_and_drag());
+                if !ui.is_rect_visible(rect) {
+                    continue;
                 }
-                let right = format!("{}  {}", format_bpm(t.bpm), self.key_display(&t.key));
-                let rw = 80.0;
-                let clip = egui::Rect::from_min_max(rect.min, egui::pos2(rect.right() - rw, rect.bottom()));
-                let pc = p.with_clip_rect(clip);
-                pc.text(rect.left_top() + egui::vec2(6.0, 3.0), egui::Align2::LEFT_TOP, t.display_title(), egui::FontId::proportional(12.0), theme::TEXT);
-                pc.text(rect.left_top() + egui::vec2(6.0, 17.0), egui::Align2::LEFT_TOP, &t.artist, egui::FontId::proportional(10.5), theme::DIM);
-                p.text(egui::pos2(rect.right() - 6.0, rect.center().y), egui::Align2::RIGHT_CENTER, right, egui::FontId::proportional(11.0), theme::KEY_MATCH);
+                let cover = self.artwork_texture(ui.ctx(), id);
+                let Some(t) = self.lib.track(id) else { continue };
+                let p = ui.painter().with_clip_rect(rect);
+                let bg = if self.selection.contains(&id) {
+                    theme::ROW_SELECTED
+                } else if resp.hovered() {
+                    egui::Color32::from_gray(0x2a)
+                } else if i % 2 == 0 {
+                    theme::ROW_EVEN
+                } else {
+                    theme::ROW_ODD
+                };
+                p.rect_filled(rect, 0.0, bg);
+                let art = egui::Rect::from_min_size(rect.min, egui::Vec2::splat(TALL_ROW_H));
+                if let Some(texture) = cover {
+                    let uv = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
+                    p.image(texture.id(), art, uv, egui::Color32::WHITE);
+                } else {
+                    p.rect_filled(art, 0.0, theme::ROW_EVEN);
+                    p.circle_filled(art.center(), 17.0, theme::ROW_ODD);
+                    p.circle_filled(art.center(), 5.0, theme::ROW_EVEN);
+                }
+
+                // Only the second line shares space with the tempo and key.
+                let x = art.right() + 5.0;
+                let top = rect.top() + 11.0;
+                let bottom = rect.top() + 29.0;
+                let font = egui::FontId::proportional(12.5);
+                let bpm = format_bpm(t.bpm).replace('.', ",");
+                let tempo = p.text(egui::pos2(rect.right() - 57.0, bottom), egui::Align2::RIGHT_CENTER, bpm, font.clone(), theme::TEXT);
+                p.text(egui::pos2(tempo.right() + 10.0, bottom), egui::Align2::LEFT_CENTER, self.key_display(&t.key), font.clone(), theme::TEXT);
+                let artist = rect.with_max_x(tempo.left() - 8.0);
+                p.with_clip_rect(artist).text(egui::pos2(x, bottom), egui::Align2::LEFT_CENTER, &t.artist, font, theme::TEXT);
+                p.text(egui::pos2(x, top), egui::Align2::LEFT_CENTER, t.display_title(), egui::FontId::proportional(14.0), theme::TEXT);
                 if resp.double_clicked() {
-                    action = Some(RowAction::Load(*id));
+                    action = Some(RowAction::Load(id));
                 } else if resp.clicked() {
-                    action = Some(RowAction::Click { id: *id, cmd: false, shift: false });
+                    action = Some(RowAction::Click { id, cmd: false, shift: false });
                 }
                 if resp.drag_started() {
-                    resp.dnd_set_drag_payload(DragTracks(vec![*id]));
+                    resp.dnd_set_drag_payload(DragTracks(vec![id]));
                 }
             }
         });
@@ -435,4 +459,37 @@ fn dragging_the_info_edge_keeps_other_panel_widths_independent() {
     }
     app.toggle_side(Some(Side::Info));
     assert!((frame(&mut app, vec![]) - after).abs() < 1.0);
+}
+
+#[test]
+fn related_rows_keep_artwork_and_two_lines_when_resized() {
+    let mut app = App::test_app();
+    app.prefs.mode = crate::perform::Mode::Export;
+    app.prefs.camelot = true;
+    app.deck.track_id = Some(1);
+    for (id, title) in [(1, "Base"), (2, "First"), (3, "Second")] {
+        app.lib.tracks.push(Track { id, title: title.into(), artist: "Artist".into(), key: "Am".into(), bpm: 122.7, ..Default::default() });
+    }
+    let ctx = egui::Context::default();
+    theme::apply(&ctx);
+    let cover = ctx.load_texture("cover", egui::ColorImage::filled([2, 2], egui::Color32::WHITE), Default::default());
+    app.artwork.insert(2, Some(cover.clone()));
+    for width in [438.0, 285.0] {
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 300.0))), ..Default::default() };
+        let mut output = ctx.run_ui(input, |ui| app.related_panel(ui));
+        output.textures_delta.clear();
+        let text = |name: &str| output.shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == name => Some((t.pos, s.clip_rect)),
+            _ => None,
+        }).unwrap_or_else(|| panic!("missing {name}"));
+        let (first, title_clip) = text("First");
+        assert_eq!(text("Second").0.y - first.y, 40.0);
+        let (artist, artist_clip) = text("Artist");
+        let (bpm, _) = text("122,70");
+        assert!(first.x >= 40.0 && first.x == artist.x && first.y < artist.y);
+        assert_eq!(artist.y, bpm.y);
+        assert!(artist_clip.right() <= bpm.x && title_clip.right() > bpm.x && text("8A").0.x > bpm.x);
+        assert!(output.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Mesh(m) if m.texture_id == cover.id())));
+        assert!(output.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Circle(c) if c.radius >= 16.0)));
+    }
 }
