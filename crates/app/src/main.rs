@@ -1244,7 +1244,8 @@ impl App {
             }
             return;
         };
-        if !now && self.lib.rekordbox_synced.as_deref() == Some(rekordcraft_core::masterdb::signature(&loc).as_str()) {
+        // A base from before cues and grids were synced: read rekordbox again first.
+        if !now && !self.lib.rekordbox_base_stale() && self.lib.rekordbox_synced.as_deref() == Some(rekordcraft_core::masterdb::signature(&loc).as_str()) {
             // rekordbox's side is as last read: write what was changed here, if anything.
             self.write_rekordbox(loc);
             return;
@@ -1267,9 +1268,9 @@ impl App {
             return;
         };
         let Some(base) = self.lib.rekordbox_base.clone() else { return };
-        let backup = (!self.rekordbox_backed_up).then(|| Library::default_root().join("backups").join("rekordbox"));
+        let backup = Library::default_root().join("backups").join("rekordbox");
         self.rekordbox_writing = true;
-        self.jobs.rekordbox_write(loc, wanted, base, backup);
+        self.jobs.rekordbox_write(loc, wanted, base, backup, !self.rekordbox_backed_up);
     }
 
     fn rekordbox_written(&mut self, r: Result<(rekordcraft_core::rbsync::Written, String), String>) {

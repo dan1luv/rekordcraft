@@ -475,9 +475,16 @@ impl Library {
             let grid_hash = grid_hash(&x.grid);
             let same_grid = grids_once && self.rekordbox_grids.get(&id) == Some(&grid_hash);
             let unchanged_there = base.and_then(|b| b.tracks.get(&x.id)) == Some(&crate::rbsync::TrackFields::of_rb(x));
+            let cues_unchanged_there = base.and_then(|b| b.cues.get(&x.id)) == Some(&crate::rbsync::cue_keys(&x.cues));
             if let Some(t) = self.track_mut(id) {
                 let ours = (t.rating, t.color, t.comment.clone());
+                let our_cues = t.cues.clone();
                 apply(t, x);
+                // Cues are synced both ways: rekordbox's as they are (none too) when it changed
+                // them, else ours.
+                if grids_once {
+                    t.cues = if cues_unchanged_there { our_cues } else { x.cues.clone() };
+                }
                 // Synced both ways, so taken as rekordbox has it, an empty comment too.
                 if grids_once {
                     t.comment = x.comment.clone();
@@ -523,7 +530,7 @@ impl Library {
 }
 
 /// A beat grid's fingerprint, to tell whether rekordbox changed it.
-fn grid_hash(grid: &[GridSection]) -> u64 {
+pub(crate) fn grid_hash(grid: &[GridSection]) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     for g in grid {

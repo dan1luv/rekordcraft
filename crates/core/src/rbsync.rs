@@ -8,9 +8,24 @@
 //! read from rekordbox, or written to it. An item that differs from it here was changed here
 //! and is written to rekordbox ([`write`]); one that differs in rekordbox was changed there and
 //! is taken from rekordbox on the next read. When both changed the same item, rekordbox's
-//! wins. Items: a track's rating, colour and comment; a playlist's or folder's name, parent and
-//! place among its siblings; a playlist's tracks and their order. Other track data (tags, cues,
-//! beat grids) is still only read from rekordbox.
+//! wins. Items: a track's rating, colour and comment, its cues (hot cues, memory cues, loops,
+//! their names, the Active Loop) and its beat grid; a playlist's or folder's name, parent and
+//! place among its siblings; a playlist's tracks and their order. Other track data (tags) is
+//! still only read from rekordbox.
+//!
+//! **Cues** live in `djmdCue` only (rbxport writes no analysis file for them). A cue whose slot,
+//! start and end are unchanged keeps its row (and its colour); others are added or deleted.
+//! New rows are shaped like rekordbox's own: a decimal id below 2³², `InFrame` = ms × 0.15
+//! (150 frames a second), `OutMsec` −1 and `OutFrame` 0 without a loop, the MPEG fields,
+//! `CueMicrosec` and `BeatLoopSize` 0, `Color` 255 on a memory cue and −1 on a hot one,
+//! `ColorTableIndex` 0 (the slot's default colour), the track's `UUID` as `ContentUUID`.
+//!
+//! **Beat grids** live in the track's analysis files under rekordbox's `share` folder: the
+//! `.DAT`'s `PQTZ` is replaced, the `.EXT`'s extended grid `PQT2` is emptied as rekordbox
+//! empties it on an edit, both files are copied aside first, and the row's `BPM` and
+//! `AnalysisUpdated` (its first character moved on by one, as rekordbox's own
+//! `modifyAnalysisUpdated` does) are set in the same transaction as the rest; if that fails,
+//! the files are put back.
 //!
 //! **How it writes**, following rbxport's `rbl-db/src/write.rs` (Copyright (C) the rbxport
 //! authors, GPL-2.0-or-later), whose row shapes were read off real libraries:
@@ -69,16 +84,53 @@ pub struct Node {
 }
 
 /// What the two libraries last agreed on, by rekordbox's ids.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Base {
     pub tracks: BTreeMap<String, TrackFields>,
     pub playlists: BTreeMap<String, Node>,
+    /// Each track's cues, in a fixed order.
+    #[serde(default)]
+    pub cues: BTreeMap<String, Vec<CueKey>>,
+    /// Each track's beat grid, as tempo sections.
+    #[serde(default)]
+    pub grids: BTreeMap<String, Vec<crate::analysis::GridSection>>,
+}
+
+/// A cue as both libraries hold it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct CueKey {
+    /// 0 a memory cue, 1.. hot cue A, B, …
+    pub hot: u32,
+    pub start_ms: u32,
+    pub end_ms: Option<u32>,
+    pub comment: String,
+    pub active: bool,
+}
+
+/// A track's cues in a fixed order.
+pub fn cue_keys(cues: &[crate::anlz::Cue]) -> Vec<CueKey> {
+    let mut k: Vec<CueKey> = cues
+        .iter()
+        .map(|c| CueKey { hot: c.hot_cue, start_ms: c.time_ms, end_ms: c.loop_end_ms, comment: c.comment.clone(), active: c.active_loop && c.hot_cue == 0 })
+        .collect();
+    k.sort();
+    k
+}
+
+/// Two grids are the same within a millisecond and a hundredth of a BPM (what the files hold).
+pub fn same_grid(a: &[crate::analysis::GridSection], b: &[crate::analysis::GridSection]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| (x.start_ms - y.start_ms).abs() < 1.5 && (x.bpm - y.bpm).abs() < 0.006 && x.number == y.number)
 }
 
 impl Base {
     /// rekordbox's side, as read.
     pub fn from_rb(rb: &RbCollection) -> Base {
-        let mut b = Base { tracks: rb.tracks.iter().map(|t| (t.id.clone(), TrackFields::of_rb(t))).collect(), ..Default::default() };
+        let mut b = Base {
+            tracks: rb.tracks.iter().map(|t| (t.id.clone(), TrackFields::of_rb(t))).collect(),
+            cues: rb.tracks.iter().map(|t| (t.id.clone(), cue_keys(&t.cues))).collect(),
+            grids: rb.tracks.iter().filter(|t| !t.grid.is_empty()).map(|t| (t.id.clone(), t.grid.clone())).collect(),
+            ..Default::default()
+        };
         fn walk(nodes: &[RbNode], parent: &str, out: &mut BTreeMap<String, Node>) {
             for (index, n) in nodes.iter().enumerate() {
                 out.insert(n.id.clone(), Node { name: n.name.clone(), parent: parent.to_owned(), folder: n.folder, index, tracks: if n.folder { Vec::new() } else { n.keys.clone() } });
@@ -110,12 +162,18 @@ pub struct Wanted {
     pub state: Base,
     /// Playlists and folders made here, parents before children.
     pub new: Vec<NewNode>,
+    /// Beat grids edited here: (rekordbox id, the beats).
+    pub grids: Vec<(String, Vec<crate::analysis::Beat>)>,
 }
 
 impl Wanted {
     /// Whether anything differs from `base`: there is something to write.
     pub fn differs(&self, base: &Base) -> bool {
-        !self.new.is_empty() || self.state.tracks.iter().any(|(k, v)| base.tracks.get(k) != Some(v)) || self.state.playlists != base.playlists
+        !self.new.is_empty()
+            || !self.grids.is_empty()
+            || self.state.tracks.iter().any(|(k, v)| base.tracks.get(k) != Some(v))
+            || self.state.cues.iter().any(|(k, v)| base.cues.get(k).is_some_and(|b| b != v))
+            || self.state.playlists != base.playlists
     }
 }
 
@@ -128,6 +186,7 @@ pub fn wanted(lib: &Library) -> Wanted {
         if let Some(rb) = &t.rekordbox_id {
             content.insert(t.id, rb.clone());
             w.state.tracks.insert(rb.clone(), TrackFields { rating: t.rating, color: t.color, comment: t.comment.clone() });
+            w.state.cues.insert(rb.clone(), cue_keys(&t.cues));
         }
     }
     let pushable = |p: &&crate::library::Playlist| p.smart.is_none();
@@ -164,6 +223,8 @@ pub struct Written {
     pub rows: usize,
     /// The copy of rekordbox's library taken before writing, if one was.
     pub backup: Option<PathBuf>,
+    /// Beat grids written: (rekordbox id, its sections).
+    pub grids: Vec<(String, Vec<crate::analysis::GridSection>)>,
 }
 
 /// Whether rekordbox or its agent is running: while either is, rekordbox's library is left
@@ -190,19 +251,18 @@ pub fn rekordbox_running() -> bool {
 }
 
 /// Write what differs from `base` into rekordbox's library at `loc`. Refused while rekordbox
-/// runs. `backup_dir`: take a copy of the library there first (the first write of a session).
-pub fn write(loc: &crate::masterdb::Location, wanted: &Wanted, base: &Base, backup_dir: Option<&Path>) -> Result<Written> {
+/// runs. Analysis files are copied under `backup_dir/anlz` before they are rewritten;
+/// `copy_db`: the library itself is copied there first too (the first write of a session).
+pub fn write(loc: &crate::masterdb::Location, wanted: &Wanted, base: &Base, backup_dir: &Path, copy_db: bool) -> Result<Written> {
     if rekordbox_running() {
         bail!("rekordbox is running; changes go to its library once it is closed");
     }
     let mut conn = Connection::open(&loc.db).with_context(|| format!("open {}", loc.db.display()))?;
     conn.pragma_update(None, "key", &loc.passphrase)?;
     conn.query_row("select count(*) from sqlite_master", [], |r| r.get::<_, i64>(0)).context("rekordbox library: wrong key")?;
-    let backup = match backup_dir {
-        Some(dir) => Some(back_up(&conn, dir)?),
-        None => None,
-    };
-    let mut out = apply(&mut conn, wanted, base)?;
+    let backup = if copy_db { Some(back_up(&conn, backup_dir)?) } else { None };
+    let files = Files { share: loc.share.clone(), backup: backup_dir.join("anlz") };
+    let mut out = apply(&mut conn, wanted, base, Some(&files))?;
     out.backup = backup;
     Ok(out)
 }
@@ -278,11 +338,37 @@ fn next_usn(c: &Connection) -> Result<i64> {
     Ok(highest + 1)
 }
 
+/// Where the tracks' analysis files are, and where they are copied before being rewritten.
+pub(crate) struct Files {
+    pub share: PathBuf,
+    pub backup: PathBuf,
+}
+
+/// rekordbox's `djmdCue.Kind` for a cue: 0 a memory cue, 4 the memory loop that is the track's
+/// Active Loop, 1–3 hot cues A–C, 5–9 D–H.
+fn cue_kind(c: &CueKey) -> i64 {
+    match c.hot {
+        0 if c.active && c.end_ms.is_some() => 4,
+        0 => 0,
+        h @ 1..=3 => i64::from(h),
+        h => i64::from(h) + 1,
+    }
+}
+
+/// Write `bytes` to `path` through a temporary file beside it, so a crash leaves the old file
+/// or the new one.
+fn write_file(path: &Path, bytes: &[u8]) -> Result<()> {
+    let tmp = path.with_extension("rekordcraft-tmp");
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+
 /// A live membership row: its id, the track's id, its `TrackNo`.
 type Member = (String, String, i64);
 
 /// The writes, in one transaction.
-pub(crate) fn apply(conn: &mut Connection, wanted: &Wanted, base: &Base) -> Result<Written> {
+pub(crate) fn apply(conn: &mut Connection, wanted: &Wanted, base: &Base, files: Option<&Files>) -> Result<Written> {
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let now = stamp();
     let mut usn = next_usn(&tx)?;
@@ -441,34 +527,187 @@ pub(crate) fn apply(conn: &mut Connection, wanted: &Wanted, base: &Base) -> Resu
         }
     }
 
+    // Cues of tracks changed here: a cue whose slot, start and end are unchanged keeps its row
+    // (and its colour), its name and Active Loop mark set; the rest are deleted or added.
+    for (content, keys) in &state.cues {
+        if base.cues.get(content).is_none_or(|b| b == keys) {
+            continue;
+        }
+        let Some(content_uuid): Option<Option<String>> = tx.query_row("SELECT UUID FROM djmdContent WHERE ID = ?1 AND rb_local_deleted = 0", [content], |r| r.get(0)).optional()? else { continue };
+        let mut st = tx.prepare("SELECT ID, Kind, InMsec, OutMsec, COALESCE(Comment, '') FROM djmdCue WHERE ContentID = ?1 AND rb_local_deleted = 0")?;
+        let live: Vec<(String, i64, i64, Option<i64>, String)> = st.query_map([content], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?.collect::<rusqlite::Result<_>>()?;
+        drop(st);
+        let mut free: Vec<bool> = vec![true; live.len()];
+        let mut add: Vec<&CueKey> = Vec::new();
+        for k in keys {
+            let kind = cue_kind(k);
+            let end = k.end_ms.map(i64::from);
+            let hit = live.iter().enumerate().position(|(i, l)| {
+                let memory = l.1 == 0 || l.1 == 4;
+                free[i] && (if k.hot == 0 { memory } else { l.1 == kind }) && l.2 == i64::from(k.start_ms) && l.3.filter(|o| *o > l.2) == end
+            });
+            match hit {
+                Some(i) => {
+                    free[i] = false;
+                    let l = &live[i];
+                    if l.1 != kind || l.4 != k.comment {
+                        rows += tx.execute("UPDATE djmdCue SET Kind = ?1, Comment = ?2, rb_local_usn = ?3, updated_at = ?4 WHERE ID = ?5", params![kind, k.comment, bump(&mut usn), now, l.0])?;
+                    }
+                }
+                None => add.push(k),
+            }
+        }
+        for (i, l) in live.iter().enumerate() {
+            if free[i] {
+                rows += tx.execute("UPDATE djmdCue SET rb_local_deleted = 1, rb_local_usn = ?1, updated_at = ?2 WHERE ID = ?3", params![bump(&mut usn), now, l.0])?;
+            }
+        }
+        for k in add {
+            let id = loop {
+                let id = rng.numeric_id();
+                let taken: i64 = tx.query_row("SELECT COUNT(*) FROM djmdCue WHERE ID = ?1", [&id], |r| r.get(0))?;
+                if taken == 0 {
+                    break id;
+                }
+            };
+            let start = i64::from(k.start_ms);
+            let (out_ms, out_frame) = match k.end_ms {
+                Some(e) => (i64::from(e), i64::from(e) * 150 / 1000),
+                None => (-1, 0),
+            };
+            rows += tx.execute(
+                "INSERT INTO djmdCue (ID, ContentID, InMsec, InFrame, InMpegFrame, InMpegAbs, OutMsec, OutFrame, OutMpegFrame, OutMpegAbs,
+                     Kind, Color, ColorTableIndex, ActiveLoop, Comment, BeatLoopSize, CueMicrosec, InPointSeekInfo, OutPointSeekInfo,
+                     ContentUUID, UUID, rb_data_status, rb_local_data_status, rb_local_deleted, rb_local_synced, usn, rb_local_usn, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, 0, 0, ?5, ?6, 0, 0, ?7, ?8, 0, 0, ?9, 0, 0, NULL, NULL, ?10, ?11, 0, 0, 0, 0, NULL, ?12, ?13, ?13)",
+                params![id, content, start, start * 150 / 1000, out_ms, out_frame, cue_kind(k), if k.hot == 0 { 255 } else { -1 }, k.comment, content_uuid, rng.uuid4(), bump(&mut usn), now],
+            )?;
+        }
+    }
+
+    // Beat grids edited here: the analysis files first (copied aside, then rewritten), then the
+    // row; a failure puts the files back.
+    let mut grids = Vec::new();
+    let mut rewritten: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let result = (|| -> Result<()> {
+        let Some(files) = files else { return Ok(()) };
+        for (content, beats) in &wanted.grids {
+            let row: Option<(String, Option<String>)> =
+                tx.query_row("SELECT COALESCE(AnalysisDataPath, ''), AnalysisUpdated FROM djmdContent WHERE ID = ?1 AND rb_local_deleted = 0", [content], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+            let Some((rel, updated)) = row else { continue };
+            let rel = rel.trim_start_matches(['/', '\\']);
+            if rel.is_empty() || rel.split(['/', '\\']).any(|p| p == "..") {
+                continue;
+            }
+            let dat = files.share.join(rel);
+            let Ok(old) = std::fs::read(&dat) else { continue };
+            let new = crate::anlz::with_beat_grid(&old, beats).context("not an analysis file")?;
+            let ext = dat.with_extension("EXT");
+            let new_ext = std::fs::read(&ext).ok().and_then(|b| crate::anlz::without_extended_grid(&b));
+            for (path, bytes) in [(Some(&dat), Some(new)), (new_ext.as_ref().map(|_| &ext), new_ext.clone())] {
+                let (Some(path), Some(bytes)) = (path, bytes) else { continue };
+                let copy = files.backup.join(path.strip_prefix(&files.share).unwrap_or(path));
+                if !copy.exists() {
+                    std::fs::create_dir_all(copy.parent().unwrap_or(&files.backup))?;
+                    std::fs::copy(path, &copy)?;
+                }
+                rewritten.push((path.clone(), copy));
+                write_file(path, &bytes)?;
+            }
+            // rekordbox's modifyAnalysisUpdated: the first UTF-16 unit, moved on by one.
+            let unit = updated.as_deref().unwrap_or("").encode_utf16().next().unwrap_or(0).wrapping_add(1);
+            let updated = if unit == 0 { String::new() } else { String::from_utf16_lossy(&[unit]) };
+            let bpm = beats.first().map_or(0, |b| i64::from(b.tempo));
+            rows += tx.execute("UPDATE djmdContent SET BPM = ?1, AnalysisUpdated = ?2, rb_local_usn = ?3, updated_at = ?4 WHERE ID = ?5", params![bpm, updated, bump(&mut usn), now, content])?;
+            let secs = crate::analysis::Analysis { beats: beats.clone(), ..Default::default() }.sections();
+            state.grids.insert(content.clone(), secs.clone());
+            grids.push((content.clone(), secs));
+        }
+        Ok(())
+    })();
+    let restore = |rewritten: &[(PathBuf, PathBuf)]| {
+        for (path, copy) in rewritten {
+            let _ = std::fs::copy(copy, path);
+        }
+    };
+    if let Err(e) = result {
+        restore(&rewritten);
+        return Err(e);
+    }
+
     if usn > first {
         let set = tx.execute("UPDATE agentRegistry SET int_1 = ?1, updated_at = ?2 WHERE registry_id = 'localUpdateCount'", params![usn - 1, now])?;
         if set != 1 {
             bail!("rekordbox's change counter is missing or doubled");
         }
     }
-    tx.commit()?;
-    Ok(Written { created: made.into_iter().collect(), base: state, rows, backup: None })
+    if let Err(e) = tx.commit() {
+        restore(&rewritten);
+        return Err(e.into());
+    }
+    Ok(Written { created: made.into_iter().collect(), base: state, rows, backup: None, grids })
 }
 
 impl Library {
     /// After a [`write`]: the playlists made in rekordbox are linked to theirs, and what both
-    /// now agree on is kept.
+    /// now agree on is kept, grids written included.
     pub fn rekordbox_written(&mut self, w: &Written) {
         for (id, rb) in &w.created {
             if let Some(p) = self.playlist_mut(*id) {
                 p.rekordbox_id = Some(rb.clone());
             }
         }
+        for (content, secs) in &w.grids {
+            if let Some(id) = self.tracks.iter().find(|t| t.rekordbox_id.as_deref() == Some(content)).map(|t| t.id) {
+                self.rekordbox_grids.insert(id, crate::rbxml::grid_hash(secs));
+            }
+        }
         self.rekordbox_base = Some(w.base.clone());
+    }
+
+    /// Whether what the two last agreed on predates cue and grid syncing: rekordbox's
+    /// library should be read again before anything is written.
+    pub fn rekordbox_base_stale(&self) -> bool {
+        self.rekordbox_base.as_ref().is_some_and(|b| !b.tracks.is_empty() && b.cues.is_empty() && b.grids.is_empty())
     }
 
     /// What rekordbox should get from this library, when anything differs from what the two
     /// last agreed on; `None` before the first read of rekordbox's library.
-    pub fn rekordbox_changes(&self) -> Option<Wanted> {
+    pub fn rekordbox_changes(&mut self) -> Option<Wanted> {
+        if self.rekordbox_base_stale() {
+            return None;
+        }
+        let grids = self.rekordbox_grid_edits();
         let base = self.rekordbox_base.as_ref()?;
-        let w = wanted(self);
+        let mut w = wanted(self);
+        w.grids = grids;
         w.differs(base).then_some(w)
+    }
+
+    /// Beat grids edited here since the two last agreed: a linked track whose analysis file
+    /// changed and whose grid now differs from rekordbox's. A file seen for the first time is
+    /// only noted (an analysis made here takes rekordbox's grid, not the other way round).
+    fn rekordbox_grid_edits(&mut self) -> Vec<(String, Vec<crate::analysis::Beat>)> {
+        let mut out = Vec::new();
+        let Some(base) = self.rekordbox_base.as_ref() else { return out };
+        let linked: Vec<(u32, String)> = self.tracks.iter().filter_map(|t| t.rekordbox_id.clone().map(|rb| (t.id, rb))).collect();
+        let mut seen = std::mem::take(&mut self.rekordbox_grid_seen);
+        for (id, rb) in linked {
+            let Ok(m) = std::fs::metadata(self.analysis_path(id)) else { continue };
+            let mtime = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as u64);
+            match seen.insert(id, mtime) {
+                Some(old) if old != mtime => {}
+                _ => continue,
+            }
+            let Some(a) = self.load_analysis(id) else { continue };
+            if let Some(theirs) = base.grids.get(&rb) {
+                if !a.beats.is_empty() && !same_grid(theirs, &a.sections()) {
+                    out.push((rb, a.beats.clone()));
+                }
+            }
+        }
+        self.rekordbox_grid_seen = seen;
+        out
     }
 }
 
@@ -485,11 +724,12 @@ mod tests {
             "create table agentRegistry (registry_id, int_1, created_at, updated_at);
              insert into agentRegistry values ('localUpdateCount', 40, '', '');
              create table djmdContent (ID, FolderPath, Title, ArtistID, AlbumID, GenreID, LabelID, RemixerID, ComposerID, Commnt, KeyID,
-                 ReleaseYear, TrackNo, DiscNo, BPM, Length, Rating, ColorID, StockDate, AnalysisDataPath, {sync});
+                 ReleaseYear, TrackNo, DiscNo, BPM, Length, Rating, ColorID, StockDate, AnalysisDataPath, AnalysisUpdated, {sync});
              create table djmdArtist (ID, Name); create table djmdAlbum (ID, Name); create table djmdGenre (ID, Name);
              create table djmdLabel (ID, Name); create table djmdKey (ID, ScaleName); create table djmdColor (ID, SortKey);
              insert into djmdColor values ('1', 1), ('2', 2), ('3', 3);
-             create table djmdCue (ContentID, InMsec, OutMsec, Kind, ActiveLoop, Comment, rb_local_deleted);
+             create table djmdCue (ID, ContentID, InMsec, InFrame, InMpegFrame, InMpegAbs, OutMsec, OutFrame, OutMpegFrame, OutMpegAbs,
+                 Kind, Color, ColorTableIndex, ActiveLoop, Comment, BeatLoopSize, CueMicrosec, InPointSeekInfo, OutPointSeekInfo, ContentUUID, {sync});
              create table djmdPlaylist (ID, Seq, Name, ImagePath, Attribute, ParentID, SmartList, {sync});
              create table djmdSongPlaylist (ID, PlaylistID, ContentID, TrackNo, {sync});"
         ))
@@ -497,8 +737,8 @@ mod tests {
         for (id, path, usn) in [("1", dir.join("a.mp3"), 41), ("2", dir.join("b.mp3"), 42)] {
             std::fs::write(&path, b"").unwrap();
             c.execute(
-                "insert into djmdContent (ID, FolderPath, Title, Rating, ColorID, Commnt, StockDate, AnalysisDataPath, rb_local_deleted, rb_local_usn)
-                 values (?1, ?2, ?1, 0, '0', '', '2024-02-23', '', 0, ?3)",
+                "insert into djmdContent (ID, FolderPath, Title, Rating, ColorID, Commnt, StockDate, AnalysisDataPath, AnalysisUpdated, BPM, UUID, rb_local_deleted, rb_local_usn)
+                 values (?1, ?2, ?1, 0, '0', '', '2024-02-23', '', '1', 12000, 'uuid-' || ?1, 0, ?3)",
                 params![id, path.to_string_lossy(), usn],
             )
             .unwrap();
@@ -546,7 +786,7 @@ mod tests {
         lib.playlist_mut(new).unwrap().track_ids = vec![b];
 
         let w = lib.rekordbox_changes().expect("there is something to write");
-        let written = apply(&mut c, &w, lib.rekordbox_base.as_ref().unwrap()).unwrap();
+        let written = apply(&mut c, &w, lib.rekordbox_base.as_ref().unwrap(), None).unwrap();
         lib.rekordbox_written(&written);
         assert!(lib.rekordbox_changes().is_none(), "nothing left to write");
 
@@ -595,5 +835,79 @@ mod tests {
         c.execute("update djmdContent set Commnt = 'there' where ID = '1'", []).unwrap();
         lib.sync_rekordbox(&read(&c, dir.path()));
         assert_eq!(lib.track(a).unwrap().comment, "there");
+    }
+
+    #[test]
+    fn cues_and_grids_go_to_rekordbox() {
+        use crate::anlz::Cue;
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = fixture(dir.path());
+        // Track 1 has rekordbox's analysis files (a 120 BPM grid) and two cues; hot cue A has a
+        // colour of its own.
+        let rel = "/PIONEER/USBANLZ/ab/cd/ANLZ0000.DAT";
+        let dat = dir.path().join(&rel[1..]);
+        std::fs::create_dir_all(dat.parent().unwrap()).unwrap();
+        let mut a = crate::analysis::Analysis { duration_s: 60.0, bpm: 120.0, ..Default::default() };
+        a.regrid(0.0, 120.0);
+        std::fs::write(&dat, crate::anlz::build_dat("/a.mp3", &a, &[], 0)).unwrap();
+        std::fs::write(dat.with_extension("EXT"), crate::anlz::build_ext("/a.mp3", &a, &[])).unwrap();
+        c.execute("update djmdContent set AnalysisDataPath = ?1 where ID = '1'", [rel]).unwrap();
+        c.execute_batch(
+            "insert into djmdCue (ID, ContentID, InMsec, OutMsec, Kind, Color, ColorTableIndex, Comment, ContentUUID, rb_local_deleted) values
+                 ('c1', '1', 1000, -1, 0, 255, 0, 'intro', 'uuid-1', 0), ('c2', '1', 2000, -1, 1, -1, 7, '', 'uuid-1', 0);",
+        )
+        .unwrap();
+
+        let mut lib = Library::open(&dir.path().join("lib")).unwrap();
+        lib.sync_rekordbox(&read(&c, dir.path()));
+        let a_id = lib.tracks.iter().find(|t| t.title == "1").unwrap().id;
+        assert_eq!(lib.track(a_id).unwrap().cues.len(), 2);
+        // rekordcraft's own analysis of the track, with rekordbox's grid; seen once.
+        let mut mine = crate::analysis::Analysis { duration_s: 60.0, bpm: 120.0, ..Default::default() };
+        mine.regrid(0.0, 120.0);
+        lib.store_analysis(a_id, &mine).unwrap();
+        assert!(lib.rekordbox_changes().is_none(), "an analysis seen for the first time is not an edit");
+
+        // Edited here: the memory cue renamed, hot cue B and an Active Loop added; the grid
+        // moved to 125 BPM.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        mine.regrid(0.0, 125.0);
+        lib.store_analysis(a_id, &mine).unwrap();
+        let t = lib.track_mut(a_id).unwrap();
+        t.cues.iter_mut().find(|c| c.hot_cue == 0).unwrap().comment = "drop".into();
+        t.cues.push(Cue::point(2, 3000));
+        t.cues.push(Cue { hot_cue: 0, time_ms: 5000, loop_end_ms: Some(6000), comment: String::new(), active_loop: true });
+
+        let w = lib.rekordbox_changes().expect("cues and a grid to write");
+        assert_eq!(w.grids.len(), 1);
+        let files = Files { share: dir.path().to_path_buf(), backup: dir.path().join("bk") };
+        let written = apply(&mut c, &w, lib.rekordbox_base.as_ref().unwrap(), Some(&files)).unwrap();
+        lib.rekordbox_written(&written);
+
+        type Row = (String, i64, i64, i64, i64, i64, i64, String, String);
+        let rows: Vec<Row> = {
+            let mut st = c
+                .prepare("select ID, Kind, InMsec, coalesce(InFrame, 0), OutMsec, coalesce(OutFrame, 0), Color * 1000 + ColorTableIndex, Comment, ContentUUID from djmdCue where rb_local_deleted = 0 order by InMsec")
+                .unwrap();
+            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?))).unwrap().map(Result::unwrap).collect()
+        };
+        assert_eq!((rows[0].0.as_str(), rows[0].7.as_str()), ("c1", "drop"), "the memory cue keeps its row, renamed");
+        assert_eq!((rows[1].0.as_str(), rows[1].6), ("c2", -1000 + 7), "hot cue A keeps its row and colour");
+        let b = &rows[2];
+        assert_eq!((b.1, b.2, b.3, b.4, b.5, b.6, b.8.as_str()), (2, 3000, 450, -1, 0, -1000, "uuid-1"), "hot cue B as rekordbox writes one");
+        let l = &rows[3];
+        assert_eq!((l.1, l.2, l.4, l.5, l.6), (4, 5000, 6000, 900, 255_000), "the Active Loop is kind 4");
+
+        // The grid: the .DAT's PQTZ, the row's BPM and AnalysisUpdated; the old file kept aside.
+        let (beats, _) = crate::anlz::read_device(&std::fs::read(&dat).unwrap(), &std::fs::read(dat.with_extension("EXT")).unwrap(), &[]);
+        assert_eq!(beats.beats[0].tempo, 12500);
+        let (bpm, updated): (i64, String) = c.query_row("select BPM, AnalysisUpdated from djmdContent where ID = '1'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!((bpm, updated.as_str()), (12500, "2"));
+        assert!(dir.path().join("bk").join(&rel[1..]).is_file(), "the .DAT was copied aside first");
+
+        // Read back: nothing left to write, and the cues and grid stay as made here.
+        lib.sync_rekordbox(&read(&c, dir.path()));
+        assert!(lib.rekordbox_changes().is_none());
+        assert_eq!(lib.track(a_id).unwrap().cues.len(), 4);
     }
 }

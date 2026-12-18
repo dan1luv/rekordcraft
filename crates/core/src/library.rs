@@ -245,6 +245,9 @@ pub struct Library {
     /// there (see `rbsync`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rekordbox_base: Option<crate::rbsync::Base>,
+    /// When each linked track's analysis file was last looked at for a grid edited here.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub(crate) rekordbox_grid_seen: HashMap<u32, u64>,
     #[serde(skip)]
     root: PathBuf,
     /// Tracks loaded straight from a drive, with their analysis from the drive's files: for
@@ -335,7 +338,7 @@ impl Library {
         self.playlists.iter_mut().find(|p| p.id == id)
     }
 
-    fn analysis_path(&self, id: u32) -> PathBuf {
+    pub(crate) fn analysis_path(&self, id: u32) -> PathBuf {
         self.root.join("analysis").join(format!("{id}.json"))
     }
 
