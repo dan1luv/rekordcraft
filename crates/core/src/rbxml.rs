@@ -38,6 +38,16 @@ pub struct RbTrack {
     pub date_added: String,
     pub grid: Vec<GridSection>,
     pub cues: Vec<Cue>,
+    /// rekordbox's My Tag ids on the track (from `master.db`; none from an XML export).
+    pub my_tags: Vec<String>,
+}
+
+/// A My Tag category of rekordbox's library, with its tags (id, name), in rekordbox's order.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct RbTagCategory {
+    pub id: String,
+    pub name: String,
+    pub tags: Vec<(String, String)>,
 }
 
 /// A playlist or folder of the XML playlist tree.
@@ -59,6 +69,8 @@ pub struct RbCollection {
     pub tracks: Vec<RbTrack>,
     /// Children of the ROOT node.
     pub playlists: Vec<RbNode>,
+    /// My Tag categories (from `master.db`; none from an XML export).
+    pub my_tags: Vec<RbTagCategory>,
 }
 
 impl RbCollection {
@@ -214,6 +226,7 @@ fn track_from(a: &HashMap<String, String>) -> RbTrack {
         date_added: text(a, "DateAdded"),
         grid: Vec::new(),
         cues: Vec::new(),
+        my_tags: Vec::new(),
     }
 }
 
@@ -345,7 +358,24 @@ impl Library {
         let base = self.rekordbox_base.take();
         let theirs = crate::rbsync::Base::from_rb(rb);
         let mut report = ImportReport::default();
+        let tag_map = self.sync_rb_my_tags(rb, &theirs, base.as_ref());
         let by_key = self.import_rb_tracks(rb, &mut report, true, base.as_ref());
+        // Each track's My Tags: rekordbox's when it changed them, else ours.
+        for x in &rb.tracks {
+            let mut theirs_tags = x.my_tags.clone();
+            theirs_tags.sort();
+            if base.as_ref().and_then(|b| b.track_tags.get(&x.id)) == Some(&theirs_tags) {
+                continue;
+            }
+            let Some(id) = by_key.get(&x.id).copied() else { continue };
+            let linked: HashSet<u32> = tag_map.values().copied().collect();
+            if let Some(t) = self.track_mut(id) {
+                // Tags made here and not yet in rekordbox stay.
+                let mut tags: Vec<u32> = t.tags.iter().copied().filter(|x| !linked.contains(x)).collect();
+                tags.extend(x.my_tags.iter().filter_map(|rb| tag_map.get(rb)));
+                t.tags = tags;
+            }
+        }
         if let Some(old) = self.rekordbox_import_folder().map(|p| p.id) {
             self.delete_node(old);
             self.rekordbox_import_folder_id = None;
@@ -384,6 +414,94 @@ impl Library {
         }
         self.rekordbox_base = Some(theirs);
         report
+    }
+
+    /// rekordbox's My Tag categories and tags. A category is matched to this library's by
+    /// rekordbox's id, else by place (there are four); a tag by rekordbox's id, else by name in
+    /// its category, else made. What rekordbox changed is taken, the rest stays as here; tags
+    /// rekordbox deleted are deleted. Returns rekordbox's tag ids mapped to ids here.
+    fn sync_rb_my_tags(&mut self, rb: &RbCollection, theirs: &crate::rbsync::Base, base: Option<&crate::rbsync::Base>) -> HashMap<String, u32> {
+        let mut map = HashMap::new();
+        for (ci, rc) in rb.my_tags.iter().enumerate() {
+            let li = self
+                .my_tags
+                .iter()
+                .position(|c| c.rekordbox_id.as_deref() == Some(rc.id.as_str()))
+                .or_else(|| self.my_tags.get(ci).filter(|c| c.rekordbox_id.is_none()).map(|_| ci));
+            let Some(li) = li else { continue };
+            if base.and_then(|b| b.categories.get(&rc.id)) != Some(&rc.name) {
+                self.my_tags[li].name = rc.name.clone();
+            }
+            self.my_tags[li].rekordbox_id = Some(rc.id.clone());
+            let mut reorder = base.is_none_or(|b| !b.categories.contains_key(&rc.id));
+            for (tid, tname) in &rc.tags {
+                let now = theirs.my_tags.get(tid);
+                let was = base.and_then(|b| b.my_tags.get(tid));
+                let there = was != now;
+                let found = self.my_tags.iter().enumerate().find_map(|(c, cat)| cat.tags.iter().position(|t| t.rekordbox_id.as_deref() == Some(tid.as_str())).map(|i| (c, i)));
+                let id = match found {
+                    Some((c, i)) => {
+                        let id = self.my_tags[c].tags[i].id;
+                        if there {
+                            let mut t = self.my_tags[c].tags.remove(i);
+                            t.name = tname.clone();
+                            let len = self.my_tags[li].tags.len();
+                            let at = if c == li { i.min(len) } else { len };
+                            self.my_tags[li].tags.insert(at, t);
+                            reorder = true;
+                        }
+                        id
+                    }
+                    // Deleted here, unchanged there: the deletion is written to rekordbox later.
+                    None if was.is_some() && !there => continue,
+                    None => {
+                        reorder = true;
+                        match self.my_tags[li].tags.iter_mut().find(|t| t.rekordbox_id.is_none() && &t.name == tname) {
+                            Some(t) => {
+                                t.rekordbox_id = Some(tid.clone());
+                                t.id
+                            }
+                            None => {
+                                let cat = self.my_tags[li].id;
+                                let id = self.add_tag(cat, tname);
+                                if let Some(t) = self.my_tags[li].tags.iter_mut().find(|t| t.id == id) {
+                                    t.rekordbox_id = Some(tid.clone());
+                                }
+                                id
+                            }
+                        }
+                    }
+                };
+                map.insert(tid.clone(), id);
+            }
+            if reorder {
+                let pos = |t: &crate::library::MyTag| t.rekordbox_id.as_ref().and_then(|rb| theirs.my_tags.get(rb)).map_or(usize::MAX, |n| n.index);
+                self.my_tags[li].tags.sort_by_key(pos);
+            }
+        }
+        // The first time My Tags are synced, rekordcraft's own starting tags that rekordbox
+        // does not have (deleted there) and no track uses are dropped rather than written to
+        // rekordbox; tags made here go there.
+        if !rb.my_tags.is_empty() && base.is_none_or(|b| b.categories.is_empty()) {
+            let defaults: HashSet<String> = crate::library::default_my_tags().into_iter().flat_map(|c| c.tags).map(|t| t.name).collect();
+            let used: HashSet<u32> = self.tracks.iter().flat_map(|t| t.tags.iter().copied()).collect();
+            let unused: Vec<u32> = self.my_tags.iter().flat_map(|c| &c.tags).filter(|t| t.rekordbox_id.is_none() && defaults.contains(&t.name) && !used.contains(&t.id)).map(|t| t.id).collect();
+            for id in unused {
+                self.delete_tag(id);
+            }
+        }
+        // Gone from rekordbox: deleted here, off every track.
+        let gone: Vec<u32> = self
+            .my_tags
+            .iter()
+            .flat_map(|c| &c.tags)
+            .filter(|t| t.rekordbox_id.as_ref().is_some_and(|rb| !theirs.my_tags.contains_key(rb)))
+            .map(|t| t.id)
+            .collect();
+        for id in gone {
+            self.delete_tag(id);
+        }
+        map
     }
 
     /// One node of rekordbox's tree. What rekordbox changed since the two last agreed (or
@@ -476,10 +594,17 @@ impl Library {
             let same_grid = grids_once && self.rekordbox_grids.get(&id) == Some(&grid_hash);
             let unchanged_there = base.and_then(|b| b.tracks.get(&x.id)) == Some(&crate::rbsync::TrackFields::of_rb(x));
             let cues_unchanged_there = base.and_then(|b| b.cues.get(&x.id)) == Some(&crate::rbsync::cue_keys(&x.cues));
+            let tags_unchanged_there = base.and_then(|b| b.fields.get(&x.id)) == Some(&crate::rbsync::TagFields::of_rb(x));
             if let Some(t) = self.track_mut(id) {
                 let ours = (t.rating, t.color, t.comment.clone());
                 let our_cues = t.cues.clone();
+                let our_tags = crate::rbsync::TagFields::of_track(t);
                 apply(t, x);
+                // Tags are synced both ways: rekordbox's as they are (empty too) when it changed
+                // them, else ours.
+                if grids_once {
+                    if tags_unchanged_there { our_tags } else { crate::rbsync::TagFields::of_rb(x) }.put(t);
+                }
                 // Cues are synced both ways: rekordbox's as they are (none too) when it changed
                 // them, else ours.
                 if grids_once {
@@ -844,7 +969,7 @@ mod tests {
         let known = lib.add_track(Track { path: a.canonicalize().unwrap(), date_added: "2026-12-03".into(), ..Default::default() });
         let mine = lib.create_node("Made here", 0, false);
         // An earlier XML import's folder holds the same playlists: it goes.
-        lib.import_rekordbox(&RbCollection { tracks: vec![], playlists: vec![RbNode { name: "Old".into(), ..Default::default() }] });
+        lib.import_rekordbox(&RbCollection { tracks: vec![], playlists: vec![RbNode { name: "Old".into(), ..Default::default() }], ..Default::default() });
         let track = |id: &str, p: &Path, date: &str| RbTrack { id: id.into(), location: p.to_path_buf(), title: id.into(), date_added: date.into(), ..Default::default() };
         let node = |id: &str, name: &str, keys: &[&str]| RbNode { id: id.into(), name: name.into(), keys: keys.iter().map(|k| k.to_string()).collect(), ..Default::default() };
         let mut rb = RbCollection {
@@ -854,6 +979,7 @@ mod tests {
                 RbNode { id: "f".into(), name: "Folder".into(), folder: true, children: vec![node("p2", "Inner", &["1"])], ..Default::default() },
                 node("p3", "Last", &[]),
             ],
+            ..Default::default()
         };
         let r = lib.sync_rekordbox(&rb);
         assert_eq!((r.added.len(), r.updated.len(), r.playlists), (1, 1, 3));
