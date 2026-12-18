@@ -57,6 +57,10 @@ pub struct Track {
     /// The beat grid came from rekordbox: re-analysis keeps it.
     #[serde(default)]
     pub rekordbox_grid: bool,
+    /// The track of rekordbox's own library this one is (its `djmdContent` id), set when the
+    /// library is mirrored: edits to it are written back there (see `rbsync`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rekordbox_id: Option<String>,
     /// rekordbox's Track Type: a normal track, or a Oneshot / Loop sample.
     #[serde(default, skip_serializing_if = "TrackType::is_normal")]
     pub track_type: TrackType,
@@ -236,6 +240,11 @@ pub struct Library {
     /// track's analysis only when rekordbox's grid changed.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub(crate) rekordbox_grids: HashMap<u32, u64>,
+    /// What rekordbox's library and this one last agreed on, for the two-way sync: an item
+    /// that differs from it here was changed here, one that differs in rekordbox was changed
+    /// there (see `rbsync`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rekordbox_base: Option<crate::rbsync::Base>,
     #[serde(skip)]
     root: PathBuf,
     /// Tracks loaded straight from a drive, with their analysis from the drive's files: for
