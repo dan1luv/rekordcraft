@@ -318,6 +318,20 @@ impl Analysis {
     }
 }
 
+/// Where the sound starts: the first moment the track is louder than `db` (dBFS), from the
+/// 3-band detail waveform (150 columns a second, each band 0–127), else the detail heights.
+/// For rekordbox's Auto Cue. The bands' resolution puts levels quieter than about −42 dB at the
+/// first moment that is not silent.
+pub fn first_sound_s(a: &Analysis, db: f32) -> Option<f64> {
+    let threshold = 10f32.powf(db / 20.0);
+    let col = if !a.three_band.is_empty() {
+        a.three_band.chunks(3).position(|c| f32::from(*c.iter().max().unwrap_or(&0)) / 127.0 >= threshold.max(1.0 / 127.0))
+    } else {
+        a.detail.iter().position(|b| f32::from(b & 0x1f) / 31.0 >= threshold.max(1.0 / 31.0))
+    }?;
+    Some(col as f64 / 150.0)
+}
+
 /// One part of the beat grid at a steady tempo: the beat at `start_ms` has bar position
 /// `number`, and beats follow every `60 / bpm` seconds until the next section.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]

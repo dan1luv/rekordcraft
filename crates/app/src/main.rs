@@ -403,6 +403,11 @@ pub struct Settings {
     /// Advanced › rekordbox library: write changes made here (ratings, colours, comments,
     /// playlists and folders) into rekordbox's library, while rekordbox is closed.
     pub rekordbox_write: bool,
+    /// Controller › Deck › Auto Cue, per deck; `None` follows rekordbox's own setting.
+    pub auto_cue: Option<[bool; 4]>,
+    /// Controller › Deck › Auto Cue Level: an index into rekordbox's levels (−36 … −78 dB),
+    /// 8 = MEMORY; `None` follows rekordbox's own setting.
+    pub auto_cue_level: Option<u8>,
     // Advanced
     pub rekordbox_xml: Option<PathBuf>,
     pub color_names: Vec<String>,
@@ -468,6 +473,8 @@ impl Default for Settings {
             rekordbox_library: true,
             rekordbox_browse: true,
             rekordbox_write: true,
+            auto_cue: None,
+            auto_cue_level: None,
             rekordbox_xml: None,
             color_names: ["Pink", "Red", "Orange", "Yellow", "Green", "Aqua", "Blue", "Purple"].iter().map(|s| s.to_string()).collect(),
             tag_list_remove_on_load: false,
@@ -788,6 +795,8 @@ pub struct App {
     other_player: audio::Player,
     /// Which deck number (1 or 2) is in `deck`.
     active_no: u8,
+    /// The deck in `self.deck` right now (1 or 2): the active one, or the one `with_deck` holds.
+    deck_in_hand: u8,
     /// 2 PLAYER crossfader: 0 = A, 1 = B.
     xfader: f32,
     /// Performance mode's decks, keys and recorder.
@@ -988,6 +997,7 @@ impl App {
             other_deck: deck::Deck::default(),
             other_player,
             active_no: 1,
+            deck_in_hand: 1,
             xfader: 0.5,
             perf: perform::Perf::default(),
             grid_cells: None,

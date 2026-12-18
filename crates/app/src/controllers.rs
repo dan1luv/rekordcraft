@@ -455,6 +455,32 @@ impl App {
 
     /// Preferences › Controller.
     pub fn page_controllers(&mut self, ui: &mut egui::Ui) {
+        // Controller › Deck › Auto Cue, as rekordbox has it; it follows rekordbox's own
+        // setting until one is chosen here.
+        let mut on = [1u8, 2, 3, 4].map(|n| self.auto_cue_setting(n).0);
+        let mut level = self.auto_cue_setting(1).1;
+        let (on0, level0) = (on, level);
+        super::preferences::card(ui, "Auto Cue", |ui| {
+            ui.label(RichText::new("When a track is loaded, the cue point is set where the sound starts (or at the first memory cue with MEMORY); off, it is the start of the track. Until changed here, rekordbox's own setting is used.").size(12.0).color(Color32::from_gray(0xa8)));
+            ui.horizontal(|ui| {
+                for (i, o) in on.iter_mut().enumerate() {
+                    ui.checkbox(o, format!("Deck {}", i + 1));
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Auto Cue Level");
+                for (i, db) in rekordcraft_core::rbbrowse::AUTO_CUE_LEVELS.iter().enumerate() {
+                    ui.radio_value(&mut level, i as u8, format!("{db}dB"));
+                }
+                ui.radio_value(&mut level, rekordcraft_core::rbbrowse::AUTO_CUE_MEMORY, "MEMORY");
+            });
+        });
+        if on != on0 {
+            self.prefs.settings.auto_cue = Some(on);
+        }
+        if level != level0 {
+            self.prefs.settings.auto_cue_level = Some(level);
+        }
         let Some(m) = &self.ctl.manager else {
             super::preferences::card(ui, "Controllers", |ui| {
                 ui.label(RichText::new("Controllers start with Performance mode.").color(Color32::from_gray(0xc8)));
@@ -777,4 +803,25 @@ fn browse_and_load_in_a_drives_list() {
     app.prefs.sidebar_section = crate::sidebar::Section::Playlists;
     app.controller_action(AppAction::MoveVertical(1));
     assert!(app.ctl.tree_cursor.is_some_and(|c| !matches!(c, TreeItem::DevNode(..) | TreeItem::DevToggle(..))), "the collection's tree");
+}
+
+#[test]
+fn a_loaded_track_is_cued_as_rekordbox_auto_cue_says() {
+    use rekordcraft_core::library::Track;
+    let mut app = crate::App::test_app();
+    let id = app.lib.add_track(Track { path: "/music/a.mp3".into(), cues: vec![rekordcraft_core::anlz::Cue::point(0, 5000)], ..Default::default() });
+    let mut a = rekordcraft_core::analysis::Analysis { three_band: vec![0; 3 * 600], ..Default::default() };
+    a.three_band[3 * 300] = 100;
+    a.regrid(0.5, 120.0);
+    // Off: the start of the track, not the first beat.
+    app.prefs.settings.auto_cue = Some([false; 4]);
+    assert_eq!(app.auto_cue_point(1, id, Some(&a)), 0.0);
+    // On at MEMORY: the first memory cue.
+    app.prefs.settings.auto_cue = Some([true, false, true, true]);
+    app.prefs.settings.auto_cue_level = Some(rekordcraft_core::rbbrowse::AUTO_CUE_MEMORY);
+    assert_eq!(app.auto_cue_point(1, id, Some(&a)), 5.0);
+    assert_eq!(app.auto_cue_point(2, id, Some(&a)), 0.0, "per deck");
+    // On at −36 dB: where the sound starts.
+    app.prefs.settings.auto_cue_level = Some(0);
+    assert_eq!(app.auto_cue_point(1, id, Some(&a)), 2.0);
 }

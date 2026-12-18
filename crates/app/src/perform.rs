@@ -632,21 +632,17 @@ impl App {
         self.list_focus = false;
         let Some(t) = self.lib.track(id) else { return };
         let path = t.path.clone();
-        let first_memory = t.cues.iter().filter(|c| c.hot_cue == 0).map(|c| c.time_ms).min();
         let analyzed = t.analyzed;
         let i = usize::from(n.clamp(1, 4) - 1);
         let ctx = self.ctx.clone();
         let a = self.analysis_for(id);
+        let cue = self.auto_cue_point(n, id, a.as_deref());
         let d = &mut self.perf.decks[i];
         // Loading over a playing deck replaces its track, as in rekordbox.
         d.coast = None;
         d.player.load(id, path.clone(), ctx);
         d.reset_for_track(id);
-        d.cue_point = match (first_memory, a.as_ref().and_then(|a| a.beats.first())) {
-            (Some(ms), _) => f64::from(ms) / 1000.0,
-            (None, Some(b)) => f64::from(b.time_ms) / 1000.0,
-            _ => 0.0,
-        };
+        d.cue_point = cue;
         if a.is_none() && !analyzed {
             self.analyze(vec![id]);
         } else if a.as_ref().is_some_and(|a| a.three_band.is_empty() || a.wave < rekordcraft_core::analysis::WAVE) {

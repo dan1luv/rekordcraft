@@ -310,16 +310,8 @@ impl App {
         self.deck.grid_drag = false;
         self.deck.metro_sig = None;
         self.deck.loop_in = None;
-        // Auto-cue: first memory cue, else the first beat.
         let a = self.analysis_for(id);
-        let first_memory = self.lib.track(id).and_then(|t| {
-            t.cues.iter().filter(|c| c.hot_cue == 0).map(|c| c.time_ms).min()
-        });
-        self.deck.cue_point = match (first_memory, a.as_ref().and_then(|a| a.beats.first())) {
-            (Some(ms), _) => f64::from(ms) / 1000.0,
-            (None, Some(b)) => f64::from(b.time_ms) / 1000.0,
-            _ => 0.0,
-        };
+        self.deck.cue_point = self.auto_cue_point(self.deck_in_hand, id, a.as_deref());
         if a.is_none() && !self.lib.track(id).is_some_and(|t| t.analyzed) {
             self.analyze(vec![id]);
         } else if a.as_ref().is_some_and(|a| a.three_band.is_empty() || a.wave < rekordcraft_core::analysis::WAVE) {
@@ -673,13 +665,40 @@ impl App {
         DETAIL_H
     }
 
+    /// Controller › Deck › Auto Cue: on for deck `n`, and the level's index (8 = MEMORY);
+    /// rekordbox's own setting until one is chosen here (else on, at −60 dB).
+    pub(crate) fn auto_cue_setting(&self, n: u8) -> (bool, u8) {
+        let rb = rekordcraft_core::rbbrowse::auto_cue();
+        let on = self.prefs.settings.auto_cue.or(rb.map(|r| r.0)).unwrap_or([true; 4]);
+        let level = self.prefs.settings.auto_cue_level.or(rb.map(|r| r.1)).unwrap_or(4);
+        (on[usize::from(n.clamp(1, 4) - 1)], level)
+    }
+
+    /// Where a track loaded on deck `n` is cued, as rekordbox does: with Auto Cue off, the
+    /// start of the track; on at MEMORY, the memory cue nearest the start (else the start);
+    /// on at a level, where the sound first gets louder than it.
+    pub(crate) fn auto_cue_point(&self, n: u8, id: u32, a: Option<&rekordcraft_core::analysis::Analysis>) -> f64 {
+        let (on, level) = self.auto_cue_setting(n);
+        if !on {
+            return 0.0;
+        }
+        if level >= rekordcraft_core::rbbrowse::AUTO_CUE_MEMORY {
+            let first = self.lib.track(id).and_then(|t| t.cues.iter().filter(|c| c.hot_cue == 0).map(|c| c.time_ms).min());
+            return first.map_or(0.0, |ms| f64::from(ms) / 1000.0);
+        }
+        let db = f32::from(rekordcraft_core::rbbrowse::AUTO_CUE_LEVELS[usize::from(level)]);
+        a.and_then(|a| rekordcraft_core::analysis::first_sound_s(a, db)).unwrap_or(0.0)
+    }
+
     /// Run `f` with deck `n` (1 or 2) in `self.deck` / `self.player`.
     pub fn with_deck<R>(&mut self, n: u8, f: impl FnOnce(&mut Self) -> R) -> R {
         if n == self.active_no {
             return f(self);
         }
         self.swap_decks();
+        self.deck_in_hand = n;
         let r = f(self);
+        self.deck_in_hand = self.active_no;
         self.swap_decks();
         r
     }
@@ -695,6 +714,7 @@ impl App {
             self.swap_decks();
             self.active_no = n;
         }
+        self.deck_in_hand = n;
     }
 
     pub fn set_player_layout(&mut self, l: PlayerLayout) {
