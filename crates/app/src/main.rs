@@ -188,6 +188,10 @@ pub struct Prefs {
     pub tree_collapsed: bool,
     #[serde(default)]
     pub related_panel: bool,
+    /// The panel docked at the right of the track list, as rekordbox's right-hand strip opens
+    /// one at a time: My Tag, Related Tracks or Information.
+    #[serde(default)]
+    pub side: Option<browser::Side>,
     /// The artwork list (taller rows with a large cover) instead of the track list.
     #[serde(default)]
     pub artwork_view: bool,
@@ -603,6 +607,7 @@ impl Default for Prefs {
             show_palette: true,
             tree_collapsed: false,
             related_panel: false,
+            side: None,
             artwork_view: false,
             category_filter: false,
             track_filter: false,
@@ -778,6 +783,11 @@ pub struct App {
     renaming: Option<(u32, String)>,
     rename_needs_focus: bool,
     editing: Option<browser::TrackEdit>,
+    /// The Information panel: its tab (0 brief, 1 information, 2 artwork), the fields being
+    /// edited there for the selected track, and its BPM as typed.
+    info_tab: u8,
+    info_edit: Option<browser::TrackEdit>,
+    info_bpm: String,
     /// A cell of the track list edited in place, and one about to open (track, column, when
     /// it was clicked).
     inline_edit: Option<browser::InlineEdit>,
@@ -991,6 +1001,9 @@ impl App {
             renaming: None,
             rename_needs_focus: false,
             editing: None,
+            info_tab: 0,
+            info_edit: None,
+            info_bpm: String::new(),
             inline_edit: None,
             inline_pending: None,
             confirm: None,
@@ -1768,7 +1781,11 @@ impl App {
                 changed = true;
             }
             changed |= ui.checkbox(&mut self.prefs.my_tag_panel, "My Tag").changed();
-            changed |= ui.checkbox(&mut self.prefs.related_panel, "Related Tracks").changed();
+            let mut related = self.prefs.side == Some(browser::Side::Related);
+            if ui.checkbox(&mut related, "Related Tracks").changed() {
+                self.prefs.side = related.then_some(browser::Side::Related);
+                changed = true;
+            }
             ui.separator();
             changed |= ui.checkbox(&mut self.prefs.artwork_view, "Artwork list").changed();
             changed |= ui.checkbox(&mut self.prefs.category_filter, "Category Filter").changed();
@@ -2154,12 +2171,16 @@ impl eframe::App for App {
         }
         egui::Panel::bottom("status").frame(theme::status_frame()).show(ui, |ui| self.status_bar(ui));
         egui::Panel::right("panels").exact_size(26.0).resizable(false).frame(theme::side_frame()).show(ui, |ui| self.panel_strip(ui));
-        if self.prefs.related_panel {
-            egui::Panel::right("related")
+        if let Some(side) = self.prefs.side {
+            egui::Panel::right("side")
                 .resizable(true)
-                .default_size(300.0)
+                .default_size(330.0)
                 .frame(theme::side_frame())
-                .show(ui, |ui| self.related_panel(ui));
+                .show(ui, |ui| match side {
+                    browser::Side::MyTag => self.my_tag_side(ui),
+                    browser::Side::Related => self.related_panel(ui),
+                    browser::Side::Info => self.info_side(ui),
+                });
         }
         if self.prefs.sub_browser {
             if let Some(pos) = ui.input(|i| i.pointer.press_origin().filter(|_| i.pointer.any_pressed())) {

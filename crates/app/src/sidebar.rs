@@ -543,9 +543,9 @@ impl App {
                     Section::Devices => self.devices_section(ui, &mut actions),
                     Section::AppleMusic => self.apple_music_section(ui, &mut actions),
                     Section::Related => {
-                        let on = self.prefs.related_panel;
+                        let on = self.prefs.side == Some(crate::browser::Side::Related);
                         if tree_row_ex(ui, 0, None, "Related Tracks panel", None, on, Sense::click()).on_hover_text("Tracks that mix with the loaded one, at the right of the list").clicked() {
-                            self.prefs.related_panel = !on;
+                            self.prefs.side = (!on).then_some(crate::browser::Side::Related);
                             self.save_prefs();
                         }
                     }

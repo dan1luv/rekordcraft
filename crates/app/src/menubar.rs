@@ -349,7 +349,7 @@ impl App {
             c.set_checked(self.prefs.player_layout == *l);
         }
         bar.my_tag.set_checked(self.prefs.my_tag_panel);
-        bar.related.set_checked(self.prefs.related_panel);
+        bar.related.set_checked(self.prefs.side == Some(crate::browser::Side::Related));
         bar.sub_vertical.set_checked(self.prefs.sub_browser && self.prefs.sub_vertical);
         bar.sub_horizontal.set_checked(self.prefs.sub_browser && !self.prefs.sub_vertical);
         let has_selection = !self.selection.is_empty();
@@ -445,7 +445,7 @@ impl App {
                 self.save_prefs();
             }
             Cmd::RelatedPanel => {
-                self.prefs.related_panel = !self.prefs.related_panel;
+                self.prefs.side = if self.prefs.side == Some(crate::browser::Side::Related) { None } else { Some(crate::browser::Side::Related) };
                 self.save_prefs();
             }
             Cmd::SubBrowser(vertical) => {
