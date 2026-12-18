@@ -559,6 +559,28 @@ fn key_order(key: &str) -> (u8, u8, String) {
     }
 }
 
+/// A cell of the track list being edited in place, as rekordbox lets one: double-click a cell
+/// and keep the pointer on it a moment, and its text can be typed over.
+pub struct InlineEdit {
+    pub id: u32,
+    pub col: Col,
+    pub text: String,
+    focused: bool,
+    /// Finished: kept (`Some(true)`) or dropped.
+    done: Option<bool>,
+}
+
+impl Col {
+    /// The columns that can be edited in place.
+    pub(crate) fn editable(self) -> bool {
+        matches!(self, Col::Title | Col::Artist | Col::Album | Col::Genre | Col::Label | Col::Remixer | Col::Comment | Col::Year | Col::Key)
+    }
+}
+
+/// How long the pointer stays on a double-clicked cell before the cell opens for editing; when
+/// it leaves sooner, the double-click loads the track as usual.
+const INLINE_EDIT_DELAY: f64 = 1.0;
+
 /// Track information being edited in the Info window.
 pub struct TrackEdit {
     ids: Vec<u32>,
@@ -1106,6 +1128,21 @@ impl App {
         let mut funnel_at: Option<egui::Pos2> = None;
         let scroll_row = self.list_scroll.take();
         let scroll_top = std::cell::RefCell::new(std::mem::take(&mut self.list_scroll_top));
+        let inline = std::cell::RefCell::new(self.inline_edit.take());
+        let pending = std::cell::Cell::new(self.inline_pending);
+        let now = ui.ctx().input(|i| i.time);
+        let draw_inline = |ui: &mut egui::Ui, id: u32, c: Col| -> bool {
+            let mut st = inline.borrow_mut();
+            let Some(ie) = st.as_mut().filter(|e| e.id == id && e.col == c) else { return false };
+            let te = ui.add(egui::TextEdit::singleline(&mut ie.text).desired_width(f32::INFINITY));
+            if !ie.focused {
+                te.request_focus();
+                ie.focused = true;
+            } else if te.lost_focus() {
+                ie.done = Some(!ui.input(|i| i.key_pressed(egui::Key::Escape)));
+            }
+            true
+        };
         let this = &*self;
         // The columns can be wider than the panel: scroll sideways, as in rekordbox.
         // Even rows on near black; the table stripes the odd ones.
@@ -1192,8 +1229,13 @@ impl App {
                         });
                         let in_perf = perf_decks.iter().find(|d| d.1 == id).map(|d| d.0);
                         row.col(|ui| status_marks(ui, t, Some(id) == deck_id, in_perf, preview.is_some_and(|p| p.0 == id && p.2), this.missing.contains(&id)));
+                        let mut row_cells: Vec<(Col, egui::Rect)> = Vec::new();
                         for c in &cols {
-                            row.col(|ui| match c {
+                            let (cell_r, _) = row.col(|ui| {
+                                if draw_inline(ui, id, *c) {
+                                    return;
+                                }
+                                match c {
                                 Col::Index => {
                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                         if Some(id) == deck_id {
@@ -1304,7 +1346,8 @@ impl App {
                                         ui.label(text);
                                     }
                                 }
-                            });
+                            }});
+                            row_cells.push((*c, cell_r));
                         }
                         row.col(|_| {});
                         let resp = row.response();
@@ -1334,7 +1377,14 @@ impl App {
                                 .show(|ui| ui.label(label));
                         }
                         if resp.double_clicked() {
-                            actions.push(RowAction::Load(id));
+                            // On a cell that can be edited, the double-click waits: the pointer
+                            // kept on the cell opens it for editing, moved away loads the track.
+                            let at = resp.interact_pointer_pos();
+                            let cell = at.and_then(|p| row_cells.iter().find(|(c, r)| c.editable() && r.contains(p)).copied());
+                            match cell {
+                                Some((c, r)) => pending.set(Some((id, c, now, r))),
+                                None => actions.push(RowAction::Load(id)),
+                            }
                         } else if resp.clicked() {
                             let m = resp.ctx.input(|i| i.modifiers);
                             actions.push(RowAction::Click { id, cmd: m.command, shift: m.shift });
@@ -1345,6 +1395,35 @@ impl App {
                     });
                 });
         });
+
+        // The cell being edited in place, and one waiting to open.
+        let mut inline = inline.into_inner();
+        if let Some(keep) = inline.as_ref().and_then(|e| e.done) {
+            let ie = inline.take().unwrap();
+            self.finish_inline_edit(ie, keep);
+        }
+        self.inline_edit = inline;
+        self.inline_pending = pending.get();
+        if let Some((id, col, at, cell)) = self.inline_pending {
+            let on_cell = ui.ctx().pointer_hover_pos().is_some_and(|p| cell.contains(p));
+            if !on_cell {
+                // The pointer left the cell: an ordinary double-click, which loads the track.
+                self.inline_pending = None;
+                self.load_into_deck(id);
+            } else if now - at >= INLINE_EDIT_DELAY {
+                self.inline_pending = None;
+                let text = self.lib.track(id).map(|t| match col {
+                    Col::Key => t.key.clone(),
+                    Col::Year => if t.year > 0 { t.year.to_string() } else { String::new() },
+                    c => c.text(t, self),
+                });
+                if let Some(text) = text {
+                    self.inline_edit = Some(InlineEdit { id, col, text, focused: false, done: None });
+                }
+            } else {
+                ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(INLINE_EDIT_DELAY - (now - at)));
+            }
+        }
 
         // Artwork and preview thumbnails of rows that were drawn without them: a few
         // artworks per frame, thumbnails from the background loader.
@@ -1931,6 +2010,32 @@ impl App {
         })
     }
 
+    /// A cell edited in the list (Enter, or a click elsewhere) goes in as a Track Information
+    /// edit of that field; Escape drops it.
+    fn finish_inline_edit(&mut self, ie: InlineEdit, keep: bool) {
+        if !keep {
+            return;
+        }
+        let Some(mut ed) = self.editor_for(vec![ie.id]) else { return };
+        let v = ie.text;
+        let field = match ie.col {
+            Col::Title => &mut ed.title,
+            Col::Artist => &mut ed.artist,
+            Col::Album => &mut ed.album,
+            Col::Genre => &mut ed.genre,
+            Col::Label => &mut ed.label,
+            Col::Remixer => &mut ed.remixer,
+            Col::Comment => &mut ed.comment,
+            Col::Year => &mut ed.year,
+            Col::Key => &mut ed.key,
+            _ => return,
+        };
+        if field.trim() == v.trim() {
+            return;
+        }
+        *field = v;
+        self.apply_track_edit(ed);
+    }
 
     pub fn track_editor(&mut self, ctx: &egui::Context) {
         let Some(ed) = self.editing.as_mut() else { return };
@@ -3000,4 +3105,25 @@ mod tests {
         assert_eq!(camelot_num("ключ"), None);
         assert_eq!(camelot_num(""), None);
     }
+}
+
+#[test]
+fn a_cell_edited_in_place_goes_in_as_a_track_edit() {
+    let mut app = App::test_app();
+    // A library of its own: applying an edit saves it.
+    let dir = tempfile::tempdir().unwrap();
+    app.lib = rekordcraft_core::library::Library::open(dir.path()).unwrap();
+    app.prefs.settings.write_tags = false;
+    let id = app.lib.add_track(Track { title: "Old".into(), year: 2020, ..Default::default() });
+    let edit = |col, text: &str, keep| (InlineEdit { id, col, text: text.into(), focused: true, done: Some(keep) }, keep);
+    let (ie, keep) = edit(Col::Title, "New", true);
+    app.finish_inline_edit(ie, keep);
+    assert_eq!(app.lib.track(id).unwrap().title, "New");
+    let (ie, keep) = edit(Col::Artist, "Dropped", false);
+    app.finish_inline_edit(ie, keep);
+    assert_eq!(app.lib.track(id).unwrap().artist, "", "Escape drops the edit");
+    let (ie, keep) = edit(Col::Year, "2024", true);
+    app.finish_inline_edit(ie, keep);
+    assert_eq!((app.lib.track(id).unwrap().year, app.lib.track(id).unwrap().title.as_str()), (2024, "New"), "only that field changes");
+    assert!(Col::Title.editable() && !Col::Bpm.editable() && !Col::Preview.editable());
 }
