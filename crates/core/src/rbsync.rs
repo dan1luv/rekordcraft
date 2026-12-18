@@ -10,8 +10,16 @@
 //! is taken from rekordbox on the next read. When both changed the same item, rekordbox's
 //! wins. Items: a track's rating, colour and comment, its cues (hot cues, memory cues, loops,
 //! their names, the Active Loop) and its beat grid; a playlist's or folder's name, parent and
-//! place among its siblings; a playlist's tracks and their order. Other track data (tags) is
-//! still only read from rekordbox.
+//! place among its siblings; a playlist's tracks and their order; a track's tags (title,
+//! artist, album, genre, label, remixer, composer, key, year, track and disc number); the My
+//! Tag categories' names, their tags (made, renamed, moved, deleted) and each track's My Tags.
+//!
+//! **Tags** follow rbxport's `set_field`: text and numbers go into the track's row; artist,
+//! album, genre, label, remixer and composer point at a row of `djmdArtist`, `djmdAlbum`,
+//! `djmdGenre` or `djmdLabel` found by its name, made when there is none (an empty one points
+//! at `""`); the key at the `djmdKey` row of that key, made in the same way. **My Tags**:
+//! categories and tags are rows of `djmdMyTag` (a tag's id a random number from 5 up, `Seq`
+//! from 1), a track's tags rows of `djmdSongMyTag` (`TrackNo` the tag's next number).
 //!
 //! **Cues** live in `djmdCue` only (rbxport writes no analysis file for them). A cue whose slot,
 //! start and end are unchanged keeps its row (and its colour); others are added or deleted.
@@ -94,6 +102,90 @@ pub struct Base {
     /// Each track's beat grid, as tempo sections.
     #[serde(default)]
     pub grids: BTreeMap<String, Vec<crate::analysis::GridSection>>,
+    /// Each track's tags.
+    #[serde(default)]
+    pub fields: BTreeMap<String, TagFields>,
+    /// My Tag categories: their names.
+    #[serde(default)]
+    pub categories: BTreeMap<String, String>,
+    /// My Tags: their category, name and place in it.
+    #[serde(default)]
+    pub my_tags: BTreeMap<String, TagNode>,
+    /// Each track's My Tags, sorted.
+    #[serde(default)]
+    pub track_tags: BTreeMap<String, Vec<String>>,
+}
+
+/// A track's tags that are synced both ways.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TagFields {
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub genre: String,
+    pub label: String,
+    pub remixer: String,
+    pub composer: String,
+    /// Classic notation (`Am`), or empty.
+    pub key: String,
+    pub year: u16,
+    pub track_number: u32,
+    pub disc_number: u16,
+}
+
+impl TagFields {
+    pub fn of_rb(t: &RbTrack) -> Self {
+        TagFields {
+            title: t.title.clone(),
+            artist: t.artist.clone(),
+            album: t.album.clone(),
+            genre: t.genre.clone(),
+            label: t.label.clone(),
+            remixer: t.remixer.clone(),
+            composer: t.composer.clone(),
+            key: if t.key.is_empty() { String::new() } else { crate::key::classic(&t.key) },
+            year: t.year,
+            track_number: t.track_number,
+            disc_number: t.disc_number,
+        }
+    }
+    pub fn of_track(t: &crate::library::Track) -> Self {
+        TagFields {
+            title: t.title.clone(),
+            artist: t.artist.clone(),
+            album: t.album.clone(),
+            genre: t.genre.clone(),
+            label: t.label.clone(),
+            remixer: t.remixer.clone(),
+            composer: t.composer.clone(),
+            key: t.key.clone(),
+            year: t.year,
+            track_number: t.track_number,
+            disc_number: t.disc_number,
+        }
+    }
+    pub fn put(&self, t: &mut crate::library::Track) {
+        t.title = self.title.clone();
+        t.artist = self.artist.clone();
+        t.album = self.album.clone();
+        t.genre = self.genre.clone();
+        t.label = self.label.clone();
+        t.remixer = self.remixer.clone();
+        t.composer = self.composer.clone();
+        t.key = self.key.clone();
+        t.year = self.year;
+        t.track_number = self.track_number;
+        t.disc_number = self.disc_number;
+    }
+}
+
+/// A My Tag as both libraries see it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TagNode {
+    /// The category's rekordbox id.
+    pub category: String,
+    pub name: String,
+    pub index: usize,
 }
 
 /// A cue as both libraries hold it.
@@ -129,6 +221,22 @@ impl Base {
             tracks: rb.tracks.iter().map(|t| (t.id.clone(), TrackFields::of_rb(t))).collect(),
             cues: rb.tracks.iter().map(|t| (t.id.clone(), cue_keys(&t.cues))).collect(),
             grids: rb.tracks.iter().filter(|t| !t.grid.is_empty()).map(|t| (t.id.clone(), t.grid.clone())).collect(),
+            fields: rb.tracks.iter().map(|t| (t.id.clone(), TagFields::of_rb(t))).collect(),
+            categories: rb.my_tags.iter().map(|c| (c.id.clone(), c.name.clone())).collect(),
+            my_tags: rb
+                .my_tags
+                .iter()
+                .flat_map(|c| c.tags.iter().enumerate().map(|(index, (id, name))| (id.clone(), TagNode { category: c.id.clone(), name: name.clone(), index })))
+                .collect(),
+            track_tags: rb
+                .tracks
+                .iter()
+                .map(|t| {
+                    let mut v = t.my_tags.clone();
+                    v.sort();
+                    (t.id.clone(), v)
+                })
+                .collect(),
             ..Default::default()
         };
         fn walk(nodes: &[RbNode], parent: &str, out: &mut BTreeMap<String, Node>) {
@@ -164,6 +272,10 @@ pub struct Wanted {
     pub new: Vec<NewNode>,
     /// Beat grids edited here: (rekordbox id, the beats).
     pub grids: Vec<(String, Vec<crate::analysis::Beat>)>,
+    /// My Tags made here: (id here, category's rekordbox id, name, place).
+    pub new_tags: Vec<(u32, String, String, usize)>,
+    /// Each linked track's My Tags: rekordbox's id, or (made here) the id here.
+    pub track_tags: BTreeMap<String, Vec<Result<String, u32>>>,
 }
 
 impl Wanted {
@@ -174,6 +286,11 @@ impl Wanted {
             || self.state.tracks.iter().any(|(k, v)| base.tracks.get(k) != Some(v))
             || self.state.cues.iter().any(|(k, v)| base.cues.get(k).is_some_and(|b| b != v))
             || self.state.playlists != base.playlists
+            || !self.new_tags.is_empty()
+            || self.state.fields.iter().any(|(k, v)| base.fields.get(k).is_some_and(|b| b != v))
+            || self.state.categories.iter().any(|(k, v)| base.categories.get(k).is_some_and(|b| b != v))
+            || self.state.my_tags != base.my_tags
+            || self.track_tags.iter().any(|(k, v)| v.iter().any(Result::is_err) || base.track_tags.get(k).is_some_and(|b| *b != sorted_ok(v)))
     }
 }
 
@@ -187,6 +304,7 @@ pub fn wanted(lib: &Library) -> Wanted {
             content.insert(t.id, rb.clone());
             w.state.tracks.insert(rb.clone(), TrackFields { rating: t.rating, color: t.color, comment: t.comment.clone() });
             w.state.cues.insert(rb.clone(), cue_keys(&t.cues));
+            w.state.fields.insert(rb.clone(), TagFields::of_track(t));
         }
     }
     let pushable = |p: &&crate::library::Playlist| p.smart.is_none();
@@ -209,7 +327,37 @@ pub fn wanted(lib: &Library) -> Wanted {
         }
     }
     walk(lib, 0, Ok(ROOT.to_owned()), &content, &mut w, &pushable);
+    // My Tags of the categories linked to rekordbox's.
+    let mut tag_ref: HashMap<u32, Result<String, u32>> = HashMap::new();
+    for c in &lib.my_tags {
+        let Some(cat) = &c.rekordbox_id else { continue };
+        w.state.categories.insert(cat.clone(), c.name.clone());
+        for (index, t) in c.tags.iter().enumerate() {
+            match &t.rekordbox_id {
+                Some(rb) => {
+                    w.state.my_tags.insert(rb.clone(), TagNode { category: cat.clone(), name: t.name.clone(), index });
+                    tag_ref.insert(t.id, Ok(rb.clone()));
+                }
+                None => {
+                    w.new_tags.push((t.id, cat.clone(), t.name.clone(), index));
+                    tag_ref.insert(t.id, Err(t.id));
+                }
+            }
+        }
+    }
+    for t in &lib.tracks {
+        if let Some(rb) = &t.rekordbox_id {
+            w.track_tags.insert(rb.clone(), t.tags.iter().filter_map(|id| tag_ref.get(id).cloned()).collect());
+        }
+    }
     w
+}
+
+/// The rekordbox ids of a track's My Tags, sorted (ones not yet in rekordbox left out).
+fn sorted_ok(v: &[Result<String, u32>]) -> Vec<String> {
+    let mut s: Vec<String> = v.iter().filter_map(|x| x.as_ref().ok().cloned()).collect();
+    s.sort();
+    s
 }
 
 /// What a write did.
@@ -225,6 +373,8 @@ pub struct Written {
     pub backup: Option<PathBuf>,
     /// Beat grids written: (rekordbox id, its sections).
     pub grids: Vec<(String, Vec<crate::analysis::GridSection>)>,
+    /// My Tags made in rekordbox: (id here, rekordbox id).
+    pub created_tags: Vec<(u32, String)>,
 }
 
 /// Whether rekordbox or its agent is running: while either is, rekordbox's library is left
@@ -353,6 +503,39 @@ fn cue_kind(c: &CueKey) -> i64 {
         h @ 1..=3 => i64::from(h),
         h => i64::from(h) + 1,
     }
+}
+
+/// The id of the row of `table` whose `column` is `name` (one `matches` accepts, when there are
+/// several spellings, as keys have), made when there is none, as rbxport's `intern` makes one;
+/// empty for an empty name.
+#[allow(clippy::too_many_arguments)]
+fn intern(tx: &Connection, table: &str, column: &str, name: &str, rng: &mut Rng, now: &str, usn: &mut i64, matches: impl Fn(&str) -> bool) -> Result<String> {
+    if name.is_empty() {
+        return Ok(String::new());
+    }
+    let mut st = tx.prepare(&format!("SELECT ID, {column} FROM {table} WHERE rb_local_deleted = 0 AND ({column} = ?1 OR ?2)"))?;
+    let rows: Vec<(String, String)> = st.query_map(params![name, table == "djmdKey"], |r| Ok((r.get(0)?, r.get::<_, Option<String>>(1)?.unwrap_or_default())))?.collect::<rusqlite::Result<_>>()?;
+    drop(st);
+    if let Some((id, _)) = rows.iter().find(|(_, n)| n == name).or_else(|| rows.iter().find(|(_, n)| matches(n))) {
+        return Ok(id.clone());
+    }
+    let id = loop {
+        let id = rng.numeric_id();
+        let taken: i64 = tx.query_row(&format!("SELECT COUNT(*) FROM {table} WHERE ID = ?1"), [&id], |r| r.get(0))?;
+        if taken == 0 {
+            break id;
+        }
+    };
+    let u = *usn;
+    *usn += 1;
+    tx.execute(
+        &format!(
+            "INSERT INTO {table} (ID, {column}, UUID, rb_data_status, rb_local_data_status, rb_local_deleted, rb_local_synced, usn, rb_local_usn, created_at, updated_at)
+             VALUES (?1, ?2, ?3, 0, 0, 0, 0, NULL, ?4, ?5, ?5)"
+        ),
+        params![id, name, rng.uuid4(), u, now],
+    )?;
+    Ok(id)
 }
 
 /// Write `bytes` to `path` through a temporary file beside it, so a crash leaves the old file
@@ -585,6 +768,121 @@ pub(crate) fn apply(conn: &mut Connection, wanted: &Wanted, base: &Base, files: 
         }
     }
 
+    // Tags of tracks changed here.
+    for (content, f) in &state.fields {
+        let Some(old) = base.fields.get(content) else { continue };
+        if old == f {
+            continue;
+        }
+        let set = |column: &str, value: rusqlite::types::Value, usn: &mut i64| -> Result<usize> {
+            Ok(tx.execute(&format!("UPDATE djmdContent SET {column} = ?1, rb_local_usn = ?2, updated_at = ?3 WHERE ID = ?4 AND rb_local_deleted = 0"), params![value, bump(usn), now, content])?)
+        };
+        use rusqlite::types::Value;
+        if old.title != f.title {
+            rows += set("Title", Value::Text(f.title.clone()), &mut usn)?;
+        }
+        if old.year != f.year {
+            rows += set("ReleaseYear", Value::Integer(i64::from(f.year)), &mut usn)?;
+        }
+        if old.track_number != f.track_number {
+            rows += set("TrackNo", Value::Integer(i64::from(f.track_number)), &mut usn)?;
+        }
+        if old.disc_number != f.disc_number {
+            rows += set("DiscNo", Value::Integer(i64::from(f.disc_number)), &mut usn)?;
+        }
+        for (column, table, was, now_v) in [
+            ("ArtistID", "djmdArtist", &old.artist, &f.artist),
+            ("AlbumID", "djmdAlbum", &old.album, &f.album),
+            ("GenreID", "djmdGenre", &old.genre, &f.genre),
+            ("LabelID", "djmdLabel", &old.label, &f.label),
+            ("RemixerID", "djmdArtist", &old.remixer, &f.remixer),
+            ("ComposerID", "djmdArtist", &old.composer, &f.composer),
+        ] {
+            if was != now_v {
+                let id = intern(&tx, table, "Name", now_v.trim(), &mut rng, &now, &mut usn, |_| true)?;
+                rows += set(column, Value::Text(id), &mut usn)?;
+            }
+        }
+        if old.key != f.key {
+            let id = intern(&tx, "djmdKey", "ScaleName", f.key.trim(), &mut rng, &now, &mut usn, |name| crate::key::classic(name) == f.key)?;
+            rows += set("KeyID", Value::Text(id), &mut usn)?;
+        }
+    }
+
+    // My Tag categories renamed here.
+    for (id, name) in &state.categories {
+        if base.categories.get(id).is_some_and(|b| b != name) {
+            rows += tx.execute("UPDATE djmdMyTag SET Name = ?1, rb_local_usn = ?2, updated_at = ?3 WHERE ID = ?4 AND rb_local_deleted = 0", params![name, bump(&mut usn), now, id])?;
+        }
+    }
+    // My Tags deleted here, with their tracks' rows.
+    for id in base.my_tags.keys().filter(|id| !state.my_tags.contains_key(*id)) {
+        rows += tx.execute("UPDATE djmdSongMyTag SET rb_local_deleted = 1, rb_local_usn = ?1, updated_at = ?2 WHERE MyTagID = ?3 AND rb_local_deleted = 0", params![bump(&mut usn), now, id])?;
+        rows += tx.execute("UPDATE djmdMyTag SET rb_local_deleted = 1, rb_local_usn = ?1, updated_at = ?2 WHERE ID = ?3 AND rb_local_deleted = 0", params![bump(&mut usn), now, id])?;
+    }
+    // My Tags made here.
+    let mut made_tags: HashMap<u32, String> = HashMap::new();
+    for (local, cat, name, index) in &wanted.new_tags {
+        let id = loop {
+            let v = (rng.next() >> 32) as u32;
+            if v < 5 || v == u32::MAX {
+                continue;
+            }
+            let id = v.to_string();
+            let taken: i64 = tx.query_row("SELECT COUNT(*) FROM djmdMyTag WHERE ID = ?1", [&id], |r| r.get(0))?;
+            if taken == 0 {
+                break id;
+            }
+        };
+        rows += tx.execute(
+            "INSERT INTO djmdMyTag (ID, Seq, Name, Attribute, ParentID, UUID,
+                 rb_data_status, rb_local_data_status, rb_local_deleted, rb_local_synced, usn, rb_local_usn, created_at, updated_at)
+             VALUES (?1, ?2, ?3, 0, ?4, ?5, 0, 0, 0, 0, NULL, ?6, ?7, ?7)",
+            params![id, *index as i64 + 1, name, cat, rng.uuid4(), bump(&mut usn), now],
+        )?;
+        state.my_tags.insert(id.clone(), TagNode { category: cat.clone(), name: name.clone(), index: *index });
+        made_tags.insert(*local, id);
+    }
+    // My Tags renamed, moved or reordered here: name, category and Seq (from 1).
+    for (id, t) in &state.my_tags {
+        if base.my_tags.get(id) == Some(t) || made_tags.values().any(|m| m == id) {
+            continue;
+        }
+        rows += tx.execute(
+            "UPDATE djmdMyTag SET Name = ?1, ParentID = ?2, Seq = ?3, rb_local_usn = ?4, updated_at = ?5 WHERE ID = ?6 AND rb_local_deleted = 0",
+            params![t.name, t.category, t.index as i64 + 1, bump(&mut usn), now, id],
+        )?;
+    }
+    // Each track's My Tags.
+    for (content, tags) in &wanted.track_tags {
+        let mut want: Vec<String> = tags.iter().filter_map(|t| match t {
+            Ok(rb) => Some(rb.clone()),
+            Err(local) => made_tags.get(local).cloned(),
+        }).collect();
+        want.sort();
+        want.dedup();
+        let Some(was) = base.track_tags.get(content) else { continue };
+        if *was == want {
+            continue;
+        }
+        let mut st = tx.prepare("SELECT MyTagID FROM djmdSongMyTag WHERE ContentID = ?1 AND rb_local_deleted = 0")?;
+        let live: Vec<String> = st.query_map([content], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        drop(st);
+        for gone in live.iter().filter(|t| !want.contains(t)) {
+            rows += tx.execute("UPDATE djmdSongMyTag SET rb_local_deleted = 1, rb_local_usn = ?1, updated_at = ?2 WHERE ContentID = ?3 AND MyTagID = ?4 AND rb_local_deleted = 0", params![bump(&mut usn), now, content, gone])?;
+        }
+        for tag in want.iter().filter(|t| !live.contains(t)) {
+            let no: i64 = tx.query_row("SELECT COALESCE(MAX(TrackNo), 0) + 1 FROM djmdSongMyTag WHERE MyTagID = ?1 AND rb_local_deleted = 0", [tag], |r| r.get(0))?;
+            rows += tx.execute(
+                "INSERT INTO djmdSongMyTag (ID, MyTagID, ContentID, TrackNo, UUID,
+                     rb_data_status, rb_local_data_status, rb_local_deleted, rb_local_synced, usn, rb_local_usn, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 0, 0, 0, 0, NULL, ?6, ?7, ?7)",
+                params![rng.uuid4(), tag, content, no, rng.uuid4(), bump(&mut usn), now],
+            )?;
+        }
+        state.track_tags.insert(content.clone(), want);
+    }
+
     // Beat grids edited here: the analysis files first (copied aside, then rewritten), then the
     // row; a failure puts the files back.
     let mut grids = Vec::new();
@@ -645,7 +943,7 @@ pub(crate) fn apply(conn: &mut Connection, wanted: &Wanted, base: &Base, files: 
         restore(&rewritten);
         return Err(e.into());
     }
-    Ok(Written { created: made.into_iter().collect(), base: state, rows, backup: None, grids })
+    Ok(Written { created: made.into_iter().collect(), base: state, rows, backup: None, grids, created_tags: made_tags.into_iter().collect() })
 }
 
 impl Library {
@@ -655,6 +953,11 @@ impl Library {
         for (id, rb) in &w.created {
             if let Some(p) = self.playlist_mut(*id) {
                 p.rekordbox_id = Some(rb.clone());
+            }
+        }
+        for (id, rb) in &w.created_tags {
+            if let Some(t) = self.my_tags.iter_mut().flat_map(|c| c.tags.iter_mut()).find(|t| t.id == *id) {
+                t.rekordbox_id = Some(rb.clone());
             }
         }
         for (content, secs) in &w.grids {
@@ -668,7 +971,7 @@ impl Library {
     /// Whether what the two last agreed on predates cue and grid syncing: rekordbox's
     /// library should be read again before anything is written.
     pub fn rekordbox_base_stale(&self) -> bool {
-        self.rekordbox_base.as_ref().is_some_and(|b| !b.tracks.is_empty() && b.cues.is_empty() && b.grids.is_empty())
+        self.rekordbox_base.as_ref().is_some_and(|b| !b.tracks.is_empty() && (b.cues.is_empty() && b.grids.is_empty() || b.fields.is_empty()))
     }
 
     /// What rekordbox should get from this library, when anything differs from what the two
@@ -725,8 +1028,10 @@ mod tests {
              insert into agentRegistry values ('localUpdateCount', 40, '', '');
              create table djmdContent (ID, FolderPath, Title, ArtistID, AlbumID, GenreID, LabelID, RemixerID, ComposerID, Commnt, KeyID,
                  ReleaseYear, TrackNo, DiscNo, BPM, Length, Rating, ColorID, StockDate, AnalysisDataPath, AnalysisUpdated, {sync});
-             create table djmdArtist (ID, Name); create table djmdAlbum (ID, Name); create table djmdGenre (ID, Name);
-             create table djmdLabel (ID, Name); create table djmdKey (ID, ScaleName); create table djmdColor (ID, SortKey);
+             create table djmdArtist (ID, Name, {sync}); create table djmdAlbum (ID, Name, {sync}); create table djmdGenre (ID, Name, {sync});
+             create table djmdLabel (ID, Name, {sync}); create table djmdKey (ID, ScaleName, {sync}); create table djmdColor (ID, SortKey);
+             create table djmdMyTag (ID, Seq, Name, Attribute, ParentID, {sync});
+             create table djmdSongMyTag (ID, MyTagID, ContentID, TrackNo, {sync});
              insert into djmdColor values ('1', 1), ('2', 2), ('3', 3);
              create table djmdCue (ID, ContentID, InMsec, InFrame, InMpegFrame, InMpegAbs, OutMsec, OutFrame, OutMpegFrame, OutMpegAbs,
                  Kind, Color, ColorTableIndex, ActiveLoop, Comment, BeatLoopSize, CueMicrosec, InPointSeekInfo, OutPointSeekInfo, ContentUUID, {sync});
@@ -909,5 +1214,73 @@ mod tests {
         lib.sync_rekordbox(&read(&c, dir.path()));
         assert!(lib.rekordbox_changes().is_none());
         assert_eq!(lib.track(a_id).unwrap().cues.len(), 4);
+    }
+
+    #[test]
+    fn tags_and_my_tags_go_to_rekordbox() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = fixture(dir.path());
+        c.execute_batch(
+            "insert into djmdArtist (ID, Name, rb_local_deleted) values ('a1', 'Old Artist', 0);
+             insert into djmdKey (ID, ScaleName, rb_local_deleted) values ('k1', '8A', 0);
+             update djmdContent set ArtistID = 'a1', KeyID = 'k1', ReleaseYear = 2020 where ID = '1';
+             insert into djmdMyTag (ID, Seq, Name, Attribute, ParentID, rb_local_deleted) values
+                 ('1', 1, 'Genre', 1, 'root', 0), ('2', 2, 'Components', 1, 'root', 0), ('3', 3, 'Situation', 1, 'root', 0), ('4', 4, 'Untitled Column', 1, 'root', 0),
+                 ('100', 1, 'Acid House', 0, '1', 0), ('101', 2, 'Deep House', 0, '1', 0), ('200', 1, 'Synth', 0, '2', 0);
+             insert into djmdSongMyTag (ID, MyTagID, ContentID, TrackNo, rb_local_deleted) values ('s1', '100', '1', 1, 0);",
+        )
+        .unwrap();
+        let mut lib = Library::open(&dir.path().join("lib")).unwrap();
+        lib.sync_rekordbox(&read(&c, dir.path()));
+        assert!(lib.rekordbox_changes().is_none(), "nothing to write after reading");
+        let a = lib.tracks.iter().find(|t| t.rekordbox_id.as_deref() == Some("1")).unwrap().id;
+        assert_eq!((lib.track(a).unwrap().artist.as_str(), lib.track(a).unwrap().key.as_str()), ("Old Artist", "Am"));
+        let acid = lib.my_tags[0].tags.iter().find(|t| t.name == "Acid House").unwrap().id;
+        assert_eq!(lib.track(a).unwrap().tags, vec![acid], "the track's My Tag, by rekordbox's id");
+        assert!(lib.my_tags[0].tags.iter().all(|t| t.rekordbox_id.is_some() || !["Acid House", "Deep House"].contains(&t.name.as_str())), "rekordbox's tags linked by name, no duplicates");
+
+        // Edited here: title, a new artist, the key, a category renamed, Deep House put on the
+        // track, a new tag made and put on it, Synth deleted.
+        let deep = lib.my_tags[0].tags.iter().find(|t| t.name == "Deep House").unwrap().id;
+        let synth = lib.my_tags[1].tags.iter().find(|t| t.name == "Synth").unwrap().id;
+        let t = lib.track_mut(a).unwrap();
+        t.title = "New title".into();
+        t.artist = "New Artist".into();
+        t.key = "C".into();
+        lib.my_tags[2].name = "Floor".into();
+        let cat = lib.my_tags[0].id;
+        let mine = lib.add_tag(cat, "Minimal");
+        lib.set_tag(&[a], deep, true);
+        lib.set_tag(&[a], mine, true);
+        lib.delete_tag(synth);
+
+        let w = lib.rekordbox_changes().expect("tags to write");
+        let written = apply(&mut c, &w, lib.rekordbox_base.as_ref().unwrap(), None).unwrap();
+        lib.rekordbox_written(&written);
+        assert!(lib.rekordbox_changes().is_none(), "nothing left to write");
+
+        let one = |sql: &str| -> String { c.query_row(sql, [], |r| r.get::<_, Option<String>>(0)).unwrap().unwrap_or_default() };
+        assert_eq!(one("select Title from djmdContent where ID = '1'"), "New title");
+        assert_eq!(one("select a.Name from djmdContent c join djmdArtist a on a.ID = c.ArtistID where c.ID = '1'"), "New Artist", "a new artist row");
+        assert_eq!(one("select k.ScaleName from djmdContent c join djmdKey k on k.ID = c.KeyID where c.ID = '1'"), "C");
+        assert_eq!(one("select Name from djmdMyTag where ID = '3'"), "Floor");
+        let synth_gone: i64 = c.query_row("select rb_local_deleted from djmdMyTag where ID = '200'", [], |r| r.get(0)).unwrap();
+        assert_eq!(synth_gone, 1, "Synth deleted, as rekordbox deletes");
+        let minimal: (String, i64, String) = c.query_row("select ID, Seq, ParentID from djmdMyTag where Name = 'Minimal'", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+        assert!(minimal.0.parse::<u32>().unwrap() >= 5 && minimal.2 == "1", "{minimal:?}");
+        let mut on: Vec<String> = {
+            let mut st = c.prepare("select t.Name from djmdSongMyTag s join djmdMyTag t on t.ID = s.MyTagID where s.ContentID = '1' and s.rb_local_deleted = 0").unwrap();
+            st.query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
+        };
+        on.sort();
+        assert_eq!(on, ["Acid House", "Deep House", "Minimal"]);
+
+        // Both sides: rekordbox renames a tag, this library changes the year. Both kept.
+        c.execute("update djmdMyTag set Name = 'Acid' where ID = '100'", []).unwrap();
+        lib.track_mut(a).unwrap().year = 2024;
+        lib.sync_rekordbox(&read(&c, dir.path()));
+        assert_eq!(lib.tag_name(acid), Some("Acid"));
+        assert_eq!(lib.track(a).unwrap().year, 2024, "the year made here stays");
+        assert_eq!(lib.rekordbox_changes().unwrap().state.fields["1"].year, 2024);
     }
 }
