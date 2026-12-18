@@ -361,7 +361,8 @@ impl GridSection {
     }
 }
 
-fn round_bpm(bpm: f32) -> f32 {
+/// A tempo as grids hold it: 40–300 BPM, to a hundredth.
+pub fn round_bpm(bpm: f32) -> f32 {
     (bpm.clamp(40.0, 300.0) * 100.0).round() / 100.0
 }
 
