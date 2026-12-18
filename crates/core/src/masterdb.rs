@@ -163,9 +163,10 @@ pub(crate) fn read_conn(c: &rusqlite::Connection, share: &Path) -> Result<(RbCol
         let mut rows = st.query([])?;
         while let Some(r) = rows.next()? {
             let kind: i64 = r.get(3)?;
-            // Kind: 0 memory cue, 1–3 hot cues A–C, 5–9 hot cues D–H (4 is not used).
+            // Kind: 0 memory cue, 4 the memory loop that is the track's Active Loop (rekordbox
+            // marks it by the kind, per rbxport's notes), 1–3 hot cues A–C, 5–9 hot cues D–H.
             let hot_cue = match kind {
-                0 => 0,
+                0 | 4 => 0,
                 1..=3 => kind as u32,
                 5..=9 => kind as u32 - 1,
                 _ => continue,
@@ -177,7 +178,7 @@ pub(crate) fn read_conn(c: &rusqlite::Connection, share: &Path) -> Result<(RbCol
                 time_ms: time.max(0) as u32,
                 loop_end_ms: out.filter(|o| *o > time).map(|o| o as u32),
                 comment: r.get::<_, Option<String>>(5)?.unwrap_or_default(),
-                active_loop: r.get::<_, Option<i64>>(4)?.unwrap_or(0) != 0,
+                active_loop: kind == 4 || r.get::<_, Option<i64>>(4)?.unwrap_or(0) != 0,
             });
         }
     }

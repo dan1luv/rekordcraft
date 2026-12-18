@@ -282,6 +282,62 @@ fn pssi(p: &crate::phrase::Phrases) -> Section {
     Section { tag: *b"PSSI", header: b[..0x14].to_vec(), body: b[0x14..].to_vec() }
 }
 
+/// An ANLZ file with each section passed through `f` (tag, header after the common 12 bytes,
+/// body), which returns the new header and body, or `None` to keep the section as it is. The
+/// file header and the lengths are rewritten to fit. `None` if the file is not an ANLZ file.
+fn rewrite_sections(bytes: &[u8], mut f: impl FnMut(&[u8; 4], &[u8], &[u8]) -> Option<(Vec<u8>, Vec<u8>)>) -> Option<Vec<u8>> {
+    let head = u32::from_be_bytes(bytes.get(4..8)?.try_into().ok()?) as usize;
+    let mut out = bytes.get(..head)?.to_vec();
+    for (tag, h, b) in sections(bytes) {
+        let (h, b) = f(&tag, h, b).unwrap_or_else(|| (h.to_vec(), b.to_vec()));
+        Section { tag, header: h, body: b }.write(&mut out);
+    }
+    let len = out.len() as u32;
+    out.get_mut(8..12)?.copy_from_slice(&len.to_be_bytes());
+    Some(out)
+}
+
+/// A track's `ANLZ0000.DAT` with its beat grid (`PQTZ`) replaced by `beats`, every other
+/// section as it was; a file without one gains it after `PPTH` and `PVBR`.
+pub fn with_beat_grid(dat: &[u8], beats: &[crate::analysis::Beat]) -> Option<Vec<u8>> {
+    let grid = pqtz(&Analysis { beats: beats.to_vec(), ..Default::default() });
+    let has = sections(dat).iter().any(|s| &s.0 == b"PQTZ");
+    let mut out = rewrite_sections(dat, |tag, _, _| (tag == b"PQTZ").then(|| (grid.header.clone(), grid.body.clone())))?;
+    if !has {
+        // Insert after PPTH / PVBR, as rekordbox lays out a fresh .DAT.
+        let mut secs: Vec<Section> = sections(&out).into_iter().map(|(t, h, b)| Section { tag: t, header: h.to_vec(), body: b.to_vec() }).collect();
+        let at = secs.iter().take_while(|s| &s.tag == b"PPTH" || &s.tag == b"PVBR").count();
+        secs.insert(at, Section { tag: *b"PQTZ", header: grid.header.clone(), body: grid.body.clone() });
+        let head = u32::from_be_bytes(out[4..8].try_into().ok()?) as usize;
+        let mut rebuilt = out[..head].to_vec();
+        for s in &secs {
+            s.write(&mut rebuilt);
+        }
+        let len = rebuilt.len() as u32;
+        rebuilt[8..12].copy_from_slice(&len.to_be_bytes());
+        out = rebuilt;
+    }
+    Some(out)
+}
+
+/// A track's `ANLZ0000.EXT` with its extended beat grid (`PQT2`) emptied, as rekordbox
+/// leaves it when the grid is edited: the header's grid fields zeroed and no entries. `None`
+/// when the file has no `PQT2` (nothing to change).
+pub fn without_extended_grid(ext: &[u8]) -> Option<Vec<u8>> {
+    if !sections(ext).iter().any(|s| &s.0 == b"PQT2") {
+        return None;
+    }
+    rewrite_sections(ext, |tag, h, _| {
+        (tag == b"PQT2").then(|| {
+            let mut h = h.to_vec();
+            if h.len() >= 36 {
+                h[8..36].fill(0);
+            }
+            (h, Vec::new())
+        })
+    })
+}
+
 /// The sections of an ANLZ file: tag, header after the common 12 bytes, and body. Stops at
 /// the first section that does not fit.
 fn sections(bytes: &[u8]) -> Vec<([u8; 4], &[u8], &[u8])> {
