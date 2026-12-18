@@ -9,6 +9,10 @@ use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
+mod cover;
+mod info;
+mod strip;
+
 use crate::{format_bpm, format_time, theme, App, Confirm, DragTracks, View};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
@@ -588,6 +592,7 @@ const DOUBLE_CLICK_S: f64 = 0.3;
 pub enum Side {
     MyTag,
     Related,
+    Sampler,
     Info,
 }
 
@@ -598,6 +603,14 @@ pub struct TrackEdit {
     title: String,
     artist: String,
     album: String,
+    album_artist: String,
+    original_artist: String,
+    lyricist: String,
+    release_date: String,
+    dj_play_count: String,
+    hot_cue_auto_load: bool,
+    track_number: String,
+    disc_number: String,
     genre: String,
     label: String,
     remixer: String,
@@ -607,7 +620,7 @@ pub struct TrackEdit {
     year: String,
     rating: u8,
     color: u8,
-    /// Field changed in multi-track mode (only those are applied).
+    /// Only changed fields are applied by the side panel and multi-track editor.
     touched: Vec<&'static str>,
 }
 
@@ -930,14 +943,17 @@ impl App {
 
     /// The search box at the right of the browser header, as rekordbox draws it: a black field
     /// with a magnifier, a ▾ that picks the fields, the hint, and ⊗ to clear.
-    fn search_box(&mut self, ui: &mut egui::Ui) {
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(210.0, 20.0), Sense::hover());
+    fn search_box(&mut self, ui: &mut egui::Ui, width: f32) {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 20.0), Sense::hover());
         ui.painter().rect_filled(rect, 2.0, egui::Color32::from_gray(0x0a));
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(egui::vec2(6.0, 0.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
         let ui = &mut child;
         ui.spacing_mut().item_spacing.x = 3.0;
-        ui.label(RichText::new("🔍").size(12.0).color(theme::DIM));
-        let opts = egui::Button::new(RichText::new("▾").size(10.0).color(theme::DIM)).frame(false);
+        let glass = ui.allocate_exact_size(egui::vec2(12.0, 14.0), Sense::hover()).0.center();
+        let stroke = egui::Stroke::new(1.3, theme::DIM);
+        ui.painter().circle_stroke(glass - egui::vec2(1.5, 1.5), 3.5, stroke);
+        ui.painter().line_segment([glass + egui::vec2(1.0, 1.0), glass + egui::vec2(5.0, 5.0)], stroke);
+        let opts = egui::Button::new(RichText::new("▼").size(9.0).color(theme::DIM)).frame(false);
         let mut fields = self.prefs.search_fields;
         let mut changed = false;
         egui::containers::menu::MenuButton::from_button(opts).ui(ui, |ui| changed = fields.menu(ui));
@@ -957,7 +973,7 @@ impl App {
         if ctrl_f || (self.has_keys() && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::F))) {
             r.request_focus();
         }
-        if !self.search.is_empty() && ui.add(egui::Button::new(RichText::new("⊗").size(12.0).color(theme::DIM)).frame(false)).on_hover_text("Clear").clicked() {
+        if !self.search.is_empty() && ui.add(egui::Button::new(RichText::new("×").size(12.0).color(theme::DIM)).frame(false)).on_hover_text("Clear").clicked() {
             self.search.clear();
         }
     }
@@ -1001,12 +1017,16 @@ impl App {
             ui.add_space(6.0);
             // As rekordbox: the view's name in a dark box, with ⇅ at its right end.
             let title = format!("{}  ({} tracks)", self.view_title(), rows.len());
+            let available = ui.available_width();
+            let compact = self.in_sub || available < 730.0;
             let tw = ui.fonts_mut(|f| f.layout_no_wrap(title.clone(), egui::FontId::proportional(14.5), theme::TEXT).size().x);
-            let (bx, bresp) = ui.allocate_exact_size(egui::vec2((tw + 60.0).max(280.0), 22.0), Sense::hover());
+            let title_width = if compact { (available * 0.32).min(260.0) } else { (tw + 60.0).max(280.0).min(available - 450.0) };
+            let (bx, bresp) = ui.allocate_exact_size(egui::vec2(title_width, 22.0), Sense::hover());
             let p = ui.painter();
             p.rect_filled(bx, 0.0, egui::Color32::from_gray(0x12));
             p.rect_stroke(bx, 0.0, egui::Stroke::new(1.0, egui::Color32::from_gray(0x2c)), egui::StrokeKind::Inside);
-            p.text(egui::pos2(bx.left() + 6.0, bx.center().y), egui::Align2::LEFT_CENTER, title, egui::FontId::proportional(14.5), theme::TEXT);
+            let clip = egui::Rect::from_min_max(bx.min, bx.right_bottom() - egui::vec2(30.0, 0.0));
+            p.with_clip_rect(clip).text(egui::pos2(bx.left() + 6.0, bx.center().y), egui::Align2::LEFT_CENTER, title, egui::FontId::proportional(14.5), theme::TEXT);
             let ac = egui::pos2(bx.right() - 22.0, bx.center().y);
             let st = egui::Stroke::new(1.3, egui::Color32::from_gray(0x80));
             for d in [-1.0f32, 1.0] {
@@ -1032,7 +1052,21 @@ impl App {
                 // As rekordbox, from the right: the search box, the palette and artwork toggles,
                 // the list view, then PLAYER A.
                 ui.add_space(12.0);
-                self.search_box(ui);
+                if compact {
+                    let width = ui.available_width();
+                    let icons = width >= 176.0;
+                    self.search_box(ui, (width - if icons { 68.0 } else { 0.0 }).clamp(74.0, 210.0));
+                    if icons {
+                        for (icon, art) in [(ViewIcon::ArtList, true), (ViewIcon::List, false)] {
+                            if view_icon(ui, icon, self.prefs.artwork_view == art).clicked() {
+                                self.prefs.artwork_view = art;
+                                self.save_prefs();
+                            }
+                        }
+                    }
+                    return;
+                }
+                self.search_box(ui, 210.0);
                 ui.add_space(30.0);
                 if view_icon(ui, ViewIcon::Filter, self.prefs.track_filter).on_hover_text("Show/hide Track Filter").clicked() {
                     self.prefs.track_filter = !self.prefs.track_filter;
@@ -2021,6 +2055,14 @@ impl App {
             title: pick(|t| t.title.clone()),
             artist: pick(|t| t.artist.clone()),
             album: pick(|t| t.album.clone()),
+            album_artist: pick(|t| t.album_artist.to_string()),
+            original_artist: pick(|t| t.original_artist.to_string()),
+            lyricist: pick(|t| t.lyricist.to_string()),
+            release_date: pick(|t| t.release_date.to_string()),
+            dj_play_count: pick(|t| t.dj_play_count.to_string()),
+            hot_cue_auto_load: first.hot_cue_auto_load,
+            track_number: pick(|t| t.track_number.to_string()),
+            disc_number: pick(|t| t.disc_number.to_string()),
             genre: pick(|t| t.genre.clone()),
             label: pick(|t| t.label.clone()),
             remixer: pick(|t| t.remixer.clone()),
@@ -2247,7 +2289,7 @@ impl App {
     /// fields it changed, on its tracks, written to the files' tags when that is on.
     pub(crate) fn apply_track_edit(&mut self, ed: TrackEdit) {
         let multi = ed.ids.len() > 1;
-        let set = |name: &str| !multi || ed.touched.contains(&name);
+        let set = |name: &str| (!multi && ed.touched.is_empty()) || ed.touched.contains(&name);
             let mut failed = Vec::new();
             let mut written = 0;
             for id in &ed.ids {
@@ -2261,6 +2303,30 @@ impl App {
                 }
                 if set("Album") {
                     t.album = ed.album.trim().to_string();
+                }
+                if ed.touched.contains(&"album_artist") {
+                    t.album_artist = ed.album_artist.trim().to_owned();
+                }
+                if ed.touched.contains(&"original_artist") {
+                    t.original_artist = ed.original_artist.trim().to_owned();
+                }
+                if ed.touched.contains(&"lyricist") {
+                    t.lyricist = ed.lyricist.trim().to_owned();
+                }
+                if ed.touched.contains(&"release_date") {
+                    t.release_date = ed.release_date.trim().to_owned();
+                }
+                if ed.touched.contains(&"dj_play_count") {
+                    t.dj_play_count = ed.dj_play_count.trim().parse().unwrap_or(t.dj_play_count);
+                }
+                if ed.touched.contains(&"hot_cue_auto_load") {
+                    t.hot_cue_auto_load = ed.hot_cue_auto_load;
+                }
+                if ed.touched.contains(&"track_number") {
+                    t.track_number = ed.track_number.trim().parse().unwrap_or(t.track_number);
+                }
+                if ed.touched.contains(&"disc_number") {
+                    t.disc_number = ed.disc_number.trim().parse().unwrap_or(t.disc_number);
                 }
                 if set("Genre") {
                     t.genre = ed.genre.trim().to_string();
@@ -2982,127 +3048,6 @@ impl App {
         }
     }
 
-    /// The narrow strip of panel buttons on the right edge, as in rekordbox: My Tag and
-    /// Track Information.
-    pub fn panel_strip(&mut self, ui: &mut egui::Ui) {
-        // At the top, level with the palette tabs: show or hide the playlist palette.
-        ui.add_space(4.0);
-        ui.vertical_centered(|ui| {
-            if view_icon(ui, ViewIcon::ArtList, self.prefs.show_palette).on_hover_text("Show/hide the playlist palette").clicked() {
-                self.prefs.show_palette = !self.prefs.show_palette;
-                self.save_prefs();
-            }
-        });
-        // The other icons sit in the middle of the edge, beside the list, as in rekordbox: each
-        // opens its panel beside the list (one at a time), the last one the sub browser.
-        ui.add_space((ui.available_height() * 0.55).max(6.0));
-        ui.vertical_centered(|ui| {
-            for (side, glyph, tip) in [(Side::MyTag, "🏷", "My Tag"), (Side::Related, "⇄", "Related Tracks"), (Side::Info, "ℹ", "Information")] {
-                let on = self.prefs.side == Some(side);
-                let b = egui::Button::selectable(on, RichText::new(glyph).size(13.0)).min_size(egui::vec2(22.0, 22.0));
-                if ui.add(b).on_hover_text(tip).clicked() {
-                    self.prefs.side = if on { None } else { Some(side) };
-                    self.save_prefs();
-                }
-            }
-            let b = egui::Button::selectable(self.prefs.sub_browser, RichText::new("◧").size(13.0)).min_size(egui::vec2(22.0, 22.0));
-            if ui.add(b).on_hover_text("Sub browser").clicked() {
-                self.prefs.sub_browser = !self.prefs.sub_browser;
-                self.prefs.sub_vertical = true;
-                self.save_prefs();
-            }
-        });
-    }
-
-    /// Tracks that mix with the deck's track: BPM within 6 % (or half/double) and a key next
-    /// to it on the Camelot wheel, closest BPM first.
-    fn related_tracks(&self) -> Vec<u32> {
-        let Some(base) = self.deck.track_id.and_then(|id| self.lib.track(id)) else { return Vec::new() };
-        let key = camelot_num(&base.key);
-        let mut v: Vec<(f32, u32)> = self
-            .lib
-            .tracks
-            .iter()
-            .filter(|t| t.id != base.id && t.bpm > 0.0 && base.bpm > 0.0)
-            .filter_map(|t| {
-                let d = [1.0f32, 0.5, 2.0].iter().map(|m| (t.bpm * m / base.bpm - 1.0).abs()).fold(f32::MAX, f32::min);
-                let key_ok = match (key, camelot_num(&t.key)) {
-                    (Some(a), Some(b)) => keys_match(a, b),
-                    _ => false,
-                };
-                (d <= 0.06 && key_ok).then_some((d, t.id))
-            })
-            .collect();
-        v.sort_by(|a, b| a.0.total_cmp(&b.0));
-        v.into_iter().take(200).map(|x| x.1).collect()
-    }
-
-    /// The Related Tracks panel at the right.
-    pub fn related_panel(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Related Tracks").size(12.5).strong().color(theme::TEXT));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.add(egui::Button::new(RichText::new("✕").color(theme::DIM)).frame(false)).clicked() {
-                    self.prefs.side = None;
-                    self.save_prefs();
-                }
-            });
-        });
-        let base = self.deck.track_id.and_then(|id| self.lib.track(id)).map(|t| (t.display_title(), t.bpm, t.key.clone()));
-        let Some((title, bpm, key)) = base else {
-            ui.label(RichText::new("Load a track to the deck to see tracks that mix with it.").color(theme::DIM).size(11.0));
-            return;
-        };
-        ui.label(RichText::new(format!("{title} · {} BPM · {}", format_bpm(bpm), self.key_display(&key))).size(11.0).color(theme::DIM));
-        ui.label(RichText::new("BPM ±6 %, compatible key").size(10.0).color(theme::DIM));
-        ui.separator();
-        let ids = self.related_tracks();
-        let mut action = None;
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            if ids.is_empty() {
-                ui.label(RichText::new("No matching tracks").color(theme::DIM));
-            }
-            for id in &ids {
-                let Some(t) = self.lib.track(*id) else { continue };
-                let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 30.0), Sense::click_and_drag());
-                let selected = self.selection.contains(id);
-                let p = ui.painter();
-                if selected {
-                    p.rect_filled(rect, 0.0, theme::ROW_SELECTED);
-                } else if resp.hovered() {
-                    p.rect_filled(rect, 0.0, egui::Color32::from_gray(0x1e));
-                }
-                let right = format!("{}  {}", format_bpm(t.bpm), self.key_display(&t.key));
-                let rw = 80.0;
-                let clip = egui::Rect::from_min_max(rect.min, egui::pos2(rect.right() - rw, rect.bottom()));
-                let pc = p.with_clip_rect(clip);
-                pc.text(rect.left_top() + egui::vec2(6.0, 3.0), egui::Align2::LEFT_TOP, t.display_title(), egui::FontId::proportional(12.0), theme::TEXT);
-                pc.text(rect.left_top() + egui::vec2(6.0, 17.0), egui::Align2::LEFT_TOP, &t.artist, egui::FontId::proportional(10.5), theme::DIM);
-                p.text(egui::pos2(rect.right() - 6.0, rect.center().y), egui::Align2::RIGHT_CENTER, right, egui::FontId::proportional(11.0), theme::KEY_MATCH);
-                if resp.double_clicked() {
-                    action = Some(RowAction::Load(*id));
-                } else if resp.clicked() {
-                    action = Some(RowAction::Click { id: *id, cmd: false, shift: false });
-                }
-                if resp.drag_started() {
-                    resp.dnd_set_drag_payload(DragTracks(vec![*id]));
-                }
-            }
-        });
-        if let Some(a) = action {
-            match a {
-                RowAction::Load(id) => self.load_into_deck(id),
-                RowAction::Click { id, .. } => {
-                    self.selection.clear();
-                    self.selection.insert(id);
-                    self.anchor = Some(id);
-                }
-                _ => {}
-            }
-        }
-    }
 
 }
 
@@ -3211,215 +3156,3 @@ fn a_bpm_typed_in_the_list_retimes_the_grid_from_its_first_beat() {
     typed(&mut app, "128");
     assert_eq!(app.lib.load_analysis(id).unwrap().beats[0].tempo, 12500, "a locked grid stays");
 }
-
-impl App {
-    /// The My Tag panel beside the list, as rekordbox's: each category's tags with a box, ticked
-    /// when every selected track has the tag; a click puts it on the selected tracks or takes it
-    /// off. ⊕ makes a tag in that category.
-    pub fn my_tag_side(&mut self, ui: &mut egui::Ui) {
-        let sel: Vec<u32> = self.selection.iter().copied().collect();
-        let mut toggle: Option<(u32, bool)> = None;
-        let mut add_in: Option<u32> = None;
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            for c in &self.lib.my_tags {
-                let header = ui.allocate_exact_size(egui::vec2(ui.available_width(), 22.0), Sense::hover()).0;
-                ui.painter().rect_filled(header, 0.0, egui::Color32::from_gray(0x24));
-                ui.painter().text(header.left_center() + egui::vec2(8.0, 0.0), egui::Align2::LEFT_CENTER, &c.name, egui::FontId::proportional(14.0), theme::DIM);
-                for t in &c.tags {
-                    let on = !sel.is_empty() && sel.iter().all(|id| self.lib.track(*id).is_some_and(|x| x.tags.contains(&t.id)));
-                    let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 22.0), Sense::click());
-                    if resp.hovered() {
-                        ui.painter().rect_filled(r, 0.0, egui::Color32::from_gray(0x2a));
-                    }
-                    let b = egui::Rect::from_center_size(r.left_center() + egui::vec2(16.0, 0.0), egui::vec2(12.0, 12.0));
-                    ui.painter().rect_filled(b, 2.0, if on { theme::ACCENT } else { egui::Color32::from_gray(0x30) });
-                    if on {
-                        ui.painter().text(b.center(), egui::Align2::CENTER_CENTER, "✓", egui::FontId::proportional(10.0), egui::Color32::WHITE);
-                    }
-                    ui.painter().text(r.left_center() + egui::vec2(30.0, 0.0), egui::Align2::LEFT_CENTER, &t.name, egui::FontId::proportional(14.5), theme::TEXT);
-                    if resp.clicked() && !sel.is_empty() {
-                        toggle = Some((t.id, !on));
-                    }
-                }
-                ui.horizontal(|ui| {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.add(egui::Button::new(RichText::new("⊕").size(13.0).color(theme::TEXT)).frame(false)).on_hover_text("New tag").clicked() {
-                            add_in = Some(c.id);
-                        }
-                    });
-                });
-            }
-        });
-        if let Some((tag, on)) = toggle {
-            self.lib.set_tag(&sel, tag, on);
-            self.save();
-        }
-        if let Some(cat) = add_in {
-            // rekordbox's name for a new tag: My Comment, then My Comment (n).
-            let names: Vec<String> = self.lib.my_tags.iter().find(|c| c.id == cat).map(|c| c.tags.iter().map(|t| t.name.clone()).collect()).unwrap_or_default();
-            let mut name = "My Comment".to_string();
-            let mut n = 1;
-            while names.contains(&name) {
-                name = format!("My Comment ({n})");
-                n += 1;
-            }
-            self.lib.add_tag(cat, &name);
-            self.save();
-        }
-    }
-
-    /// The Information panel beside the list, as rekordbox's: Brief (artwork and the file),
-    /// Information (the fields, edited in place; a field goes in when it loses the keyboard) and
-    /// Artwork, for the selected track.
-    pub fn info_side(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            let w = (ui.available_width() - 12.0) / 3.0;
-            for (i, name) in ["Brief", "Information", "Artwork"].iter().enumerate() {
-                let on = self.info_tab == i as u8;
-                let b = egui::Button::new(RichText::new(*name).size(13.0).color(if on { egui::Color32::WHITE } else { theme::DIM }))
-                    .fill(if on { theme::ACCENT } else { egui::Color32::from_gray(0x26) })
-                    .min_size(egui::vec2(w, 22.0));
-                if ui.add(b).clicked() {
-                    self.info_tab = i as u8;
-                }
-            }
-        });
-        ui.add_space(6.0);
-        let id = if self.selection.len() == 1 { self.selection.iter().next().copied() } else { None };
-        let Some(id) = id.filter(|id| self.lib.track(*id).is_some()) else {
-            self.info_edit = None;
-            ui.label(RichText::new("Select a track.").color(theme::DIM));
-            return;
-        };
-        if self.info_edit.as_ref().is_none_or(|e| e.ids != [id]) {
-            self.info_edit = self.editor_for(vec![id]);
-            self.info_bpm = self.lib.track(id).map(|t| format!("{:.2}", t.bpm)).unwrap_or_default();
-        }
-        match self.info_tab {
-            0 => self.info_brief(ui, id),
-            1 => self.info_form(ui, id),
-            _ => {
-                if let Some(tex) = self.artwork_texture(ui.ctx(), id) {
-                    let side = ui.available_width().min(ui.available_height() - 20.0).max(60.0);
-                    ui.vertical_centered(|ui| {
-                        ui.add_space(20.0);
-                        ui.add(egui::Image::new(&tex).fit_to_exact_size(egui::vec2(side * 0.8, side * 0.8)));
-                    });
-                } else {
-                    ui.label(RichText::new("No artwork").color(theme::DIM));
-                }
-            }
-        }
-    }
-
-    fn info_brief(&mut self, ui: &mut egui::Ui, id: u32) {
-        let tex = self.artwork_texture(ui.ctx(), id);
-        let Some(t) = self.lib.track(id) else { return };
-        ui.horizontal(|ui| {
-            match &tex {
-                Some(tex) => {
-                    ui.add(egui::Image::new(tex).fit_to_exact_size(egui::vec2(110.0, 110.0)));
-                }
-                None => {
-                    let (r, _) = ui.allocate_exact_size(egui::vec2(110.0, 110.0), Sense::hover());
-                    ui.painter().rect_filled(r, 2.0, egui::Color32::from_gray(0x22));
-                }
-            }
-            ui.vertical(|ui| {
-                for (k, v) in [("Track Title", t.display_title()), ("Artist", t.artist.clone()), ("Album", t.album.clone())] {
-                    ui.label(RichText::new(k).size(11.0).color(theme::DIM));
-                    ui.label(RichText::new(v).size(14.0).color(theme::TEXT));
-                }
-            });
-        });
-        ui.add_space(8.0);
-        let rows = [
-            ("Time", crate::format_time(t.duration_s)),
-            ("File Type", rekordcraft_core::library::extension(&t.path).to_uppercase()),
-            ("Size", format!("{:.1} MB", t.file_size as f64 / 1_048_576.0)),
-            ("Date Added", t.date_added.clone()),
-            ("Sample Rate", format!("{} Hz", t.sample_rate)),
-            ("Bitrate", format!("{} kbps", t.bitrate)),
-            ("Location", t.path.display().to_string()),
-        ];
-        egui::Grid::new("info-brief").num_columns(2).spacing([16.0, 6.0]).show(ui, |ui| {
-            for (k, v) in rows {
-                ui.label(RichText::new(k).color(theme::DIM));
-                ui.add(egui::Label::new(RichText::new(v).color(theme::TEXT)).truncate());
-                ui.end_row();
-            }
-        });
-    }
-
-    fn info_form(&mut self, ui: &mut egui::Ui, id: u32) {
-        let Some(mut ed) = self.info_edit.take() else { return };
-        let mut apply = false;
-        let mut bpm_done = false;
-        let mut bpm = std::mem::take(&mut self.info_bpm);
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            // A field goes in when it loses the keyboard (Enter, Tab or a click elsewhere).
-            let field = |ui: &mut egui::Ui, name: &str, v: &mut String| -> bool {
-                ui.label(RichText::new(name).size(11.5).color(theme::DIM));
-                ui.add(egui::TextEdit::singleline(v).desired_width(f32::INFINITY)).lost_focus()
-            };
-            apply |= field(ui, "Track Title", &mut ed.title);
-            apply |= field(ui, "Artist", &mut ed.artist);
-            apply |= field(ui, "Album", &mut ed.album);
-            ui.columns(2, |c| {
-                c[0].label(RichText::new("Year").size(11.5).color(theme::DIM));
-                if c[0].add(egui::TextEdit::singleline(&mut ed.year)).lost_focus() {
-                    apply = true;
-                }
-                c[1].label(RichText::new("BPM").size(11.5).color(theme::DIM));
-                if c[1].add(egui::TextEdit::singleline(&mut bpm)).lost_focus() {
-                    bpm_done = true;
-                }
-            });
-            apply |= field(ui, "Key", &mut ed.key);
-            apply |= field(ui, "Composer", &mut ed.composer);
-            apply |= field(ui, "Comments", &mut ed.comment);
-            apply |= field(ui, "Remixer", &mut ed.remixer);
-            apply |= field(ui, "Label", &mut ed.label);
-            apply |= field(ui, "Genre", &mut ed.genre);
-            ui.label(RichText::new("Rating").size(11.5).color(theme::DIM));
-            let w = ui.available_width();
-            ui.allocate_ui(egui::vec2(w, 20.0), |ui| {
-                if let Some(n) = stars(ui, ed.rating, None) {
-                    ed.rating = if n == ed.rating { 0 } else { n };
-                    apply = true;
-                }
-            });
-            ui.label(RichText::new("Color").size(11.5).color(theme::DIM));
-            ui.horizontal(|ui| {
-                for c in 0..=8u8 {
-                    let (r, resp) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), Sense::click());
-                    let fill = if c == 0 { egui::Color32::from_gray(60) } else { theme::track_color(c) };
-                    ui.painter().rect_filled(r.shrink(2.0), 2.0, fill);
-                    if ed.color == c {
-                        ui.painter().rect_stroke(r, 2.0, egui::Stroke::new(1.5, egui::Color32::WHITE), egui::StrokeKind::Inside);
-                    }
-                    if resp.clicked() {
-                        ed.color = c;
-                        apply = true;
-                    }
-                }
-            });
-        });
-        let changed = self.editor_for(vec![id]).is_some_and(|now| {
-            (now.title, now.artist, now.album, now.genre, now.label, now.remixer, now.composer, now.key, now.comment, now.year, now.rating, now.color)
-                != (ed.title.clone(), ed.artist.clone(), ed.album.clone(), ed.genre.clone(), ed.label.clone(), ed.remixer.clone(), ed.composer.clone(), ed.key.clone(), ed.comment.clone(), ed.year.clone(), ed.rating, ed.color)
-        });
-        if apply && changed {
-            self.apply_track_edit(ed.clone());
-        }
-        let bpm_now = self.lib.track(id).map(|t| format!("{:.2}", t.bpm)).unwrap_or_default();
-        if bpm_done && bpm.trim() != bpm_now {
-            self.set_track_bpm(id, &bpm);
-            bpm = self.lib.track(id).map(|t| format!("{:.2}", t.bpm)).unwrap_or_default();
-        }
-        self.info_bpm = bpm;
-        self.info_edit = Some(ed);
-    }
-}
-

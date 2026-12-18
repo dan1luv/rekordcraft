@@ -545,8 +545,7 @@ impl App {
                     Section::Related => {
                         let on = self.prefs.side == Some(crate::browser::Side::Related);
                         if tree_row_ex(ui, 0, None, "Related Tracks panel", None, on, Sense::click()).on_hover_text("Tracks that mix with the loaded one, at the right of the list").clicked() {
-                            self.prefs.side = (!on).then_some(crate::browser::Side::Related);
-                            self.save_prefs();
+                            self.toggle_side(Some(crate::browser::Side::Related));
                         }
                     }
                     Section::RekordboxXml => {
@@ -616,8 +615,7 @@ impl App {
             p.rect_filled(egui::Rect::from_min_max(egui::pos2(r.left(), r.center().y + 1.0), r.right_bottom()), 0.0, c);
         }
         if resp.clicked() {
-            self.prefs.sub_browser = !on;
-            self.save_prefs();
+            self.toggle_sub_browser(self.prefs.sub_vertical);
         }
         // TAG and the three palette banks pick what the bar over the list shows.
         let small = |x: f32, w: f32| egui::Rect::from_min_size(egui::pos2(x0 + x, cy - 4.5), egui::vec2(w, 9.5));

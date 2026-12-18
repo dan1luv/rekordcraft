@@ -20,6 +20,16 @@ pub struct RbTrack {
     pub title: String,
     pub artist: String,
     pub album: String,
+    pub album_artist: String,
+    pub original_artist: String,
+    pub lyricist: String,
+    pub release_date: String,
+    pub dj_play_count: u32,
+    pub hot_cue_auto_load: bool,
+    pub mix_name: String,
+    pub message: String,
+    pub publish_track_info: bool,
+    pub date_created: String,
     pub genre: String,
     pub label: String,
     pub remixer: String,
@@ -227,6 +237,7 @@ fn track_from(a: &HashMap<String, String>) -> RbTrack {
         grid: Vec::new(),
         cues: Vec::new(),
         my_tags: Vec::new(),
+        ..Default::default()
     }
 }
 
@@ -594,7 +605,6 @@ impl Library {
             let same_grid = grids_once && self.rekordbox_grids.get(&id) == Some(&grid_hash);
             let unchanged_there = base.and_then(|b| b.tracks.get(&x.id)) == Some(&crate::rbsync::TrackFields::of_rb(x));
             let cues_unchanged_there = base.and_then(|b| b.cues.get(&x.id)) == Some(&crate::rbsync::cue_keys(&x.cues));
-            let tags_unchanged_there = base.and_then(|b| b.fields.get(&x.id)) == Some(&crate::rbsync::TagFields::of_rb(x));
             if let Some(t) = self.track_mut(id) {
                 let ours = (t.rating, t.color, t.comment.clone());
                 let our_cues = t.cues.clone();
@@ -603,7 +613,7 @@ impl Library {
                 // Tags are synced both ways: rekordbox's as they are (empty too) when it changed
                 // them, else ours.
                 if grids_once {
-                    if tags_unchanged_there { our_tags } else { crate::rbsync::TagFields::of_rb(x) }.put(t);
+                    our_tags.merged(crate::rbsync::TagFields::of_rb(x), base, &x.id).put(t);
                 }
                 // Cues are synced both ways: rekordbox's as they are (none too) when it changed
                 // them, else ours.
@@ -618,6 +628,10 @@ impl Library {
                     (t.rating, t.color, t.comment) = ours;
                 }
                 if grids_once {
+                    t.mix_name = x.mix_name.clone();
+                    t.message = x.message.clone();
+                    t.publish_track_info = x.publish_track_info;
+                    t.date_created = x.date_created.clone();
                     t.rekordbox_id = Some(x.id.clone());
                 }
                 if same_grid {

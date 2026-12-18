@@ -192,6 +192,7 @@ pub struct Prefs {
     /// one at a time: My Tag, Related Tracks or Information.
     #[serde(default)]
     pub side: Option<browser::Side>,
+    pub panel_widths: std::collections::BTreeMap<String, f32>,
     /// The artwork list (taller rows with a large cover) instead of the track list.
     #[serde(default)]
     pub artwork_view: bool,
@@ -608,6 +609,7 @@ impl Default for Prefs {
             tree_collapsed: false,
             related_panel: false,
             side: None,
+            panel_widths: Default::default(),
             artwork_view: false,
             category_filter: false,
             track_filter: false,
@@ -739,6 +741,7 @@ pub struct SubBrowser {
     search: String,
     sort: (browser::Col, bool),
     section: sidebar::Section,
+    column_view: bool,
     device_selection: BTreeSet<String>,
 }
 
@@ -751,6 +754,7 @@ impl Default for SubBrowser {
             search: String::new(),
             sort: (browser::Col::Index, true),
             section: sidebar::Section::Playlists,
+            column_view: false,
             device_selection: BTreeSet::new(),
         }
     }
@@ -1557,22 +1561,51 @@ impl App {
         std::mem::swap(&mut self.anchor, &mut self.sub.anchor);
         std::mem::swap(&mut self.search, &mut self.sub.search);
         std::mem::swap(&mut self.sort, &mut self.sub.sort);
+        std::mem::swap(&mut self.prefs.column_view, &mut self.sub.column_view);
         std::mem::swap(&mut self.prefs.sidebar_section, &mut self.sub.section);
         std::mem::swap(&mut self.device_selection, &mut self.sub.device_selection);
     }
 
-    /// rekordbox's sub browser: a second tree and track list under the first.
+    fn toggle_side(&mut self, side: Option<browser::Side>) {
+        if let Some(side) = side {
+            self.prefs.side = (self.prefs.side != Some(side)).then_some(side);
+            self.prefs.sub_browser = false;
+            self.save_prefs();
+        } else {
+            self.toggle_sub_browser(true);
+        }
+    }
+
+    fn toggle_sub_browser(&mut self, vertical: bool) {
+        self.prefs.sub_browser = !(self.prefs.sub_browser && self.prefs.sub_vertical == vertical);
+        self.prefs.sub_vertical = vertical;
+        self.prefs.side = None;
+        self.save_prefs();
+    }
+
+    fn remember_width(&mut self, ui: &egui::Ui, key: &str, width: f32) {
+        if ui.input(|i| i.pointer.any_released()) && self.prefs.panel_widths.get(key) != Some(&width) {
+            self.prefs.panel_widths.insert(key.to_owned(), width);
+            self.save_prefs();
+        }
+    }
+
+    /// The sub browser has its own tree, view mode and list.
     fn sub_browser(&mut self, ui: &mut egui::Ui) {
         let full = ui.available_rect_before_wrap();
         self.sub_rect = Some(full);
         ui.painter().line_segment([full.left_top(), full.right_top()], egui::Stroke::new(2.0, egui::Color32::BLACK));
         self.swap_sub();
         self.in_sub = true;
-        let side = egui::Rect::from_min_max(full.min + egui::vec2(0.0, 2.0), egui::pos2(full.left() + self.sidebar_w, full.bottom()));
+        let tree = egui::Panel::left("sub-tree")
+            .resizable(true)
+            .default_size(self.prefs.panel_widths.get("sub-tree").copied().unwrap_or(self.sidebar_w))
+            .size_range(145.0..=(full.width() * 0.62).max(145.0))
+            .frame(theme::side_frame())
+            .show(ui, |ui| self.sidebar(ui));
+        let side = tree.response.rect;
+        let tree_width = side.width();
         let list = egui::Rect::from_min_max(egui::pos2(side.right() + 4.0, side.top()), full.right_bottom());
-        let mut s = ui.new_child(egui::UiBuilder::new().id_salt("sub-side").max_rect(side).layout(egui::Layout::top_down(egui::Align::Min)));
-        s.set_clip_rect(side);
-        self.sidebar(&mut s);
         let mut l = ui.new_child(egui::UiBuilder::new().id_salt("sub-list").max_rect(list).layout(egui::Layout::top_down(egui::Align::Min)));
         l.set_clip_rect(list);
         match self.view.clone() {
@@ -1583,7 +1616,8 @@ impl App {
         }
         self.in_sub = false;
         self.swap_sub();
-        ui.advance_cursor_after_rect(full);
+        self.remember_width(ui, "sub-tree", tree_width);
+        ui.advance_cursor_after_rect(list);
     }
 
     /// Keyboard shortcuts go to the browser clicked last.
@@ -1783,7 +1817,7 @@ impl App {
             changed |= ui.checkbox(&mut self.prefs.my_tag_panel, "My Tag").changed();
             let mut related = self.prefs.side == Some(browser::Side::Related);
             if ui.checkbox(&mut related, "Related Tracks").changed() {
-                self.prefs.side = related.then_some(browser::Side::Related);
+                self.toggle_side(Some(browser::Side::Related));
                 changed = true;
             }
             ui.separator();
@@ -2170,41 +2204,7 @@ impl eframe::App for App {
             egui::Panel::top("deck").frame(theme::deck_frame()).show(ui, |ui| self.decks(ui));
         }
         egui::Panel::bottom("status").frame(theme::status_frame()).show(ui, |ui| self.status_bar(ui));
-        egui::Panel::right("panels").exact_size(26.0).resizable(false).frame(theme::side_frame()).show(ui, |ui| self.panel_strip(ui));
-        if let Some(side) = self.prefs.side {
-            egui::Panel::right("side")
-                .resizable(true)
-                .default_size(330.0)
-                .frame(theme::side_frame())
-                .show(ui, |ui| match side {
-                    browser::Side::MyTag => self.my_tag_side(ui),
-                    browser::Side::Related => self.related_panel(ui),
-                    browser::Side::Info => self.info_side(ui),
-                });
-        }
-        if self.prefs.sub_browser {
-            if let Some(pos) = ui.input(|i| i.pointer.press_origin().filter(|_| i.pointer.any_pressed())) {
-                self.sub_focus = self.sub_rect.is_some_and(|r| r.contains(pos));
-            }
-            if self.prefs.sub_vertical {
-                let w = (ui.available_width() * 0.4).max(320.0);
-                egui::Panel::right("sub_browser_v")
-                    .resizable(true)
-                    .default_size(w)
-                    .frame(theme::central_frame())
-                    .show(ui, |ui| self.sub_browser(ui));
-            } else {
-                let h = (ui.available_height() * 0.45).max(160.0);
-                egui::Panel::bottom("sub_browser")
-                    .resizable(true)
-                    .default_size(h)
-                    .frame(theme::central_frame())
-                    .show(ui, |ui| self.sub_browser(ui));
-            }
-        } else {
-            self.sub_rect = None;
-            self.sub_focus = false;
-        }
+        self.right_panels(ui);
         if self.prefs.tree_collapsed {
             egui::Panel::left("sidebar_strip")
                 .exact_size(34.0)

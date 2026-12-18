@@ -444,16 +444,8 @@ impl App {
                 self.prefs.my_tag_panel = !self.prefs.my_tag_panel;
                 self.save_prefs();
             }
-            Cmd::RelatedPanel => {
-                self.prefs.side = if self.prefs.side == Some(crate::browser::Side::Related) { None } else { Some(crate::browser::Side::Related) };
-                self.save_prefs();
-            }
-            Cmd::SubBrowser(vertical) => {
-                // The other orientation switches over; the same one closes it.
-                self.prefs.sub_browser = !(self.prefs.sub_browser && self.prefs.sub_vertical == vertical);
-                self.prefs.sub_vertical = vertical;
-                self.save_prefs();
-            }
+            Cmd::RelatedPanel => self.toggle_side(Some(crate::browser::Side::Related)),
+            Cmd::SubBrowser(vertical) => self.toggle_sub_browser(vertical),
             Cmd::AddTo(pid) => row(self, RowAction::AddTo(pid)),
             Cmd::ExportTo(n) => {
                 if let Some(d) = self.devices.get(n).cloned() {

@@ -18,6 +18,22 @@ pub struct Track {
     pub artist: String,
     pub album: String,
     pub album_artist: String,
+    #[serde(default)]
+    pub lyricist: String,
+    #[serde(default)]
+    pub release_date: String,
+    #[serde(default)]
+    pub dj_play_count: u32,
+    #[serde(default)]
+    pub hot_cue_auto_load: bool,
+    #[serde(default)]
+    pub mix_name: String,
+    #[serde(default)]
+    pub message: String,
+    #[serde(default)]
+    pub publish_track_info: bool,
+    #[serde(default)]
+    pub date_created: String,
     pub genre: String,
     pub label: String,
     pub remixer: String,
