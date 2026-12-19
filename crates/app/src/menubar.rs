@@ -2,7 +2,7 @@
 //! On macOS it is the system menu bar; on Windows it sits in the window, with Preferences and
 //! Exit under File and About under Help, as Windows apps have them. Items run the same actions as the buttons and right-click menus in the window.
 
-use crate::browser::RowAction;
+use crate::browser::{RowAction, Side};
 use crate::deck::PlayerLayout;
 use crate::sidebar::Action;
 use crate::{App, View};
@@ -32,8 +32,8 @@ enum Cmd {
     ShowBackups,
     ExportXml,
     Layout(PlayerLayout),
-    MyTagPanel,
-    RelatedPanel,
+    Appearance(bool),
+    Side(Side),
     /// The sub browser beside the list (true) or under it (false).
     SubBrowser(bool),
     AnalyzeTrack,
@@ -68,6 +68,10 @@ pub struct MenuBar {
     layouts: Vec<(PlayerLayout, CheckMenuItem)>,
     my_tag: CheckMenuItem,
     related: CheckMenuItem,
+    suggestion: CheckMenuItem,
+    information: CheckMenuItem,
+    dark: CheckMenuItem,
+    light: CheckMenuItem,
     sub_vertical: CheckMenuItem,
     sub_horizontal: CheckMenuItem,
     /// Track ▸ Add to Playlist and Export Track, filled from the library and the devices
@@ -118,7 +122,7 @@ impl MenuBar {
         ])
         .ok()?;
 
-        let file = Submenu::new("File", true);
+        let file = Submenu::new("Файл", true);
         let import = Submenu::with_items(
             "Import",
             true,
@@ -160,18 +164,28 @@ impl MenuBar {
         ])
         .ok()?;
 
-        let view = Submenu::new("View", true);
+        let view = Submenu::new("Просмотр", true);
         #[cfg(target_os = "macos")]
-        view.append(&PredefinedMenuItem::fullscreen(Some("Full Screen"))).ok()?;
+        view.append(&PredefinedMenuItem::fullscreen(Some("Полный экран"))).ok()?;
         #[cfg(not(target_os = "macos"))]
         view.append(&item("Full Screen", Cmd::FullScreen, Some(Accelerator::new(None, Code::F11)))).ok()?;
         view.append(&PredefinedMenuItem::separator()).ok()?;
+        let appearance = Submenu::new("Appearance", true);
+        let dark = CheckMenuItem::new("Dark", true, true, None);
+        let light = CheckMenuItem::new("Light", true, false, None);
+        items.push((dark.id().0.clone(), Cmd::Appearance(false)));
+        items.push((light.id().0.clone(), Cmd::Appearance(true)));
+        appearance.append_items(&[&dark, &light]).ok()?;
+        view.append_items(&[&appearance, &PredefinedMenuItem::separator()]).ok()?;
         let mut layouts = Vec::new();
         for (l, name) in LAYOUTS {
             let c = CheckMenuItem::new(name, true, false, None);
             items.push((c.id().0.clone(), Cmd::Layout(l)));
             view.append(&c).ok()?;
             layouts.push((l, c));
+            if l == PlayerLayout::Two {
+                view.append(&MenuItem::new("Dual Player", false, None)).ok()?;
+            }
         }
         view.append(&PredefinedMenuItem::separator()).ok()?;
         let check = |items: &mut Vec<(String, Cmd)>, label: &str, cmd: Cmd| {
@@ -179,18 +193,20 @@ impl MenuBar {
             items.push((c.id().0.clone(), cmd));
             c
         };
-        let my_tag = check(&mut items, "My Tag Panel", Cmd::MyTagPanel);
-        let related = check(&mut items, "\"Related Tracks\" on Subpanel", Cmd::RelatedPanel);
+        let my_tag = check(&mut items, "Окно конфигурации своего тега.", Cmd::Side(Side::MyTag));
+        let related = check(&mut items, "\"Соответствующие дорожки\" на подпанели", Cmd::Side(Side::Related));
+        let suggestion = check(&mut items, "\"Track Suggestion\" on Subpanel", Cmd::Side(Side::Sampler));
+        let information = check(&mut items, "Окно с информацией.", Cmd::Side(Side::Info));
         let sub_vertical = check(&mut items, "Vertical sub-browser", Cmd::SubBrowser(true));
         let sub_horizontal = check(&mut items, "Horizontal sub-browser", Cmd::SubBrowser(false));
-        view.append_items(&[&my_tag, &related, &PredefinedMenuItem::separator(), &sub_vertical, &sub_horizontal]).ok()?;
+        view.append_items(&[&my_tag, &related, &suggestion, &information, &PredefinedMenuItem::separator(), &sub_vertical, &sub_horizontal]).ok()?;
 
         let mut item = |label: &str, cmd: Cmd, key: Option<Accelerator>| {
             let i = MenuItem::new(label, true, key);
             items.push((i.id().0.clone(), cmd));
             i
         };
-        let track = Submenu::new("Track", true);
+        let track = Submenu::new("Дорожка", true);
         let lock = Submenu::with_items("Analysis Lock", true, &[&item("Enable", Cmd::LockAnalysis(true), None), &item("Disable", Cmd::LockAnalysis(false), None)]).ok()?;
         let add_to = Submenu::new("Add to Playlist", true);
         let export_to = Submenu::new("Export Track", true);
@@ -221,7 +237,7 @@ impl MenuBar {
             ])
             .ok()?;
 
-        let playlist = Submenu::new("Playlist", true);
+        let playlist = Submenu::new("Список воспроизведения", true);
         let export_pl = item("Export Playlist", Cmd::ExportPlaylist, None);
         let export_file = item("Export playlist to file…", Cmd::ExportPlaylistFile, None);
         let renumber = item("Renumber track order", Cmd::Renumber, None);
@@ -242,7 +258,7 @@ impl MenuBar {
             ])
             .ok()?;
 
-        let help = Submenu::new("Help", true);
+        let help = Submenu::new("Помощь", true);
         help.append_items(&[
             &item("Keyboard Shortcuts", Cmd::Keyboard, None),
             &item("rekordcraft on GitHub", Cmd::Website, None),
@@ -275,6 +291,10 @@ impl MenuBar {
             layouts,
             my_tag,
             related,
+            suggestion,
+            information,
+            dark,
+            light,
             sub_vertical,
             sub_horizontal,
             add_to,
@@ -348,8 +368,12 @@ impl App {
         for (l, c) in &bar.layouts {
             c.set_checked(self.prefs.player_layout == *l);
         }
-        bar.my_tag.set_checked(self.prefs.my_tag_panel);
-        bar.related.set_checked(self.prefs.related_panel);
+        bar.dark.set_checked(!self.prefs.light_appearance);
+        bar.light.set_checked(self.prefs.light_appearance);
+        bar.my_tag.set_checked(self.prefs.side == Some(Side::MyTag));
+        bar.suggestion.set_checked(self.prefs.side == Some(Side::Sampler));
+        bar.information.set_checked(self.prefs.side == Some(Side::Info));
+        bar.related.set_checked(self.prefs.side == Some(crate::browser::Side::Related));
         bar.sub_vertical.set_checked(self.prefs.sub_browser && self.prefs.sub_vertical);
         bar.sub_horizontal.set_checked(self.prefs.sub_browser && !self.prefs.sub_vertical);
         let has_selection = !self.selection.is_empty();
@@ -440,20 +464,13 @@ impl App {
                 self.set_player_layout(l);
                 self.save_prefs();
             }
-            Cmd::MyTagPanel => {
-                self.prefs.my_tag_panel = !self.prefs.my_tag_panel;
+            Cmd::Appearance(light) => {
+                self.prefs.light_appearance = light;
+                crate::theme::set_appearance(ctx, light);
                 self.save_prefs();
             }
-            Cmd::RelatedPanel => {
-                self.prefs.related_panel = !self.prefs.related_panel;
-                self.save_prefs();
-            }
-            Cmd::SubBrowser(vertical) => {
-                // The other orientation switches over; the same one closes it.
-                self.prefs.sub_browser = !(self.prefs.sub_browser && self.prefs.sub_vertical == vertical);
-                self.prefs.sub_vertical = vertical;
-                self.save_prefs();
-            }
+            Cmd::Side(side) => self.toggle_side(Some(side)),
+            Cmd::SubBrowser(vertical) => self.toggle_sub_browser(vertical),
             Cmd::AddTo(pid) => row(self, RowAction::AddTo(pid)),
             Cmd::ExportTo(n) => {
                 if let Some(d) = self.devices.get(n).cloned() {

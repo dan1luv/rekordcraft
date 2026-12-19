@@ -94,6 +94,9 @@ pub struct Node {
 /// What the two libraries last agreed on, by rekordbox's ids.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Base {
+    /// Older snapshots must be read again before local tag values can be written.
+    #[serde(default)]
+    pub information_fields: bool,
     pub tracks: BTreeMap<String, TrackFields>,
     pub playlists: BTreeMap<String, Node>,
     /// Each track's cues, in a fixed order.
@@ -122,6 +125,18 @@ pub struct TagFields {
     pub title: String,
     pub artist: String,
     pub album: String,
+    #[serde(default)]
+    pub album_artist: String,
+    #[serde(default)]
+    pub original_artist: String,
+    #[serde(default)]
+    pub lyricist: String,
+    #[serde(default)]
+    pub release_date: String,
+    #[serde(default)]
+    pub dj_play_count: u32,
+    #[serde(default)]
+    pub hot_cue_auto_load: bool,
     pub genre: String,
     pub label: String,
     pub remixer: String,
@@ -134,11 +149,42 @@ pub struct TagFields {
 }
 
 impl TagFields {
+    /// Keep the previous conflict rule for the original group of tags. A newly read
+    /// play count (or a field absent in older snapshots) must not discard a local title.
+    pub(crate) fn merged(mut self, remote: Self, base: Option<&Base>, id: &str) -> Self {
+        let Some(base) = base else { return remote };
+        let Some(old) = base.fields.get(id) else { return remote };
+        let mut previous = old.clone();
+        macro_rules! information {
+            ($($field:ident),*) => {
+                $(
+                    if !base.information_fields || old.$field != remote.$field {
+                        self.$field = remote.$field.clone();
+                    }
+                    previous.$field = remote.$field.clone();
+                )*
+            };
+        }
+        information!(album_artist, original_artist, lyricist, release_date, dj_play_count, hot_cue_auto_load);
+        if previous == remote {
+            self
+        } else {
+            remote
+        }
+    }
+
+
     pub fn of_rb(t: &RbTrack) -> Self {
         TagFields {
             title: t.title.clone(),
             artist: t.artist.clone(),
             album: t.album.clone(),
+            album_artist: t.album_artist.clone(),
+            original_artist: t.original_artist.clone(),
+            lyricist: t.lyricist.clone(),
+            release_date: t.release_date.clone(),
+            dj_play_count: t.dj_play_count,
+            hot_cue_auto_load: t.hot_cue_auto_load,
             genre: t.genre.clone(),
             label: t.label.clone(),
             remixer: t.remixer.clone(),
@@ -154,6 +200,12 @@ impl TagFields {
             title: t.title.clone(),
             artist: t.artist.clone(),
             album: t.album.clone(),
+            album_artist: t.album_artist.clone(),
+            original_artist: t.original_artist.clone(),
+            lyricist: t.lyricist.clone(),
+            release_date: t.release_date.clone(),
+            dj_play_count: t.dj_play_count,
+            hot_cue_auto_load: t.hot_cue_auto_load,
             genre: t.genre.clone(),
             label: t.label.clone(),
             remixer: t.remixer.clone(),
@@ -168,6 +220,12 @@ impl TagFields {
         t.title = self.title.clone();
         t.artist = self.artist.clone();
         t.album = self.album.clone();
+        t.album_artist = self.album_artist.clone();
+        t.original_artist = self.original_artist.clone();
+        t.lyricist = self.lyricist.clone();
+        t.release_date = self.release_date.clone();
+        t.dj_play_count = self.dj_play_count;
+        t.hot_cue_auto_load = self.hot_cue_auto_load;
         t.genre = self.genre.clone();
         t.label = self.label.clone();
         t.remixer = self.remixer.clone();
@@ -218,6 +276,7 @@ impl Base {
     /// rekordbox's side, as read.
     pub fn from_rb(rb: &RbCollection) -> Base {
         let mut b = Base {
+            information_fields: true,
             tracks: rb.tracks.iter().map(|t| (t.id.clone(), TrackFields::of_rb(t))).collect(),
             cues: rb.tracks.iter().map(|t| (t.id.clone(), cue_keys(&t.cues))).collect(),
             grids: rb.tracks.iter().filter(|t| !t.grid.is_empty()).map(|t| (t.id.clone(), t.grid.clone())).collect(),
@@ -298,6 +357,7 @@ impl Wanted {
 /// playlist tree (intelligent playlists, which are rules here, stay out of it).
 pub fn wanted(lib: &Library) -> Wanted {
     let mut w = Wanted::default();
+    w.state.information_fields = true;
     let mut content: HashMap<u32, String> = HashMap::new();
     for t in &lib.tracks {
         if let Some(rb) = &t.rekordbox_id {
@@ -509,12 +569,14 @@ fn cue_kind(c: &CueKey) -> i64 {
 /// several spellings, as keys have), made when there is none, as rbxport's `intern` makes one;
 /// empty for an empty name.
 #[allow(clippy::too_many_arguments)]
-fn intern(tx: &Connection, table: &str, column: &str, name: &str, rng: &mut Rng, now: &str, usn: &mut i64, matches: impl Fn(&str) -> bool) -> Result<String> {
-    if name.is_empty() {
+fn intern(tx: &Connection, table: &str, column: &str, name: &str, album_artist: Option<&str>, rng: &mut Rng, now: &str, usn: &mut i64, matches: impl Fn(&str) -> bool) -> Result<String> {
+    if name.is_empty() && album_artist.unwrap_or_default().is_empty() {
         return Ok(String::new());
     }
-    let mut st = tx.prepare(&format!("SELECT ID, {column} FROM {table} WHERE rb_local_deleted = 0 AND ({column} = ?1 OR ?2)"))?;
-    let rows: Vec<(String, String)> = st.query_map(params![name, table == "djmdKey"], |r| Ok((r.get(0)?, r.get::<_, Option<String>>(1)?.unwrap_or_default())))?.collect::<rusqlite::Result<_>>()?;
+    // Albums are shared. Reuse only the same (name, artist) pair, never edit a shared row.
+    let filter = if album_artist.is_some() { "COALESCE(AlbumArtistID, '') = ?3" } else { "?3 IS NULL" };
+    let mut st = tx.prepare(&format!("SELECT ID, {column} FROM {table} WHERE rb_local_deleted = 0 AND ({column} = ?1 OR ?2) AND {filter}"))?;
+    let rows: Vec<(String, String)> = st.query_map(params![name, table == "djmdKey", album_artist], |r| Ok((r.get(0)?, r.get::<_, Option<String>>(1)?.unwrap_or_default())))?.collect::<rusqlite::Result<_>>()?;
     drop(st);
     if let Some((id, _)) = rows.iter().find(|(_, n)| n == name).or_else(|| rows.iter().find(|(_, n)| matches(n))) {
         return Ok(id.clone());
@@ -535,6 +597,9 @@ fn intern(tx: &Connection, table: &str, column: &str, name: &str, rng: &mut Rng,
         ),
         params![id, name, rng.uuid4(), u, now],
     )?;
+    if let Some(artist) = album_artist {
+        tx.execute("UPDATE djmdAlbum SET AlbumArtistID = ?1 WHERE ID = ?2", params![artist, id])?;
+    }
     Ok(id)
 }
 
@@ -792,19 +857,36 @@ pub(crate) fn apply(conn: &mut Connection, wanted: &Wanted, base: &Base, files: 
         }
         for (column, table, was, now_v) in [
             ("ArtistID", "djmdArtist", &old.artist, &f.artist),
-            ("AlbumID", "djmdAlbum", &old.album, &f.album),
+            ("OrgArtistID", "djmdArtist", &old.original_artist, &f.original_artist),
             ("GenreID", "djmdGenre", &old.genre, &f.genre),
             ("LabelID", "djmdLabel", &old.label, &f.label),
             ("RemixerID", "djmdArtist", &old.remixer, &f.remixer),
             ("ComposerID", "djmdArtist", &old.composer, &f.composer),
         ] {
             if was != now_v {
-                let id = intern(&tx, table, "Name", now_v.trim(), &mut rng, &now, &mut usn, |_| true)?;
+                let id = intern(&tx, table, "Name", now_v.trim(), None, &mut rng, &now, &mut usn, |_| true)?;
                 rows += set(column, Value::Text(id), &mut usn)?;
             }
         }
+        if old.album != f.album || old.album_artist != f.album_artist {
+            let artist = intern(&tx, "djmdArtist", "Name", &f.album_artist, None, &mut rng, &now, &mut usn, |_| true)?;
+            let album = intern(&tx, "djmdAlbum", "Name", &f.album, Some(&artist), &mut rng, &now, &mut usn, |_| true)?;
+            rows += set("AlbumID", Value::Text(album), &mut usn)?;
+        }
+        if old.lyricist != f.lyricist {
+            rows += set("Lyricist", Value::Text(f.lyricist.clone()), &mut usn)?;
+        }
+        if old.release_date != f.release_date {
+            rows += set("ReleaseDate", Value::Text(f.release_date.clone()), &mut usn)?;
+        }
+        if old.dj_play_count != f.dj_play_count {
+            rows += set("DJPlayCount", Value::Integer(f.dj_play_count.into()), &mut usn)?;
+        }
+        if old.hot_cue_auto_load != f.hot_cue_auto_load {
+            rows += set("HotCueAutoLoad", Value::Text(if f.hot_cue_auto_load { "on" } else { "off" }.into()), &mut usn)?;
+        }
         if old.key != f.key {
-            let id = intern(&tx, "djmdKey", "ScaleName", f.key.trim(), &mut rng, &now, &mut usn, |name| crate::key::classic(name) == f.key)?;
+            let id = intern(&tx, "djmdKey", "ScaleName", f.key.trim(), None, &mut rng, &now, &mut usn, |name| crate::key::classic(name) == f.key)?;
             rows += set("KeyID", Value::Text(id), &mut usn)?;
         }
     }
@@ -971,7 +1053,7 @@ impl Library {
     /// Whether what the two last agreed on predates cue and grid syncing: rekordbox's
     /// library should be read again before anything is written.
     pub fn rekordbox_base_stale(&self) -> bool {
-        self.rekordbox_base.as_ref().is_some_and(|b| !b.tracks.is_empty() && (b.cues.is_empty() && b.grids.is_empty() || b.fields.is_empty()))
+        self.rekordbox_base.as_ref().is_some_and(|b| !b.tracks.is_empty() && (b.cues.is_empty() && b.grids.is_empty() || b.fields.is_empty() || !b.information_fields))
     }
 
     /// What rekordbox should get from this library, when anything differs from what the two
@@ -1027,8 +1109,8 @@ mod tests {
             "create table agentRegistry (registry_id, int_1, created_at, updated_at);
              insert into agentRegistry values ('localUpdateCount', 40, '', '');
              create table djmdContent (ID, FolderPath, Title, ArtistID, AlbumID, GenreID, LabelID, RemixerID, ComposerID, Commnt, KeyID,
-                 ReleaseYear, TrackNo, DiscNo, BPM, Length, Rating, ColorID, StockDate, AnalysisDataPath, AnalysisUpdated, {sync});
-             create table djmdArtist (ID, Name, {sync}); create table djmdAlbum (ID, Name, {sync}); create table djmdGenre (ID, Name, {sync});
+                 ReleaseYear, TrackNo, DiscNo, BPM, Length, Rating, ColorID, StockDate, AnalysisDataPath, AnalysisUpdated, ReleaseDate, OrgArtistID, Lyricist, Subtitle, DeliveryComment, DJPlayCount, HotCueAutoLoad, DeliveryControl, DateCreated, {sync});
+             create table djmdArtist (ID, Name, {sync}); create table djmdAlbum (ID, Name, AlbumArtistID, {sync}); create table djmdGenre (ID, Name, {sync});
              create table djmdLabel (ID, Name, {sync}); create table djmdKey (ID, ScaleName, {sync}); create table djmdColor (ID, SortKey);
              create table djmdMyTag (ID, Seq, Name, Attribute, ParentID, {sync});
              create table djmdSongMyTag (ID, MyTagID, ContentID, TrackNo, {sync});
@@ -1214,6 +1296,71 @@ mod tests {
         lib.sync_rekordbox(&read(&c, dir.path()));
         assert!(lib.rekordbox_changes().is_none());
         assert_eq!(lib.track(a_id).unwrap().cues.len(), 4);
+    }
+
+    #[test]
+    fn upgrading_the_snapshot_does_not_push_embedded_tags_or_drop_pending_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = fixture(dir.path());
+        let mut lib = Library::open(&dir.path().join("lib")).unwrap();
+        lib.sync_rekordbox(&read(&c, dir.path()));
+        lib.rekordbox_base.as_mut().unwrap().information_fields = false;
+        let t = lib.tracks.iter_mut().find(|t| t.rekordbox_id.as_deref() == Some("1")).unwrap();
+        t.title = "Local edit".into();
+        t.album_artist = "From file".into();
+        assert!(lib.rekordbox_changes().is_none());
+        c.execute("update djmdContent set DJPlayCount=3 where ID='1'", []).unwrap();
+        lib.sync_rekordbox(&read(&c, dir.path()));
+        let changes = lib.rekordbox_changes().expect("pending title");
+        let fields = &changes.state.fields["1"];
+        assert_eq!((fields.title.as_str(), fields.album_artist.as_str(), fields.dj_play_count), ("Local edit", "", 3));
+    }
+
+    #[test]
+    fn information_fields_round_trip_without_changing_shared_albums() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = fixture(dir.path());
+        c.execute_batch(
+            "insert into djmdArtist (ID, Name) values ('a', 'Band');
+             insert into djmdAlbum (ID, Name, AlbumArtistID) values ('al', 'Record', 'a');
+             update djmdContent set AlbumID='al', OrgArtistID='a', Lyricist='Writer', ReleaseDate='2020-01-02',
+                 Subtitle='Mix', DJPlayCount=3, HotCueAutoLoad='on', DeliveryControl='off', DeliveryComment='Note', DateCreated='2019-01-02';",
+        ).unwrap();
+        let mut lib = Library::open(&dir.path().join("lib")).unwrap();
+        lib.sync_rekordbox(&read(&c, dir.path()));
+        let t = lib.tracks.iter_mut().find(|t| t.rekordbox_id.as_deref() == Some("1")).unwrap();
+        assert_eq!(t.album_artist, "Band");
+        let fields = serde_json::to_value(&*t).unwrap();
+        for (key, value) in [("original_artist","Band"), ("lyricist","Writer"), ("release_date","2020-01-02"),
+            ("mix_name","Mix"), ("message","Note"), ("date_created","2019-01-02")] {
+            assert_eq!(fields[key], value);
+        }
+        assert_eq!(fields["dj_play_count"], 3);
+        assert_eq!(fields["hot_cue_auto_load"], true);
+        assert_eq!(fields["publish_track_info"], false);
+        t.album_artist = "Other".into();
+        t.original_artist.clear();
+        t.lyricist = "New writer".into();
+        t.release_date.clear();
+        t.dj_play_count = 7;
+        t.hot_cue_auto_load = false;
+        t.track_number = 9;
+        t.disc_number = 2;
+        let changes = lib.rekordbox_changes().unwrap();
+        let written = apply(&mut c, &changes, lib.rekordbox_base.as_ref().unwrap(), None).unwrap();
+        lib.rekordbox_written(&written);
+        let rb = read(&c, dir.path());
+        let first = rb.tracks.iter().find(|t| t.id == "1").unwrap();
+        assert_eq!((first.lyricist.as_str(), first.release_date.as_str()), ("New writer", ""));
+        assert_eq!((first.dj_play_count, first.hot_cue_auto_load, first.track_number, first.disc_number), (7, false, 9, 2));
+        assert_eq!((first.message.as_str(), first.mix_name.as_str(), first.publish_track_info), ("Note", "Mix", false));
+        lib.sync_rekordbox(&rb);
+        for t in &lib.tracks {
+            let first = t.rekordbox_id.as_deref() == Some("1");
+            assert_eq!(t.album_artist, if first { "Other" } else { "Band" });
+            assert_eq!(t.original_artist, if first { "" } else { "Band" });
+        }
+        assert!(lib.rekordbox_changes().is_none());
     }
 
     #[test]

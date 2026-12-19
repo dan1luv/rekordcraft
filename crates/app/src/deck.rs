@@ -199,6 +199,10 @@ pub fn player_layout_menu(ui: &mut egui::Ui, current: PlayerLayout) -> Option<Pl
         .show(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             for l in [PlayerLayout::One, PlayerLayout::Two, PlayerLayout::Simple, PlayerLayout::FullBrowser] {
+                if l == PlayerLayout::Simple {
+                    let (disabled, _) = ui.allocate_exact_size(Vec2::new(207.0, 26.0), egui::Sense::hover());
+                    ui.painter().text(disabled.left_center() + Vec2::new(74.0, 0.0), egui::Align2::LEFT_CENTER, "DUAL PLAYER", egui::FontId::proportional(13.0), theme::DIM);
+                }
                 let (r, row) = ui.allocate_exact_size(Vec2::new(207.0, 26.0), egui::Sense::click());
                 let p = ui.painter();
                 let selected = l == current;
@@ -893,25 +897,25 @@ impl App {
             draw_icon(ui.painter(), r, icon, c);
             resp
         };
-        if boxed(ui, at(11.0, 28.5, 26.0, 26.0), "prev-track", Icon::PrevTrack, true).on_hover_text("Track Search (back):\nPlays from the start of the current track. Press twice in a row to go to the start of the previous track.").clicked() {
+        if boxed(ui, at(11.0, 21.0, 26.0, 26.0), "prev-track", Icon::PrevTrack, true).on_hover_text("Track Search (back):\nPlays from the start of the current track. Press twice in a row to go to the start of the previous track.").clicked() {
             if v.loaded && v.pos > 1.0 {
                 self.player.seek(0.0);
             } else {
                 self.step_track(-1);
             }
         }
-        if boxed(ui, at(42.0, 28.5, 26.0, 26.0), "next-track", Icon::NextTrack, true).on_hover_text("Track Search (forward):\nGoes to the start of the next track.").clicked() {
+        if boxed(ui, at(42.0, 21.0, 26.0, 26.0), "next-track", Icon::NextTrack, true).on_hover_text("Track Search (forward):\nGoes to the start of the next track.").clicked() {
             self.step_track(1);
         }
         let jump = self.beat_period() * f64::from(self.deck.jump_beats);
-        if boxed(ui, at(11.0, 74.0, 26.0, 26.0), "jump-back", Icon::Back, v.loaded).on_hover_text("Jump back").clicked() {
+        if boxed(ui, at(11.0, 67.0, 26.0, 26.0), "jump-back", Icon::Back, v.loaded).on_hover_text("Jump back").clicked() {
             self.player.seek((v.pos - jump).max(0.0));
         }
-        if boxed(ui, at(42.0, 74.0, 26.0, 26.0), "jump-fwd", Icon::Forward, v.loaded).on_hover_text("Jump forward").clicked() {
+        if boxed(ui, at(42.0, 67.0, 26.0, 26.0), "jump-fwd", Icon::Forward, v.loaded).on_hover_text("Jump forward").clicked() {
             self.player.seek((v.pos + jump).min(v.dur));
         }
         // Beat jump size: the size with a ⌄ under it; a menu of sizes.
-        let size_r = at(11.0, 104.0, 57.0, 26.0);
+        let size_r = at(11.0, 97.0, 57.0, 26.0);
         let resp = row_box(ui, size_r, "jump-size", Color32::from_gray(0x28), true).on_hover_text("Change the number of beats to jump");
         let p = ui.painter();
         p.text(size_r.center() - Vec2::new(0.0, 5.0), egui::Align2::CENTER_CENTER, fmt_jump(self.deck.jump_beats), theme::bold(9.0), Color32::WHITE);
@@ -929,7 +933,7 @@ impl App {
         let held_cue = matches!(self.deck.hold, Some(Hold::Cue { .. }));
         let at_cue = (v.pos - self.deck.cue_point).abs() < 0.03;
         let lit = v.loaded && (!v.playing && at_cue || held_cue);
-        let mut c = ui.new_child(egui::UiBuilder::new().max_rect(at(0.0, 150.0, LEFT_W, 40.0)));
+        let mut c = ui.new_child(egui::UiBuilder::new().max_rect(at(0.0, 142.0, LEFT_W, 40.0)));
         let r = round_button_sized(&mut c, 40.0, v.loaded, theme::CUE, lit, RoundLabel::Text("CUE")).on_hover_text(
             "Playing: back to the cue point and stop.\nPaused at the cue point: plays while held.\nPaused elsewhere: sets the cue point here.",
         );
@@ -937,7 +941,7 @@ impl App {
             self.cue_pressed(v.pos, v.playing);
         }
         let playing = v.playing && !held_cue;
-        let mut c = ui.new_child(egui::UiBuilder::new().max_rect(at(0.0, 199.0, LEFT_W, 40.0)));
+        let mut c = ui.new_child(egui::UiBuilder::new().max_rect(at(0.0, 192.0, LEFT_W, 40.0)));
         let r = round_button_sized(&mut c, 40.0, v.loaded, theme::PLAY, playing, RoundLabel::PlayPause(playing)).on_hover_text("Play / pause (Space)");
         if v.loaded && r.clicked() {
             self.toggle_play();
@@ -964,7 +968,7 @@ impl App {
         // left, title, times / key / BPM at the right of the title line, overview under it.
         let (hdr, _) = ui.allocate_exact_size(Vec2::new(w, HEADER_H), egui::Sense::hover());
         let (cl, cr, top) = (hdr.left(), hdr.right(), hdr.top());
-        let art = egui::Rect::from_min_size(egui::pos2(cl + 15.0, top + 16.0), Vec2::splat(50.0));
+        let art = egui::Rect::from_min_size(egui::pos2(cl + 15.0, top + 10.0), Vec2::splat(48.0));
         match v.track.as_ref().and_then(|t| self.artwork_texture(ui.ctx(), t.id)) {
             Some(tex) => {
                 ui.painter().image(tex.id(), art, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
@@ -982,7 +986,14 @@ impl App {
         {
             let p = ui.painter();
             if let Some(t) = &v.track {
-                let clip = egui::Rect::from_min_max(egui::pos2(cl + 78.0, top), egui::pos2(cr - 300.0, top + 24.0));
+                let artist_width = ((w - 740.0) * 0.4).clamp(0.0, 278.0);
+                let split = cr - 288.0 - artist_width;
+                if artist_width > 48.0 && !self.player.is_loading() && self.player.error.is_none() {
+                    let artist = egui::Rect::from_min_max(egui::pos2(split, top), egui::pos2(cr - 298.0, top + 20.0));
+                    p.vline(split, top + 1.0..=top + 18.0, egui::Stroke::new(1.0, theme::DIM));
+                    p.with_clip_rect(artist).text(egui::pos2(split + 16.0, iy), egui::Align2::LEFT_CENTER, &t.artist, egui::FontId::proportional(12.5), theme::DIM);
+                }
+                let clip = egui::Rect::from_min_max(egui::pos2(cl + 78.0, top), egui::pos2(split - 10.0, top + 24.0));
                 p.with_clip_rect(clip).text(egui::pos2(cl + 78.0, ty), egui::Align2::LEFT_CENTER, t.display_title(), theme::bold(15.0), Color32::WHITE);
             }
             for off in [288.0, 133.0, 77.0] {
@@ -1333,7 +1344,7 @@ impl App {
     /// (rekordbox's sizes: 23-point rows, 21-point tabs).
     fn deck_side(&mut self, ui: &mut egui::Ui, v: &View) {
         let side = ui.max_rect();
-        self.cue_list(ui, side, side.top() + 5.0, side.top() + 253.0, v, &CueListStyle { row_h: 23.0, tab_h: 21.0, font: 11.0, margin: 9.0, tab_fill: Color32::from_gray(0x1e) });
+        self.cue_list(ui, side, side.top() + 5.0, side.bottom() - 17.0, v, &CueListStyle { row_h: 22.0, tab_h: 18.0, font: 11.0, margin: 9.0, tab_fill: Color32::from_gray(0x1e) });
     }
 }
 
@@ -1408,10 +1419,10 @@ impl GridCells {
     }
 }
 
-const LEFT_W: f32 = 79.0;
+const LEFT_W: f32 = 80.0;
 const SIDE_W: f32 = 208.0;
 /// Title, times and overview above the detail waveform.
-const HEADER_H: f32 = 84.0;
+const HEADER_H: f32 = 72.0;
 /// Places the controls of the CUE/LOOP and GRID rows: each at its share of the row's width,
 /// as in rekordbox, but never left of the end of the one before it. On a narrow window
 /// (a small screen, or Windows scaling at 125% or more) the shares shrink while the controls
@@ -1445,11 +1456,11 @@ impl RowPlacer {
 }
 
 /// The CUE/LOOP | GRID tabs.
-const TAB_W: f32 = 82.0;
+const TAB_W: f32 = 80.0;
 const TAB_H: f32 = 24.0;
 const ZOOM_W: f32 = 30.0;
-const DETAIL_H: f32 = 139.0;
-const DECK_H: f32 = 271.0;
+const DETAIL_H: f32 = 135.0;
+const DECK_H: f32 = HEADER_H + DETAIL_H + 2.0 * TAB_H;
 
 /// A time as rekordbox shows it, the tenths smaller, centred on `cx`.
 fn clock_text(p: &egui::Painter, cx: f32, y: f32, s: f64, prefix: &str, c: Color32) {
@@ -2276,4 +2287,10 @@ fn export_master_tempo_controls_keylock() {
     deck.master_tempo = false;
     deck.apply_tempo(&player);
     assert!(!player.controls().keylock.get_bool());
+}
+
+#[test]
+fn export_reference_geometry() {
+    assert_eq!(DECK_H, 255.0);
+    assert_eq!(HEADER_H + DETAIL_H + 2.0 * TAB_H, DECK_H);
 }

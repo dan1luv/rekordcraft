@@ -213,10 +213,14 @@ pub(crate) fn read_conn(c: &rusqlite::Connection, share: &Path) -> Result<(RbCol
     {
         let mut st = c.prepare(
             "select c.ID, c.FolderPath, c.Title, ar.Name, al.Name, g.Name, l.Name, rm.Name, cp.Name, c.Commnt, k.ScaleName,
-                    c.ReleaseYear, c.TrackNo, c.DiscNo, c.BPM, c.Length, c.Rating, co.SortKey, c.StockDate, c.AnalysisDataPath
+                    c.ReleaseYear, c.TrackNo, c.DiscNo, c.BPM, c.Length, c.Rating, co.SortKey, c.StockDate, c.AnalysisDataPath,
+                    aa.Name, orig.Name, c.Lyricist, c.ReleaseDate, c.DJPlayCount, c.HotCueAutoLoad,
+                    c.Subtitle, c.DeliveryComment, c.DeliveryControl, c.DateCreated
              from djmdContent c
              left join djmdArtist ar on ar.ID = c.ArtistID
              left join djmdAlbum al on al.ID = c.AlbumID
+             left join djmdArtist aa on aa.ID = al.AlbumArtistID
+             left join djmdArtist orig on orig.ID = c.OrgArtistID
              left join djmdGenre g on g.ID = c.GenreID
              left join djmdLabel l on l.ID = c.LabelID
              left join djmdArtist rm on rm.ID = c.RemixerID
@@ -251,6 +255,17 @@ pub(crate) fn read_conn(c: &rusqlite::Connection, share: &Path) -> Result<(RbCol
                 rating: n(r, 16)?.clamp(0, 5) as u8,
                 color: n(r, 17)?.clamp(0, 8) as u8,
                 date_added: s(r, 18)?,
+                album_artist: s(r, 20)?,
+                original_artist: s(r, 21)?,
+                lyricist: s(r, 22)?,
+                release_date: s(r, 23)?,
+                dj_play_count: n(r, 24)?.clamp(0, u32::MAX.into()) as u32,
+                hot_cue_auto_load: s(r, 25)?.eq_ignore_ascii_case("on"),
+                // These three associations are tentative. Keep them out of the writer.
+                mix_name: s(r, 26)?,
+                message: s(r, 27)?,
+                publish_track_info: s(r, 28)?.eq_ignore_ascii_case("on"),
+                date_created: s(r, 29)?,
                 grid,
                 cues: cues.remove(&id).unwrap_or_default(),
                 my_tags: track_tags.remove(&id).unwrap_or_default(),
@@ -349,8 +364,8 @@ mod tests {
         c.pragma_update(None, "key", "secret").unwrap();
         c.execute_batch(
             "create table djmdContent (ID, FolderPath, Title, ArtistID, AlbumID, GenreID, LabelID, RemixerID, ComposerID, Commnt, KeyID,
-                 ReleaseYear, TrackNo, DiscNo, BPM, Length, Rating, ColorID, StockDate, AnalysisDataPath, rb_local_deleted);
-             create table djmdArtist (ID, Name); create table djmdAlbum (ID, Name); create table djmdGenre (ID, Name);
+                 ReleaseYear, TrackNo, DiscNo, BPM, Length, Rating, ColorID, StockDate, AnalysisDataPath, rb_local_deleted, OrgArtistID, Lyricist, ReleaseDate, DJPlayCount, HotCueAutoLoad, Subtitle, DeliveryComment, DeliveryControl, DateCreated);
+             create table djmdArtist (ID, Name); create table djmdAlbum (ID, Name, AlbumArtistID); create table djmdGenre (ID, Name);
              create table djmdLabel (ID, Name); create table djmdKey (ID, ScaleName); create table djmdColor (ID, SortKey);
              create table djmdCue (ContentID, InMsec, OutMsec, Kind, ActiveLoop, Comment, rb_local_deleted);
              create table djmdPlaylist (ID, ParentID, Seq, Attribute, Name, rb_local_deleted);
@@ -359,11 +374,11 @@ mod tests {
              insert into djmdKey values ('k1', 'Am');
              insert into djmdColor values ('c3', 3);
              insert into djmdContent values ('1', '/music/one.mp3', 'One', 'a1', null, null, null, 'a2', null, 'nice', 'k1',
-                 2020, 4, 1, 12450, 301, 4, 'c3', '2024-02-23', '', 0);
+                 2020, 4, 1, 12450, 301, 4, 'c3', '2024-02-23', '', 0, null, null, null, null, null, null, null, null, null);
              insert into djmdContent values ('2', '/music/two.mp3', 'Two', null, null, null, null, null, null, null, null,
-                 null, null, null, 12000, 200, 0, '0', '2024-03-01', '', 0);
+                 null, null, null, 12000, 200, 0, '0', '2024-03-01', '', 0, null, null, null, null, null, null, null, null, null);
              insert into djmdContent values ('3', '/music/gone.mp3', 'Gone', null, null, null, null, null, null, null, null,
-                 null, null, null, 0, 0, 0, null, null, '', 1);
+                 null, null, null, 0, 0, 0, null, null, '', 1, null, null, null, null, null, null, null, null, null);
              insert into djmdCue values ('1', 1000, -1, 0, 0, 'drop', 0), ('1', 2000, -1, 1, 0, '', 0),
                  ('1', 3000, 5000, 5, 1, 'loop', 0), ('1', 4000, -1, 9, 0, '', 1);
              insert into djmdPlaylist values ('f', 'root', 2, 1, 'Folder', 0), ('p1', 'root', 1, 0, 'First', 0),

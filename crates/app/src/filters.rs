@@ -10,7 +10,7 @@ use crate::{theme, App};
 
 /// Height of either panel.
 pub const PANEL_H: f32 = 250.0;
-const HEAD_H: f32 = 25.0;
+const HEAD_H: f32 = 30.0;
 const ROW_H: f32 = 24.0;
 const PANEL_BG: Color32 = Color32::from_gray(0x16);
 const HEAD_BG: Color32 = Color32::from_gray(0x1e);
@@ -235,14 +235,15 @@ impl App {
         let artists = values(in_genre.iter().map(|t| t.artist.as_str()));
         let albums = values(in_genre.iter().filter(|t| f.artist.as_ref().is_none_or(|a| t.artist == *a)).map(|t| t.album.as_str()));
         let cols: [(&str, &str, &Vec<String>, &Option<String>); 3] =
-            [("Genre", "genres", &genres, &f.genre), ("Artist", "artists", &artists, &f.artist), ("Album", "albums", &albums, &f.album)];
+            [("Жанр", "genres", &genres, &f.genre), ("Исполнитель", "artists", &artists, &f.artist), ("Альбом", "albums", &albums, &f.album)];
         let w = rect.width() / 3.0;
         let mut pick: Option<(usize, Option<String>)> = None;
         for (k, (title, plural, vals, sel)) in cols.iter().enumerate() {
             let x0 = rect.left() + k as f32 * w;
             let hr = Rect::from_min_size(egui::pos2(x0, rect.top()), egui::vec2(w, HEAD_H));
             head(ui, ui.scope_id().with(("cat-head", k)), hr, title, None);
-            let all = format!("All({} {plural})", vals.len());
+            let noun = if vals.len() == 1 { plural.trim_end_matches('s') } else { plural };
+            let all = format!("All({} {noun})", vals.len());
             let mut items: Vec<(Item, bool)> = vec![(Item::Text(&all), sel.is_none())];
             items.extend(vals.iter().map(|v| (Item::Text(v), sel.as_deref() == Some(v.as_str()))));
             let body = Rect::from_min_max(egui::pos2(x0, hr.bottom() + 3.0), egui::pos2(x0 + w - 1.0, rect.bottom()));

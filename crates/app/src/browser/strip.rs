@@ -1,0 +1,554 @@
+use super::*;
+
+#[derive(Clone, Copy)]
+enum PanelIcon {
+    Tag,
+    Related,
+    Mood,
+    Info,
+    Sub,
+}
+
+fn panel_icon(ui: &mut egui::Ui, icon: PanelIcon, active: bool) -> egui::Response {
+    let (r, response) = ui.allocate_exact_size(egui::vec2(24.0, 24.0), Sense::click());
+    let p = ui.painter();
+    let c = r.center();
+    if active {
+        p.rect_filled(r.shrink(3.0), 1.0, theme::ACCENT);
+    }
+    let frame = if active || response.hovered() { theme::TEXT } else { egui::Color32::from_gray(88) };
+    p.rect_stroke(r.shrink(3.0), 1.0, egui::Stroke::new(1.0, frame), egui::StrokeKind::Inside);
+    let color = theme::TEXT;
+    let stroke = egui::Stroke::new(1.4, color);
+    let at = |x, y| c + egui::vec2(x, y);
+    let box_at = |x, y, x1, y1| egui::Rect::from_min_max(at(x, y), at(x1, y1));
+    let line = |x, y, x1, y1| p.line_segment([at(x, y), at(x1, y1)], stroke);
+    match icon {
+        PanelIcon::Tag => {
+            p.add(egui::Shape::closed_line(vec![at(-7.0, -6.0), at(-1.0, -6.0), at(7.0, 2.0), at(2.0, 7.0), at(-7.0, -1.0)], stroke));
+            p.circle_filled(at(-4.0, -3.0), 1.1, color);
+        }
+        PanelIcon::Related => {
+            line(-4.0, 4.0, 4.0, -4.0);
+            p.circle_filled(at(-4.0, 4.0), 2.4, color);
+            p.circle_filled(at(4.0, -4.0), 2.4, color);
+        }
+        PanelIcon::Mood => {
+            for angle in [0.0, std::f32::consts::FRAC_PI_3, -std::f32::consts::FRAC_PI_3] {
+                let points = (0..=32).map(|i| {
+                    let t = i as f32 * std::f32::consts::TAU / 32.0;
+                    c + egui::emath::Rot2::from_angle(angle) * egui::vec2(t.cos() * 7.0, t.sin() * 2.5)
+                }).collect();
+                p.add(egui::Shape::line(points, egui::Stroke::new(0.9, color)));
+            }
+            p.circle_filled(c, 1.0, color);
+        }
+        PanelIcon::Info => {
+            p.circle_stroke(c, 7.0, stroke);
+            p.circle_filled(at(0.0, -3.3), 0.9, color);
+            line(0.0, -1.0, 0.0, 4.0);
+        }
+        PanelIcon::Sub => {
+            p.rect_stroke(box_at(-7.0, -7.0, 7.0, 7.0), 0.0, stroke, egui::StrokeKind::Inside);
+            p.rect_filled(box_at(0.0, -6.0, 6.0, 6.0), 0.0, color);
+        }
+    }
+    response
+}
+
+#[derive(Clone, Copy, PartialEq, Default)]
+enum RelatedBase {
+    List,
+    #[default]
+    Master,
+    A,
+}
+
+#[derive(Clone, Default)]
+struct RelatedOptions {
+    base: RelatedBase,
+    current_list: bool,
+    manual: bool,
+    cached_base: Option<u32>,
+    tolerance: Option<f32>,
+}
+
+impl App {
+    pub(crate) fn browser_strip(&mut self, ui: &mut egui::Ui) {
+        egui::Panel::right("panels").exact_size(25.0).resizable(false).frame(theme::side_frame()).show(ui, |ui| self.panel_strip(ui));
+    }
+
+    pub(crate) fn right_panels(&mut self, ui: &mut egui::Ui) {
+        if self.prefs.side != Some(Side::Info) && self.info_edit.is_some() {
+            self.finish_info_edit();
+        }
+        if let Some(side) = self.prefs.side {
+            self.prefs.sub_browser = false;
+            let (key, width, minimum) = match side {
+                Side::MyTag => ("my-tag", 292.0, 160.0),
+                Side::Related => ("related", 438.0, 285.0),
+                Side::Sampler => ("related-sub", 438.0, 285.0),
+                Side::Info => ("info", 652.0, 320.0),
+            };
+            let panel = egui::Panel::right(key)
+                .resizable(true)
+                .default_size(self.prefs.panel_widths.get(key).copied().unwrap_or(width))
+                .size_range(minimum..=(ui.available_width() * 0.66).max(minimum))
+                .frame(theme::side_frame())
+                .show(ui, |ui| match side {
+                    Side::MyTag => self.my_tag_side(ui),
+                    Side::Related | Side::Sampler => self.related_panel(ui),
+                    Side::Info => self.info_side(ui),
+                });
+            self.remember_width(ui, key, panel.response.rect.width());
+        }
+        if self.prefs.sub_browser {
+            if let Some(pos) = ui.input(|i| i.pointer.press_origin().filter(|_| i.pointer.any_pressed())) {
+                self.sub_focus = self.sub_rect.is_some_and(|r| r.contains(pos));
+            }
+            if self.prefs.sub_vertical {
+                let w = (ui.available_width() * 0.4).max(320.0);
+                let panel = egui::Panel::right("sub_browser_v")
+                    .resizable(true)
+                    .default_size(self.prefs.panel_widths.get("sub").copied().unwrap_or(w))
+                    .size_range(320.0..=(ui.available_width() * 0.72).max(320.0))
+                    .frame(theme::central_frame())
+                    .show(ui, |ui| self.sub_browser(ui));
+                self.remember_width(ui, "sub", panel.response.rect.width());
+            } else {
+                let h = (ui.available_height() * 0.45).max(160.0);
+                egui::Panel::bottom("sub_browser").resizable(true).default_size(h).frame(theme::central_frame()).show(ui, |ui| self.sub_browser(ui));
+            }
+        } else {
+            self.sub_rect = None;
+            self.sub_focus = false;
+        }
+    }
+
+    pub fn panel_strip(&mut self, ui: &mut egui::Ui) {
+        // In EXPORT the icons sit 31 pt above the browser midpoint.
+        let center = ui.available_rect_before_wrap().center().y - if self.performance() { 0.0 } else { 31.0 };
+        ui.add_space(4.0);
+        ui.vertical_centered(|ui| {
+            if view_icon(ui, ViewIcon::Palette, self.prefs.show_palette).on_hover_text("Show/hide the playlist palette").clicked() {
+                self.prefs.show_palette = !self.prefs.show_palette;
+                self.save_prefs();
+            }
+        });
+        ui.spacing_mut().item_spacing.y = 10.0;
+        let height = 5.0 * 24.0 + 4.0 * ui.spacing().item_spacing.y;
+        ui.add_space((center - height / 2.0 - ui.cursor().top()).max(0.0));
+        ui.vertical_centered(|ui| {
+            for (side, icon, tip) in [
+                (Some(Side::MyTag), PanelIcon::Tag, "My Tag"),
+                (Some(Side::Related), PanelIcon::Related, "Related Tracks"),
+                (Some(Side::Sampler), PanelIcon::Mood, "Track Suggestion"),
+                (Some(Side::Info), PanelIcon::Info, "Открыть окно с информацией."),
+                (None, PanelIcon::Sub, "Sub browser"),
+            ] {
+                let active = match side {
+                    Some(side) => self.prefs.side == Some(side),
+                    None => self.prefs.sub_browser && self.prefs.sub_vertical,
+                };
+                if panel_icon(ui, icon, active).on_hover_text(tip).clicked() {
+                    self.toggle_side(side);
+                }
+            }
+        });
+    }
+
+    fn related_base(&self, source: RelatedBase) -> Option<u32> {
+        match source {
+            RelatedBase::List => self.anchor.filter(|id| self.selection.contains(id)).or_else(|| self.selection.iter().copied().min()),
+            RelatedBase::Master if self.performance() => {
+                let decks = &self.perf.decks;
+                decks
+                    .iter()
+                    .filter(|d| d.track.is_some())
+                    .find(|d| d.c().p.sync_mode.get() >= 2.0)
+                    .or_else(|| decks.iter().filter(|d| d.track.is_some()).find(|d| d.player.is_playing()))
+                    .or_else(|| decks.iter().find(|d| d.track.is_some()))
+                    .and_then(|d| d.track)
+            }
+            RelatedBase::A if self.performance() => self.perf.decks.first().and_then(|d| d.track),
+            RelatedBase::Master if self.master_no() == 2 => self.other_deck.track_id,
+            _ => self.deck.track_id,
+        }
+    }
+
+    /// Tracks that mix with the deck's track: BPM within 6 % (or half/double) and a key next
+    /// to it on the Camelot wheel, closest BPM first.
+    fn related_tracks(&self, base: &Track, options: &RelatedOptions) -> Vec<u32> {
+        let source = options.current_list.then(|| self.view_ids().into_iter().collect::<std::collections::HashSet<_>>());
+        let key = camelot_num(&base.key);
+        let mood = self.prefs.side == Some(Side::Sampler);
+        let mut v: Vec<(f32, u32)> = self
+            .lib
+            .tracks
+            .iter()
+            .filter(|t| t.id != base.id && t.bpm > 0.0 && base.bpm > 0.0)
+            .filter(|t| source.as_ref().is_none_or(|ids| ids.contains(&t.id)))
+            .filter_map(|t| {
+                let d = [1.0f32, 0.5, 2.0].iter().map(|m| (t.bpm * m / base.bpm - 1.0).abs()).fold(f32::MAX, f32::min);
+                let key_ok = match (key, camelot_num(&t.key)) {
+                    (Some(a), Some(b)) => keys_match(a, b),
+                    _ => false,
+                };
+                if mood {
+                    // Local mood proxy: shared genre/tags and similar tempo, with harmonic compatibility as a bonus.
+                    let genre = !base.genre.is_empty() && base.genre.eq_ignore_ascii_case(&t.genre);
+                    let shared_tags = base.tags.iter().filter(|tag| t.tags.contains(tag)).count();
+                    let score = d + if genre { 0.0 } else { 0.20 } + if key_ok { 0.0 } else { 0.05 } - (shared_tags.min(4) as f32 * 0.04);
+                    (d <= 0.16 && (genre || shared_tags > 0 || key_ok)).then_some((score, t.id))
+                } else {
+                    (d <= options.tolerance.unwrap_or(6.0) / 100.0 && key_ok).then_some((d, t.id))
+                }
+            })
+            .collect();
+        v.sort_by(|a, b| a.0.total_cmp(&b.0));
+        v.into_iter().take(200).map(|x| x.1).collect()
+    }
+
+    /// The Related Tracks panel at the right.
+    pub fn related_panel(&mut self, ui: &mut egui::Ui) {
+        let mood = self.prefs.side == Some(Side::Sampler);
+        let state_id = ui.make_persistent_id(if mood { "mood_options" } else { "related_options" });
+        let mut options = ui.ctx().data(|d| d.get_temp::<RelatedOptions>(state_id)).unwrap_or_default();
+        let previous_spacing = ui.spacing().item_spacing.y;
+        let start = ui.cursor().top();
+        ui.spacing_mut().item_spacing.y = 0.0;
+        ui.horizontal(|ui| {
+            ui.set_height(27.0);
+            ui.add_space(6.0);
+            panel_icon(ui, if mood { PanelIcon::Mood } else { PanelIcon::Related }, false);
+            ui.label(RichText::new(if mood { "Mood" } else { "BPM + KEY" }).size(14.0).color(theme::TEXT));
+            if mood {
+                return;
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let (r, gear) = ui.allocate_exact_size(egui::vec2(50.0, 24.0), Sense::click());
+                let c = r.center();
+                let color = if gear.hovered() { theme::ACCENT } else { theme::TEXT };
+                ui.painter().circle_stroke(c, 5.0, egui::Stroke::new(2.4, color));
+                for n in 0..8 {
+                    let d = egui::Vec2::angled(n as f32 * std::f32::consts::FRAC_PI_4);
+                    ui.painter().line_segment([c + d * 5.0, c + d * 7.5], egui::Stroke::new(2.4, color));
+                }
+                egui::Popup::menu(&gear).show(|ui| {
+                    let tolerance = options.tolerance.get_or_insert(6.0);
+                    ui.add(egui::Slider::new(tolerance, 1.0..=16.0).text("BPM ± %"));
+                });
+            });
+        });
+        let previous = options.base;
+        ui.horizontal(|ui| {
+            ui.set_height(27.0);
+            ui.add_space(10.0);
+            ui.spacing_mut().interact_size.y = 16.0;
+            for (base, text, width) in [(RelatedBase::List, "LIST", 60.0), (RelatedBase::Master, "MASTER", 60.0), (RelatedBase::A, "A", 16.0)] {
+                let frame = if options.base == base { theme::ACCENT } else { theme::DIM };
+                let button = egui::Button::new(RichText::new(text).size(10.0).strong()).stroke(egui::Stroke::new(1.0, frame));
+                if ui.add_sized([width, 16.0], button).clicked() {
+                    options.base = base;
+                }
+            }
+            if !options.manual || previous != options.base {
+                options.cached_base = self.related_base(options.base);
+            }
+            let title = options.cached_base.and_then(|id| self.lib.track(id)).map(|t| t.display_title()).unwrap_or_default();
+            ui.add_space((ui.available_width() - 180.0).max(0.0));
+            ui.add(egui::Label::new(format!("♪ : {title}")).truncate());
+        });
+        ui.horizontal(|ui| {
+            ui.set_height(27.0);
+            ui.add_space(10.0);
+            view_icon(ui, ViewIcon::List, false);
+            egui::ComboBox::from_id_salt("related_source").selected_text(if options.current_list { "Текущий список" } else { "Сборник" }).show_ui(ui, |ui| {
+                ui.selectable_value(&mut options.current_list, false, "Сборник");
+                ui.selectable_value(&mut options.current_list, true, "Текущий список");
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_space((ui.available_width() - 115.0).clamp(0.0, 115.0));
+                if ui.button(if options.manual { "Manual" } else { "Auto" }).clicked() {
+                    options.manual = !options.manual;
+                    options.cached_base = self.related_base(options.base);
+                }
+            });
+        });
+        for y in [27.0, 54.0, 81.0] {
+            ui.painter().hline(ui.max_rect().x_range(), start + y, egui::Stroke::new(1.0, egui::Color32::BLACK));
+        }
+        ui.spacing_mut().item_spacing.y = previous_spacing;
+        ui.ctx().data_mut(|d| d.insert_temp(state_id, options.clone()));
+        let ids = options.cached_base.and_then(|id| self.lib.track(id)).map_or_else(Vec::new, |base| self.related_tracks(base, &options));
+        let mut action = None;
+        ui.spacing_mut().item_spacing.y = 0.0;
+        ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+        ui.painter().rect_filled(ui.available_rect_before_wrap(), 0.0, egui::Color32::BLACK);
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, TALL_ROW_H, ids.len(), |ui, range| {
+            for i in range {
+                let id = ids[i];
+                let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), TALL_ROW_H), Sense::click_and_drag());
+                if !ui.is_rect_visible(rect) {
+                    continue;
+                }
+                let cover = self.artwork_texture(ui.ctx(), id);
+                let Some(t) = self.lib.track(id) else { continue };
+                let p = ui.painter().with_clip_rect(rect);
+                let bg = if self.selection.contains(&id) {
+                    theme::ROW_SELECTED
+                } else if resp.hovered() {
+                    egui::Color32::from_gray(0x2a)
+                } else if i % 2 == 0 {
+                    theme::ROW_EVEN
+                } else {
+                    theme::ROW_ODD
+                };
+                p.rect_filled(rect, 0.0, bg);
+                let art = egui::Rect::from_min_size(rect.min, egui::Vec2::splat(TALL_ROW_H));
+                if let Some(texture) = cover {
+                    let uv = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
+                    p.image(texture.id(), art, uv, egui::Color32::WHITE);
+                } else {
+                    p.rect_filled(art, 0.0, theme::ROW_EVEN);
+                    p.circle_filled(art.center(), 17.0, theme::ROW_ODD);
+                    p.circle_filled(art.center(), 5.0, theme::ROW_EVEN);
+                }
+
+                // Only the second line shares space with the tempo and key.
+                let x = art.right() + 5.0;
+                let top = rect.top() + 11.0;
+                let bottom = rect.top() + 29.0;
+                let font = egui::FontId::proportional(12.5);
+                let bpm = format_bpm(t.bpm).replace('.', ",");
+                let tempo = p.text(egui::pos2(rect.right() - 57.0, bottom), egui::Align2::RIGHT_CENTER, bpm, font.clone(), theme::TEXT);
+                p.text(egui::pos2(tempo.right() + 10.0, bottom), egui::Align2::LEFT_CENTER, self.key_display(&t.key), font.clone(), theme::TEXT);
+                let artist = rect.with_max_x(tempo.left() - 8.0);
+                p.with_clip_rect(artist).text(egui::pos2(x, bottom), egui::Align2::LEFT_CENTER, &t.artist, font, theme::TEXT);
+                p.text(egui::pos2(x, top), egui::Align2::LEFT_CENTER, t.display_title(), egui::FontId::proportional(14.0), theme::TEXT);
+                if resp.double_clicked() {
+                    action = Some(RowAction::Load(id));
+                } else if resp.clicked() {
+                    action = Some(RowAction::Click { id, cmd: false, shift: false });
+                }
+                if resp.drag_started() {
+                    resp.dnd_set_drag_payload(DragTracks(vec![id]));
+                }
+            }
+        });
+        if let Some(a) = action {
+            match a {
+                RowAction::Load(id) => self.load_into_deck(id),
+                RowAction::Click { id, .. } => {
+                    self.selection.clear();
+                    self.selection.insert(id);
+                    self.anchor = Some(id);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The My Tag panel beside the list, as rekordbox's: each category's tags with a box, ticked
+    /// when every selected track has the tag; a click puts it on the selected tracks or takes it
+    /// off. ⊕ makes a tag in that category.
+    pub fn my_tag_side(&mut self, ui: &mut egui::Ui) {
+        let sel: Vec<u32> = self.selection.iter().copied().collect();
+        let mut counts = HashMap::<u32, usize>::new();
+        for track in self.lib.tracks.iter().filter(|t| self.selection.contains(&t.id)) {
+            for tag in &track.tags {
+                *counts.entry(*tag).or_default() += 1;
+            }
+        }
+        let mut toggle: Option<(u32, bool)> = None;
+        let mut add_in: Option<u32> = None;
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.painter().rect_filled(ui.clip_rect(), 0.0, egui::Color32::BLACK);
+            for c in &self.lib.my_tags {
+                let (header, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 27.0), Sense::hover());
+                ui.painter().rect_filled(header, 0.0, egui::Color32::from_gray(0x19));
+                ui.painter().text(
+                    header.left_center() + egui::vec2(8.0, 0.0),
+                    egui::Align2::LEFT_CENTER,
+                    &c.name,
+                    egui::FontId::proportional(14.0),
+                    theme::DIM,
+                );
+                let mut add_rect = c.tags.is_empty().then_some(header);
+                for (i, t) in c.tags.iter().enumerate() {
+                    let count = counts.get(&t.id).copied().unwrap_or(0);
+                    let on = count > 0 && count == sel.len();
+                    let partial = count > 0 && !on;
+                    let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 27.0), Sense::hover());
+                    let last = i + 1 == c.tags.len();
+                    let mut row = r;
+                    if last {
+                        row.max.x = (row.max.x - 27.0).max(row.min.x);
+                        add_rect = Some(r);
+                    }
+                    let resp = ui.interact(row, ui.scope_id().with(("tag", t.id)), Sense::click());
+                    if resp.hovered() {
+                        ui.painter().rect_filled(row, 0.0, egui::Color32::from_gray(0x2a));
+                    }
+                    let b = egui::Rect::from_center_size(r.left_center() + egui::vec2(16.0, 0.0), egui::vec2(12.0, 12.0));
+                    ui.painter().rect_filled(b, 1.0, if on || partial { theme::ACCENT } else { egui::Color32::from_gray(0x30) });
+                    let stroke = egui::Stroke::new(1.4, egui::Color32::WHITE);
+                    if on {
+                        ui.painter().add(egui::Shape::line(
+                            vec![b.center() + egui::vec2(-3.0, 0.0), b.center() + egui::vec2(-1.0, 2.0), b.center() + egui::vec2(3.0, -3.0)],
+                            stroke,
+                        ));
+                    } else if partial {
+                        ui.painter().line_segment([b.center() - egui::vec2(3.0, 0.0), b.center() + egui::vec2(3.0, 0.0)], stroke);
+                    }
+                    ui.painter().with_clip_rect(row).text(
+                        r.left_center() + egui::vec2(30.0, 0.0),
+                        egui::Align2::LEFT_CENTER,
+                        &t.name,
+                        egui::FontId::proportional(14.5),
+                        theme::TEXT,
+                    );
+                    if resp.clicked() && !sel.is_empty() {
+                        toggle = Some((t.id, !on));
+                    }
+                }
+                if let Some(r) = add_rect {
+                    let button = egui::Rect::from_center_size(r.right_center() - egui::vec2(13.5, 0.0), egui::vec2(27.0, 27.0));
+                    let response = ui.interact(button, ui.scope_id().with(("new_tag", c.id)), Sense::click()).on_hover_text("New tag");
+                    let stroke = egui::Stroke::new(1.2, if response.hovered() { theme::TEXT } else { theme::DIM });
+                    let center = button.center();
+                    ui.painter().circle_stroke(center, 6.0, stroke);
+                    for delta in [egui::vec2(3.0, 0.0), egui::vec2(0.0, 3.0)] {
+                        ui.painter().line_segment([center - delta, center + delta], stroke);
+                    }
+                    if response.clicked() {
+                        add_in = Some(c.id);
+                    }
+                }
+            }
+        });
+        if let Some((tag, on)) = toggle {
+            self.lib.set_tag(&sel, tag, on);
+            self.save();
+        }
+        if let Some(cat) = add_in {
+            // rekordbox's name for a new tag: My Comment, then My Comment (n).
+            let names: Vec<String> = self.lib.my_tags.iter().find(|c| c.id == cat).map(|c| c.tags.iter().map(|t| t.name.clone()).collect()).unwrap_or_default();
+            let mut name = "My Comment".to_string();
+            let mut n = 1;
+            while names.contains(&name) {
+                name = format!("My Comment ({n})");
+                n += 1;
+            }
+            self.lib.add_tag(cat, &name);
+            self.save();
+        }
+    }
+}
+
+#[test]
+fn dragging_the_info_edge_keeps_other_panel_widths_independent() {
+    use egui::{pos2, Event};
+    let mut app = App::test_app();
+    let dir = tempfile::tempdir().unwrap();
+    app.lib.my_tags = rekordcraft_core::library::Library::open(dir.path()).unwrap().my_tags;
+    app.lib.tracks.push(Track { id: 1, title: "Test".into(), ..Default::default() });
+    app.selection.insert(1);
+    let ctx = egui::Context::default();
+    theme::apply(&ctx);
+    let frame = |app: &mut App, events| {
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(1500.0, 800.0))), events, ..Default::default() };
+        let mut edge = 0.0;
+        let mut output = ctx.run_ui(input, |ui| {
+            app.browser_strip(ui);
+            app.right_panels(ui);
+            edge = ui.available_rect_before_wrap().right();
+        });
+        output.textures_delta.clear();
+        edge
+    };
+    let button = |pos, pressed| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    app.toggle_side(Some(Side::Info));
+    let before = frame(&mut app, vec![]);
+    let from = pos2(before, 400.0);
+    let to = pos2(before + 96.0, 400.0);
+    frame(&mut app, vec![Event::PointerMoved(from), button(from, true)]);
+    frame(&mut app, vec![Event::PointerMoved(to)]);
+    let after = frame(&mut app, vec![button(to, false)]);
+    assert!((after - to.x).abs() < 2.0, "{before} -> {after}");
+    assert!((app.prefs.panel_widths["info"] - (1475.0 - after)).abs() < 2.0);
+    for tab in [1, 2] {
+        app.info_tab = tab;
+        assert!((frame(&mut app, vec![]) - after).abs() < 1.0);
+    }
+    for panel in [Some(Side::MyTag), Some(Side::Related), Some(Side::Sampler), None] {
+        app.toggle_side(panel);
+        assert!((frame(&mut app, vec![]) - after).abs() > 5.0);
+    }
+    app.toggle_side(Some(Side::Info));
+    assert!((frame(&mut app, vec![]) - after).abs() < 1.0);
+}
+
+#[test]
+fn related_rows_keep_artwork_and_two_lines_when_resized() {
+    let mut app = App::test_app();
+    app.prefs.mode = crate::perform::Mode::Export;
+    app.prefs.camelot = true;
+    app.deck.track_id = Some(1);
+    for (id, title) in [(1, "Base"), (2, "First"), (3, "Second")] {
+        app.lib.tracks.push(Track { id, title: title.into(), artist: "Artist".into(), key: "Am".into(), bpm: 122.7, ..Default::default() });
+    }
+    let ctx = egui::Context::default();
+    theme::apply(&ctx);
+    let cover = ctx.load_texture("cover", egui::ColorImage::filled([2, 2], egui::Color32::WHITE), Default::default());
+    app.artwork.insert(2, Some(cover.clone()));
+    for width in [438.0, 285.0] {
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 300.0))), ..Default::default() };
+        let mut output = ctx.run_ui(input, |ui| app.related_panel(ui));
+        output.textures_delta.clear();
+        let text = |name: &str| output.shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == name => Some((t.pos, s.clip_rect)),
+            _ => None,
+        }).unwrap_or_else(|| panic!("missing {name}"));
+        let (first, title_clip) = text("First");
+        assert_eq!(text("Second").0.y - first.y, 40.0);
+        let (artist, artist_clip) = text("Artist");
+        let (bpm, _) = text("122,70");
+        assert!(first.x >= 40.0 && first.x == artist.x && first.y < artist.y);
+        assert_eq!(artist.y, bpm.y);
+        assert!(artist_clip.right() <= bpm.x && title_clip.right() > bpm.x && text("8A").0.x > bpm.x);
+        assert!(output.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Mesh(m) if m.texture_id == cover.id())));
+        assert!(output.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Circle(c) if c.radius >= 16.0)));
+    }
+}
+
+#[test]
+fn mood_results_include_similar_genre_without_matching_key() {
+    let mut app = App::test_app();
+    let base = Track { id: 1, genre: "House".into(), key: "Am".into(), bpm: 120.0, ..Default::default() };
+    app.lib.tracks.push(Track { id: 2, genre: "House".into(), key: "F#".into(), bpm: 121.0, ..Default::default() });
+    app.prefs.side = Some(Side::Sampler);
+    assert_eq!(app.related_tracks(&base, &RelatedOptions::default()), vec![2]);
+}
+
+#[test]
+fn export_strip_buttons_follow_reference_at_34_point_intervals() {
+    let mut app = App::test_app();
+    let ctx = egui::Context::default();
+    theme::apply(&ctx);
+    app.prefs.mode = crate::perform::Mode::Export;
+    for height in [340.0, 800.0] {
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, height))), ..Default::default() };
+        let mut output = ctx.run_ui(input, |ui| app.browser_strip(ui));
+        output.textures_delta.clear();
+        let mut centers: Vec<f32> = output.shapes.iter().filter_map(|s| match &s.shape {
+            egui::Shape::Rect(r) if r.rect.width() == 18.0 && r.rect.height() == 18.0 && r.stroke.width == 1.0 && r.rect.top() > 26.0 => Some(r.rect.center().y),
+            _ => None,
+        }).collect();
+        centers.sort_by(f32::total_cmp);
+        assert_eq!(centers.len(), 5);
+        assert!((centers[2] - (height / 2.0 - 31.0)).abs() <= 1.0, "{centers:?}");
+        assert!(centers.windows(2).all(|pair| (pair[1] - pair[0] - 34.0).abs() <= 1.0), "{centers:?}");
+    }
+}
