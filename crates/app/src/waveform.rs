@@ -387,10 +387,23 @@ pub fn list_thumb(p: &egui::Painter, r: Rect, t: &[u8], color: WaveColor) {
         }
         return;
     }
-    // BLUE and RGB: one smooth mirrored outline, the colour of each point taken over its
-    // neighbours so it flows along the track instead of flickering column to column.
     let cols: Vec<&[u8; THUMB_STRIDE]> = cols.collect();
     let blue = color == WaveColor::Blue && has_blue;
+    // RGB as rekordbox's list draws it: a mirrored column per step, each in its own colour
+    // (no blending along the track), thin where the track is quiet.
+    if !blue {
+        for (i, c) in cols.iter().enumerate() {
+            let rel = [c[1], c[2], c[3]].map(|v| (f32::from(v) / 100.0).powi(4));
+            let h = crate::wave::height(f32::from(c[0]), 255.0).powf(1.6) * half * 0.92;
+            if h < 0.4 {
+                continue;
+            }
+            let x = r.left() + i as f32 * w;
+            p.rect_filled(Rect::from_min_max(Pos2::new(x, mid - h), Pos2::new(x + w + 0.3, mid + h)), 0.0, overview_mix(WaveColor::Rgb, rel));
+        }
+        return;
+    }
+    // BLUE: one smooth mirrored outline, the colour of each point taken over its neighbours.
     let n = cols.len();
     let pts = (0..n).map(|i| {
         let (a, b) = (i.saturating_sub(1), (i + 2).min(n));

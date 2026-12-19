@@ -82,7 +82,7 @@ pub const TIMELINE: u8 = 1;
 pub const WAVE: u8 = 3;
 
 /// Columns of [`Analysis::list_thumb`].
-pub const THUMB_COLS: usize = 100;
+pub const THUMB_COLS: usize = 200;
 /// Bytes per column of [`Analysis::list_thumb`].
 pub const THUMB_STRIDE: usize = 9;
 
@@ -253,15 +253,18 @@ impl Analysis {
         let mut out = Vec::with_capacity(N * THUMB_STRIDE);
         for i in 0..N {
             let (a, b) = range(i, cols);
-            let mut h = 0u8;
+            // The span's mean height: its loudest column alone makes every loud stretch a flat
+            // full-height block.
+            let mut hs = 0f32;
             let mut sum = [0f32; 6];
             for c in self.color_preview[a * 6..b * 6].as_chunks::<6>().0 {
-                h = h.max(c[1]);
+                hs += f32::from(c[1]);
                 for k in 3..6 {
                     sum[k] += f32::from(c[k]);
                 }
             }
             let n = (b - a) as f32;
+            let h = (hs / n).round() as u8;
             let rel = |k: usize| (sum[3 + k] / n / means[k] * 100.0).min(255.0) as u8;
             out.extend_from_slice(&[h, rel(0), rel(1), rel(2)]);
             // BLUE: the tallest column of the mono preview, and its mean whiteness.
