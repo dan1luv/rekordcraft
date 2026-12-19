@@ -93,10 +93,10 @@ impl Category {
 
     pub fn name(self) -> &'static str {
         match self {
-            Category::DateAdded => "Date Added",
-            Category::Genre => "Genre",
-            Category::Artist => "Artist",
-            Category::Album => "Album",
+            Category::DateAdded => "Дата добавления",
+            Category::Genre => "Жанр",
+            Category::Artist => "Исполнитель",
+            Category::Album => "Альбом",
         }
     }
 
@@ -162,11 +162,17 @@ pub struct Prefs {
     /// The Tag List's tracks, in order (at most 100, as rekordbox).
     #[serde(default)]
     pub tag_list: Vec<u32>,
+    #[serde(default)]
+    pub request_catalog: Vec<u32>,
+    #[serde(default)]
+    pub palette_artwork: bool,
+    #[serde(default)]
+    pub light_appearance: bool,
     /// The playlist search field over the tree.
     #[serde(default)]
     pub tree_search: bool,
     /// What the bar over the list shows, picked in the sidebar toolbar: 0 Tag List,
-    /// 2–4 palette banks 1–3 (1, the Request Catalog of 0.8.x, now shows the Tag List).
+    /// 1 Request Catalog, 2–4 palette banks 1–3.
     #[serde(default = "bank_one")]
     pub palette_src: u8,
     /// The bar is opened to show its tracks (the toolbar's ☰ button).
@@ -598,6 +604,9 @@ impl Default for Prefs {
             palette: vec![None; 12],
             palette_bank: 0,
             tag_list: Vec::new(),
+            request_catalog: Vec::new(),
+            palette_artwork: false,
+            light_appearance: false,
             tree_search: false,
             palette_src: 2,
             palette_open: false,
@@ -943,6 +952,7 @@ impl App {
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
+        theme::set_appearance(&cc.egui_ctx, prefs.light_appearance);
         if !prefs.show_deck {
             // The old "Player" checkbox is now the FULL BROWSER layout.
             prefs.show_deck = true;
@@ -2204,7 +2214,12 @@ impl eframe::App for App {
             egui::Panel::top("deck").frame(theme::deck_frame()).show(ui, |ui| self.decks(ui));
         }
         egui::Panel::bottom("status").frame(theme::status_frame()).show(ui, |ui| self.status_bar(ui));
-        self.right_panels(ui);
+        self.browser_strip(ui);
+        // The horizontal browser spans both trees. Side panels start below the palette.
+        let horizontal = self.prefs.sub_browser && !self.prefs.sub_vertical && self.prefs.side.is_none();
+        if horizontal {
+            self.right_panels(ui);
+        }
         if self.prefs.tree_collapsed {
             egui::Panel::left("sidebar_strip")
                 .exact_size(34.0)
@@ -2220,6 +2235,15 @@ impl eframe::App for App {
                     self.sidebar_w = ui.available_width();
                     self.sidebar(ui)
                 });
+        }
+        if self.prefs.show_palette && !matches!(self.view, View::Device(_) | View::Bank(_) | View::AppleMusic(_)) {
+            egui::Panel::top("playlist-palette").frame(theme::side_frame()).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                self.palette_area(ui);
+            });
+        }
+        if !horizontal {
+            self.right_panels(ui);
         }
         egui::CentralPanel::default().frame(theme::central_frame()).show(ui, |ui| match self.view.clone() {
             View::Device(d) => self.device_view(ui, d),

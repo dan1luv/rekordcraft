@@ -182,6 +182,7 @@ impl App {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 let order_key: Vec<u8> = cols.iter().map(|c| *c as u8).collect();
                 let mut table = TableBuilder::new(ui)
+                    .cell_margin(egui::Margin::symmetric(3, 0))
                     .id_salt(("device-tracks", order_key, self.prefs.layout_gen))
                     .striped(true)
                     .resizable(true)

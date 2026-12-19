@@ -71,7 +71,7 @@ pub(crate) enum Action {
 /// Width of the strip of section buttons on the left.
 const STRIP_W: f32 = 31.0;
 /// The toolbar row along the top of the sidebar.
-const TOOLBAR_H: f32 = 23.0;
+const TOOLBAR_H: f32 = 22.0;
 /// Distance between the section buttons.
 const STRIP_PITCH: f32 = 20.75;
 /// A section's title row ("Collection").
@@ -126,8 +126,8 @@ impl Section {
 
     fn title(self) -> &'static str {
         match self {
-            Section::Collection => "Collection",
-            Section::Playlists => "Playlists",
+            Section::Collection => "Сборник",
+            Section::Playlists => "Списки воспроизведения",
             Section::Related => "Related Tracks",
             Section::AppleMusic => "Apple Music",
             Section::RekordboxXml => "rekordbox xml",
@@ -607,7 +607,7 @@ impl App {
         // ▭: show or hide the sub browser (a second tree and list under the first).
         let r = egui::Rect::from_center_size(egui::pos2(x0 + 58.5, cy), egui::vec2(15.0, 12.0));
         let resp = ui.interact(r.expand(2.0), ui.scope_id().with("tb-sub"), Sense::click()).on_hover_text("Show/hide the sub browser");
-        let on = self.prefs.sub_browser;
+        let on = self.prefs.sub_browser && !self.prefs.sub_vertical;
         let c = gray(on, &resp);
         p.rect_stroke(r, 1.0, egui::Stroke::new(1.2, c), egui::StrokeKind::Inside);
         p.rect_filled(egui::Rect::from_min_max(r.min, egui::pos2(r.right(), r.top() + 3.5)), 0.0, c);
@@ -615,9 +615,9 @@ impl App {
             p.rect_filled(egui::Rect::from_min_max(egui::pos2(r.left(), r.center().y + 1.0), r.right_bottom()), 0.0, c);
         }
         if resp.clicked() {
-            self.toggle_sub_browser(self.prefs.sub_vertical);
+            self.toggle_sub_browser(false);
         }
-        // TAG and the three palette banks pick what the bar over the list shows.
+        // TAG, REQ and the three palette banks pick what the bar over the list shows.
         let small = |x: f32, w: f32| egui::Rect::from_min_size(egui::pos2(x0 + x, cy - 4.5), egui::vec2(w, 9.5));
         let src = self.prefs.palette_src;
         let mut pick: Option<u8> = None;
@@ -625,8 +625,7 @@ impl App {
             let r = small(77.0, 22.0);
             let resp = ui.interact(r.expand(2.0), ui.scope_id().with("tb-tag"), Sense::click());
             let resp = resp.on_hover_text(format!("Tag List ({}/100)", self.prefs.tag_list.len()));
-            // A saved 1 (the Request Catalog of 0.8.x) shows the Tag List too.
-            let on = src < 2;
+            let on = src == 0;
             let c = gray(on, &resp);
             p.rect_stroke(r, 0.0, egui::Stroke::new(1.0, c), egui::StrokeKind::Inside);
             p.text(r.center(), egui::Align2::CENTER_CENTER, "TAG", egui::FontId::proportional(8.0), c);
@@ -634,21 +633,21 @@ impl App {
                 pick = Some(0);
             }
             if let Some(d) = resp.dnd_release_payload::<DragTracks>() {
-                for id in d.0.iter() {
-                    if !self.prefs.tag_list.contains(id) && self.prefs.tag_list.len() < 100 {
-                        self.prefs.tag_list.push(*id);
-                    }
-                }
-                self.save_prefs();
+                self.add_to_tag_list(&d.0);
             }
         }
         {
-            // REQ, rekordbox's Request Catalog: shown, not working yet.
             let r = small(104.0, 22.0);
-            let resp = ui.interact(r.expand(2.0), ui.scope_id().with("tb-req"), Sense::hover()).on_hover_text("Request Catalog — not ready yet");
-            let c = gray(false, &resp);
+            let resp = ui.interact(r.expand(2.0), ui.scope_id().with("tb-req"), Sense::click()).on_hover_text(format!("Request Catalog ({}/200)", self.prefs.request_catalog.len()));
+            let c = gray(src == 1, &resp);
             p.rect_stroke(r, 0.0, egui::Stroke::new(1.0, c), egui::StrokeKind::Inside);
             p.text(r.center(), egui::Align2::CENTER_CENTER, "REQ", egui::FontId::proportional(8.0), c);
+            if resp.clicked() {
+                pick = Some(1);
+            }
+            if let Some(d) = resp.dnd_release_payload::<DragTracks>() {
+                self.add_to_request_catalog(&d.0);
+            }
         }
         for k in 0..3u8 {
             let r = small(131.0 + k as f32 * 27.0, 22.0);

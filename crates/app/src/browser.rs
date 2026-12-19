@@ -12,6 +12,7 @@ use std::collections::HashMap;
 mod cover;
 mod info;
 mod strip;
+mod palette;
 
 use crate::{format_bpm, format_time, theme, App, Confirm, DragTracks, View};
 
@@ -74,25 +75,25 @@ impl Col {
         match self {
             Col::Index => "#",
             Col::Color => "",
-            Col::Preview => "Preview",
-            Col::Artwork => "Artwork",
-            Col::Title => "Track Title",
-            Col::Artist => "Artist",
-            Col::Album => "Album",
-            Col::Genre => "Genre",
-            Col::Label => "Label",
-            Col::Remixer => "Remixer",
+            Col::Preview => "Просмотр",
+            Col::Artwork => "Облож",
+            Col::Title => "Название дорожки",
+            Col::Artist => "Исполнитель",
+            Col::Album => "Альбом",
+            Col::Genre => "Жанр",
+            Col::Label => "Лейбл",
+            Col::Remixer => "Ремиксер",
             Col::Bpm => "BPM",
-            Col::Key => "Key",
-            Col::Time => "Time",
-            Col::Rating => "Rating",
-            Col::Comment => "Comments",
-            Col::Year => "Year",
-            Col::Bitrate => "Bitrate",
-            Col::FileType => "Type",
-            Col::DateAdded => "Date Added",
+            Col::Key => "Тональность",
+            Col::Time => "Размер",
+            Col::Rating => "Рейтинг",
+            Col::Comment => "Комментарий",
+            Col::Year => "Год",
+            Col::Bitrate => "Битрейт",
+            Col::FileType => "Тип файла",
+            Col::DateAdded => "Дата добавления",
             Col::MyTag => "My Tag",
-            Col::Info => "Short Info",
+            Col::Info => "Краткая инфо",
         }
     }
 
@@ -149,20 +150,20 @@ impl Col {
         match self {
             Col::Index => Column::exact(36.0),
             Col::Color => Column::exact(10.0),
-            Col::Preview => Column::exact(150.0),
-            Col::Artwork => Column::initial(56.0).at_least(18.0),
-            Col::Title => Column::initial(260.0).at_least(80.0).clip(true),
-            Col::Artist | Col::Album => Column::initial(170.0).at_least(50.0).clip(true),
-            Col::Comment => Column::initial(180.0).at_least(50.0).clip(true),
+            Col::Preview => Column::exact(169.0),
+            Col::Artwork => Column::initial(74.0).at_least(18.0),
+            Col::Title => Column::initial(298.0).at_least(80.0).clip(true),
+            Col::Artist | Col::Album => Column::initial(122.0).at_least(50.0).clip(true),
+            Col::Comment => Column::initial(113.0).at_least(50.0).clip(true),
             Col::Genre | Col::Label | Col::Remixer => Column::initial(110.0).at_least(40.0).clip(true),
-            Col::Bpm => Column::initial(56.0).at_least(40.0),
-            Col::Key => Column::initial(46.0).at_least(30.0),
-            Col::Time => Column::initial(50.0).at_least(36.0),
+            Col::Bpm => Column::initial(74.0).at_least(40.0),
+            Col::Key => Column::initial(122.0).at_least(30.0),
+            Col::Time => Column::initial(74.0).at_least(36.0),
             Col::Rating => Column::exact(84.0),
             Col::Year => Column::initial(44.0).at_least(30.0),
             Col::Bitrate => Column::initial(64.0).at_least(40.0),
             Col::FileType => Column::initial(46.0).at_least(30.0),
-            Col::DateAdded => Column::initial(88.0).at_least(50.0),
+            Col::DateAdded => Column::initial(122.0).at_least(50.0),
             Col::MyTag => Column::initial(160.0).at_least(50.0).clip(true),
             Col::Info => Column::initial(140.0).at_least(60.0).clip(true),
         }
@@ -177,14 +178,16 @@ impl Col {
             Col::Genre => t.genre.clone(),
             Col::Label => t.label.clone(),
             Col::Remixer => t.remixer.clone(),
-            Col::Bpm => format_bpm(t.bpm),
+            Col::Bpm => format_bpm(t.bpm).replace('.', ","),
             Col::Key => app.key_display(&t.key),
-            Col::Time => format_time(t.duration_s),
+            Col::Time => format!("{:0>5}", format_time(t.duration_s.floor())),
             Col::Comment => t.comment.clone(),
             Col::Year => if t.year > 0 { t.year.to_string() } else { String::new() },
             Col::Bitrate => if t.bitrate > 0 { format!("{} kbps", t.bitrate) } else { String::new() },
             Col::FileType => rekordcraft_core::library::extension(&t.path).to_uppercase(),
-            Col::DateAdded => t.date_added.clone(),
+            Col::DateAdded => chrono::NaiveDate::parse_from_str(&t.date_added, "%Y-%m-%d")
+                .map(|date| date.format("%d.%m.%Y").to_string())
+                .unwrap_or_else(|_| t.date_added.clone()),
             Col::MyTag => t.tags.iter().filter_map(|g| app.lib.tag_name(*g)).collect::<Vec<_>>().join(", "),
         }
     }
@@ -238,17 +241,18 @@ fn keys_match(a: (u8, char), b: (u8, char)) -> bool {
 }
 
 /// Height of a track row and of the header, as dense as rekordbox's list.
-pub(crate) const ROW_H: f32 = 16.0;
+pub(crate) const ROW_H: f32 = 20.0;
 /// Row height of the artwork list (rekordbox's second view button).
 const TALL_ROW_H: f32 = 40.0;
 
 /// The artwork list's columns, as rekordbox shows them.
-const ARTWORK_COLS: [Col; 9] = [Col::Index, Col::Preview, Col::Artwork, Col::Info, Col::Album, Col::Genre, Col::Rating, Col::Time, Col::DateAdded];
+const ARTWORK_COLS: [Col; 8] = [Col::Preview, Col::Artwork, Col::Info, Col::Album, Col::Genre, Col::Rating, Col::Time, Col::DateAdded];
 
 /// rekordbox's grey column header with a separator on the right.
 /// The pictures of the four view buttons of the browser header.
 #[derive(Clone, Copy)]
 enum ViewIcon {
+    Palette,
     /// Track list: a table of lines.
     List,
     /// Artwork list: bullets with lines.
@@ -261,23 +265,23 @@ enum ViewIcon {
 
 /// A view toggle of the browser header: a small square with a grey outline, blue when on.
 fn view_icon(ui: &mut egui::Ui, icon: ViewIcon, on: bool) -> egui::Response {
-    let (r, resp) = ui.allocate_exact_size(egui::vec2(19.0, 19.0), Sense::click());
+    let (r, resp) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), Sense::click());
     let p = ui.painter();
     let stroke = if on { egui::Color32::from_rgb(0x14, 0x73, 0xe9) } else if resp.hovered() { egui::Color32::from_gray(0x90) } else { egui::Color32::from_gray(0x64) };
-    p.rect_filled(r, 2.0, egui::Color32::from_gray(0x14));
+    p.rect_filled(r, 1.0, if on && matches!(icon, ViewIcon::Palette) { theme::ACCENT } else { theme::BG });
     p.rect_stroke(r, 2.0, egui::Stroke::new(1.0, stroke), egui::StrokeKind::Inside);
     let w = egui::Color32::WHITE;
     let c = r.center();
     let rect = |x0: f32, y0: f32, x1: f32, y1: f32| egui::Rect::from_min_max(c + egui::vec2(x0, y0), c + egui::vec2(x1, y1));
     match icon {
         ViewIcon::List => {
-            p.rect_stroke(rect(-5.5, -5.5, 5.5, 5.5), 0.0, egui::Stroke::new(1.0, w), egui::StrokeKind::Inside);
             for k in 0..4 {
-                let y = -3.0 + k as f32 * 2.2;
-                p.line_segment([c + egui::vec2(-3.5, y), c + egui::vec2(3.5, y)], egui::Stroke::new(1.0, w));
+                let y = -5.0 + k as f32 * 2.7;
+                p.rect_filled(rect(-5.0, y, -3.0, y + 1.8), 0.0, w);
+                p.rect_filled(rect(-2.2, y, 5.0, y + 1.8), 0.0, w);
             }
         }
-        ViewIcon::ArtList => {
+        ViewIcon::ArtList | ViewIcon::Palette => {
             for k in 0..3 {
                 let y = -4.5 + k as f32 * 3.9;
                 p.rect_filled(rect(-5.0, y, -3.0, y + 2.2), 0.0, w);
@@ -285,14 +289,13 @@ fn view_icon(ui: &mut egui::Ui, icon: ViewIcon, on: bool) -> egui::Response {
             }
         }
         ViewIcon::Category => {
-            p.rect_filled(rect(-6.0, -6.0, 6.0, 6.0), 0.0, w);
-            for x in [-2.6f32, 1.4] {
-                p.rect_filled(rect(x, -4.5, x + 1.2, 4.5), 0.0, egui::Color32::from_gray(0x14));
+            for x in [-5.0, -1.0, 3.0] {
+                p.rect_filled(rect(x, -5.0, x + 2.0, 5.0), 0.0, w);
             }
         }
         ViewIcon::Filter => {
-            p.rect_filled(rect(-6.0, -6.0, 6.0, 6.0), 0.0, w);
-            p.rect_filled(rect(-4.5, -4.5, -2.5, 4.5), 0.0, egui::Color32::from_gray(0x14));
+            p.rect_filled(rect(-5.0, -5.0, -3.0, 5.0), 0.0, w);
+            p.rect_filled(rect(-1.5, -5.0, 5.0, 5.0), 0.0, w);
         }
     }
     resp
@@ -412,11 +415,11 @@ fn status_marks(ui: &mut egui::Ui, t: &rekordcraft_core::library::Track, in_deck
     let cy = r.center().y;
     // As rekordbox marks them: ★ analysed, ?★ no analysis data yet. (A missing file is marked
     // on its title.)
-    p.text(egui::pos2(r.left() + 9.0, cy), egui::Align2::LEFT_CENTER, "★", egui::FontId::proportional(10.0), egui::Color32::WHITE);
+    p.text(egui::pos2(r.left(), cy), egui::Align2::LEFT_CENTER, "★", egui::FontId::proportional(10.0), egui::Color32::WHITE);
     if !t.analyzed {
         p.text(egui::pos2(r.left() + 2.0, cy), egui::Align2::LEFT_CENTER, "?", theme::bold(11.0), grey);
     }
-    let x = r.left() + 19.0;
+    let x = r.left() + 10.0;
     if let Some(n) = perf_deck {
         // Performance mode, as rekordbox: the number of the deck the track is in, green.
         p.text(egui::pos2(x + 3.0, cy), egui::Align2::LEFT_CENTER, n.to_string(), theme::bold(10.0), LOADED_GREEN);
@@ -426,7 +429,7 @@ fn status_marks(ui: &mut egui::Ui, t: &rekordcraft_core::library::Track, in_deck
         p.text(egui::pos2(x, cy), egui::Align2::LEFT_CENTER, "♪", egui::FontId::proportional(10.0), egui::Color32::WHITE);
     } else if !t.cues.is_empty() {
         // Clipped by the column, as rekordbox's CUE mark is.
-        p.with_clip_rect(r).text(egui::pos2(x, cy), egui::Align2::LEFT_CENTER, "CUE", egui::FontId::proportional(8.5), grey);
+        p.with_clip_rect(r).text(egui::pos2(x, cy), egui::Align2::LEFT_CENTER, "CUE", egui::FontId::proportional(7.5), grey);
     }
     let resp = ui.interact(r, ui.scope_id().with(("status", t.id)), Sense::hover());
     // rekordbox's own tooltip lines.
@@ -622,13 +625,6 @@ pub struct TrackEdit {
     color: u8,
     /// Only changed fields are applied by the side panel and multi-track editor.
     touched: Vec<&'static str>,
-}
-
-/// Where a track list in the opened palette bar drops and removes tracks.
-#[derive(Clone, Copy)]
-enum MiniTarget {
-    TagList,
-    Playlist(u32),
 }
 
 pub(crate) enum RowAction {
@@ -944,16 +940,16 @@ impl App {
     /// The search box at the right of the browser header, as rekordbox draws it: a black field
     /// with a magnifier, a ▾ that picks the fields, the hint, and ⊗ to clear.
     fn search_box(&mut self, ui: &mut egui::Ui, width: f32) {
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 20.0), Sense::hover());
-        ui.painter().rect_filled(rect, 2.0, egui::Color32::from_gray(0x0a));
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 24.0), Sense::hover());
+        ui.painter().rect_filled(rect, 0.0, egui::Color32::BLACK);
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(egui::vec2(6.0, 0.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
         let ui = &mut child;
         ui.spacing_mut().item_spacing.x = 3.0;
         let glass = ui.allocate_exact_size(egui::vec2(12.0, 14.0), Sense::hover()).0.center();
-        let stroke = egui::Stroke::new(1.3, theme::DIM);
+        let stroke = egui::Stroke::new(1.3, egui::Color32::from_gray(0x56));
         ui.painter().circle_stroke(glass - egui::vec2(1.5, 1.5), 3.5, stroke);
         ui.painter().line_segment([glass + egui::vec2(1.0, 1.0), glass + egui::vec2(5.0, 5.0)], stroke);
-        let opts = egui::Button::new(RichText::new("▼").size(9.0).color(theme::DIM)).frame(false);
+        let opts = egui::Button::new(RichText::new("▼").size(8.0).color(theme::DIM)).frame(false);
         let mut fields = self.prefs.search_fields;
         let mut changed = false;
         egui::containers::menu::MenuButton::from_button(opts).ui(ui, |ui| changed = fields.menu(ui));
@@ -961,26 +957,42 @@ impl App {
             self.prefs.search_fields = fields;
             self.save_prefs();
         }
-        let clear_w = if self.search.is_empty() { 0.0 } else { 16.0 };
+        let field_id = ui.make_persistent_id("track-search");
+        let focused = ui.memory(|m| m.has_focus(field_id));
+        let clear_w = if self.search.is_empty() { 0.0 } else { 22.0 };
         let r = ui.add(
             egui::TextEdit::singleline(&mut self.search)
-                .hint_text(RichText::new("Search within this track list").color(egui::Color32::from_gray(0x70)))
+                .id(field_id)
+                .hint_text(RichText::new(if focused { "" } else { "Search within this track list" }).color(egui::Color32::from_gray(0x56)))
                 .frame(egui::Frame::NONE)
                 .font(egui::FontId::proportional(11.5))
-                .desired_width(ui.available_width() - clear_w),
+                .desired_width((ui.available_width() - clear_w).max(10.0)),
         );
         let ctrl_f = self.has_keys() && std::mem::take(&mut self.focus_search);
         if ctrl_f || (self.has_keys() && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::F))) {
             r.request_focus();
         }
-        if !self.search.is_empty() && ui.add(egui::Button::new(RichText::new("×").size(12.0).color(theme::DIM)).frame(false)).on_hover_text("Clear").clicked() {
-            self.search.clear();
+        if r.has_focus() {
+            ui.painter().rect_stroke(rect, 0.0, egui::Stroke::new(2.0, theme::ACCENT), egui::StrokeKind::Inside);
+        }
+        if !self.search.is_empty() {
+            let (button, response) = ui.allocate_exact_size(egui::vec2(14.0, 18.0), Sense::click());
+            let c = button.center();
+            ui.painter().circle_filled(c, 5.5, theme::DIM);
+            for y in [-2.5, 2.5] {
+                let d = egui::vec2(2.5, y);
+                ui.painter().line_segment([c - d, c + d], egui::Stroke::new(1.0, theme::DECK));
+            }
+            if response.on_hover_text("Очистить").clicked() {
+                self.search.clear();
+                r.request_focus();
+            }
         }
     }
 
     fn view_title(&self) -> String {
         match &self.view {
-            View::Collection => "All Tracks".into(),
+            View::Collection => "Сборник".into(),
             View::Category(c, None) => c.name().into(),
             View::Category(_, Some(v)) if v.is_empty() => "(none)".into(),
             View::Category(_, Some(v)) => v.clone(),
@@ -988,7 +1000,7 @@ impl App {
             View::History(hid) => self.lib.history.iter().find(|h| h.id == *hid).map(|h| h.name.clone()).unwrap_or_default(),
             View::Device(d) => d.display().to_string(),
             View::Folder(d) => d.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| d.display().to_string()),
-            View::TagList => "Tag List".into(),
+            View::TagList => "Список тэгов".into(),
             View::Bank(b) => self.lib.hot_cue_banks.iter().find(|x| x.id == *b).map(|x| x.name.clone()).unwrap_or_default(),
             View::Missing => "Missing files".into(),
             View::Duplicates => "Duplicates".into(),
@@ -1007,35 +1019,36 @@ impl App {
         let rows = self.visible_tracks();
         let playlist = self.current_playlist();
 
-        if self.prefs.show_palette && !self.in_sub {
-            self.palette_area(ui);
-            ui.add_space(3.0);
-        }
         // Header: view name, counts, search box.
+        ui.spacing_mut().item_spacing.y = 0.0;
         ui.horizontal(|ui| {
-            ui.set_height(22.0);
-            ui.add_space(6.0);
+            ui.set_height(26.0);
+            ui.spacing_mut().item_spacing.x = 0.0;
             // As rekordbox: the view's name in a dark box, with ⇅ at its right end.
-            let title = format!("{}  ({} tracks)", self.view_title(), rows.len());
+            let suffix = match (rows.len() % 100, rows.len() % 10) {
+                (11..=14, _) => "дорожек",
+                (_, 1) => "дорожка",
+                (_, 2..=4) => "дорожки",
+                _ => "дорожек",
+            };
+            let title = format!("{} ({} {suffix})", self.view_title(), rows.len());
             let available = ui.available_width();
-            let compact = self.in_sub || available < 730.0;
-            let tw = ui.fonts_mut(|f| f.layout_no_wrap(title.clone(), egui::FontId::proportional(14.5), theme::TEXT).size().x);
-            let title_width = if compact { (available * 0.32).min(260.0) } else { (tw + 60.0).max(280.0).min(available - 450.0) };
-            let (bx, bresp) = ui.allocate_exact_size(egui::vec2(title_width, 22.0), Sense::hover());
+            let compact = self.in_sub || available < 530.0;
+            let title_width = if compact { (available * 0.27).min(180.0) } else { (available - 510.0).clamp(80.0, 340.0) };
+            let (bx, _) = ui.allocate_exact_size(egui::vec2(title_width, 26.0), Sense::hover());
             let p = ui.painter();
-            p.rect_filled(bx, 0.0, egui::Color32::from_gray(0x12));
+            p.rect_filled(bx, 0.0, theme::BG);
             p.rect_stroke(bx, 0.0, egui::Stroke::new(1.0, egui::Color32::from_gray(0x2c)), egui::StrokeKind::Inside);
             let clip = egui::Rect::from_min_max(bx.min, bx.right_bottom() - egui::vec2(30.0, 0.0));
-            p.with_clip_rect(clip).text(egui::pos2(bx.left() + 6.0, bx.center().y), egui::Align2::LEFT_CENTER, title, egui::FontId::proportional(14.5), theme::TEXT);
-            let ac = egui::pos2(bx.right() - 22.0, bx.center().y);
-            let st = egui::Stroke::new(1.3, egui::Color32::from_gray(0x80));
-            for d in [-1.0f32, 1.0] {
-                let tip = ac + egui::vec2(0.0, 7.0 * d);
-                p.line_segment([tip, tip + egui::vec2(-4.0, -4.0 * d)], st);
-                p.line_segment([tip, tip + egui::vec2(4.0, -4.0 * d)], st);
-            }
-            if bresp.hovered() && ui.rect_contains_pointer(egui::Rect::from_center_size(ac, egui::vec2(16.0, 20.0))) {
-                bresp.on_hover_text("not ready yet");
+            p.with_clip_rect(clip).text(egui::pos2(bx.left() + 10.0, bx.center().y), egui::Align2::LEFT_CENTER, title, egui::FontId::proportional(14.5), theme::TEXT);
+            if !self.selection.is_empty() && !self.in_sub {
+                let ac = egui::pos2(bx.right() - 51.0, bx.center().y);
+                for d in [-1.0f32, 1.0] {
+                    let tip = ac + egui::vec2(0.0, 7.0 * d);
+                    for dx in [-4.0, 4.0] {
+                        p.line_segment([tip, tip + egui::vec2(dx, -4.0 * d)], egui::Stroke::new(1.4, theme::DIM));
+                    }
+                }
             }
             if let Some(pid) = self.smart_view() {
                 if self.smart_edit.is_none() && !self.in_sub && ui.small_button("⚙ Edit conditions").clicked() {
@@ -1051,7 +1064,7 @@ impl App {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 // As rekordbox, from the right: the search box, the palette and artwork toggles,
                 // the list view, then PLAYER A.
-                ui.add_space(12.0);
+                ui.add_space(20.0);
                 if compact {
                     let width = ui.available_width();
                     let icons = width >= 176.0;
@@ -1066,13 +1079,13 @@ impl App {
                     }
                     return;
                 }
-                self.search_box(ui, 210.0);
-                ui.add_space(30.0);
+                self.search_box(ui, (ui.available_width() - 274.0).clamp(76.0, 212.0));
+                ui.add_space(20.0);
                 if view_icon(ui, ViewIcon::Filter, self.prefs.track_filter).on_hover_text("Show/hide Track Filter").clicked() {
                     self.prefs.track_filter = !self.prefs.track_filter;
                     self.save_prefs();
                 }
-                ui.add_space(19.0);
+                ui.add_space(20.0);
                 if view_icon(ui, ViewIcon::Category, self.prefs.category_filter)
                     .on_hover_text("Category Filter:\nSearch tracks by category (Genre/Artist/Album).")
                     .clicked()
@@ -1080,12 +1093,12 @@ impl App {
                     self.prefs.category_filter = !self.prefs.category_filter;
                     self.save_prefs();
                 }
-                ui.add_space(36.0);
+                ui.add_space(40.0);
                 if view_icon(ui, ViewIcon::ArtList, self.prefs.artwork_view).on_hover_text("Show the entire artwork").clicked() {
                     self.prefs.artwork_view = true;
                     self.save_prefs();
                 }
-                ui.add_space(18.0);
+                ui.add_space(20.0);
                 if view_icon(ui, ViewIcon::List, !self.prefs.artwork_view).on_hover_text("Track list").clicked() {
                     self.prefs.artwork_view = false;
                     self.save_prefs();
@@ -1094,7 +1107,6 @@ impl App {
                 self.player_target(ui);
             });
         });
-        ui.add_space(4.0);
         if !self.in_sub && self.smart_edit.as_ref().is_some_and(|e| self.view == View::Playlist(e.pid)) {
             self.smart_panel(ui);
             ui.add_space(4.0);
@@ -1201,6 +1213,7 @@ impl App {
             // The widths belong to an order of columns: a new order starts from the defaults.
             let order_key: Vec<u8> = cols.iter().map(|c| *c as u8).collect();
             let mut table = TableBuilder::new(ui)
+                .cell_margin(egui::Margin::symmetric(3, 0))
                 .id_salt(("tracks", order_key, self.prefs.layout_gen))
                 .striped(true)
                 .resizable(true)
@@ -1216,12 +1229,13 @@ impl App {
             // rekordbox's two narrow first columns: the filter funnel (empty on the rows), then
             // the track's status marks.
             table = table.column(Column::exact(24.0));
-            table = table.column(Column::exact(38.0));
+            table = table.column(Column::exact(24.0));
             for c in &cols {
                 table = table.column(match c {
-                    Col::Artwork if tall => Column::exact(TALL_ROW_H),
+                    Col::Artwork if tall => Column::exact(TALL_ROW_H - 6.0),
+                    Col::Preview if tall => Column::exact(194.0),
                     c if c.fits() && fit.is_some_and(|f| f.is_none_or(|f| f == *c)) => c.column().auto_size_this_frame(true),
-                    c => c.column_at(self.prefs.column_widths.iter().find(|w| w.0 == *c).map(|w| w.1)),
+                    c => c.column_at(self.prefs.column_widths.iter().find(|w| w.0 == *c).map(|w| (w.1 - 6.0).max(10.0))),
                 });
             }
             table = table.column(Column::remainder());
@@ -1315,7 +1329,7 @@ impl App {
                                     match this.artwork.get(&id) {
                                         Some(Some(tex)) => {
                                             // The cover fills the cell, cropped to its shape, as in rekordbox.
-                                            let r = ui.max_rect();
+                                            let r = ui.max_rect().expand2(egui::vec2(2.5, 0.0));
                                             let aspect = r.width() / r.height().max(1.0);
                                             let h = (1.0 / aspect).min(1.0);
                                             let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.5 - h / 2.0), egui::pos2(1.0, 0.5 + h / 2.0));
@@ -1353,7 +1367,7 @@ impl App {
                                         p.with_clip_rect(egui::Rect::from_min_max(egui::pos2(x, r.top()), egui::pos2(x + w, r.bottom()))).galley(egui::pos2(x, y), g, theme::TEXT);
                                         x += w + 6.0;
                                     }
-                                    let rest = format!("{}  {}", format_bpm(t.bpm), this.key_display(&t.key));
+                                    let rest = format!("{}  {}", format_bpm(t.bpm).replace('.', ","), this.key_display(&t.key));
                                     p.text(egui::pos2(x, y), egui::Align2::LEFT_TOP, rest, egui::FontId::proportional(13.0), theme::TEXT);
                                 }
                                 Col::Rating => {
@@ -2747,308 +2761,6 @@ impl App {
             None => self.attr_edit = Some((at, hidden)),
         }
     }
-
-    /// rekordbox's playlist palette: four tabs above the list that hold playlists. Click a tab
-    /// to open its playlist; drop tracks on it to add them; pick its playlist with ⊟ or drop a
-    /// playlist from the tree onto it.
-    /// The bar over the list, as the sidebar toolbar sets it: the Tag List or a bank of four
-    /// palette playlists; ☰ opens it to show their tracks. A saved 1 (0.8.x's Request
-    /// Catalog) shows the Tag List.
-    fn palette_area(&mut self, ui: &mut egui::Ui) {
-        let src = self.prefs.palette_src;
-        if src >= 2 {
-            self.palette_tabs(ui);
-        } else {
-            let (bar, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), Sense::click());
-            let p = ui.painter();
-            p.rect_filled(bar, 0.0, egui::Color32::from_gray(0x22));
-            let ic = egui::pos2(bar.left() + 10.0, bar.center().y);
-            // A list page: the Tag List.
-            p.rect_stroke(egui::Rect::from_center_size(ic, egui::vec2(9.0, 11.0)), 1.0, egui::Stroke::new(1.1, theme::DIM), egui::StrokeKind::Inside);
-            for k in 0..3 {
-                let y = ic.y - 2.5 + k as f32 * 2.5;
-                p.line_segment([egui::pos2(ic.x - 2.5, y), egui::pos2(ic.x + 2.5, y)], egui::Stroke::new(1.0, theme::DIM));
-            }
-            let text = format!("Tag List  ({}/100)", self.prefs.tag_list.len());
-            p.text(egui::pos2(bar.left() + 22.0, bar.center().y), egui::Align2::LEFT_CENTER, text, egui::FontId::proportional(14.0), egui::Color32::from_gray(0xa8));
-            if resp.on_hover_text("Open the Tag List").clicked() {
-                self.set_view(View::TagList);
-            }
-            let hover = egui::DragAndDrop::has_payload_of_type::<DragTracks>(ui.ctx()) && ui.rect_contains_pointer(bar);
-            if hover {
-                ui.painter().rect_stroke(bar, 0.0, egui::Stroke::new(1.0, theme::ACCENT), egui::StrokeKind::Inside);
-                if ui.input(|i| i.pointer.any_released()) {
-                    if let Some(d) = egui::DragAndDrop::take_payload::<DragTracks>(ui.ctx()) {
-                        self.add_to_tag_list(&d.0);
-                    }
-                }
-            }
-        }
-        if !self.prefs.palette_open {
-            return;
-        }
-        ui.add_space(1.0);
-        let h = 128.0;
-        match src {
-            0 | 1 => {
-                let ids: Vec<u32> = self.prefs.tag_list.iter().copied().filter(|id| self.lib.track(*id).is_some()).collect();
-                let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), h), Sense::hover());
-                self.mini_list(ui, rect, "tag-list", &ids, MiniTarget::TagList, false);
-            }
-            _ => {
-                let bank = src.clamp(2, 4) as usize * 4 - 8;
-                let w = ((ui.available_width() - 3.0 * 4.0) / 4.0).max(60.0);
-                let (all, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), h), Sense::hover());
-                for k in 0..4 {
-                    let rect = egui::Rect::from_min_size(egui::pos2(all.left() + k as f32 * (w + 4.0), all.top()), egui::vec2(w, h));
-                    let pid = self.prefs.palette.get(bank + k).copied().flatten().filter(|id| self.lib.playlists.iter().any(|p| p.id == *id && !p.is_folder));
-                    let ids: Vec<u32> = pid.and_then(|id| self.lib.playlists.iter().find(|p| p.id == id)).map(|p| p.track_ids.clone()).unwrap_or_default();
-                    match pid {
-                        Some(id) => self.mini_list(ui, rect, &format!("palette-{k}"), &ids, MiniTarget::Playlist(id), true),
-                        None => {
-                            ui.painter().rect_filled(rect, 0.0, egui::Color32::BLACK);
-                            ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "blank list", egui::FontId::proportional(12.0), theme::DIM);
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    pub(crate) fn add_to_tag_list(&mut self, ids: &[u32]) {
-        for id in ids {
-            if !self.prefs.tag_list.contains(id) && self.prefs.tag_list.len() < 100 {
-                self.prefs.tag_list.push(*id);
-            }
-        }
-        self.save_prefs();
-    }
-
-    /// A small track list in the opened bar: artwork and title (palette columns) or a few
-    /// columns (Tag List). Double-click loads, drag takes the tracks, a drop adds tracks.
-    fn mini_list(&mut self, ui: &mut egui::Ui, rect: egui::Rect, salt: &str, ids: &[u32], target: MiniTarget, compact: bool) {
-        ui.painter().rect_filled(rect, 0.0, egui::Color32::BLACK);
-        let mut load: Option<u32> = None;
-        let mut remove: Option<u32> = None;
-        let mut child = ui.new_child(egui::UiBuilder::new().id_salt(salt).max_rect(rect).layout(egui::Layout::top_down(egui::Align::Min)));
-        child.set_clip_rect(rect.intersect(ui.clip_rect()));
-        let row_h = 16.0;
-        let cols: &[(&str, f32)] = &[("#", 30.0), ("Track Title", 260.0), ("Artist", 160.0), ("Album", 160.0), ("Genre", 110.0), ("BPM", 60.0), ("Key", 50.0), ("Time", 50.0)];
-        if !compact {
-            let (hr, _) = child.allocate_exact_size(egui::vec2(rect.width(), 16.0), Sense::hover());
-            child.painter().rect_filled(hr, 0.0, egui::Color32::from_gray(0x22));
-            let mut x = hr.left() + 4.0;
-            for (n, w) in cols {
-                child.painter().text(egui::pos2(x, hr.center().y), egui::Align2::LEFT_CENTER, *n, egui::FontId::proportional(11.5), theme::DIM);
-                x += w;
-            }
-        }
-        egui::ScrollArea::vertical().id_salt(salt).auto_shrink([false, false]).show_rows(&mut child, row_h, ids.len(), |ui, range| {
-            for i in range {
-                let id = ids[i];
-                let Some(t) = self.lib.track(id).cloned() else { continue };
-                let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), row_h), Sense::click_and_drag());
-                let selected = self.selection.contains(&id);
-                if selected {
-                    ui.painter().rect_filled(r, 0.0, theme::ROW_SELECTED);
-                } else if resp.hovered() {
-                    ui.painter().rect_filled(r, 0.0, egui::Color32::from_gray(0x2a));
-                }
-                let font = egui::FontId::proportional(12.5);
-                if compact {
-                    let art = egui::Rect::from_min_size(r.min, egui::vec2(row_h * 2.0, row_h));
-                    if let Some(tex) = self.artwork_texture(ui.ctx(), id) {
-                        let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.25), egui::pos2(1.0, 0.75));
-                        ui.painter().image(tex.id(), art, uv, egui::Color32::WHITE);
-                    }
-                    ui.painter().with_clip_rect(r.intersect(ui.clip_rect())).text(egui::pos2(art.right() + 6.0, r.center().y), egui::Align2::LEFT_CENTER, t.display_title(), font, theme::TEXT);
-                } else {
-                    let mut x = r.left() + 4.0;
-                    let vals = [
-                        (i + 1).to_string(),
-                        t.display_title(),
-                        t.artist.clone(),
-                        t.album.clone(),
-                        t.genre.clone(),
-                        crate::format_bpm(t.bpm),
-                        t.key.clone(),
-                        crate::format_time(t.duration_s),
-                    ];
-                    for ((_, w), v) in cols.iter().zip(vals) {
-                        let clip = egui::Rect::from_min_max(egui::pos2(x, r.top()), egui::pos2(x + w - 6.0, r.bottom())).intersect(ui.clip_rect());
-                        ui.painter().with_clip_rect(clip).text(egui::pos2(x, r.center().y), egui::Align2::LEFT_CENTER, v, font.clone(), theme::TEXT);
-                        x += w;
-                    }
-                }
-                if resp.clicked() {
-                    self.selection.clear();
-                    self.selection.insert(id);
-                }
-                if resp.double_clicked() {
-                    load = Some(id);
-                }
-                if resp.drag_started() {
-                    resp.dnd_set_drag_payload(DragTracks(vec![id]));
-                }
-                resp.context_menu(|ui| {
-                    if ui.button("Load to Deck").clicked() {
-                        load = Some(id);
-                        ui.close();
-                    }
-                    let label = match target {
-                        MiniTarget::TagList => "Remove from Tag List",
-                        MiniTarget::Playlist(_) => "Remove from Playlist",
-                    };
-                    if ui.button(label).clicked() {
-                        remove = Some(id);
-                        ui.close();
-                    }
-                });
-            }
-        });
-        // Drop tracks on the list to add them.
-        let hovering = egui::DragAndDrop::has_payload_of_type::<DragTracks>(ui.ctx()) && ui.rect_contains_pointer(rect);
-        if hovering {
-            ui.painter().rect_stroke(rect, 0.0, egui::Stroke::new(1.0, theme::ACCENT), egui::StrokeKind::Inside);
-            if ui.input(|i| i.pointer.any_released()) {
-                if let Some(d) = egui::DragAndDrop::take_payload::<DragTracks>(ui.ctx()) {
-                    match target {
-                        MiniTarget::TagList => self.add_to_tag_list(&d.0),
-                        MiniTarget::Playlist(pid) => {
-                            if let Some(p) = self.lib.playlist_mut(pid) {
-                                for id in d.0.iter() {
-                                    if !p.track_ids.contains(id) {
-                                        p.track_ids.push(*id);
-                                    }
-                                }
-                            }
-                            self.save();
-                        }
-                    }
-                }
-            }
-        }
-        if let Some(id) = load {
-            self.load_into_deck(id);
-        }
-        if let Some(id) = remove {
-            match target {
-                MiniTarget::TagList => {
-                    self.prefs.tag_list.retain(|x| *x != id);
-                    self.save_prefs();
-                }
-                MiniTarget::Playlist(pid) => {
-                    if let Some(p) = self.lib.playlist_mut(pid) {
-                        p.track_ids.retain(|x| *x != id);
-                    }
-                    self.save();
-                }
-            }
-        }
-    }
-
-    fn palette_tabs(&mut self, ui: &mut egui::Ui) {
-        self.prefs.palette.resize(12, None);
-        let bank = self.prefs.palette_src.clamp(2, 4) as usize * 4 - 8;
-        let mut set: Option<(usize, Option<u32>)> = None;
-        let mut open: Option<u32> = None;
-        let mut add: Option<(u32, Vec<u32>)> = None;
-        let w = ((ui.available_width() - 3.0 * 4.0) / 4.0).max(60.0);
-        let mut lists: Vec<(u32, String)> = self
-            .lib
-            .playlists
-            .iter()
-            .filter(|p| !p.is_folder)
-            .map(|p| {
-                let mut path = self.lib.folder_path(p.id);
-                path.push(p.name.clone());
-                (p.id, path.join(" / "))
-            })
-            .collect();
-        lists.sort_by_key(|a| a.1.to_lowercase());
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            for k in 0..4 {
-                let pid = self.prefs.palette[bank + k].filter(|id| self.lib.playlists.iter().any(|p| p.id == *id));
-                let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 24.0), Sense::click());
-                let selected = pid.is_some_and(|id| self.view == View::Playlist(id));
-                let fill = if selected {
-                    theme::ROW_SELECTED
-                } else if resp.hovered() {
-                    egui::Color32::from_gray(0x2a)
-                } else {
-                    theme::BG
-                };
-                ui.painter().rect_filled(rect, 0.0, fill);
-                // Black seams between the tabs, as in rekordbox.
-                ui.painter().line_segment([rect.right_top() + egui::vec2(2.0, 0.0), rect.right_bottom() + egui::vec2(2.0, 0.0)], egui::Stroke::new(2.0, egui::Color32::BLACK));
-                let name = pid.and_then(|id| self.lib.playlists.iter().find(|p| p.id == id)).map(|p| p.name.clone());
-                ui.painter().rect_filled(egui::Rect::from_center_size(egui::pos2(rect.left() + 9.0, rect.center().y), egui::vec2(7.0, 8.0)), 1.0, theme::DIM);
-                ui.painter().text(
-                    egui::pos2(rect.left() + 18.0, rect.center().y),
-                    egui::Align2::LEFT_CENTER,
-                    name.unwrap_or_default(),
-                    egui::FontId::proportional(14.0),
-                    theme::TEXT,
-                );
-                // ⊟: choose the tab's playlist.
-                let pick = egui::Rect::from_center_size(egui::pos2(rect.right() - 11.0, rect.center().y), egui::vec2(16.0, 16.0));
-                let mut pick_ui = ui.new_child(egui::UiBuilder::new().max_rect(pick));
-                let button = egui::Button::new(RichText::new("⊟").size(11.0).color(theme::DIM)).frame(false);
-                egui::containers::menu::MenuButton::from_button(button).ui(&mut pick_ui, |ui| {
-                    ui.set_min_width(200.0);
-                    egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
-                        for (id, label) in &lists {
-                            if ui.selectable_label(pid == Some(*id), label).clicked() {
-                                set = Some((k, Some(*id)));
-                                ui.close();
-                            }
-                        }
-                    });
-                    ui.separator();
-                    if ui.add_enabled(pid.is_some(), egui::Button::new("Clear tab")).clicked() {
-                        set = Some((k, None));
-                        ui.close();
-                    }
-                });
-                if resp.clicked() {
-                    if let Some(id) = pid {
-                        open = Some(id);
-                    }
-                }
-                if let Some(d) = resp.dnd_release_payload::<DragTracks>() {
-                    if let Some(id) = pid {
-                        add = Some((id, d.0.clone()));
-                    }
-                }
-                if let Some(d) = resp.dnd_release_payload::<crate::DragNode>() {
-                    if self.lib.playlists.iter().any(|p| p.id == d.0 && !p.is_folder) {
-                        set = Some((k, Some(d.0)));
-                    }
-                }
-                if resp.dnd_hover_payload::<DragTracks>().is_some() || resp.dnd_hover_payload::<crate::DragNode>().is_some() {
-                    ui.painter().rect_stroke(rect, 0.0, egui::Stroke::new(1.0, theme::ACCENT), egui::StrokeKind::Inside);
-                }
-            }
-        });
-        if let Some((k, v)) = set {
-            self.prefs.palette[bank + k] = v;
-            self.save_prefs();
-        }
-        if let Some(id) = open {
-            self.set_view(View::Playlist(id));
-        }
-        if let Some((pid, ids)) = add {
-            if let Some(p) = self.lib.playlist_mut(pid) {
-                let n = ids.len();
-                p.track_ids.extend(ids);
-                self.status = format!("Added {n} track(s) to {}", p.name);
-            }
-            self.save();
-        }
-    }
-
-
 }
 
 /// Audio files in a folder that are not in the collection yet.
@@ -3155,4 +2867,34 @@ fn a_bpm_typed_in_the_list_retimes_the_grid_from_its_first_beat() {
     app.lib.track_mut(id).unwrap().grid_locked = true;
     typed(&mut app, "128");
     assert_eq!(app.lib.load_analysis(id).unwrap().beats[0].tempo, 12500, "a locked grid stays");
+}
+
+#[test]
+fn export_reference_geometry() {
+    assert_eq!(ROW_H, 20.0);
+    assert_eq!(TALL_ROW_H, 2.0 * ROW_H);
+    assert_eq!(Col::Info.name(), "Краткая инфо");
+}
+
+#[test]
+fn export_painted_row_pitch() {
+    let mut app = App::test_app();
+    app.prefs.mode = crate::perform::Mode::Export;
+    app.prefs.columns = vec![Col::Title];
+    for id in 1..=3 {
+        app.lib.tracks.push(Track { id, title: format!("pitch{id}"), analyzed: true, ..Default::default() });
+    }
+    let ctx = egui::Context::default();
+    theme::apply(&ctx);
+    for (art, pitch) in [(false, 20.0), (true, 40.0)] {
+        app.prefs.artwork_view = art;
+        let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1500.0, 500.0))), ..Default::default() }, |ui| app.browser(ui));
+        output.textures_delta.clear();
+        let ys: Vec<_> = output.shapes.iter().filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text().starts_with("pitch") => Some(t.pos.y),
+            _ => None,
+        }).collect();
+        assert_eq!(ys.len(), 3);
+        assert_eq!(ys[1] - ys[0], pitch);
+    }
 }

@@ -3,8 +3,8 @@ use super::*;
 #[derive(Clone, Copy)]
 enum PanelIcon {
     Tag,
-    Wand,
-    Sampler,
+    Related,
+    Mood,
     Info,
     Sub,
 }
@@ -14,10 +14,10 @@ fn panel_icon(ui: &mut egui::Ui, icon: PanelIcon, active: bool) -> egui::Respons
     let p = ui.painter();
     let c = r.center();
     if active {
-        p.rect_filled(r.shrink(1.0), 1.0, theme::ACCENT);
+        p.rect_filled(r.shrink(3.0), 1.0, theme::ACCENT);
     }
     let frame = if active || response.hovered() { theme::TEXT } else { egui::Color32::from_gray(88) };
-    p.rect_stroke(r.shrink(2.5), 1.0, egui::Stroke::new(1.0, frame), egui::StrokeKind::Inside);
+    p.rect_stroke(r.shrink(3.0), 1.0, egui::Stroke::new(1.0, frame), egui::StrokeKind::Inside);
     let color = theme::TEXT;
     let stroke = egui::Stroke::new(1.4, color);
     let at = |x, y| c + egui::vec2(x, y);
@@ -28,19 +28,20 @@ fn panel_icon(ui: &mut egui::Ui, icon: PanelIcon, active: bool) -> egui::Respons
             p.add(egui::Shape::closed_line(vec![at(-7.0, -6.0), at(-1.0, -6.0), at(7.0, 2.0), at(2.0, 7.0), at(-7.0, -1.0)], stroke));
             p.circle_filled(at(-4.0, -3.0), 1.1, color);
         }
-        PanelIcon::Wand => {
-            line(-6.0, 7.0, 4.0, -3.0);
-            line(-2.0, -7.0, -2.0, -3.0);
-            line(-4.0, -5.0, 0.0, -5.0);
-            line(6.0, 1.0, 6.0, 5.0);
-            line(4.0, 3.0, 8.0, 3.0);
+        PanelIcon::Related => {
+            line(-4.0, 4.0, 4.0, -4.0);
+            p.circle_filled(at(-4.0, 4.0), 2.4, color);
+            p.circle_filled(at(4.0, -4.0), 2.4, color);
         }
-        PanelIcon::Sampler => {
-            for y in [-7.0, 1.0] {
-                for x in [-7.0, 1.0] {
-                    p.rect_stroke(box_at(x, y, x + 6.0, y + 6.0), 1.0, stroke, egui::StrokeKind::Inside);
-                }
+        PanelIcon::Mood => {
+            for angle in [0.0, std::f32::consts::FRAC_PI_3, -std::f32::consts::FRAC_PI_3] {
+                let points = (0..=32).map(|i| {
+                    let t = i as f32 * std::f32::consts::TAU / 32.0;
+                    c + egui::emath::Rot2::from_angle(angle) * egui::vec2(t.cos() * 7.0, t.sin() * 2.5)
+                }).collect();
+                p.add(egui::Shape::line(points, egui::Stroke::new(0.9, color)));
             }
+            p.circle_filled(c, 1.0, color);
         }
         PanelIcon::Info => {
             p.circle_stroke(c, 7.0, stroke);
@@ -73,17 +74,20 @@ struct RelatedOptions {
 }
 
 impl App {
+    pub(crate) fn browser_strip(&mut self, ui: &mut egui::Ui) {
+        egui::Panel::right("panels").exact_size(25.0).resizable(false).frame(theme::side_frame()).show(ui, |ui| self.panel_strip(ui));
+    }
+
     pub(crate) fn right_panels(&mut self, ui: &mut egui::Ui) {
-        egui::Panel::right("panels").exact_size(26.0).resizable(false).frame(theme::side_frame()).show(ui, |ui| self.panel_strip(ui));
         if self.prefs.side != Some(Side::Info) && self.info_edit.is_some() {
             self.finish_info_edit();
         }
         if let Some(side) = self.prefs.side {
             self.prefs.sub_browser = false;
             let (key, width, minimum) = match side {
-                Side::MyTag => ("my-tag", 324.0, 160.0),
-                Side::Related => ("related", 486.0, 285.0),
-                Side::Sampler => ("related-sub", 486.0, 285.0),
+                Side::MyTag => ("my-tag", 292.0, 160.0),
+                Side::Related => ("related", 438.0, 285.0),
+                Side::Sampler => ("related-sub", 438.0, 285.0),
                 Side::Info => ("info", 652.0, 320.0),
             };
             let panel = egui::Panel::right(key)
@@ -122,21 +126,23 @@ impl App {
     }
 
     pub fn panel_strip(&mut self, ui: &mut egui::Ui) {
+        // In EXPORT the icons sit 31 pt above the browser midpoint.
+        let center = ui.available_rect_before_wrap().center().y - if self.performance() { 0.0 } else { 31.0 };
         ui.add_space(4.0);
         ui.vertical_centered(|ui| {
-            if view_icon(ui, ViewIcon::ArtList, self.prefs.show_palette).on_hover_text("Show/hide the playlist palette").clicked() {
+            if view_icon(ui, ViewIcon::Palette, self.prefs.show_palette).on_hover_text("Show/hide the playlist palette").clicked() {
                 self.prefs.show_palette = !self.prefs.show_palette;
                 self.save_prefs();
             }
         });
-        ui.spacing_mut().item_spacing.y = 14.0;
+        ui.spacing_mut().item_spacing.y = 10.0;
         let height = 5.0 * 24.0 + 4.0 * ui.spacing().item_spacing.y;
-        ui.add_space(((ui.available_height() - height) / 2.0).max(0.0));
+        ui.add_space((center - height / 2.0 - ui.cursor().top()).max(0.0));
         ui.vertical_centered(|ui| {
             for (side, icon, tip) in [
                 (Some(Side::MyTag), PanelIcon::Tag, "My Tag"),
-                (Some(Side::Related), PanelIcon::Wand, "Related Tracks"),
-                (Some(Side::Sampler), PanelIcon::Sampler, "Дополнительная панель подбора"),
+                (Some(Side::Related), PanelIcon::Related, "Related Tracks"),
+                (Some(Side::Sampler), PanelIcon::Mood, "Track Suggestion"),
                 (Some(Side::Info), PanelIcon::Info, "Открыть окно с информацией."),
                 (None, PanelIcon::Sub, "Sub browser"),
             ] {
@@ -175,6 +181,7 @@ impl App {
     fn related_tracks(&self, base: &Track, options: &RelatedOptions) -> Vec<u32> {
         let source = options.current_list.then(|| self.view_ids().into_iter().collect::<std::collections::HashSet<_>>());
         let key = camelot_num(&base.key);
+        let mood = self.prefs.side == Some(Side::Sampler);
         let mut v: Vec<(f32, u32)> = self
             .lib
             .tracks
@@ -187,7 +194,15 @@ impl App {
                     (Some(a), Some(b)) => keys_match(a, b),
                     _ => false,
                 };
-                (d <= options.tolerance.unwrap_or(6.0) / 100.0 && key_ok).then_some((d, t.id))
+                if mood {
+                    // Local mood proxy: shared genre/tags and similar tempo, with harmonic compatibility as a bonus.
+                    let genre = !base.genre.is_empty() && base.genre.eq_ignore_ascii_case(&t.genre);
+                    let shared_tags = base.tags.iter().filter(|tag| t.tags.contains(tag)).count();
+                    let score = d + if genre { 0.0 } else { 0.20 } + if key_ok { 0.0 } else { 0.05 } - (shared_tags.min(4) as f32 * 0.04);
+                    (d <= 0.16 && (genre || shared_tags > 0 || key_ok)).then_some((score, t.id))
+                } else {
+                    (d <= options.tolerance.unwrap_or(6.0) / 100.0 && key_ok).then_some((d, t.id))
+                }
             })
             .collect();
         v.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -196,17 +211,22 @@ impl App {
 
     /// The Related Tracks panel at the right.
     pub fn related_panel(&mut self, ui: &mut egui::Ui) {
-        let state_id = ui.make_persistent_id("related_options");
+        let mood = self.prefs.side == Some(Side::Sampler);
+        let state_id = ui.make_persistent_id(if mood { "mood_options" } else { "related_options" });
         let mut options = ui.ctx().data(|d| d.get_temp::<RelatedOptions>(state_id)).unwrap_or_default();
+        let previous_spacing = ui.spacing().item_spacing.y;
+        let start = ui.cursor().top();
+        ui.spacing_mut().item_spacing.y = 0.0;
         ui.horizontal(|ui| {
-            if self.prefs.side == Some(Side::Sampler) {
-                panel_icon(ui, PanelIcon::Sampler, false);
+            ui.set_height(27.0);
+            ui.add_space(6.0);
+            panel_icon(ui, if mood { PanelIcon::Mood } else { PanelIcon::Related }, false);
+            ui.label(RichText::new(if mood { "Mood" } else { "BPM + KEY" }).size(14.0).color(theme::TEXT));
+            if mood {
                 return;
             }
-            panel_icon(ui, PanelIcon::Wand, false);
-            ui.label(RichText::new("BPM + KEY").strong().color(theme::TEXT));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let (r, gear) = ui.allocate_exact_size(egui::vec2(46.0, 24.0), Sense::click());
+                let (r, gear) = ui.allocate_exact_size(egui::vec2(50.0, 24.0), Sense::click());
                 let c = r.center();
                 let color = if gear.hovered() { theme::ACCENT } else { theme::TEXT };
                 ui.painter().circle_stroke(c, 5.0, egui::Stroke::new(2.4, color));
@@ -222,11 +242,13 @@ impl App {
         });
         let previous = options.base;
         ui.horizontal(|ui| {
-            ui.add_space(6.0);
-            for (base, text, width) in [(RelatedBase::List, "LIST", 64.0), (RelatedBase::Master, "MASTER", 64.0), (RelatedBase::A, "A", 20.0)] {
+            ui.set_height(27.0);
+            ui.add_space(10.0);
+            ui.spacing_mut().interact_size.y = 16.0;
+            for (base, text, width) in [(RelatedBase::List, "LIST", 60.0), (RelatedBase::Master, "MASTER", 60.0), (RelatedBase::A, "A", 16.0)] {
                 let frame = if options.base == base { theme::ACCENT } else { theme::DIM };
                 let button = egui::Button::new(RichText::new(text).size(10.0).strong()).stroke(egui::Stroke::new(1.0, frame));
-                if ui.add_sized([width, 18.0], button).clicked() {
+                if ui.add_sized([width, 16.0], button).clicked() {
                     options.base = base;
                 }
             }
@@ -234,23 +256,29 @@ impl App {
                 options.cached_base = self.related_base(options.base);
             }
             let title = options.cached_base.and_then(|id| self.lib.track(id)).map(|t| t.display_title()).unwrap_or_default();
-            ui.add_space((ui.available_width() * 0.3).max(0.0));
+            ui.add_space((ui.available_width() - 180.0).max(0.0));
             ui.add(egui::Label::new(format!("♪ : {title}")).truncate());
         });
         ui.horizontal(|ui| {
+            ui.set_height(27.0);
+            ui.add_space(10.0);
             view_icon(ui, ViewIcon::List, false);
             egui::ComboBox::from_id_salt("related_source").selected_text(if options.current_list { "Текущий список" } else { "Сборник" }).show_ui(ui, |ui| {
                 ui.selectable_value(&mut options.current_list, false, "Сборник");
                 ui.selectable_value(&mut options.current_list, true, "Текущий список");
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.selectable_label(!options.manual, "Auto").clicked() {
+                ui.add_space((ui.available_width() - 115.0).clamp(0.0, 115.0));
+                if ui.button(if options.manual { "Manual" } else { "Auto" }).clicked() {
                     options.manual = !options.manual;
                     options.cached_base = self.related_base(options.base);
                 }
             });
         });
-        ui.separator();
+        for y in [27.0, 54.0, 81.0] {
+            ui.painter().hline(ui.max_rect().x_range(), start + y, egui::Stroke::new(1.0, egui::Color32::BLACK));
+        }
+        ui.spacing_mut().item_spacing.y = previous_spacing;
         ui.ctx().data_mut(|d| d.insert_temp(state_id, options.clone()));
         let ids = options.cached_base.and_then(|id| self.lib.track(id)).map_or_else(Vec::new, |base| self.related_tracks(base, &options));
         let mut action = None;
@@ -433,6 +461,7 @@ fn dragging_the_info_edge_keeps_other_panel_widths_independent() {
         let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(1500.0, 800.0))), events, ..Default::default() };
         let mut edge = 0.0;
         let mut output = ctx.run_ui(input, |ui| {
+            app.browser_strip(ui);
             app.right_panels(ui);
             edge = ui.available_rect_before_wrap().right();
         });
@@ -448,7 +477,7 @@ fn dragging_the_info_edge_keeps_other_panel_widths_independent() {
     frame(&mut app, vec![Event::PointerMoved(to)]);
     let after = frame(&mut app, vec![button(to, false)]);
     assert!((after - to.x).abs() < 2.0, "{before} -> {after}");
-    assert!((app.prefs.panel_widths["info"] - (1474.0 - after)).abs() < 2.0);
+    assert!((app.prefs.panel_widths["info"] - (1475.0 - after)).abs() < 2.0);
     for tab in [1, 2] {
         app.info_tab = tab;
         assert!((frame(&mut app, vec![]) - after).abs() < 1.0);
@@ -491,5 +520,35 @@ fn related_rows_keep_artwork_and_two_lines_when_resized() {
         assert!(artist_clip.right() <= bpm.x && title_clip.right() > bpm.x && text("8A").0.x > bpm.x);
         assert!(output.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Mesh(m) if m.texture_id == cover.id())));
         assert!(output.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Circle(c) if c.radius >= 16.0)));
+    }
+}
+
+#[test]
+fn mood_results_include_similar_genre_without_matching_key() {
+    let mut app = App::test_app();
+    let base = Track { id: 1, genre: "House".into(), key: "Am".into(), bpm: 120.0, ..Default::default() };
+    app.lib.tracks.push(Track { id: 2, genre: "House".into(), key: "F#".into(), bpm: 121.0, ..Default::default() });
+    app.prefs.side = Some(Side::Sampler);
+    assert_eq!(app.related_tracks(&base, &RelatedOptions::default()), vec![2]);
+}
+
+#[test]
+fn export_strip_buttons_follow_reference_at_34_point_intervals() {
+    let mut app = App::test_app();
+    let ctx = egui::Context::default();
+    theme::apply(&ctx);
+    app.prefs.mode = crate::perform::Mode::Export;
+    for height in [340.0, 800.0] {
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, height))), ..Default::default() };
+        let mut output = ctx.run_ui(input, |ui| app.browser_strip(ui));
+        output.textures_delta.clear();
+        let mut centers: Vec<f32> = output.shapes.iter().filter_map(|s| match &s.shape {
+            egui::Shape::Rect(r) if r.rect.width() == 18.0 && r.rect.height() == 18.0 && r.stroke.width == 1.0 && r.rect.top() > 26.0 => Some(r.rect.center().y),
+            _ => None,
+        }).collect();
+        centers.sort_by(f32::total_cmp);
+        assert_eq!(centers.len(), 5);
+        assert!((centers[2] - (height / 2.0 - 31.0)).abs() <= 1.0, "{centers:?}");
+        assert!(centers.windows(2).all(|pair| (pair[1] - pair[0] - 34.0).abs() <= 1.0), "{centers:?}");
     }
 }

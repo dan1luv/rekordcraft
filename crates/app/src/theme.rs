@@ -5,7 +5,7 @@ use eframe::egui::{self, Color32, CornerRadius, Margin, Stroke};
 /// rekordbox blue: selected tabs, Q, the selected list row's text accents.
 /// Tracks played this session, when highlighted (Preferences › View).
 pub const PLAYED: Color32 = Color32::from_rgb(0x6c, 0xb4, 0xf0);
-pub const ACCENT: Color32 = Color32::from_rgb(0x1f, 0x7a, 0xf0);
+pub const ACCENT: Color32 = Color32::from_rgb(0x14, 0x73, 0xe9);
 pub const ACCENT_DARK: Color32 = Color32::from_rgb(0x1a, 0x5c, 0xc0);
 pub const DIM: Color32 = Color32::from_rgb(0x8c, 0x8c, 0x8c);
 /// Text on black.
@@ -13,7 +13,7 @@ pub const TEXT: Color32 = Color32::from_rgb(0xe8, 0xe8, 0xe8);
 /// Deck and waveform background.
 pub const DECK: Color32 = Color32::from_rgb(0x00, 0x00, 0x00);
 /// Selected list row.
-pub const ROW_SELECTED: Color32 = Color32::from_rgb(0x31, 0x4b, 0x66);
+pub const ROW_SELECTED: Color32 = Color32::from_rgb(0x29, 0x4c, 0x6a);
 /// Harmonic key match in the list.
 pub const KEY_MATCH: Color32 = Color32::from_rgb(0x74, 0xfa, 0x4b);
 /// Orange of CUE.
@@ -96,7 +96,8 @@ pub fn apply(ctx: &egui::Context) {
     v.widgets.active.weak_bg_fill = ACCENT_DARK;
     v.widgets.active.corner_radius = CornerRadius::same(2);
     v.widgets.open.corner_radius = CornerRadius::same(2);
-    // One dark look whatever the system theme: set both themes and pin dark.
+    // Use one set of drawing primitives for the widgets and custom-painted controls.
+    ctx.add_plugin(Appearance);
     ctx.set_visuals_of(egui::Theme::Dark, v.clone());
     ctx.set_visuals_of(egui::Theme::Light, v);
     ctx.set_theme(egui::ThemePreference::Dark);
@@ -211,4 +212,46 @@ pub fn rb_menu_style(ui: &mut egui::Ui) {
         s.bg_stroke = egui::Stroke::NONE;
         s.fg_stroke.color = ACCENT;
     }
+}
+
+pub fn set_appearance(ctx: &egui::Context, light: bool) {
+    ctx.set_theme(if light { egui::ThemePreference::Light } else { egui::ThemePreference::Dark });
+}
+
+// Recolour neutral UI paint only. Keep artwork textures and cue colours intact.
+struct Appearance;
+impl egui::plugin::Plugin for Appearance {
+    fn debug_name(&self) -> &'static str { "Appearance" }
+
+    fn output_hook(&mut self, ctx: &egui::Context, output: &mut egui::FullOutput) {
+        if ctx.theme() != egui::Theme::Light {
+            return;
+        }
+        for clipped in &mut output.shapes {
+            if matches!(&clipped.shape, egui::Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default()) {
+                continue;
+            }
+            egui::epaint::shape_transform::adjust_colors(&mut clipped.shape, light_color);
+        }
+    }
+}
+
+fn light_color(c: &mut Color32) {
+    if *c == ROW_SELECTED {
+        *c = Color32::from_rgb(0xab, 0xd5, 0xf6);
+    } else if c.a() == 255 && c.r() == c.g() && c.g() == c.b() {
+        *c = Color32::from_gray(255 - c.r());
+    }
+}
+
+#[test]
+fn appearance_changes_neutral_paint_only() {
+    for mut c in [ACCENT, CUE, PLAY, Color32::TRANSPARENT, Color32::PLACEHOLDER] {
+        let original = c;
+        light_color(&mut c);
+        assert_eq!(c, original);
+    }
+    let mut bg = BG;
+    light_color(&mut bg);
+    assert_eq!(bg, Color32::from_gray(225));
 }
