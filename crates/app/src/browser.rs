@@ -321,8 +321,14 @@ const PREVIEW_GUTTER: f32 = 22.0;
 
 /// Where the waveform sits in a Preview cell.
 pub(crate) fn preview_wave_rect(cell: egui::Rect) -> egui::Rect {
-    egui::Rect::from_min_max(egui::pos2(cell.left() + PREVIEW_GUTTER, cell.top() + 1.5), egui::pos2(cell.right() - 3.0, cell.bottom() - 1.5))
+    // The wave keeps the height it had in 16-point rows, centred in the taller rows rekordbox
+    // has (20): stretched to the whole row it turned into thick blocks under the cue letters.
+    let h = (cell.height() - 3.0).min(PREVIEW_WAVE_H);
+    egui::Rect::from_min_max(egui::pos2(cell.left() + PREVIEW_GUTTER, cell.center().y - h / 2.0), egui::pos2(cell.right() - 3.0, cell.center().y + h / 2.0))
 }
+
+/// The list's preview wave height.
+const PREVIEW_WAVE_H: f32 = 13.0;
 
 /// What kind of track a row is, for the header funnel's filter (rekordbox's track
 /// attributes). Streaming and cloud tracks never occur here, but the list keeps their places.

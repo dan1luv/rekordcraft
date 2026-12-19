@@ -50,16 +50,24 @@ pub struct Jobs {
     rx: Receiver<Msg>,
     progress: Arc<Mutex<Option<Progress>>>,
     running: Arc<Mutex<usize>>,
+    /// Exports and syncs writing to a drive right now.
+    writing: Arc<Mutex<usize>>,
 }
 
 impl Jobs {
     pub fn new(ctx: egui::Context) -> Self {
         let (tx, rx) = channel();
-        Jobs { ctx, tx, rx, progress: Arc::default(), running: Arc::default() }
+        Jobs { ctx, tx, rx, progress: Arc::default(), running: Arc::default(), writing: Arc::default() }
     }
 
     pub fn busy(&self) -> bool {
         *self.running.lock().unwrap() > 0
+    }
+
+    /// An export or sync is writing to a drive: a drive that busy can keep file-system calls
+    /// waiting, so the app leaves the drives alone meanwhile.
+    pub fn writing_drive(&self) -> bool {
+        *self.writing.lock().unwrap() > 0
     }
 
     pub fn restore(&mut self, lib: &Library, path: &std::path::Path, keep: usize) -> anyhow::Result<Library> {
@@ -164,7 +172,9 @@ impl Jobs {
 
     pub fn export(&self, lib: Library, device: PathBuf, req: ExportRequest) {
         *self.running.lock().unwrap() += 1;
+        *self.writing.lock().unwrap() += 1;
         let (tx, ctx, progress, running) = (self.tx.clone(), self.ctx.clone(), self.progress.clone(), self.running.clone());
+        let writing = self.writing.clone();
         std::thread::spawn(move || {
             let r = guarded(|| {
                 export_to_device(&lib, &device, &req, |done, total, text| {
@@ -174,6 +184,7 @@ impl Jobs {
             });
             let _ = tx.send(Msg::ExportDone(r));
             *running.lock().unwrap() -= 1;
+            *writing.lock().unwrap() -= 1;
             *progress.lock().unwrap() = None;
             ctx.request_repaint();
         });
@@ -182,7 +193,9 @@ impl Jobs {
     /// Bring a drive in line with the collection's playlists (see `export::sync_plan`).
     pub fn sync(&self, lib: Library, device: PathBuf, plan: SyncPlan, camelot_keys: bool) {
         *self.running.lock().unwrap() += 1;
+        *self.writing.lock().unwrap() += 1;
         let (tx, ctx, progress, running) = (self.tx.clone(), self.ctx.clone(), self.progress.clone(), self.running.clone());
+        let writing = self.writing.clone();
         std::thread::spawn(move || {
             let r = guarded(|| {
                 sync_device(&lib, &device, &plan, camelot_keys, |done, total, text| {
@@ -192,6 +205,7 @@ impl Jobs {
             });
             let _ = tx.send(Msg::ExportDone(r));
             *running.lock().unwrap() -= 1;
+            *writing.lock().unwrap() -= 1;
             *progress.lock().unwrap() = None;
             ctx.request_repaint();
         });
