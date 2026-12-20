@@ -1,4 +1,4 @@
-//! A draft lives in the device cache and is discarded on unmount or reload.
+//! Persist device edits on change. Navigation alone never writes to the drive.
 mod my;
 use crate::{device::device_name, App};
 use eframe::egui::{self, Color32, RichText, Ui};
@@ -26,9 +26,11 @@ const COLORS: [u32; 8] = [
 #[derive(Default)]
 pub(crate) struct Editor {
     settings: DeviceSettings,
+    original: DeviceSettings,
     tab: usize,
     selected: [Option<u16>; 2],
     texture: Option<egui::TextureHandle>,
+    source: Option<std::path::PathBuf>,
     message: String,
 }
 
@@ -41,6 +43,7 @@ impl App {
             key_alphanumeric: self.prefs.camelot,
             divisions_phrase: st.cdj_divisions_phrase,
         };
+        let source = st.jog_image_source.clone();
         let cache = self.device_cache(root);
         let space = cache.space;
         let known = cache.manifest.settings.is_some();
@@ -50,13 +53,17 @@ impl App {
                 let _ = settings.use_library_menu(&device_name(root));
             }
             Ok(Editor {
+                original: settings.clone(),
                 settings,
                 ..Default::default()
             })
         });
         let mut reload = false;
         ui.push_id(root, |ui| match state {
-            Ok(editor) => reload = editor.show(ui, root, space, busy),
+            Ok(editor) => {
+                editor.source = source;
+                editor.show(ui, root, space, busy);
+            }
             Err(e) => {
                 ui.colored_label(
                     ui.visuals().error_fg_color,
@@ -72,25 +79,24 @@ impl App {
 }
 
 impl Editor {
-    fn show(&mut self, ui: &mut Ui, root: &Path, space: Option<(u64, u64)>, busy: bool) -> bool {
-        let mut reload = false;
+    fn show(&mut self, ui: &mut Ui, root: &Path, space: Option<(u64, u64)>, busy: bool) {
         egui::Frame::new()
             .fill(DARK)
-            .inner_margin(5)
+            .inner_margin(egui::Margin::symmetric(14, 5))
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 3.;
-                    let width = ((ui.available_width() - 200.) / 6.).clamp(98., 130.);
+                    ui.spacing_mut().item_spacing.x = 4.;
+                    let width = ((ui.available_width() - 20.) / 6.).clamp(98., 128.);
                     for (i, title) in TABS.iter().enumerate() {
                         let active = self.tab == i;
-                        let label = RichText::new(*title).size(12.).color(if active {
+                        let label = RichText::new(*title).size(11.).color(if active {
                             Color32::BLACK
                         } else {
                             Color32::LIGHT_GRAY
                         });
                         if ui
                             .add_sized(
-                                [width, 21.],
+                                [width, 20.],
                                 egui::Button::new(label)
                                     .fill(if active { BLUE } else { Color32::from_gray(50) })
                                     .corner_radius(0.),
@@ -100,20 +106,6 @@ impl Editor {
                             self.tab = i;
                         }
                     }
-                    ui.add_space(8.);
-                    if ui
-                        .add_enabled(!busy, egui::Button::new("Сохранить"))
-                        .clicked()
-                    {
-                        self.message = match self.settings.save(root) {
-                            Ok(()) => "Настройки сохранены".into(),
-                            Err(e) => format!("Ошибка сохранения. {e:#}"),
-                        };
-                    }
-                    reload = ui
-                        .button("Сбросить")
-                        .on_hover_text("Заново прочитать настройки устройства")
-                        .clicked();
                 });
                 if !self.message.is_empty() {
                     ui.label(&self.message);
@@ -121,8 +113,14 @@ impl Editor {
             });
         let rect = ui.available_rect_before_wrap();
         ui.painter().rect_filled(rect, 0., Color32::BLACK);
-        ui.scope_builder(egui::UiBuilder::new().max_rect(rect.shrink(12.)), |ui| {
-            ui.visuals_mut().override_text_color = Some(Color32::from_gray(220));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(rect.shrink(10.)), |ui| {
+            if busy {
+                ui.disable();
+            }
+            ui.visuals_mut().override_text_color = Some(Color32::from_gray(245));
+            ui.spacing_mut().item_spacing.y = 3.;
+            ui.spacing_mut().interact_size.y = 22.;
+            ui.style_mut().override_font_id = Some(egui::FontId::proportional(14.));
             ui.visuals_mut().extreme_bg_color = Color32::from_gray(16);
             ui.visuals_mut().widgets.inactive.bg_fill = Color32::from_gray(25);
             ui.visuals_mut().selection.bg_fill = BLUE;
@@ -144,7 +142,20 @@ impl Editor {
                 });
         });
         ui.advance_cursor_after_rect(rect);
-        reload
+        if !busy && self.settings != self.original {
+            match self.settings.save_edit(root, &self.original) {
+                Ok(()) => {
+                    self.original.clone_from(&self.settings);
+                    self.message.clear();
+                }
+                Err(e) => {
+                    self.settings.clone_from(&self.original);
+                    self.texture = None;
+                    self.message = format!("Изменение не сохранено. {e:#}");
+                }
+            }
+            ui.ctx().request_repaint();
+        }
     }
 
     fn basic(&mut self, ui: &mut Ui, space: Option<(u64, u64)>) {
@@ -152,10 +163,11 @@ impl Editor {
         caption(ui, "Имя устройства");
         ui.add(
             egui::TextEdit::singleline(&mut s.menu.name)
-                .desired_width(640.)
+                .desired_width(650.)
                 .char_limit(64),
         );
-        caption(ui, "Цвет фона");
+        ui.add_space(5.);
+        caption(ui, "Цвет фона :");
         let background = |v: u8| {
             if v == 0 {
                 "Default Color"
@@ -163,20 +175,16 @@ impl Editor {
                 COLOR_NAMES.get(v as usize - 1).copied().unwrap_or("—")
             }
         };
-        egui::ComboBox::from_id_salt("bg")
-            .width(648.)
-            .selected_text(background(s.menu.background))
-            .show_ui(ui, |ui| {
-                for i in 0..=8 {
-                    ui.selectable_value(&mut s.menu.background, i, background(i));
-                }
-            });
-        ui.add_space(36.);
+        selector("bg", 656., background(s.menu.background)).show_ui(ui, |ui| {
+            for i in 0..=8 {
+                ui.selectable_value(&mut s.menu.background, i, background(i));
+            }
+        });
+        ui.add_space(38.);
         radio(
             ui,
             s,
             "Цвет формы волны",
-            0,
             10,
             &[("BLUE", 1), ("RGB", 3), ("3Band", 4)],
         );
@@ -184,7 +192,6 @@ impl Editor {
             ui,
             s,
             "Waveform Current Position",
-            0,
             13,
             &[("LEFT", 2), ("CENTER", 1)],
         );
@@ -192,15 +199,13 @@ impl Editor {
             ui,
             s,
             "Waveform Divisions",
-            3,
-            4,
-            &[("TIMESCALE", 0x80), ("PHRASE", 0x81)],
+            14,
+            &[("TIMESCALE", 1), ("PHRASE", 2)],
         );
         radio(
             ui,
             s,
-            "Тип обзора формы волны",
-            0,
+            "Тип Обзора формы волны",
             9,
             &[("Половина формы сигнала", 1), ("Полная форма сигнала", 2)],
         );
@@ -208,7 +213,6 @@ impl Editor {
             ui,
             s,
             "Key display format",
-            0,
             12,
             &[("Classic", 1), ("Alphanumeric", 2)],
         );
@@ -216,10 +220,10 @@ impl Editor {
             ui,
             s,
             "Image On-Jog Display",
-            0,
             15,
             &[("ARTWORK", 1), ("CUSTOMIMAGE", 2)],
         );
+        ui.add_space(-4.);
         ui.horizontal(|ui| {
             if self.texture.is_none() {
                 if let Some(img) = s
@@ -249,71 +253,115 @@ impl Editor {
                     r.center(),
                     egui::Align2::CENTER_CENTER,
                     "No image",
-                    egui::FontId::proportional(17.),
+                    crate::theme::bold(17.),
                     Color32::WHITE,
                 );
             }
+            ui.add_space(10.);
             ui.vertical(|ui| {
-                ui.add_enabled(false, egui::Button::new("Copy from [Preferences]"))
-                    .on_disabled_hover_text("В общих настройках нет пользовательского изображения");
-                if ui.button("Import image file").clicked() {
-                    if let Some(path) = rfd::FileDialog::new()
-                        .add_filter("PNG / JPEG", &["png", "jpg", "jpeg"])
-                        .pick_file()
-                    {
-                        match import(&path) {
-                            Ok(bytes) => {
-                                s.image = Some(bytes);
-                                s.set(0, 15, 2);
-                                self.texture = None;
-                                self.message.clear();
-                            }
-                            Err(e) => self.message = format!("Ошибка импорта. {e:#}"),
+                ui.spacing_mut().item_spacing.y = 0.;
+                let copy = jog_action(ui, 0, "Copy from [Preferences]", self.source.is_some())
+                    .on_disabled_hover_text(
+                        "Выберите изображение в Preferences → DJ System → General",
+                    )
+                    .clicked();
+                let pick = jog_action(ui, 1, "Import image file", true).clicked();
+                let path = if copy {
+                    self.source.clone()
+                } else if pick {
+                    choose_image()
+                } else {
+                    None
+                };
+                if let Some(path) = path {
+                    match import(&path) {
+                        Ok(bytes) => {
+                            s.image = Some(bytes);
+                            s.set(0, 15, 2);
+                            self.texture = None;
+                            self.message.clear();
                         }
+                        Err(e) => self.message = format!("Ошибка импорта. {e:#}"),
                     }
                 }
-                if ui
-                    .add_enabled(s.image.is_some(), egui::Button::new("Delete image"))
-                    .clicked()
-                {
+                if jog_action(ui, 2, "Delete image", s.image.is_some()).clicked() {
                     s.image = None;
                     s.set(0, 15, 1);
                     self.texture = None;
                 }
             });
         });
-        ui.add_space(24.);
         if let Some((total, free)) = space {
+            ui.add_space(300.);
+            ui.spacing_mut().item_spacing.y = 0.;
             for (title, n) in [("Ёмкость", total), ("Доступно", free)] {
-                caption(ui, title);
-                ui.label(format!("{:.1} ГБ", n as f64 / 1e9).replace('.', ","));
+                let (r, _) = ui.allocate_exact_size(egui::vec2(656., 25.), egui::Sense::hover());
+                let p = ui.painter();
+                let line = egui::Stroke::new(1., Color32::from_gray(49));
+                p.hline(r.x_range(), r.top(), line);
+                p.hline(r.x_range(), r.bottom(), line);
+                p.vline(r.left() + 155., r.shrink(3.).y_range(), line);
+                let (v, unit) = if n < 1 << 30 {
+                    (n as f64 / 1048576., "МБ")
+                } else {
+                    (n as f64 / 1073741824., "ГБ")
+                };
+                let num = format!("{v:.1}");
+                let value = format!("{} {unit}", num.trim_end_matches(".0").replace('.', ","));
+                for (offset, text, color) in [
+                    (0., title, Color32::GRAY),
+                    (162., value.as_str(), Color32::WHITE),
+                ] {
+                    p.text(
+                        r.left_center() + egui::vec2(offset, 0.),
+                        egui::Align2::LEFT_CENTER,
+                        text,
+                        egui::FontId::proportional(14.),
+                        color,
+                    );
+                }
             }
+            ui.add_space(136.);
         }
     }
 
     fn colors(&mut self, ui: &mut Ui) {
         caption(ui, "Настроить цветовые комментарии");
+        ui.spacing_mut().item_spacing.y = 5.;
+        // The text box starts two points below the top of its 22-point row.
+        ui.spacing_mut().interact_size.y = 20.;
         for (i, name) in self.settings.menu.colors.iter_mut().enumerate() {
-            ui.horizontal(|ui| {
-                let rgb = COLORS[i].to_be_bytes();
-                let (r, _) = ui.allocate_exact_size(egui::vec2(12., 20.), egui::Sense::hover());
-                ui.painter().circle_filled(
-                    r.center(),
-                    4.,
-                    Color32::from_rgb(rgb[1], rgb[2], rgb[3]),
-                );
-                ui.add(
-                    egui::TextEdit::singleline(name)
-                        .desired_width(614.)
-                        .char_limit(64),
-                );
-            });
+            let (r, _) = ui.allocate_exact_size(egui::vec2(650., 22.), egui::Sense::hover());
+            ui.painter().rect_filled(r, 0., Color32::from_gray(25));
+            let [_, red, green, blue] = COLORS[i].to_be_bytes();
+            ui.painter().circle_filled(
+                r.left_center() + egui::vec2(8., 0.),
+                4.,
+                Color32::from_rgb(red, green, blue),
+            );
+            let edit = egui::Rect::from_min_max(r.min + egui::vec2(19., 2.), r.max);
+            ui.put(
+                edit,
+                egui::TextEdit::singleline(name)
+                    .frame(egui::Frame::NONE)
+                    .margin(0.)
+                    .desired_width(edit.width())
+                    .char_limit(64)
+                    .text_color(Color32::LIGHT_GRAY),
+            );
         }
     }
 
     fn column(&mut self, ui: &mut Ui) {
         caption(ui, "Настройка по умолчанию для 2-ой колонки на CDJ/XDJ");
+        ui.add_space(5.);
         ui.label("Выберите тип информации, отображаемой рядом с названием композиции на CDJ/XDJ");
+        let (rule, _) = ui.allocate_exact_size(egui::vec2(656., 7.), egui::Sense::hover());
+        ui.painter().hline(
+            rule.x_range(),
+            rule.top(),
+            egui::Stroke::new(1., Color32::from_gray(48)),
+        );
         let mut options: Vec<_> = items(true).filter(|(id, _)| *id < 25).collect();
         options.sort_by_key(|x| x.1);
         let selected = &mut self.settings.menu.column;
@@ -321,16 +369,24 @@ impl Editor {
             .iter()
             .find(|x| Some(x.0) == *selected)
             .map_or("Не указан", |x| x.1);
-        egui::ComboBox::from_id_salt("sub-column")
-            .width(260.)
-            .height(430.)
-            .selected_text(name)
-            .show_ui(ui, |ui| {
-                for (id, name) in options {
-                    ui.selectable_value(selected, Some(id), name);
+        let response = selector("sub-column", 260., name).show_ui(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.;
+            ui.spacing_mut().interact_size.y = 24.;
+            ui.set_min_width(244.);
+            for (id, label) in options
+                .into_iter()
+                .map(|(i, l)| (Some(i), l))
+                .chain([(None, "Не указан")])
+            {
+                if crate::theme::menu_tick(ui, id == *selected, true, label) {
+                    *selected = id;
+                    ui.close();
                 }
-                ui.selectable_value(selected, None, "Не указан");
-            });
+            }
+        });
+        response
+            .response
+            .on_hover_text("Информация рядом с названием дорожки");
     }
 
     fn lists(&mut self, ui: &mut Ui, sort: bool) {
@@ -354,9 +410,10 @@ impl Editor {
             .filter_map(|id| items(sort).find(|x| x.0 == *id))
             .collect();
         ui.horizontal_top(|ui| {
-            ui.add_space(38.);
+            ui.spacing_mut().item_spacing.x = 10.;
+            ui.add_space(50.);
             ui.vertical(|ui| {
-                caption(
+                list_caption(
                     ui,
                     if sort {
                         "Недоступные опции сортировки"
@@ -364,26 +421,28 @@ impl Editor {
                         "Неактивные категории"
                     },
                 );
-                list(ui, &off, selected, |_| false, 270.);
+                list(ui, &off, selected, |_| false, 266.);
             });
             ui.vertical(|ui| {
-                ui.add_space(100.);
+                ui.add_space(108.);
+                ui.spacing_mut().item_spacing.y = 10.;
+                ui.spacing_mut().button_padding = egui::vec2(1., 1.);
                 let id = selected.unwrap_or_default();
                 if ui
-                    .add_enabled(id != 0 && !active.contains(&id), egui::Button::new("➡"))
+                    .add(arrow(true, id != 0 && !active.contains(&id)))
                     .clicked()
                 {
                     active.push(id);
                 }
                 if ui
-                    .add_enabled(active.contains(&id) && !fixed(id), egui::Button::new("⬅"))
+                    .add(arrow(false, active.contains(&id) && !fixed(id)))
                     .clicked()
                 {
                     active.retain(|i| *i != id);
                 }
             });
             ui.vertical(|ui| {
-                caption(
+                list_caption(
                     ui,
                     if sort {
                         "Активные опции сортировки"
@@ -391,18 +450,21 @@ impl Editor {
                         "Активные категории"
                     },
                 );
-                list(ui, &on, selected, fixed, 230.);
+                list(ui, &on, selected, fixed, 227.);
+                ui.add_space(7.);
                 ui.horizontal(|ui| {
-                    ui.add_space(45.);
+                    ui.add_space(54.);
+                    ui.spacing_mut().item_spacing.x = 6.;
                     let index = active.iter().position(|id| Some(*id) == *selected);
                     for (title, delta) in [("Вверх", -1), ("Вниз", 1)] {
                         let pair = index
                             .and_then(|i| i.checked_add_signed(delta).map(|j| (i, j)))
                             .filter(|(_, j)| *j < active.len());
                         if ui
-                            .add_enabled(
-                                pair.is_some(),
-                                egui::Button::new(title).min_size(egui::vec2(94., 28.)),
+                            .add(
+                                egui::Button::new(title)
+                                    .fill(Color32::from_gray(50))
+                                    .min_size(egui::vec2(95., 30.)),
                             )
                             .clicked()
                         {
@@ -424,20 +486,15 @@ fn list(
     height: f32,
 ) {
     egui::Frame::new().fill(DARK).show(ui, |ui| {
-        ui.set_width(300.);
+        ui.set_width(305.);
         ui.set_height(height);
         egui::ScrollArea::vertical()
             .max_height(height)
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.;
                 for &(id, name) in rows {
-                    let text = RichText::new(name).color(if fixed(id) {
-                        Color32::GRAY
-                    } else {
-                        Color32::WHITE
-                    });
                     let (rect, response) =
-                        ui.allocate_exact_size(egui::vec2(288., 20.), egui::Sense::click());
+                        ui.allocate_exact_size(egui::vec2(292., 20.), egui::Sense::click());
                     if response.clicked() {
                         *selected = Some(id);
                     }
@@ -452,44 +509,228 @@ fn list(
                             },
                         );
                     }
-                    ui.put(
-                        rect.shrink2(egui::vec2(6., 0.)),
-                        egui::Label::new(text)
-                            .halign(egui::Align::Min)
-                            .sense(egui::Sense::hover()),
+                    ui.painter().text(
+                        rect.left_center() + egui::vec2(6., 0.),
+                        egui::Align2::LEFT_CENTER,
+                        name,
+                        egui::FontId::proportional(14.),
+                        if fixed(id) {
+                            Color32::from_gray(103)
+                        } else {
+                            Color32::WHITE
+                        },
                     );
                 }
             });
     });
 }
 fn caption(ui: &mut Ui, text: &str) {
-    ui.label(RichText::new(text).color(Color32::GRAY));
+    ui.label(RichText::new(text).size(14.).color(Color32::from_gray(153)));
 }
 fn radio(
     ui: &mut Ui,
     s: &mut DeviceSettings,
     title: &str,
-    file: usize,
-    at: usize,
+    dev_offset: usize,
     choices: &[(&str, u8)],
 ) {
-    caption(ui, title);
-    ui.horizontal(|ui| {
-        for &(name, v) in choices {
-            let enabled = file != 0 || at != 15 || v != 2 || s.image.is_some();
-            ui.add_enabled_ui(enabled, |ui| {
-                ui.set_width(204.);
-                let value = s.value(file, at);
-                let selected = value == v || (file == 0 && at == 15 && value == 0 && v == 1);
-                if ui.radio(selected, name).clicked() {
-                    s.set(file, at, v);
-                }
-            });
+    let (row, _) = ui.allocate_exact_size(egui::vec2(656., 51.), egui::Sense::hover());
+    ui.painter().text(
+        row.min,
+        egui::Align2::LEFT_TOP,
+        title,
+        egui::FontId::proportional(14.),
+        Color32::from_gray(153),
+    );
+    for (i, &(name, v)) in choices.iter().enumerate() {
+        let enabled = dev_offset != 15 || v != 2 || s.image.is_some();
+        let value = s.value(0, dev_offset);
+        let selected = value == v || (matches!(dev_offset, 14 | 15) && value == 0 && v == 1);
+        let r = egui::Rect::from_min_size(
+            row.min + egui::vec2(i as f32 * 210., 20.),
+            egui::vec2(207., 22.),
+        );
+        let resp = ui.interact(
+            r,
+            ui.scope_id().with((dev_offset, v)),
+            if enabled {
+                egui::Sense::click()
+            } else {
+                egui::Sense::hover()
+            },
+        );
+        let c = r.left_center() + egui::vec2(6., 0.);
+        let ink = if !enabled {
+            Color32::from_gray(78)
+        } else if resp.hovered() {
+            BLUE
+        } else {
+            Color32::WHITE
+        };
+        ui.painter()
+            .circle_stroke(c, 5.5, egui::Stroke::new(1., ink));
+        if selected {
+            ui.painter().circle_filled(c, 3.8, ink);
         }
-    });
-    ui.add_space(5.);
+        ui.painter().text(
+            c + egui::vec2(10., 0.),
+            egui::Align2::LEFT_CENTER,
+            name,
+            egui::FontId::proportional(11.),
+            ink,
+        );
+        if resp.clicked() && enabled {
+            s.set(0, dev_offset, v);
+        }
+    }
 }
-fn import(path: &Path) -> anyhow::Result<Vec<u8>> {
+fn selector(id: &str, width: f32, label: &str) -> egui::ComboBox<'static> {
+    egui::ComboBox::from_id_salt(id)
+        .width(width)
+        .height(460.)
+        .selected_text(RichText::new(label).font(crate::theme::bold(14.)))
+        .icon(|ui, r, _, _| {
+            let p = ui.painter();
+            for sign in [-1., 1.] {
+                let a = r.center() + egui::vec2(0., 6. * sign);
+                for x in [-4., 4.] {
+                    p.line_segment(
+                        [a, a + egui::vec2(x, -4. * sign)],
+                        egui::Stroke::new(1.7, Color32::GRAY),
+                    );
+                }
+            }
+        })
+}
+fn list_caption(ui: &mut Ui, title: &str) {
+    let (r, _) = ui.allocate_exact_size(egui::vec2(305., 14.), egui::Sense::hover());
+    ui.painter().text(
+        r.left_center() + egui::vec2(6., 0.),
+        egui::Align2::LEFT_CENTER,
+        title,
+        egui::FontId::proportional(14.),
+        Color32::from_gray(153),
+    );
+}
+fn arrow(right: bool, enabled: bool) -> impl egui::Widget {
+    move |ui: &mut Ui| {
+        let (r, response) = ui.allocate_exact_size(
+            egui::vec2(28., 28.),
+            if enabled {
+                egui::Sense::click()
+            } else {
+                egui::Sense::hover()
+            },
+        );
+        let p = ui.painter();
+        let c = r.center();
+        p.rect_filled(
+            r,
+            0.,
+            if enabled && response.hovered() {
+                BLUE
+            } else {
+                Color32::from_gray(50)
+            },
+        );
+        let ink = if enabled {
+            Color32::WHITE
+        } else {
+            Color32::from_gray(148)
+        };
+        let d = if right { 1. } else { -1. };
+        p.rect_filled(
+            egui::Rect::from_center_size(c - egui::vec2(d * 4., 0.), egui::vec2(10., 7.)),
+            0.,
+            ink,
+        );
+        p.add(egui::Shape::convex_polygon(
+            vec![
+                c + egui::vec2(0., -9.),
+                c + egui::vec2(9. * d, 0.),
+                c + egui::vec2(0., 9.),
+            ],
+            ink,
+            egui::Stroke::NONE,
+        ));
+        response
+    }
+}
+fn jog_action(ui: &mut Ui, action: u8, label: &str, enabled: bool) -> egui::Response {
+    let (row, resp) = ui.allocate_exact_size(
+        egui::vec2(250., 34.),
+        if enabled {
+            egui::Sense::click()
+        } else {
+            egui::Sense::hover()
+        },
+    );
+    let icon = egui::Rect::from_center_size(
+        row.left_center() + egui::vec2(17., 0.),
+        egui::vec2(34., 20.),
+    );
+    let p = ui.painter();
+    p.rect_filled(
+        icon,
+        1.,
+        if !enabled {
+            DARK
+        } else if resp.hovered() {
+            BLUE
+        } else {
+            Color32::from_gray(81)
+        },
+    );
+    let ink = if enabled {
+        Color32::WHITE
+    } else {
+        Color32::GRAY
+    };
+    let c = icon.center();
+    p.text(
+        c - egui::vec2(8., 0.),
+        egui::Align2::CENTER_CENTER,
+        if action == 2 { "→" } else { "←" },
+        crate::theme::bold(13.),
+        ink,
+    );
+    let at = c + egui::vec2(6., 0.);
+    let rect = |x, y, w, h| egui::Rect::from_min_size(at + egui::vec2(x, y), egui::vec2(w, h));
+    match action {
+        0 => {
+            p.text(
+                at,
+                egui::Align2::CENTER_CENTER,
+                "⚙",
+                egui::FontId::proportional(15.),
+                ink,
+            );
+        }
+        1 => {
+            p.rect_filled(rect(-6., -3., 12., 8.), 1., ink);
+            p.rect_filled(rect(-6., -5., 6., 4.), 1., ink);
+        }
+        _ => {
+            p.rect_filled(rect(-4., -3., 8., 9.), 1., ink);
+            p.rect_filled(rect(-5., -5., 10., 1.), 0., ink);
+            p.rect_filled(rect(-2., -7., 4., 2.), 0., ink);
+        }
+    }
+    p.text(
+        row.left_center() + egui::vec2(46., 0.),
+        egui::Align2::LEFT_CENTER,
+        label,
+        egui::FontId::proportional(14.),
+        Color32::WHITE,
+    );
+    resp
+}
+pub(super) fn choose_image() -> Option<std::path::PathBuf> {
+    rfd::FileDialog::new()
+        .add_filter("PNG / JPEG", &["png", "jpg", "jpeg"])
+        .pick_file()
+}
+pub(super) fn import(path: &Path) -> anyhow::Result<Vec<u8>> {
     anyhow::ensure!(
         path.metadata()?.len() <= jog::MAX_SOURCE_BYTES,
         "Файл больше 32 МБ"
@@ -498,12 +739,13 @@ fn import(path: &Path) -> anyhow::Result<Vec<u8>> {
 }
 
 #[test]
-fn six_tabs_render_on_a_copy_without_writing_until_save() {
+fn six_tabs_save_edits_immediately_but_navigation_does_not_write() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let ctx = egui::Context::default();
     crate::theme::apply(&ctx);
     let mut editor = Editor {
+        original: DeviceSettings::load(root, None).unwrap(),
         settings: DeviceSettings::load(root, None).unwrap(),
         ..Default::default()
     };
@@ -533,8 +775,15 @@ fn six_tabs_render_on_a_copy_without_writing_until_save() {
             .collect::<std::collections::HashMap<_, _>>()
     };
     let mut texts = frame(vec![]);
+    assert!((texts["Waveform Current Position"].y - texts["Цвет формы волны"].y - 54.).abs() < 1.);
+    assert!(!texts.contains_key("Сохранить"));
+    assert!(texts.contains_key("Default Color"));
     let mut click = |label: &str| {
-        let pos = texts[label];
+        let pos = if label == "→" {
+            texts["Категория"] + egui::vec2(179., 152.)
+        } else {
+            texts[label]
+        };
         for pressed in [true, false] {
             frame(vec![
                 egui::Event::PointerMoved(pos),
@@ -558,22 +807,57 @@ fn six_tabs_render_on_a_copy_without_writing_until_save() {
         "Проигрыватель",
     ]) {
         let shown = click(tab);
+        if tab == "Мои настройки" {
+            assert!(!shown.contains_key("DJ SETTING"));
+        }
         assert!(
             shown.contains_key(expected),
             "{tab} missing {expected}: {:?}",
             shown.keys()
         );
     }
-    click("Категория");
+
+    let colors = click("Цвет");
+    assert!((colors["Purple"].y - colors["Pink"].y - 7. * 27.).abs() < 1.);
+    click("Мои настройки");
+    let player = click("Проигрыватель");
+    assert!(player.contains_key("DISPLAY(LCD)"));
+    assert!(!player.contains_key("UNLOCK"));
+    let lists = click("Категория");
+    assert!(
+        (lists["GENRE"].x - lists["BITRATE"].x).abs() > 1.,
+        "align left edges, not centres"
+    );
     click("GENRE");
-    let active = click("➡");
-    assert!(active["GENRE"].x > active["➡"].x);
-    click("Вверх");
-    click("Основные");
-    click("3Band");
     assert_eq!(std::fs::read_dir(root).unwrap().count(), 0);
-    click("Сохранить");
+    let active = click("→");
+    assert_eq!(
+        DeviceSettings::load(root, None)
+            .unwrap()
+            .menu
+            .categories
+            .last(),
+        Some(&1)
+    );
+    assert!(active["GENRE"].x > active["Категория"].x + 179.);
+    click("Вверх");
+    assert_eq!(
+        DeviceSettings::load(root, None)
+            .unwrap()
+            .menu
+            .categories
+            .iter()
+            .rev()
+            .nth(1),
+        Some(&1)
+    );
+    click("Основные");
+    click("PHRASE");
+    assert_eq!(DeviceSettings::load(root, None).unwrap().value(0, 14), 2);
+    let shown = click("3Band");
+    assert!(!shown.contains_key("Сохранить") && !shown.contains_key("Сбросить"));
     let saved = DeviceSettings::load(root, None).unwrap();
+    assert_eq!(saved.value(0, 14), 2);
     assert_eq!(saved.value(0, 10), 4);
     assert_eq!(saved.menu.categories.iter().rev().nth(1), Some(&1));
 }

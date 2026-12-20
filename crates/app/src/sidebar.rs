@@ -132,7 +132,7 @@ impl Section {
             Section::AppleMusic => "Apple Music",
             Section::RekordboxXml => "rekordbox xml",
             Section::Explorer => "Explorer",
-            Section::Devices => "Devices",
+            Section::Devices => "Устройства",
             Section::Histories => "Histories",
             Section::Suggestion | Section::Streaming | Section::CloudLibrary | Section::CloudSync | Section::Recordings => "",
         }
@@ -1029,7 +1029,6 @@ impl App {
                     ui.ctx().data_mut(|x| x.insert_persisted(open_key, !open));
                 } else {
                     actions.push(Action::DeviceNode(d.clone(), DevNode::Settings));
-                    ui.ctx().data_mut(|x| x.insert_persisted(open_key, true));
                 }
             }
             self.mark_cursor(ui, &r, TreeItem::DevToggle(k, open_key));

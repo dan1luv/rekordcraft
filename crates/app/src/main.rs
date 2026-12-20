@@ -403,6 +403,8 @@ pub struct Settings {
     pub cdj_wave_color: u8,
     pub cdj_wave_left: bool,
     pub cdj_divisions_phrase: bool,
+    #[serde(default)]
+    pub jog_image_source: Option<PathBuf>,
     // DJ System › Device
     pub remove_playlist_tracks: bool,
     pub auto_import_history: bool,
@@ -480,6 +482,7 @@ impl Default for Settings {
             cdj_wave_color: 1,
             cdj_wave_left: false,
             cdj_divisions_phrase: true,
+            jog_image_source: None,
             remove_playlist_tracks: true,
             auto_import_history: false,
             rekordbox_library: true,
@@ -2239,7 +2242,7 @@ impl eframe::App for App {
                     self.sidebar(ui)
                 });
         }
-        if self.prefs.show_palette && !matches!(self.view, View::Device(_) | View::Bank(_) | View::AppleMusic(_)) {
+        if self.prefs.show_palette && !matches!(self.view, View::Bank(_) | View::AppleMusic(_)) {
             egui::Panel::top("playlist-palette").frame(theme::side_frame()).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 self.palette_area(ui);

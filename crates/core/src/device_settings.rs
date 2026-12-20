@@ -18,6 +18,9 @@ use std::{
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DeviceSettings {
     pub menu: Menu,
+    // Older manifests stored the Basic selection outside the DAT values.
+    #[serde(default, rename = "basic_phrase", skip_serializing)]
+    legacy_phrase: bool,
     // Only documented offsets are ever applied, including when reading untrusted JSON.
     values: BTreeMap<usize, u8>,
     #[serde(skip)]
@@ -42,7 +45,7 @@ pub fn items(sort: bool) -> impl Iterator<Item = (u16, &'static str)> {
 }
 
 fn offsets(file: usize) -> impl Iterator<Item = usize> {
-    [9, 10, 12, 13, 15]
+    [9, 10, 12, 13, 14, 15]
         .into_iter()
         .filter(move |_| file == 0)
         .chain(
@@ -88,6 +91,36 @@ fn dat(root: &Path, i: usize) -> Result<Vec<u8>> {
     Ok(b)
 }
 
+// Even a read-only SQLite connection may create -shm beside a WAL database.
+// Keep the original volume untouched, including when a live WAL exists.
+fn library_categories(root: &Path) -> Result<Vec<u16>> {
+    let path = root.join(PDB).with_file_name("exportLibrary.db");
+    ensure!(path.is_file(), "No OneLibrary");
+    let temp = tempfile::tempdir()?;
+    let snapshot = temp.path().join("exportLibrary.db");
+    fs::copy(&path, &snapshot)?;
+    let wal = path.with_extension("db-wal");
+    if wal.try_exists()? {
+        fs::copy(wal, snapshot.with_extension("db-wal"))?;
+    }
+    let db = crate::onelib::open(&snapshot)?;
+    let mut query = db.prepare(
+        "SELECT menuItem_id FROM category WHERE isVisible=1 ORDER BY sequenceNo LIMIT 23",
+    )?;
+    let ids = query
+        .query_map([], |r| r.get::<_, u16>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    ensure!(
+        [4, 17, 19, 20, 24].iter().all(|i| ids.contains(i))
+            && ids
+                .iter()
+                .enumerate()
+                .all(|(i, id)| !ids[..i].contains(id) && MENU17.iter().any(|r| r[0] == *id)),
+        "Invalid categories"
+    );
+    Ok(ids)
+}
+
 impl DeviceSettings {
     pub fn value(&self, file: usize, offset: usize) -> u8 {
         self.values
@@ -98,6 +131,15 @@ impl DeviceSettings {
     pub fn set(&mut self, file: usize, offset: usize, v: u8) {
         if valid(file, offset, v) && offsets(file).any(|at| at == offset) {
             self.values.insert(file * 256 + offset, v);
+        }
+    }
+    pub fn mic_echo(&self) -> [u8; 2] {
+        [self.value(1, 28), self.value(1, 29)]
+    }
+    pub fn set_mic_echo(&mut self, pair: [u8; 2]) {
+        if fields::MIC_ECHO_BEATS.iter().any(|&(_, v)| v == pair) {
+            self.values.insert(256 + 28, pair[0]);
+            self.values.insert(256 + 29, pair[1]);
         }
     }
     pub fn apply_defaults(&mut self, p: &PlayerSettings) {
@@ -119,15 +161,25 @@ impl DeviceSettings {
         for (i, (name, _)) in SETTINGS_FILES.iter().enumerate() {
             let bytes = dat(root, i)?;
             let exists = root.join("PIONEER").join(name).try_exists()?;
-            for at in offsets(i) {
+            let echo = [28, 29].into_iter().filter(|_| i == 1);
+            for at in offsets(i).chain(echo) {
                 let key = i * 256 + at;
                 if exists || !s.values.contains_key(&key) {
                     s.values.insert(key, bytes[104 + at]);
                 }
             }
         }
+        if std::mem::take(&mut s.legacy_phrase) && s.value(0, 14) == 0 {
+            s.set(0, 14, 2);
+        }
         if root.join(PDB).try_exists()? {
             s.menu = Menu::read(&fs::read(root.join(PDB))?)?;
+        }
+        // A local Save updates DeviceSQL immediately, OneLibrary at next export.
+        if new_drive {
+            if let Ok(categories) = library_categories(root) {
+                s.menu.categories = categories;
+            }
         }
         let path = root.join(jog::PATH);
         if path.try_exists()? {
@@ -174,18 +226,32 @@ impl DeviceSettings {
         Ok(())
     }
 
-    fn changes(&self, root: &Path) -> Result<Vec<Change>> {
+    fn changes(&self, root: &Path, previous: Option<&Self>) -> Result<Vec<Change>> {
         let mut changes = vec![];
         for (i, (name, _)) in SETTINGS_FILES.iter().enumerate() {
+            let edited = |at| previous.is_none_or(|old| old.value(i, at) != self.value(i, at));
+            let echo_changed = i == 1 && (edited(28) || edited(29));
+            if !echo_changed && !offsets(i).any(edited) {
+                continue;
+            }
             let path = root.join("PIONEER").join(name);
             let mut b = dat(root, i)?;
-            let mut changed = !path.try_exists()?;
-            for at in offsets(i) {
+            let missing = !path.try_exists()?;
+            let mut changed = missing;
+            for at in offsets(i).filter(|&at| missing || edited(at)) {
                 if let Some(&v) = self.values.get(&(i * 256 + at)) {
                     if valid(i, at, v) && v != b[104 + at] {
                         b[104 + at] = v;
                         changed = true;
                     }
+                }
+            }
+            if echo_changed || (i == 1 && missing) {
+                let pair = self.mic_echo();
+                let bytes = &mut b[104 + 28..104 + 30];
+                if fields::MIC_ECHO_BEATS.iter().any(|&(_, v)| v == pair) && bytes != pair {
+                    bytes.copy_from_slice(&pair);
+                    changed = true;
                 }
             }
             if changed {
@@ -198,12 +264,33 @@ impl DeviceSettings {
         Ok(changes)
     }
     pub(crate) fn write_dat(&self, root: &Path) -> Result<()> {
-        publish(root, self.changes(root)?)
+        publish(root, self.changes(root, None)?)
+    }
+
+    /// On a populated device a player adjustment must not rewrite the browse
+    /// menu (OneLibrary and DeviceSQL can legitimately have different lists).
+    pub fn save_edit(&self, root: &Path, previous: &Self) -> Result<()> {
+        if self.menu != previous.menu
+            || self.image != previous.image
+            || !root.join(PDB).try_exists()?
+        {
+            return self.save(root);
+        }
+        let mut changes = self.changes(root, Some(previous))?;
+        // A drive without saved settings will import the DAT values on export.
+        if let Some(mut manifest) = DeviceManifest::read(root)?.filter(|m| m.settings.is_some()) {
+            manifest.settings = Some(self.clone());
+            changes.push((
+                root.join(MANIFEST),
+                Some(serde_json::to_vec_pretty(&manifest)?),
+            ));
+        }
+        publish(root, changes)
     }
 
     pub fn save(&self, root: &Path) -> Result<()> {
         ensure!(root.is_dir(), "Device unavailable");
-        let mut changes = self.changes(root)?;
+        let mut changes = self.changes(root, None)?;
         let mut m = DeviceManifest::read(root)?.unwrap_or_else(|| DeviceManifest {
             settings_only: true,
             ..Default::default()
@@ -313,6 +400,92 @@ fn publish(root: &Path, changes: Vec<Change>) -> Result<()> {
 mod tests {
     use super::*;
     use binrw::BinRead;
+
+    #[test]
+    fn one_library_categories_precede_legacy_until_local_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let db = crate::pdb::Database::default();
+        let pdb = root.join(PDB);
+        fs::create_dir_all(pdb.parent().unwrap()).unwrap();
+        fs::write(&pdb, db.to_bytes()).unwrap();
+        let mut menu = Menu::default();
+        menu.categories.retain(|&id| id != 22);
+        let path = pdb.with_file_name("exportLibrary.db");
+        let bytes = crate::onelib::build_with_menu(&db, &Default::default(), &menu).unwrap();
+        fs::write(&path, &bytes).unwrap();
+        let mut s = DeviceSettings::load(root, None).unwrap();
+        assert_eq!(s.menu.categories, menu.categories);
+        assert_eq!(fs::read(&pdb).unwrap(), db.to_bytes());
+        assert_eq!(fs::read_dir(pdb.parent().unwrap()).unwrap().count(), 2);
+        let original = s.clone();
+        s.set(0, 14, 2);
+        s.save_edit(root, &original).unwrap();
+        assert_eq!(fs::read(&pdb).unwrap(), db.to_bytes());
+        assert_eq!(DeviceSettings::load(root, None).unwrap(), s);
+        s.menu.categories.push(1);
+        s.save(root).unwrap();
+        assert_eq!(DeviceSettings::load(root, None).unwrap(), s);
+        assert_eq!(fs::read(path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn echo_pairs_round_trip_without_changing_other_mixer_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut s = DeviceSettings::load(root, None).unwrap();
+        for (i, pair) in [
+            [8, 1],
+            [4, 1],
+            [2, 1],
+            [4, 3],
+            [1, 1],
+            [1, 2],
+            [1, 4],
+            [1, 8],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            s.set_mic_echo(fields::MIC_ECHO_BEATS[i].1);
+            s.save(root).unwrap();
+            let b = dat(root, 1).unwrap();
+            assert_eq!(&b[..132], &SETTINGS_FILES[1].1[..132]);
+            assert_eq!(&b[132..134], &pair.map(|v| v | 0x80));
+            assert_eq!(&b[134..156], &SETTINGS_FILES[1].1[134..156]);
+            assert_eq!(DeviceSettings::load(root, None).unwrap(), s);
+        }
+        s.set_mic_echo([0x88, 0x88]);
+        assert_eq!(s.mic_echo(), [0x81, 0x88]);
+    }
+
+    #[test]
+    fn extended_device_fields_survive_without_manifest() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut s = DeviceSettings::load(root, None).unwrap();
+        let changes = [(0, 14, 2), (3, 5, 0x81), (3, 6, 0x81), (1, 26, 0x81)];
+        for (file, offset, value) in changes {
+            s.set(file, offset, value);
+        }
+        s.save(root).unwrap();
+        fs::remove_file(root.join(MANIFEST)).unwrap();
+        for (i, (_, stock)) in SETTINGS_FILES.iter().enumerate() {
+            let mut expected = stock.to_vec();
+            for (file, offset, value) in changes {
+                if file == i {
+                    expected[104 + offset] = value;
+                }
+            }
+            let end = expected.len() - 4;
+            let crc = checksum(i, &expected);
+            expected[end..end + 2].copy_from_slice(&crc);
+            assert_eq!(dat(root, i).unwrap(), expected);
+        }
+        let back = DeviceSettings::load(root, None).unwrap();
+        assert_eq!(back, s);
+        assert_eq!(back.value(3, 4), 0x81);
+    }
 
     #[test]
     fn stock_files_change_only_requested_bytes_and_crc() {

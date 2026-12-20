@@ -1,5 +1,5 @@
 //! Documented My Settings field locations and display values.
-//! Byte values follow the setting file format documented by rekordcrate 0.3.0.
+//! Base fields follow rekordcrate 0.3.0. Newer rekordbox 7 fields are documented in docs/re-notes/device-settings.md.
 
 #[derive(Debug, Clone, Copy)]
 pub struct Field {
@@ -9,6 +9,18 @@ pub struct Field {
     pub offset: usize,
     pub options: &'static [(&'static str, u8)],
 }
+
+// DJMMYSETTING bytes 28 and 29 store denominator first, then numerator.
+pub const MIC_ECHO_BEATS: &[(&str, [u8; 2])] = &[
+    ("1/8", [0x88, 0x81]),
+    ("1/4", [0x84, 0x81]),
+    ("1/2", [0x82, 0x81]),
+    ("3/4", [0x84, 0x83]),
+    ("1", [0x81, 0x81]),
+    ("2", [0x81, 0x82]),
+    ("4", [0x81, 0x84]),
+    ("8", [0x81, 0x88]),
+];
 
 pub const FIELDS: &[Field] = &[
     Field {
@@ -56,6 +68,20 @@ pub const FIELDS: &[Field] = &[
         label: "HOT CUE COLOR",
         file: 2,
         offset: 26,
+        options: &[("OFF", 0x80), ("ON", 0x81)],
+    },
+    Field {
+        group: "Player / DJ SETTING",
+        label: "GATE CUE",
+        file: 3,
+        offset: 5,
+        options: &[("OFF", 0x80), ("ON", 0x81)],
+    },
+    Field {
+        group: "Player / DJ SETTING",
+        label: "OVERWRITE CURRENT CUE WITH HOT CUE (SMART CUE)",
+        file: 3,
+        offset: 6,
         options: &[("OFF", 0x80), ("ON", 0x81)],
     },
     Field {
@@ -320,6 +346,13 @@ pub const FIELDS: &[Field] = &[
         file: 1,
         offset: 15,
         options: &[("STEREO", 0x80), ("MONO SPLIT", 0x81)],
+    },
+    Field {
+        group: "Mixer / DJ SETTING",
+        label: "HEADPHONES / MONO SPLIT (B)",
+        file: 1,
+        offset: 26,
+        options: &[("STEREO", 0x80), ("MONO SPLIT", 0x81), ("NONE", 0x82)],
     },
     Field {
         group: "Mixer / DJ SETTING",
