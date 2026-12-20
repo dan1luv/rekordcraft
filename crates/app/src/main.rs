@@ -1472,6 +1472,7 @@ impl App {
                             r.exported, r.copied, c.tracks, c.playlists, c.banks
                         )
                     };
+                    self.flush_device_settings();
                     self.devices_cache.clear();
                     let root = Library::default_root();
                     for t in &mut self.lib.tracks {
@@ -2175,6 +2176,10 @@ pub fn format_time(s: f32) -> String {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        // Settings edited just before quitting are still being written to the drive.
+        if ui.ctx().input(|i| i.viewport().close_requested()) {
+            self.flush_device_settings();
+        }
         self.handle_messages();
         if self.perf.recorder.as_ref().is_some_and(|r| !r.is_active()) {
             self.toggle_recording();

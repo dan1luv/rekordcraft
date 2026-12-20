@@ -42,6 +42,15 @@ pub(crate) struct Editor {
 const SAVE_DELAY: std::time::Duration = std::time::Duration::from_millis(if cfg!(test) { 0 } else { 400 });
 
 impl App {
+    /// Finish every drive's settings write.
+    pub(crate) fn flush_device_settings(&mut self) {
+        for (root, cache) in &mut self.devices_cache {
+            if let Some(Ok(editor)) = &mut cache.settings_editor {
+                editor.flush(root);
+            }
+        }
+    }
+
     pub(crate) fn device_settings(&mut self, ui: &mut Ui, root: &Path, busy: bool) {
         let st = &self.prefs.settings;
         let defaults = PlayerSettings {
@@ -150,6 +159,19 @@ impl Editor {
         });
         ui.advance_cursor_after_rect(rect);
         self.save_in_background(ui.ctx(), root, busy);
+    }
+
+    /// Wait for a write in progress and write what is left, before the app quits or the
+    /// editor is dropped.
+    pub(crate) fn flush(&mut self, root: &Path) {
+        if let Some((written, rx)) = self.saving.take() {
+            if let Ok(Ok(())) = rx.recv() {
+                self.original = written;
+            }
+        }
+        if self.settings != self.original && self.settings.save_edit(root, &self.original).is_ok() {
+            self.original.clone_from(&self.settings);
+        }
     }
 
     /// Writing to a USB drive flushes every file to the device and can take seconds, so it
