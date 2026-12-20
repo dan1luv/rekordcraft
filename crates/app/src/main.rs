@@ -10,6 +10,7 @@ mod browser;
 mod controllers;
 mod deck;
 mod device;
+mod device_settings;
 mod diag;
 mod filters;
 mod preferences;
@@ -402,6 +403,8 @@ pub struct Settings {
     pub cdj_wave_color: u8,
     pub cdj_wave_left: bool,
     pub cdj_divisions_phrase: bool,
+    #[serde(default)]
+    pub jog_image_source: Option<PathBuf>,
     // DJ System › Device
     pub remove_playlist_tracks: bool,
     pub auto_import_history: bool,
@@ -479,6 +482,7 @@ impl Default for Settings {
             cdj_wave_color: 1,
             cdj_wave_left: false,
             cdj_divisions_phrase: true,
+            jog_image_source: None,
             remove_playlist_tracks: true,
             auto_import_history: false,
             rekordbox_library: true,
@@ -710,6 +714,7 @@ pub struct DragDriveTrack {
 pub struct DragNode(pub u32);
 
 pub struct DeviceCache {
+    settings_editor: Option<anyhow::Result<device_settings::Editor>>,
     pub root: PathBuf,
     pub manifest: DeviceManifest,
     pub space: Option<(u64, u64)>,
@@ -728,6 +733,7 @@ pub struct DeviceCache {
 /// A node under a drive in the Devices tree, as in rekordbox.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum DevNode {
+    Settings,
     #[default]
     All,
     /// Index into the manifest's playlists.
@@ -1466,6 +1472,7 @@ impl App {
                             r.exported, r.copied, c.tracks, c.playlists, c.banks
                         )
                     };
+                    self.flush_device_settings();
                     self.devices_cache.clear();
                     let root = Library::default_root();
                     for t in &mut self.lib.tracks {
@@ -2169,6 +2176,10 @@ pub fn format_time(s: f32) -> String {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        // Settings edited just before quitting are still being written to the drive.
+        if ui.ctx().input(|i| i.viewport().close_requested()) {
+            self.flush_device_settings();
+        }
         self.handle_messages();
         if self.perf.recorder.as_ref().is_some_and(|r| !r.is_active()) {
             self.toggle_recording();
@@ -2239,7 +2250,7 @@ impl eframe::App for App {
                     self.sidebar(ui)
                 });
         }
-        if self.prefs.show_palette && !matches!(self.view, View::Device(_) | View::Bank(_) | View::AppleMusic(_)) {
+        if self.prefs.show_palette && !matches!(self.view, View::Bank(_) | View::AppleMusic(_)) {
             egui::Panel::top("playlist-palette").frame(theme::side_frame()).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 self.palette_area(ui);

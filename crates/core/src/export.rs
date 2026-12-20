@@ -13,9 +13,9 @@ use crate::anlz::{anlz_dir, build_2ex, build_dat, build_ext};
 use crate::library::{Library, Track};
 use crate::pdb::{BankNode, BankPoint, Database, ExtDatabase, PlaylistNode, TagCategoryRow, TrackRow};
 
-const MANIFEST: &str = "PIONEER/rekordcraft.json";
+pub(crate) const MANIFEST: &str = "PIONEER/rekordcraft.json";
 /// The drive's main database.
-const PDB: &str = "PIONEER/rekordbox/export.pdb";
+pub(crate) const PDB: &str = "PIONEER/rekordbox/export.pdb";
 /// The manifest's name before the project was renamed; drives exported then still carry it.
 pub const OLD_MANIFEST: &str = "PIONEER/rekordrs.json";
 
@@ -68,6 +68,11 @@ pub struct DeviceBankEntry {
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct DeviceManifest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<crate::device_settings::DeviceSettings>,
+    /// Saving preferences alone does not adopt a rekordbox library.
+    #[serde(default)]
+    pub settings_only: bool,
     pub tracks: Vec<DeviceTrack>,
     pub playlists: Vec<DevicePlaylist>,
     /// My Tag categories at the time of the last export.
@@ -115,7 +120,7 @@ impl DeviceManifest {
     }
 
     // Only a missing file permits falling back to an older library.
-    fn read(device_root: &Path) -> Result<Option<Self>> {
+    pub(crate) fn read(device_root: &Path) -> Result<Option<Self>> {
         for name in [MANIFEST, OLD_MANIFEST] {
             let path = device_root.join(name);
             let bytes = match std::fs::read(&path) {
@@ -320,6 +325,18 @@ fn export_into(
     sync: Option<&SyncPlan>,
     mut progress: impl FnMut(usize, usize, &str),
 ) -> Result<ExportReport> {
+    std::fs::create_dir_all(device_root)?;
+    let _lock = crate::device_settings::write_lock();
+    // A settings file another program wrote in a shape we do not know is left alone; the
+    // export itself goes on.
+    let mut settings_warning = None;
+    manifest.settings = match crate::device_settings::DeviceSettings::load(device_root, req.player_settings.as_ref()) {
+        Ok(s) => Some(s),
+        Err(e) => {
+            settings_warning = Some(format!("Device settings left as they are: {e:#}"));
+            None
+        }
+    };
     manifest.my_tags = lib.my_tags.clone();
     manifest.camelot_keys = req.camelot_keys;
     let mut report = ExportReport::default();
@@ -428,9 +445,7 @@ fn export_into(
     };
     progress(total, total, "Writing export.pdb");
     write_device(device_root, &mut manifest)?;
-    if let Some(ps) = &req.player_settings {
-        write_player_settings(device_root, ps)?;
-    }
+    report.errors.extend(settings_warning);
     report.device_tracks = manifest.tracks.len();
     progress(total, total, "Checking the drive");
     report.check = check_device(device_root, &manifest);
@@ -477,11 +492,12 @@ pub fn device_library(device_root: &Path) -> DeviceManifest {
 
 // Mutations must never replace a library that could not be read.
 fn read_device_library(device_root: &Path) -> Result<DeviceManifest> {
-    if let Some(manifest) = DeviceManifest::read(device_root)? {
-        return Ok(manifest);
+    let saved = DeviceManifest::read(device_root)?.unwrap_or_default();
+    if !saved.settings_only && has_manifest(device_root) {
+        return Ok(saved);
     }
     let bytes = match std::fs::read(device_root.join(PDB)) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(DeviceManifest::default()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(saved),
         result => result.context("Cannot read export.pdb")?,
     };
     let contents = crate::pdb::read_contents(&bytes);
@@ -516,7 +532,7 @@ fn read_device_library(device_root: &Path) -> Result<DeviceManifest> {
             from_rekordbox: true,
         })
         .collect();
-    Ok(DeviceManifest { tracks, playlists, hot_cue_banks, ..Default::default() })
+    Ok(DeviceManifest { tracks, playlists, hot_cue_banks, ..saved })
 }
 
 /// A track row of a library rekordbox wrote, as a manifest entry; its source is its file on
@@ -562,32 +578,18 @@ fn rekordbox_track(device_root: &Path, t: crate::pdb::TrackInfo) -> DeviceTrack 
     }
 }
 
-/// Write `export.pdb`, `exportExt.pdb` and the manifest for a device. History the players
-/// added to the old `export.pdb` is carried over.
 /// Player settings files rekordbox puts on every drive (as rekordbox 7.3 writes them with
 /// its default preferences). Written only when the drive has none, so settings saved from
 /// rekordbox or a player stay.
-const SETTINGS_FILES: [(&str, &[u8]); 4] = [
+pub(crate) const SETTINGS_FILES: [(&str, &[u8]); 4] = [
     ("DEVSETTING.DAT", include_bytes!("../assets/pioneer/DEVSETTING.DAT")),
     ("DJMMYSETTING.DAT", include_bytes!("../assets/pioneer/DJMMYSETTING.DAT")),
     ("MYSETTING.DAT", include_bytes!("../assets/pioneer/MYSETTING.DAT")),
     ("MYSETTING2.DAT", include_bytes!("../assets/pioneer/MYSETTING2.DAT")),
 ];
 
-fn write_settings_files(device_root: &Path) -> Result<()> {
-    let dir = device_root.join("PIONEER");
-    std::fs::create_dir_all(&dir)?;
-    for (name, bytes) in SETTINGS_FILES {
-        let p = dir.join(name);
-        if !p.exists() {
-            std::fs::write(p, bytes)?;
-        }
-    }
-    Ok(())
-}
-
 /// CRC-16/XMODEM, the checksum of the setting files.
-fn crc16_xmodem(data: &[u8]) -> u16 {
+pub(crate) fn crc16_xmodem(data: &[u8]) -> u16 {
     let mut crc = 0u16;
     for &b in data {
         crc ^= u16::from(b) << 8;
@@ -598,46 +600,22 @@ fn crc16_xmodem(data: &[u8]) -> u16 {
     crc
 }
 
-/// Set bytes of a setting file's data section (which starts at 104) and renew its checksum,
-/// the two bytes after the data. Files of an unexpected shape are left alone.
-fn patch_setting(path: &Path, set: &[(usize, u8)]) -> Result<()> {
-    let mut b = std::fs::read(path)?;
-    if b.len() < 112 || u32::from_le_bytes([b[0], b[1], b[2], b[3]]) != 0x60 {
-        return Ok(());
-    }
-    let len = u32::from_le_bytes([b[100], b[101], b[102], b[103]]) as usize;
-    let end = 104 + len;
-    if b.len() < end + 4 || set.iter().any(|(i, _)| *i >= len) {
-        return Ok(());
-    }
-    for (i, v) in set {
-        b[104 + i] = *v;
-    }
-    let crc = crc16_xmodem(&b[104..end]);
-    b[end..end + 2].copy_from_slice(&crc.to_le_bytes());
-    std::fs::write(path, b)?;
-    Ok(())
-}
-
-/// Put the player display settings into the drive's setting files.
+/// Explicitly copy the four global display preferences.
 pub fn write_player_settings(device_root: &Path, ps: &PlayerSettings) -> Result<()> {
-    write_settings_files(device_root)?;
-    let dir = device_root.join("PIONEER");
-    // DEVSETTING: waveform colour (1 BLUE, 3 RGB, 4 3Band), key format (1 classic, 2
-    // alphanumeric) and current position (1 centre, 2 left), after nine fixed bytes and the
-    // overview type.
-    let color = [0x01, 0x03, 0x04][usize::from(ps.waveform_color.min(2))];
-    patch_setting(&dir.join("DEVSETTING.DAT"), &[(10, color), (12, if ps.key_alphanumeric { 2 } else { 1 }), (13, if ps.waveform_left { 2 } else { 1 })])?;
-    // MYSETTING2: waveform divisions (0x80 time scale, 0x81 phrase), the fifth byte.
-    patch_setting(&dir.join("MYSETTING2.DAT"), &[(4, if ps.divisions_phrase { 0x81 } else { 0x80 })])?;
-    Ok(())
+    let mut settings = crate::device_settings::DeviceSettings::load(device_root, None)?;
+    settings.apply_defaults(ps);
+    settings.write_dat(device_root)
 }
 
+/// Publish a library and carry forward history added by players.
 fn write_device(device_root: &Path, manifest: &mut DeviceManifest) -> Result<()> {
-    if !has_manifest(device_root) && device_root.join(PDB).exists() {
+    if (manifest.settings_only || !has_manifest(device_root)) && device_root.join(PDB).exists() {
         backup_rekordbox_databases(device_root)?;
     }
-    write_settings_files(device_root)?;
+    manifest.settings_only = false;
+    if manifest.settings.is_none() {
+        manifest.settings = crate::device_settings::DeviceSettings::load(device_root, None).ok();
+    }
     if let Some(h) = history_on_device(device_root) {
         manifest.history = h;
     }
@@ -648,10 +626,16 @@ fn write_device(device_root: &Path, manifest: &mut DeviceManifest) -> Result<()>
     let ext = build_ext_database(manifest);
     let pdb_dir = device_root.join("PIONEER/rekordbox");
     std::fs::create_dir_all(&pdb_dir)?;
-    write_atomic(&pdb_dir.join("export.pdb"), &db.to_bytes())?;
+    let mut pdb = db.to_bytes();
+    let menu = manifest.settings.as_ref().map(|s| s.menu.clone()).unwrap_or_default();
+    menu.patch(&mut pdb)?;
+    if let Some(settings) = &manifest.settings {
+        settings.write_dat(device_root)?;
+    }
+    write_atomic(&pdb_dir.join("export.pdb"), &pdb)?;
     write_atomic(&pdb_dir.join("exportExt.pdb"), &ext.to_bytes())?;
     // Newer players (CDJ-3000X, XDJ-AZ, OPUS-QUAD…) read this library instead of export.pdb.
-    let library = crate::onelib::build(&db, &ext)?;
+    let library = crate::onelib::build_with_menu(&db, &ext, &menu)?;
     crate::onelib::write(&pdb_dir.join("exportLibrary.db"), &library)?;
     crate::onelib::write(&pdb_dir.join("exportSyncCore.db"), &library)?;
     write_atomic(&device_root.join(MANIFEST), &serde_json::to_vec_pretty(manifest)?)?;

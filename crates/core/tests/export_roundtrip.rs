@@ -726,3 +726,76 @@ fn failed_device_write_keeps_audio_and_analysis() {
 fn rekordcraft_core_test_cue(bytes: &[u8]) -> rekordcrate::anlz::Cue {
     rekordcrate::anlz::Cue::read(&mut Cursor::new(bytes)).unwrap()
 }
+
+#[test]
+fn drive_preferences_survive_export_and_stay_local() {
+    use rekordcraft_core::device_settings::DeviceSettings;
+    use rekordcraft_core::export::PlayerSettings;
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::open(&tmp.path().join("lib")).unwrap();
+    let device = tmp.path().join("drive");
+    let req = ExportRequest {
+        player_settings: Some(PlayerSettings {
+            waveform_color: 0, waveform_left: true, key_alphanumeric: true, divisions_phrase: false,
+        }),
+        ..Default::default()
+    };
+    export_to_device(&lib, &device, &req, |_, _, _| {}).unwrap();
+    let mut s = DeviceSettings::load(&device, None).unwrap();
+    assert_eq!(s.value(0, 10), 1);
+    s.set(0, 10, 4);
+    s.menu.categories.push(1);
+    s.menu.sorts.swap(2, 3);
+    s.menu.column = Some(21);
+    s.menu.colors[2] = "Янтарный".into();
+    s.menu.name = "Test".into();
+    s.save(&device).unwrap();
+    read_rows(&pdb_of(&device));
+    export_to_device(&lib, &device, &req, |_, _, _| {}).unwrap();
+    read_rows(&pdb_of(&device));
+    assert_eq!(DeviceSettings::load(&device, None).unwrap(), s);
+    let db = rekordcraft_core::onelib::open(&device.join("PIONEER/rekordbox/exportLibrary.db")).unwrap();
+    let column: u16 = db.query_row("SELECT menuItem_id FROM sort WHERE isSelectedAsSubColumn=1", [], |row| row.get(0)).unwrap();
+    assert_eq!(column, 21);
+    let other = tmp.path().join("other");
+    export_to_device(&lib, &other, &req, |_, _, _| {}).unwrap();
+    assert_eq!(DeviceSettings::load(&other, None).unwrap().value(0, 10), 1);
+}
+
+#[test]
+fn saving_settings_does_not_adopt_or_hide_a_rekordbox_library() {
+    use rekordcraft_core::device_settings::DeviceSettings;
+    use rekordcraft_core::export::device_library;
+    let tmp = tempfile::tempdir().unwrap();
+    let (lib, device, _) = rekordbox_drive(tmp.path());
+    let before = device_library(&device);
+    let mut settings = DeviceSettings::load(&device, None).unwrap();
+    settings.menu.name = "Deck".into();
+    settings.menu.colors[3] = "Gold".into();
+    settings.save(&device).unwrap();
+    let edited = device_library(&device);
+    assert!(edited.settings_only);
+    assert!(!edited.tracks.is_empty());
+    assert_eq!(edited.tracks.len(), before.tracks.len());
+    assert_eq!(edited.playlists.len(), before.playlists.len());
+    let pdb = pdb_of(&device);
+    read_rows(&pdb);
+    export_to_device(&lib, &device, &ExportRequest::default(), |_, _, _| {}).unwrap();
+    assert!(!device_library(&device).settings_only);
+    assert_eq!(std::fs::read(backups(&device)[0].join("export.pdb")).unwrap(), pdb);
+}
+
+#[test]
+fn unknown_settings_file_does_not_stop_the_export() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::open(&tmp.path().join("lib")).unwrap();
+    let device = tmp.path().join("drive");
+    std::fs::create_dir_all(device.join("PIONEER")).unwrap();
+    // A shorter file than the ones we know, as another program might leave.
+    let odd = vec![7u8; 40];
+    std::fs::write(device.join("PIONEER/DEVSETTING.DAT"), &odd).unwrap();
+    let report = export_to_device(&lib, &device, &ExportRequest::default(), |_, _, _| {}).unwrap();
+    assert!(report.errors.iter().any(|e| e.contains("Device settings")));
+    assert_eq!(std::fs::read(device.join("PIONEER/DEVSETTING.DAT")).unwrap(), odd);
+    read_rows(&pdb_of(&device));
+}

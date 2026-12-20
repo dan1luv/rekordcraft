@@ -565,6 +565,22 @@ impl App {
                         ui.label(RichText::new("Written to the drive with the next export.").size(11.5).color(Color32::from_gray(0x90)));
                     });
                 });
+                card(ui, "Image On-Jog Display", |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("Import image file").clicked() {
+                            if let Some(path) = crate::device_settings::choose_image() {
+                                match crate::device_settings::import(&path) {
+                                    Ok(_) => st.jog_image_source = Some(path),
+                                    Err(error) => self.status = format!("Ошибка импорта. {error:#}"),
+                                }
+                            }
+                        }
+                        if ui.add_enabled(st.jog_image_source.is_some(), egui::Button::new("Delete image")).clicked() {
+                            st.jog_image_source = None;
+                        }
+                        ui.label(st.jog_image_source.as_deref().and_then(|p| p.file_name()).and_then(|n| n.to_str()).unwrap_or("No image"));
+                    });
+                });
             }
             1 => card(ui, "Category", |ui| {
                 ui.horizontal(|ui| {
@@ -798,6 +814,7 @@ impl App {
                 s.cdj_wave_color = d.cdj_wave_color;
                 s.cdj_wave_left = d.cdj_wave_left;
                 s.cdj_divisions_phrase = d.cdj_divisions_phrase;
+                s.jog_image_source = None;
             }
             (3, _) => {
                 s.remove_playlist_tracks = true;
