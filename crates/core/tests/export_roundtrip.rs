@@ -784,3 +784,18 @@ fn saving_settings_does_not_adopt_or_hide_a_rekordbox_library() {
     assert!(!device_library(&device).settings_only);
     assert_eq!(std::fs::read(backups(&device)[0].join("export.pdb")).unwrap(), pdb);
 }
+
+#[test]
+fn unknown_settings_file_does_not_stop_the_export() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::open(&tmp.path().join("lib")).unwrap();
+    let device = tmp.path().join("drive");
+    std::fs::create_dir_all(device.join("PIONEER")).unwrap();
+    // A shorter file than the ones we know, as another program might leave.
+    let odd = vec![7u8; 40];
+    std::fs::write(device.join("PIONEER/DEVSETTING.DAT"), &odd).unwrap();
+    let report = export_to_device(&lib, &device, &ExportRequest::default(), |_, _, _| {}).unwrap();
+    assert!(report.errors.iter().any(|e| e.contains("Device settings")));
+    assert_eq!(std::fs::read(device.join("PIONEER/DEVSETTING.DAT")).unwrap(), odd);
+    read_rows(&pdb_of(&device));
+}

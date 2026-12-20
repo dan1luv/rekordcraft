@@ -326,7 +326,16 @@ fn export_into(
     mut progress: impl FnMut(usize, usize, &str),
 ) -> Result<ExportReport> {
     std::fs::create_dir_all(device_root)?;
-    manifest.settings = Some(crate::device_settings::DeviceSettings::load(device_root, req.player_settings.as_ref())?);
+    // A settings file another program wrote in a shape we do not know is left alone; the
+    // export itself goes on.
+    let mut settings_warning = None;
+    manifest.settings = match crate::device_settings::DeviceSettings::load(device_root, req.player_settings.as_ref()) {
+        Ok(s) => Some(s),
+        Err(e) => {
+            settings_warning = Some(format!("Device settings left as they are: {e:#}"));
+            None
+        }
+    };
     manifest.my_tags = lib.my_tags.clone();
     manifest.camelot_keys = req.camelot_keys;
     let mut report = ExportReport::default();
@@ -435,6 +444,7 @@ fn export_into(
     };
     progress(total, total, "Writing export.pdb");
     write_device(device_root, &mut manifest)?;
+    report.errors.extend(settings_warning);
     report.device_tracks = manifest.tracks.len();
     progress(total, total, "Checking the drive");
     report.check = check_device(device_root, &manifest);
@@ -603,7 +613,7 @@ fn write_device(device_root: &Path, manifest: &mut DeviceManifest) -> Result<()>
     }
     manifest.settings_only = false;
     if manifest.settings.is_none() {
-        manifest.settings = Some(crate::device_settings::DeviceSettings::load(device_root, None)?);
+        manifest.settings = crate::device_settings::DeviceSettings::load(device_root, None).ok();
     }
     if let Some(h) = history_on_device(device_root) {
         manifest.history = h;
@@ -616,13 +626,15 @@ fn write_device(device_root: &Path, manifest: &mut DeviceManifest) -> Result<()>
     let pdb_dir = device_root.join("PIONEER/rekordbox");
     std::fs::create_dir_all(&pdb_dir)?;
     let mut pdb = db.to_bytes();
-    let settings = manifest.settings.as_ref().context("Missing device settings")?;
-    settings.menu.patch(&mut pdb)?;
-    settings.write_dat(device_root)?;
+    let menu = manifest.settings.as_ref().map(|s| s.menu.clone()).unwrap_or_default();
+    menu.patch(&mut pdb)?;
+    if let Some(settings) = &manifest.settings {
+        settings.write_dat(device_root)?;
+    }
     write_atomic(&pdb_dir.join("export.pdb"), &pdb)?;
     write_atomic(&pdb_dir.join("exportExt.pdb"), &ext.to_bytes())?;
     // Newer players (CDJ-3000X, XDJ-AZ, OPUS-QUAD…) read this library instead of export.pdb.
-    let library = crate::onelib::build_with_menu(&db, &ext, &settings.menu)?;
+    let library = crate::onelib::build_with_menu(&db, &ext, &menu)?;
     crate::onelib::write(&pdb_dir.join("exportLibrary.db"), &library)?;
     crate::onelib::write(&pdb_dir.join("exportSyncCore.db"), &library)?;
     write_atomic(&device_root.join(MANIFEST), &serde_json::to_vec_pretty(manifest)?)?;
