@@ -175,6 +175,15 @@ impl DeviceSettings {
         if root.join(PDB).try_exists()? {
             s.menu = Menu::read(&fs::read(root.join(PDB))?)?;
         }
+        // rekordbox 7 shows the name and background colour kept in the OneLibrary; the copy
+        // in export.pdb can differ from it.
+        let library = root.join(PDB).with_file_name("exportLibrary.db");
+        if library.is_file() {
+            if let Ok((name, color)) = crate::onelib::read_property(&library) {
+                s.menu.name = name;
+                s.menu.background = color;
+            }
+        }
         // A local Save updates DeviceSQL immediately, OneLibrary at next export.
         if new_drive {
             if let Ok(categories) = library_categories(root) {
@@ -294,6 +303,33 @@ impl DeviceSettings {
         self.save_unlocked(root)
     }
 
+    /// Put the name and background colour into the drive's OneLibrary files as well, where
+    /// rekordbox 7 reads them; their journals go, as they are folded into the new files.
+    fn library_changes(&self, root: &Path) -> Result<Vec<Change>> {
+        let mut changes = vec![];
+        for name in ["exportLibrary.db", "exportSyncCore.db"] {
+            let path = root.join(PDB).with_file_name(name);
+            if !path.is_file() {
+                continue;
+            }
+            if crate::onelib::read_property(&path)? == (self.menu.name.clone(), self.menu.background) {
+                continue;
+            }
+            let bytes = crate::onelib::with_property(&path, &self.menu.name, self.menu.background)?;
+            // The old journal goes first, or it could be replayed onto the new file.
+            for ext in ["-wal", "-shm"] {
+                let mut j = path.clone().into_os_string();
+                j.push(ext);
+                let j = PathBuf::from(j);
+                if j.exists() {
+                    changes.push((j, None));
+                }
+            }
+            changes.push((path, Some(bytes)));
+        }
+        Ok(changes)
+    }
+
     fn save_unlocked(&self, root: &Path) -> Result<()> {
         ensure!(root.is_dir(), "Device unavailable");
         let mut changes = self.changes(root, None)?;
@@ -317,6 +353,7 @@ impl DeviceSettings {
                 changes.push((path, Some(pdb)));
             }
         }
+        changes.extend(self.library_changes(root)?);
         let path = root.join(jog::PATH);
         if let Some(bytes) = &self.image {
             jog::validate(bytes)?;
@@ -440,6 +477,31 @@ mod tests {
         s.save(root).unwrap();
         assert_eq!(DeviceSettings::load(root, None).unwrap(), s);
         assert_eq!(fs::read(path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn background_and_name_follow_the_one_library() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let db = crate::pdb::Database::default();
+        let pdb = root.join(PDB);
+        fs::create_dir_all(pdb.parent().unwrap()).unwrap();
+        // export.pdb says Purple, the OneLibrary (what rekordbox 7 shows) says Pink.
+        let stale = Menu { background: 8, ..Default::default() };
+        let mut bytes = db.to_bytes();
+        stale.patch(&mut bytes).unwrap();
+        fs::write(&pdb, &bytes).unwrap();
+        let shown = Menu { background: 1, name: "USB".into(), ..Default::default() };
+        let library = pdb.with_file_name("exportLibrary.db");
+        fs::write(&library, crate::onelib::build_with_menu(&db, &Default::default(), &shown).unwrap()).unwrap();
+        let mut s = DeviceSettings::load(root, None).unwrap();
+        assert_eq!((s.menu.background, s.menu.name.as_str()), (1, "USB"));
+        let original = s.clone();
+        s.menu.background = 4;
+        s.save_edit(root, &original).unwrap();
+        assert_eq!(crate::onelib::read_property(&library).unwrap(), ("USB".into(), 4));
+        assert_eq!(Menu::read(&fs::read(&pdb).unwrap()).unwrap().background, 4);
+        assert_eq!(DeviceSettings::load(root, None).unwrap().menu.background, 4);
     }
 
     #[test]

@@ -234,6 +234,44 @@ pub fn write(path: &Path, bytes: &[u8]) -> Result<()> {
     crate::durable::write(path, bytes).with_context(|| format!("write {}", path.display()))
 }
 
+/// Copy a device library and its journal from the drive into `dir`: even a read-only
+/// connection may leave a `-shm` file beside a WAL database, and the drive stays untouched.
+fn snapshot(path: &Path, dir: &Path) -> Result<std::path::PathBuf> {
+    let copy = dir.join("exportLibrary.db");
+    std::fs::copy(path, &copy).with_context(|| format!("copy {}", path.display()))?;
+    let mut wal = path.as_os_str().to_owned();
+    wal.push("-wal");
+    let wal = std::path::PathBuf::from(wal);
+    if wal.is_file() {
+        std::fs::copy(&wal, dir.join("exportLibrary.db-wal"))?;
+    }
+    Ok(copy)
+}
+
+/// The device name and background colour (0 default, 1..8 Pink..Purple) of a device library:
+/// what rekordbox 7 shows as the drive's name and «Цвет фона».
+pub(crate) fn read_property(path: &Path) -> Result<(String, u8)> {
+    let dir = tempfile::tempdir()?;
+    let c = open(&snapshot(path, dir.path())?)?;
+    let (name, color): (Option<String>, Option<i64>) =
+        c.query_row("select deviceName, backGroundColorType from property", [], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    Ok((name.unwrap_or_default(), u8::try_from(color.unwrap_or(0)).ok().filter(|c| *c <= 8).unwrap_or(0)))
+}
+
+/// The bytes of the device library at `path` with a new name and background colour, its
+/// journal folded in. Worked on a local copy, as SQLite cannot work on the drive itself.
+pub(crate) fn with_property(path: &Path, name: &str, color: u8) -> Result<Vec<u8>> {
+    let dir = tempfile::tempdir()?;
+    let copy = snapshot(path, dir.path())?;
+    {
+        let c = Connection::open(&copy)?;
+        c.pragma_update(None, "key", KEY)?;
+        c.execute("update property set deviceName = ?1, backGroundColorType = ?2", params![name, color])?;
+        c.query_row("pragma wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+    }
+    Ok(std::fs::read(&copy)?)
+}
+
 /// Open a device library for reading (tests and the export check).
 pub fn open(path: &Path) -> Result<Connection> {
     let c = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
