@@ -42,12 +42,13 @@ impl App {
         self.devices_cache.entry(root.to_path_buf()).or_insert_with(|| {
             let manifest = rekordcraft_core::export::device_library(root);
             let pdb = root.join("PIONEER/rekordbox/export.pdb");
-            let ours = root.join("PIONEER/rekordcraft.json").exists() || root.join(rekordcraft_core::export::OLD_MANIFEST).exists();
+            let ours = !manifest.settings_only && (root.join("PIONEER/rekordcraft.json").exists() || root.join(rekordcraft_core::export::OLD_MANIFEST).exists());
             DeviceCache {
                 root: root.to_path_buf(),
                 manifest,
                 space: crate::platform::disk_space(root),
                 has_db: pdb.exists() && !ours,
+                settings_editor: None,
                 node: DevNode::All,
                 sort: None,
                 cursor: None,
@@ -61,6 +62,7 @@ impl App {
     pub(crate) fn device_rows(dev: &DeviceCache, node: DevNode) -> Vec<usize> {
         let m = &dev.manifest;
         match node {
+            DevNode::Settings => Vec::new(),
             DevNode::All => (0..m.tracks.len()).collect(),
             DevNode::Playlist(i) => m
                 .playlists
@@ -83,6 +85,7 @@ impl App {
     /// The node's name for the list header.
     fn device_node_title(dev: &DeviceCache, node: DevNode) -> String {
         match node {
+            DevNode::Settings => "Настройки устройства".into(),
             DevNode::All => "All Tracks".into(),
             DevNode::Playlist(i) => dev.manifest.playlists.get(i).map(|p| p.name.clone()).unwrap_or_default(),
             DevNode::History(i) => dev.history.get(i).map(|h| h.0.clone()).unwrap_or_default(),
@@ -93,6 +96,10 @@ impl App {
     pub fn device_view(&mut self, ui: &mut egui::Ui, root: PathBuf) {
         let name = device_name(&root);
         let busy = self.jobs.busy();
+        if self.device_cache(&root).node == DevNode::Settings {
+            self.device_settings(ui, &root, busy);
+            return;
+        }
         let mut eject = false;
         let mut refresh = false;
         let mut actions: Vec<DevAction> = Vec::new();

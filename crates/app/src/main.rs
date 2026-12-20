@@ -10,6 +10,7 @@ mod browser;
 mod controllers;
 mod deck;
 mod device;
+mod device_settings;
 mod diag;
 mod filters;
 mod preferences;
@@ -710,6 +711,7 @@ pub struct DragDriveTrack {
 pub struct DragNode(pub u32);
 
 pub struct DeviceCache {
+    settings_editor: Option<anyhow::Result<device_settings::Editor>>,
     pub root: PathBuf,
     pub manifest: DeviceManifest,
     pub space: Option<(u64, u64)>,
@@ -728,6 +730,7 @@ pub struct DeviceCache {
 /// A node under a drive in the Devices tree, as in rekordbox.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum DevNode {
+    Settings,
     #[default]
     All,
     /// Index into the manifest's playlists.

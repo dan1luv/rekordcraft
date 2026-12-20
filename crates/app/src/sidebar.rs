@@ -1011,7 +1011,7 @@ impl App {
             let open = ui.ctx().data_mut(|x| *x.get_persisted_mut_or(open_key, true));
 
             // The drive's row: ▼ drive icon, name, then ⊖ to eject on the right.
-            let r = tree_row_ex(ui, 0, Some(open), &format!("     {name}"), None, false, Sense::click());
+            let r = tree_row_ex(ui, 0, Some(open), &format!("     {name}"), None, here && node == DevNode::Settings, Sense::click());
             draw_drive(ui.painter(), egui::pos2(r.rect.left() + 21.0, r.rect.center().y), theme::TEXT);
             let ej = egui::Rect::from_center_size(egui::pos2(r.rect.right() - 13.0, r.rect.center().y), egui::vec2(14.0, 14.0));
             let ej_resp = ui.interact(ej, ui.scope_id().with(("eject", &d)), Sense::click());
@@ -1025,7 +1025,12 @@ impl App {
             if ej_resp.on_hover_text(tip).clicked() && !busy {
                 actions.push(Action::Eject(d.clone()));
             } else if r.clicked() {
-                ui.ctx().data_mut(|x| x.insert_persisted(open_key, !open));
+                if r.interact_pointer_pos().is_some_and(|p| p.x < r.rect.left() + 16.0) {
+                    ui.ctx().data_mut(|x| x.insert_persisted(open_key, !open));
+                } else {
+                    actions.push(Action::DeviceNode(d.clone(), DevNode::Settings));
+                    ui.ctx().data_mut(|x| x.insert_persisted(open_key, true));
+                }
             }
             self.mark_cursor(ui, &r, TreeItem::DevToggle(k, open_key));
             drop_export(ui, &r, &d, actions);
