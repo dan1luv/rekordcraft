@@ -376,7 +376,7 @@ fn playlist_entry_row(entry_index: u32, track_id: u32, playlist_id: u32) -> Vec<
 
 /// The player's browse categories. Names are wrapped in U+FFFA / U+FFFB and always stored as
 /// UTF-16.
-const COLUMNS: [(u16, u16, &str); 27] = [
+pub(crate) const COLUMNS: [(u16, u16, &str); 27] = [
     (1, 0x80, "GENRE"),
     (2, 0x81, "ARTIST"),
     (3, 0x82, "ALBUM"),
@@ -415,7 +415,7 @@ fn column_row(id: u16, code: u16, name: &str) -> Vec<u8> {
 }
 
 /// Default browse-menu layout (table 17): four u16 per row.
-const MENU17: [[u16; 4]; 22] = [
+pub(crate) const MENU17: [[u16; 4]; 22] = [
     [1, 1, 0x163, 0],
     [5, 6, 0x105, 0],
     [6, 7, 0x163, 0],
@@ -441,7 +441,7 @@ const MENU17: [[u16; 4]; 22] = [
 ];
 
 /// Default sort/info-column layout (table 18): four u16 per row.
-const MENU18: [[u16; 4]; 17] = [
+pub(crate) const MENU18: [[u16; 4]; 17] = [
     [1, 6, 1, 0],
     [21, 7, 1, 0],
     [14, 8, 1, 0],

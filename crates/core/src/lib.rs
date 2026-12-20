@@ -7,6 +7,7 @@ pub mod beat;
 pub mod durable;
 pub mod anlz;
 pub mod artwork;
+pub mod device_settings;
 pub mod export;
 pub mod key;
 pub mod library;
