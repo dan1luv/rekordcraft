@@ -2179,7 +2179,10 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
 
         let now = ctx.input(|i| i.time);
-        if now - self.last_device_scan > 3.0 {
+        // While an export or sync writes to a drive, the drives are not looked at (a busy USB
+        // drive can hold file-system calls, and with them the window) and rekordbox's library
+        // is not checked; both carry on when it is done.
+        if now - self.last_device_scan > 3.0 && !self.jobs.writing_drive() {
             self.last_device_scan = now;
             let t0 = std::time::Instant::now();
             self.rescan_devices();
