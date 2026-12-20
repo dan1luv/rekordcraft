@@ -326,6 +326,7 @@ fn export_into(
     mut progress: impl FnMut(usize, usize, &str),
 ) -> Result<ExportReport> {
     std::fs::create_dir_all(device_root)?;
+    let _lock = crate::device_settings::write_lock();
     // A settings file another program wrote in a shape we do not know is left alone; the
     // export itself goes on.
     let mut settings_warning = None;

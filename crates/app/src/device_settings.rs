@@ -32,7 +32,14 @@ pub(crate) struct Editor {
     texture: Option<egui::TextureHandle>,
     source: Option<std::path::PathBuf>,
     message: String,
+    /// When the first edit not yet written was made; edits close together are written once.
+    dirty_since: Option<std::time::Instant>,
+    /// A write running on its own thread: the settings it writes and its outcome.
+    saving: Option<(DeviceSettings, std::sync::mpsc::Receiver<anyhow::Result<()>>)>,
 }
+
+/// How long edits are gathered before they go to the drive (typing a name, quick clicks).
+const SAVE_DELAY: std::time::Duration = std::time::Duration::from_millis(if cfg!(test) { 0 } else { 400 });
 
 impl App {
     pub(crate) fn device_settings(&mut self, ui: &mut Ui, root: &Path, busy: bool) {
@@ -142,20 +149,52 @@ impl Editor {
                 });
         });
         ui.advance_cursor_after_rect(rect);
-        if !busy && self.settings != self.original {
-            match self.settings.save_edit(root, &self.original) {
-                Ok(()) => {
-                    self.original.clone_from(&self.settings);
+        self.save_in_background(ui.ctx(), root, busy);
+    }
+
+    /// Writing to a USB drive flushes every file to the device and can take seconds, so it
+    /// runs on its own thread; the editor stays usable meanwhile.
+    fn save_in_background(&mut self, ctx: &egui::Context, root: &Path, busy: bool) {
+        if let Some((written, rx)) = &self.saving {
+            match rx.try_recv() {
+                Ok(Ok(())) => {
+                    self.original = written.clone();
                     self.message.clear();
+                    self.saving = None;
                 }
-                Err(e) => {
+                Ok(Err(e)) => {
                     self.settings.clone_from(&self.original);
                     self.texture = None;
                     self.message = format!("Изменение не сохранено. {e:#}");
+                    self.saving = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(50));
+                    return;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.saving = None;
                 }
             }
-            ui.ctx().request_repaint();
         }
+        if busy || self.settings == self.original {
+            self.dirty_since = None;
+            return;
+        }
+        let since = *self.dirty_since.get_or_insert_with(std::time::Instant::now);
+        if since.elapsed() < SAVE_DELAY {
+            ctx.request_repaint_after(SAVE_DELAY - since.elapsed());
+            return;
+        }
+        self.dirty_since = None;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (settings, previous, root, ctx2) = (self.settings.clone(), self.original.clone(), root.to_path_buf(), ctx.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(settings.save_edit(&root, &previous));
+            ctx2.request_repaint();
+        });
+        self.saving = Some((self.settings.clone(), rx));
+        ctx.request_repaint_after(std::time::Duration::from_millis(50));
     }
 
     fn basic(&mut self, ui: &mut Ui, space: Option<(u64, u64)>) {
@@ -795,7 +834,11 @@ fn six_tabs_save_edits_immediately_but_navigation_does_not_write() {
                 },
             ]);
         }
-        texts = frame(vec![]);
+        // Let the write on its own thread finish and be taken in.
+        for _ in 0..30 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            texts = frame(vec![]);
+        }
         texts.clone()
     };
     for (tab, expected) in TABS.into_iter().zip([

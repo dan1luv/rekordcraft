@@ -270,11 +270,12 @@ impl DeviceSettings {
     /// On a populated device a player adjustment must not rewrite the browse
     /// menu (OneLibrary and DeviceSQL can legitimately have different lists).
     pub fn save_edit(&self, root: &Path, previous: &Self) -> Result<()> {
+        let _lock = write_lock();
         if self.menu != previous.menu
             || self.image != previous.image
             || !root.join(PDB).try_exists()?
         {
-            return self.save(root);
+            return self.save_unlocked(root);
         }
         let mut changes = self.changes(root, Some(previous))?;
         // A drive without saved settings will import the DAT values on export.
@@ -289,6 +290,11 @@ impl DeviceSettings {
     }
 
     pub fn save(&self, root: &Path) -> Result<()> {
+        let _lock = write_lock();
+        self.save_unlocked(root)
+    }
+
+    fn save_unlocked(&self, root: &Path) -> Result<()> {
         ensure!(root.is_dir(), "Device unavailable");
         let mut changes = self.changes(root, None)?;
         let mut m = DeviceManifest::read(root)?.unwrap_or_else(|| DeviceManifest {
@@ -331,6 +337,13 @@ impl DeviceSettings {
         changes.push((root.join(MANIFEST), Some(serde_json::to_vec_pretty(&m)?)));
         publish(root, changes)
     }
+}
+
+/// Settings are saved on their own thread while an export may start: the two take turns, so
+/// neither writes the manifest over the other's.
+pub(crate) fn write_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 // Stage and flush all replacements first. Keep backups on the same
