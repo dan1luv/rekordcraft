@@ -19,7 +19,7 @@
   <b>English</b> · <a href="README.ru.md">Русский</a>
 </p>
 
-![rekordcraft: the deck with the colour waveform above the track list](docs/screenshots/main.png)
+![rekordcraft: the deck with the colour waveform above the track list, with the Related Tracks panel on the right](docs/screenshots/main.png)
 
 > [!WARNING]
 > **Pre-release.** Exports match rekordbox's byte for byte and read back with an independent parser, but have **not yet been played on a real CDJ/XDJ**. Use a spare drive for now.
@@ -27,19 +27,23 @@
 ## What it does
 
 - **Builds a library** from your files (mp3, m4a/aac, flac, wav, aiff) or from a rekordbox collection (xml): tags, artwork, playlists and folders, My Tag, ratings, colours.
+- **Shares one library with rekordbox** (new in 0.11–0.12): shows rekordbox's own collection (master.db) without an XML export, and writes changes back to it while rekordbox is closed: ratings, colours, comments, tags and My Tags, cues, beat grids and the playlist tree. A backup of master.db is made before the first write.
+- **A browser like rekordbox's**: click a field of the selected track to edit it (BPM too), and side panels on the right for My Tag, Related Tracks (BPM + KEY) and track Information.
 - **Analyses tracks** on all cores: BPM and beat grid (the BPM agrees with rekordbox's on 91 % of 120 test tracks), key (Classic or Camelot), RGB / 3-band / blue waveforms and phrases (Intro, Up, Chorus …).
 - **Plays them** in a deck laid out like rekordbox's: hot cues A–H, memory cues, loops, quantize, beat jump, CDJ-style CUE, vinyl-style scrubbing, a 2 PLAYER layout with BEAT SYNC.
 - **Edits grids and phrases**: GRID EDIT and PHRASE EDIT as in rekordbox, tempo changes included.
 - **Performance mode** (new in 0.9, early): two or four decks laid out like rekordbox's, a mixer with EQ, filter, headphones and crossfader, SYNC, keylock, slip, hot cue / loop / beat jump / key shift / PAD FX / slicer pads, Sound Color FX and beat FX, a 16-slot sampler with a sequencer, and recording the mix to WAV.
 - **DJ controllers**: runs [Mixxx](https://mixxx.org)'s own MIDI and HID mappings unchanged, so the controllers Mixxx supports work here too (about 160 mappings). A controller is picked up when it is plugged in; see [docs/controllers.md](docs/controllers.md) (in Russian). Without a controller, Mixxx's default keyboard mapping drives the decks.
-- **Exports to USB** in the players' own format: `export.pdb`, `exportExt.pdb` and the ANLZ files with grids, waveforms, cues, loops and phrases, plus your DJ System settings. Exporting again adds to the drive; Sync brings the drive in line with your playlists. A drive rekordbox prepared keeps its library.
+- **Exports to USB** in the players' own format: `export.pdb`, `exportExt.pdb` and the ANLZ files with grids, waveforms, cues, loops and phrases, plus your DJ System settings. Exporting again adds to the drive; Sync brings the drive in line with your playlists. A drive rekordbox prepared keeps its library. Each drive has its own settings, in the same six tabs as rekordbox (background colour, waveform, key format, jog image, browse categories and sorting, colour names, player and mixer settings); they are written straight to the drive and kept by later exports.
 - **Keeps the library tidy**: missing files and auto relocate, duplicates, daily backups, history from the players.
 
 Every feature in detail: **[docs/FEATURES.md](docs/FEATURES.md)**.
 
 ## Screenshots
 
-<p align="center"><img src="docs/screenshots/two-player.png" alt="2 PLAYER: two decks over one shared waveform"><br><sub>2 PLAYER: two decks over one shared waveform</sub></p>
+<p align="center"><img src="docs/screenshots/performance.png" alt="Performance mode: two decks, the mixer and FX above the browser"><br><sub>Performance mode: two decks, the mixer and FX above the browser</sub></p>
+
+<p align="center"><img src="docs/screenshots/device-settings.png" alt="A USB drive's settings, in the same tabs as rekordbox"><br><sub>A USB drive's settings, in the same tabs as rekordbox</sub></p>
 
 <p align="center"><img src="docs/screenshots/deck-grid.png" alt="GRID EDIT and PHRASE EDIT under the deck"><br><sub>GRID EDIT and PHRASE EDIT under the deck</sub></p>
 
@@ -76,7 +80,7 @@ The Windows build is cross-compiled with mingw-w64 and has been checked on a Win
 
 - **Test on a spare drive first** (see the warning above).
 - **Export writes into the drive's `PIONEER` folder.** On a drive rekordcraft exported before, it adds to what is there. On a drive that holds a rekordbox library, it **keeps that library** and adds rekordcraft's tracks to it. Before the first write it copies rekordbox's databases to `PIONEER/rekordbox/backup-<time>/`. A few fields of rekordbox's tracks are not carried over (My Tag, mix name, release date, play count), and rekordbox may no longer treat the drive as its own, so copy the `PIONEER` folder somewhere first if the library matters to you.
-- Preferences › DJ System (waveform colour and position, divisions) and the key notation go to the drive with every export.
+- Preferences › DJ System (waveform colour and position, divisions) and the key notation are the defaults for a new drive. After that, each drive keeps its own settings: select the drive under Devices to change them.
 
 ## Status
 
