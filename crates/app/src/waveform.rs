@@ -600,7 +600,7 @@ pub fn overview(
     let means = a.band_means();
     for i in 0..cols {
         let c = &a.color_preview[i * 6..i * 6 + 6];
-        let h = f32::from(c[1]) / 255.0 * half;
+        let h = f32::from(Analysis::preview_level(c)) / 255.0 * half;
         let [r, g, b] = Analysis::preview_color(c, means);
         let mut color = Color32::from_rgb(r, g, b);
         let x = rect.left() + i as f32 * w;
