@@ -214,11 +214,18 @@ impl Analysis {
         self.set_sections(&secs);
     }
 
+    /// The level of one colour-preview (PWV4) column, 0–255: its upper peak plus the size of
+    /// its lower one. The lower peak is signed, so a quiet column has it close to 0xff; read
+    /// unsigned, quiet would look loud.
+    pub fn preview_level(c: &[u8]) -> u8 {
+        (u16::from(c[0]) + u16::from((c[1] as i8).unsigned_abs())).min(255) as u8
+    }
+
     /// Mean low, mid and high energy of the colour preview, for normalising its colours.
     pub fn band_means(&self) -> [f32; 3] {
         let mut m = [0f32; 3];
         let mut n = 0f32;
-        for c in self.color_preview.as_chunks::<6>().0.iter().filter(|c| c[1] > 8) {
+        for c in self.color_preview.as_chunks::<6>().0.iter().filter(|c| Self::preview_level(&c[..]) > 8) {
             for k in 0..3 {
                 m[k] += f32::from(c[3 + k]);
             }
@@ -261,7 +268,7 @@ impl Analysis {
             let mut sum = [0u32; 4];
             let mut shades = [[0.0; 4]; THUMB_SHADES];
             for c in self.color_preview[a * 6..b * 6].as_chunks::<6>().0 {
-                let span = u32::from(c[0]) + u32::from((c[1] as i8).unsigned_abs());
+                let span = u32::from(Self::preview_level(c));
                 // Emphasise the bass envelope while retaining treble-only attacks.
                 sum[0] += (span + 4 * u32::from(c[2])) / 3;
                 // Rasterise each PWV4 sample before shrinking it horizontally.
@@ -910,6 +917,16 @@ fn merge(cols: &[Frame]) -> Frame {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn preview_level_reads_the_lower_peak_signed() {
+        // Quiet: tiny peaks either side of zero. Loud: large ones.
+        assert!(Analysis::preview_level(&[2, 0xfe, 0, 0, 0, 0]) < 8);
+        assert!(Analysis::preview_level(&[120, 0x88, 0, 0, 0, 0]) > 200);
+        // Silence does not count towards the band means; a loud column does.
+        let a = Analysis { color_preview: vec![2, 0xfe, 0, 200, 0, 0, 120, 0x88, 0, 40, 40, 40], ..Default::default() };
+        assert_eq!(a.band_means(), [40.0, 40.0, 40.0]);
+    }
 
     #[test]
     fn list_thumb_distinguishes_transients_from_equal_mean_levels() {
