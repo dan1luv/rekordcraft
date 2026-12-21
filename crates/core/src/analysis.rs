@@ -84,7 +84,9 @@ pub const WAVE: u8 = 3;
 /// Columns of [`Analysis::list_thumb`].
 pub const THUMB_COLS: usize = 200;
 /// Bytes per column of [`Analysis::list_thumb`].
-pub const THUMB_STRIDE: usize = 9;
+pub const THUMB_STRIDE: usize = 9 + 4 * THUMB_SHADES;
+/// Samples from the centre to one edge of the mirrored RGB preview.
+pub const THUMB_SHADES: usize = 6;
 
 impl Analysis {
     /// The grid's tempo as rekordbox shows it: the tempo stored with the beats (the most
@@ -236,9 +238,9 @@ impl Analysis {
     }
 
     /// A small waveform for track lists, in every colour mode: [`THUMB_COLS`] columns ×
-    /// `height, low, mid, high` (RGB: each band against its track-wide mean, ×100), `height, whiteness` (BLUE, from `preview`, height 0–31,
+    /// `height, low, mid, high` (RGB: mean PWV4 band peaks), `height, whiteness` (BLUE, from `preview`, height 0–31,
     /// whiteness 0–7) and `low, mid, high` (3Band, 0–255 against the loudest; all zero when
-    /// the analysis has no 3-band data).
+    /// the analysis has no 3-band data), followed by the premultiplied RGBA profile.
     pub fn list_thumb(&self) -> Vec<u8> {
         const N: usize = THUMB_COLS;
         let cols = self.color_preview.len() / 6;
@@ -246,27 +248,45 @@ impl Analysis {
             return Vec::new();
         }
         let range = |i: usize, cols: usize| (i * cols / N, ((i + 1) * cols / N).max(i * cols / N + 1).min(cols));
-        let means = self.band_means();
         let tb = &self.three_band_preview;
         let tb_cols = tb.len() / 3;
         let tb_top = f32::from(tb.iter().copied().max().unwrap_or(0)).max(1.0);
+        let band_peak = |c: &[u8; 6]| c[3].max(c[4]).max(c[5]);
+        let peak = self.color_preview.as_chunks::<6>().0.iter().map(band_peak).max().unwrap_or(0).max(1);
         let mut out = Vec::with_capacity(N * THUMB_STRIDE);
         for i in 0..N {
             let (a, b) = range(i, cols);
-            // The span's mean height: its loudest column alone makes every loud stretch a flat
-            // full-height block.
-            let mut hs = 0f32;
-            let mut sum = [0f32; 6];
+            // PWV4 starts with signed upper and lower peaks. A quiet negative
+            // peak is close to 0xff. Reading it unsigned reverses the dynamics.
+            let mut sum = [0u32; 4];
+            let mut shades = [[0.0; 4]; THUMB_SHADES];
             for c in self.color_preview[a * 6..b * 6].as_chunks::<6>().0 {
-                hs += f32::from(c[1]);
-                for k in 3..6 {
-                    sum[k] += f32::from(c[k]);
+                let span = u32::from(c[0]) + u32::from((c[1] as i8).unsigned_abs());
+                // Emphasise the bass envelope while retaining treble-only attacks.
+                sum[0] += (span + 4 * u32::from(c[2])) / 3;
+                // Rasterise each PWV4 sample before shrinking it horizontally.
+                // Brief transients then leave faint edges instead of collapsing
+                // to the same solid shape as a sustained, quieter passage.
+                let level = f32::from(band_peak(c));
+                let height = 0.7 + (THUMB_SHADES as f32 - 0.2) * level / f32::from(peak);
+                let rgb = if level < 2.0 {
+                    [105.0; 3]
+                } else {
+                    [c[3], c[4], c[5]].map(|v| 20.0 + 230.0 * f32::from(v) / level)
+                };
+                for (j, shade) in shades.iter_mut().enumerate() {
+                    let coverage = (height - j as f32).clamp(0.0, 1.0);
+                    let intensity = coverage * (1.0 - 0.52 * j as f32 / height);
+                    for k in 0..3 {
+                        shade[k] += intensity * rgb[k];
+                    }
+                    shade[3] += intensity * 255.0;
+                }
+                for k in 1..4 {
+                    sum[k] += u32::from(c[k + 2]);
                 }
             }
-            let n = (b - a) as f32;
-            let h = (hs / n).round() as u8;
-            let rel = |k: usize| (sum[3 + k] / n / means[k] * 100.0).min(255.0) as u8;
-            out.extend_from_slice(&[h, rel(0), rel(1), rel(2)]);
+            out.extend(sum.map(|v| (v / (b - a) as u32).min(255) as u8));
             // BLUE: the tallest column of the mono preview, and its mean whiteness.
             let (mut bh, mut white, mut wn) = (0u8, 0f32, 0f32);
             if !self.preview.is_empty() {
@@ -289,6 +309,7 @@ impl Analysis {
                 }
             }
             out.extend_from_slice(&band);
+            out.extend(shades.into_iter().flatten().map(|v| (v / (b - a) as f32).round() as u8));
         }
         out
     }
@@ -889,6 +910,36 @@ fn merge(cols: &[Frame]) -> Frame {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn list_thumb_distinguishes_transients_from_equal_mean_levels() {
+        let thumb = |pulses: [u8; 2]| {
+            let mut a = Analysis::default();
+            for level in pulses.repeat(THUMB_COLS) {
+                a.color_preview.extend([level, 0u8.wrapping_sub(level), level, level, 0, 0]);
+            }
+            // Same reference peak and identical mean level in the first column.
+            a.color_preview[12..18].copy_from_slice(&[120, 136, 120, 120, 0, 0]);
+            a.list_thumb()
+        };
+        let constant = thumb([60, 60]);
+        let transient = thumb([0, 120]);
+        assert_eq!(&constant[..9], &transient[..9]);
+        assert!(transient[THUMB_STRIDE - 1] > constant[THUMB_STRIDE - 1]);
+        assert!(transient[16] < constant[16]);
+    }
+
+    #[test]
+    fn list_thumb_tracks_signed_peaks_and_preserves_band_balance() {
+        let thumb = |col: [u8; 6]| Analysis { color_preview: col.repeat(THUMB_COLS), ..Default::default() }.list_thumb();
+        let mut a = Analysis { color_preview: vec![8, 248, 5, 5, 3, 1, 120, 128, 100, 100, 30, 20], ..Default::default() };
+        let t = a.list_thumb();
+        assert!(t[0] < t[t.len() - THUMB_STRIDE] / 4);
+        a.color_preview = vec![0; 6];
+        assert_eq!(a.list_thumb()[0], 0);
+        let red = thumb([120, 136, 100, 100, 30, 20]);
+        assert!(red[1] > red[2] && red[2] > red[3]);
+    }
 
     /// A 4-on-the-floor click track at a known tempo.
     pub(crate) fn click_track(bpm: f32, seconds: f32, sr: u32) -> Vec<f32> {

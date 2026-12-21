@@ -17,8 +17,8 @@ pub struct Thumbs {
 }
 
 fn thumb_path(root: &std::path::Path, id: u32) -> PathBuf {
-    // The extension carries the thumbnail's version: 6 is 200 columns with mean heights.
-    root.join("analysis").join(format!("{id}.thumb6"))
+    // The extension carries the thumbnail's version: 8 includes the RGB intensity profile.
+    root.join("analysis").join(format!("{id}.thumb8"))
 }
 
 impl Thumbs {

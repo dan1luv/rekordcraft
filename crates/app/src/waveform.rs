@@ -387,40 +387,51 @@ pub fn list_thumb(p: &egui::Painter, r: Rect, t: &[u8], color: WaveColor) {
         }
         return;
     }
-    let cols: Vec<&[u8; THUMB_STRIDE]> = cols.collect();
-    let blue = color == WaveColor::Blue && has_blue;
-    // RGB as rekordbox's list draws it: a mirrored column per step, each in its own colour
-    // (no blending along the track), thin where the track is quiet.
-    if !blue {
-        for (i, c) in cols.iter().enumerate() {
-            let rel = [c[1], c[2], c[3]].map(|v| (f32::from(v) / 100.0).powi(4));
-            let h = crate::wave::height(f32::from(c[0]), 255.0).powf(1.6) * half * 0.92;
-            if h < 0.4 {
-                continue;
+    if color != WaveColor::Blue || !has_blue {
+        use rekordcraft_core::analysis::THUMB_SHADES;
+        // Interpolate at fixed vertical positions so adjacent columns can
+        // blend without stretching one another's edges across a quiet gap.
+        const ROWS: u32 = 2 * THUMB_SHADES as u32 + 3;
+        let samples = t.as_chunks::<THUMB_STRIDE>().0;
+        let mut mesh = egui::Mesh::default();
+        mesh.reserve_vertices(samples.len() * ROWS as usize);
+        mesh.reserve_triangles(samples.len() * 2 * (ROWS as usize - 1));
+        for (i, c) in cols.enumerate() {
+            let x = r.left() + (i as f32 + 0.5) * w;
+            let prev = samples[i.saturating_sub(1)];
+            let next = samples[(i + 1).min(samples.len() - 1)];
+            let smooth = |k: usize| (f32::from(prev[k]) + 4.0 * f32::from(c[k]) + f32::from(next[k])) / 6.0;
+            let start = mesh.vertices.len() as u32;
+            let shades: [_; THUMB_SHADES] = std::array::from_fn(|j| {
+                let [r, g, b, a] = std::array::from_fn(|k| smooth(9 + j * 4 + k).round() as u8);
+                Color32::from_rgba_premultiplied(r, g, b, a)
+            });
+            let edge = THUMB_SHADES as i32;
+            for row in -edge - 1..=edge + 1 {
+                let d = row.unsigned_abs() as usize;
+                let shade = shades.get(d.saturating_sub(1)).copied().unwrap_or(Color32::TRANSPARENT);
+                let dy = (d as f32 - 0.5).clamp(0.0, THUMB_SHADES as f32);
+                let scale = half / (THUMB_SHADES as f32 + 0.5);
+                mesh.colored_vertex(Pos2::new(x, mid + row.signum() as f32 * dy * scale), shade);
             }
-            let x = r.left() + i as f32 * w;
-            p.rect_filled(Rect::from_min_max(Pos2::new(x, mid - h), Pos2::new(x + w + 0.3, mid + h)), 0.0, overview_mix(WaveColor::Rgb, rel));
+            if start > 0 {
+                for j in start..start + ROWS - 1 {
+                    mesh.add_triangle(j - ROWS, j - ROWS + 1, j);
+                    mesh.add_triangle(j - ROWS + 1, j, j + 1);
+                }
+            }
         }
+        p.add(egui::Shape::mesh(mesh));
         return;
     }
     // BLUE: one smooth mirrored outline, the colour of each point taken over its neighbours.
+    let cols: Vec<_> = cols.collect();
     let n = cols.len();
     let pts = (0..n).map(|i| {
         let (a, b) = (i.saturating_sub(1), (i + 2).min(n));
-        let k = (b - a) as f32;
-        let (h, col) = if blue {
-            let white = cols[a..b].iter().map(|c| f32::from(c[5])).sum::<f32>() / k / 7.0;
-            (crate::wave::height(f32::from(cols[i][4]), 31.0), overview_mix(WaveColor::Blue, white_rel(white)))
-        } else {
-            let mut rel = [0f32; 3];
-            for c in &cols[a..b] {
-                for j in 0..3 {
-                    rel[j] += f32::from(c[1 + j]) / 100.0 / k;
-                }
-            }
-            // Squared once more than the overview, so the small cells keep clear colours.
-            (crate::wave::height(f32::from(cols[i][0]), 255.0), overview_mix(WaveColor::Rgb, rel.map(|v| v.powi(4))))
-        };
+        let white = cols[a..b].iter().map(|c| f32::from(c[5])).sum::<f32>() / (b - a) as f32 / 7.0;
+        let h = crate::wave::height(f32::from(cols[i][4]), 31.0);
+        let col = overview_mix(WaveColor::Blue, white_rel(white));
         // Thin, as rekordbox's list draws it: the loudest parts fill about two thirds.
         (r.left() + (i as f32 + 0.5) * w, h.powf(2.5) * half * 0.6, col)
     });

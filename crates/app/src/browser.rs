@@ -317,7 +317,7 @@ const ALPHA_PAUSE_S: f64 = 1.0;
 
 /// Room at the left of a Preview cell for the stop button, kept free in every row (as in
 /// rekordbox), so the waveform never moves.
-const PREVIEW_GUTTER: f32 = 22.0;
+const PREVIEW_GUTTER: f32 = 26.0;
 
 /// Where the waveform sits in a Preview cell.
 pub(crate) fn preview_wave_rect(cell: egui::Rect) -> egui::Rect {
@@ -482,7 +482,7 @@ pub(crate) fn cue_markers<'a>(p: &egui::Painter, cell: egui::Rect, r: egui::Rect
         let x_of = |ms: u32| r.left() + (ms as f32 / 1000.0 / duration_s).clamp(0.0, 1.0) * r.width();
         for c in cues.iter().filter(|c| c.hot_cue == 0) {
             let x = x_of(c.time_ms);
-            let y = cell.top() + 1.0;
+            let y = r.top() + 1.5;
             p.add(egui::Shape::convex_polygon(
                 vec![egui::pos2(x - 2.5, y), egui::pos2(x + 2.5, y), egui::pos2(x, y + 3.5)],
                 egui::Color32::from_rgb(0xe8, 0x20, 0x20),
@@ -491,16 +491,16 @@ pub(crate) fn cue_markers<'a>(p: &egui::Painter, cell: egui::Rect, r: egui::Rect
         }
         let mut hot: Vec<&rekordcraft_core::anlz::Cue> = cues.iter().filter(|c| c.hot_cue > 0).collect();
         hot.sort_by_key(|c| c.hot_cue);
-        let side = (cell.height() * 0.42).clamp(6.0, 9.0);
+        let side = (cell.height() * 0.35).clamp(5.0, 7.0);
         for c in hot {
-            let color = crate::waveform::hot_cue_color(c.hot_cue);
+            let color = egui::Color32::from_rgb(0x10, 0xdb, 0x08);
             let x = x_of(c.time_ms);
             if let Some(end) = c.loop_end_ms {
                 let bar = egui::Rect::from_min_max(egui::pos2(x, r.bottom() - 1.5), egui::pos2(x_of(end).max(x + 2.0), r.bottom()));
                 p.rect_filled(bar, 0.0, color);
             }
-            let tag = egui::Rect::from_min_size(egui::pos2(x.min(r.right() - side), cell.center().y - side * 0.85), egui::vec2(side, side));
-            p.rect_filled(tag, 0.5, color);
+            let tag = egui::Rect::from_min_size(egui::pos2(x - side / 2.0, r.top() + 0.5), egui::vec2(side, side));
+            p.rect_filled(tag, 0.0, color);
             let letter = char::from(b'A' + (c.hot_cue - 1).min(25) as u8).to_string();
             p.text(tag.center(), egui::Align2::CENTER_CENTER, letter, egui::FontId::proportional(side - 0.5), egui::Color32::BLACK);
             markers.push((tag.expand(1.5), c));
@@ -1319,8 +1319,8 @@ impl App {
                                     ui.painter().rect_filled(bar, 1.0, theme::track_color(t.color));
                                 }
                                 Col::Preview => {
-                                    // The cell is black, as rekordbox draws it on every row.
-                                    ui.painter().rect_filled(ui.max_rect().expand2(egui::vec2(4.0, 0.0)), 0.0, egui::Color32::BLACK);
+                                    let bg = if i % 2 == 0 { 0 } else { 0x19 };
+                                    ui.painter().rect_filled(ui.max_rect().expand2(egui::vec2(4.0, 0.0)), 0.0, egui::Color32::from_gray(bg));
                                     match this.thumbs.get(id) {
                                         Some(th) => list_thumb(ui, &th, this.prefs.wave_color()),
                                         None if t.analyzed => missing_thumb.borrow_mut().push(id),
