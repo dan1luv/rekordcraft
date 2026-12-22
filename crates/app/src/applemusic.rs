@@ -5,10 +5,10 @@
 use eframe::egui::{self, RichText, Sense};
 use egui_extras::{Column, TableBuilder};
 use rekordcraft_core::applemusic::edit::Edit;
-use rekordcraft_core::applemusic::{AmKind, AmLibrary};
+use rekordcraft_core::applemusic::{AmImport, AmKind, AmLibrary};
 use rekordcraft_core::export::ExportRequest;
-use std::collections::{BTreeSet, HashSet};
-use std::path::PathBuf;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
 use crate::sidebar::{empty_note, tree_row_ex, Action};
 use crate::{format_bpm, format_time, theme, App, DragTracks, View};
@@ -44,7 +44,8 @@ pub enum AmTarget {
     Collection,
     Playlist(u32),
     Device(PathBuf),
-    Deck,
+    /// Deck `n`, or the focused one with `None`.
+    Deck(Option<u8>),
 }
 
 /// What a click in the track list does, collected while the table is drawn.
@@ -130,14 +131,20 @@ impl App {
         };
         am_header(ui, &head);
 
+        // Music has no key: show the one our analysis found for files already in the collection.
+        // shortcut: rebuilt each frame over the whole collection, cache it if big libraries lag.
+        let keys: HashMap<&Path, String> = self.lib.tracks.iter().filter(|t| !t.key.is_empty()).map(|t| (t.path.as_path(), self.key_display(&t.key))).collect();
+        let load_to = self.load_targets();
         let table = TableCtx {
             am,
+            keys: &keys,
             rows: &rows,
             sel: &self.am.selection,
             node: &node,
             editable,
             saving,
             devices: &self.devices,
+            load_to: &load_to,
             busy: self.jobs.busy(),
         };
         am_table(ui, &table, &mut actions);
@@ -301,17 +308,7 @@ impl App {
 
     /// Bring Music tracks into the collection, then put them where they were sent.
     pub(crate) fn am_to_collection(&mut self, pids: &[String], target: AmTarget) {
-        let Some(am) = &self.am.lib else { return };
-        let r = self.lib.add_apple_music_tracks(am, pids);
-        let mut msg = format!("{} track(s) in the collection ({} new)", r.ids.len(), r.added.len());
-        if r.skipped > 0 {
-            msg.push_str(&format!(", {} left out: file not found", r.skipped));
-        }
-        self.status = msg;
-        self.save();
-        if self.prefs.settings.auto_analyze && !r.added.is_empty() {
-            self.analyze(r.added.clone());
-        }
+        let Some(r) = self.am_add(pids) else { return };
         match target {
             AmTarget::Collection => {}
             AmTarget::Playlist(id) => self.sidebar_action(&self.ctx.clone(), Action::AddTracks(id, r.ids)),
@@ -322,12 +319,28 @@ impl App {
                 };
                 self.export_to(d, req);
             }
-            AmTarget::Deck => {
+            AmTarget::Deck(n) => {
                 if let Some(id) = r.ids.first() {
-                    self.load_into_deck(*id);
+                    self.load_to(n, *id);
                 }
             }
         }
+    }
+
+    /// Add Music tracks to the collection (saved, new ones analysed when set) and say so.
+    pub(crate) fn am_add(&mut self, pids: &[String]) -> Option<AmImport> {
+        let am = self.am.lib.as_ref()?;
+        let r = self.lib.add_apple_music_tracks(am, pids);
+        let mut msg = format!("{} track(s) in the collection ({} new)", r.ids.len(), r.added.len());
+        if r.skipped > 0 {
+            msg.push_str(&format!(", {} left out: file not found", r.skipped));
+        }
+        self.status = msg;
+        self.save();
+        if self.prefs.settings.auto_analyze && !r.added.is_empty() {
+            self.analyze(r.added.clone());
+        }
+        Some(r)
     }
 
     /// Import a Music playlist or folder under the collection's "Apple Music" folder, and
@@ -362,12 +375,16 @@ impl App {
 /// What the track table needs from the app while it is borrowed.
 struct TableCtx<'a> {
     am: &'a AmLibrary,
+    /// Keys of collection tracks by file, in the chosen notation.
+    keys: &'a HashMap<&'a Path, String>,
     rows: &'a [String],
     sel: &'a BTreeSet<usize>,
     node: &'a Option<String>,
     editable: bool,
     saving: bool,
     devices: &'a [PathBuf],
+    /// The decks the "Load" menu offers.
+    load_to: &'a [(Option<u8>, String)],
     busy: bool,
 }
 
@@ -386,9 +403,10 @@ fn am_table(ui: &mut egui::Ui, c: &TableCtx, actions: &mut Vec<Row>) {
         .column(Column::initial(100.0).clip(true))
         .column(Column::initial(60.0))
         .column(Column::initial(50.0))
+        .column(Column::initial(50.0))
         .column(Column::remainder().clip(true))
         .header(20.0, |mut h| {
-            for n in ["#", "Track Title", "Artist", "Album", "Genre", "BPM", "Time", "Location"] {
+            for n in ["#", "Track Title", "Artist", "Album", "Genre", "BPM", "Time", "Key", "Location"] {
                 h.col(|ui| {
                     ui.label(RichText::new(n).color(theme::DIM).size(12.0));
                 });
@@ -408,6 +426,7 @@ fn am_table(ui: &mut egui::Ui, c: &TableCtx, actions: &mut Vec<Row>) {
                     t.genre.clone(),
                     format_bpm(t.bpm),
                     format_time(t.duration_s),
+                    c.keys.get(t.path.as_path()).cloned().unwrap_or_default(),
                 ];
                 for c in cells {
                     row.col(|ui| {
@@ -426,7 +445,7 @@ fn am_table(ui: &mut egui::Ui, c: &TableCtx, actions: &mut Vec<Row>) {
                     actions.push(Row::Click(k, m.command, m.shift));
                 }
                 if r.double_clicked() {
-                    actions.push(Row::To(vec![t.pid.clone()], AmTarget::Deck));
+                    actions.push(Row::To(vec![t.pid.clone()], AmTarget::Deck(None)));
                 }
                 if r.drag_started() {
                     let from = c.editable.then(|| (c.node.clone().unwrap_or_default(), picked.clone()));
@@ -457,6 +476,7 @@ fn am_table(ui: &mut egui::Ui, c: &TableCtx, actions: &mut Vec<Row>) {
                     pids,
                     path: t.path.clone(),
                     devices: c.devices,
+                    load_to: c.load_to,
                     busy: c.busy,
                     editable: c.editable,
                     saving: c.saving,
@@ -515,10 +535,15 @@ fn row_menu(ui: &mut egui::Ui, m: &RowMenu, actions: &mut Vec<Row>) {
         actions.push(Row::To(m.pids.clone(), AmTarget::Collection));
         ui.close();
     }
-    if ui.button("Load to Deck").clicked() {
-        actions.push(Row::To(vec![m.pid.clone()], AmTarget::Deck));
-        ui.close();
-    }
+    ui.menu_button("Load", |ui| {
+        theme::rb_menu_style(ui);
+        for (n, label) in m.load_to {
+            if ui.button(label).clicked() {
+                actions.push(Row::To(vec![m.pid.clone()], AmTarget::Deck(*n)));
+                ui.close();
+            }
+        }
+    });
     for d in m.devices {
         let label = format!("Export to {}", crate::device::device_name(d));
         if ui.add_enabled(!m.busy, egui::Button::new(label)).clicked() {
@@ -554,6 +579,7 @@ struct RowMenu<'a> {
     pids: Vec<String>,
     path: PathBuf,
     devices: &'a [PathBuf],
+    load_to: &'a [(Option<u8>, String)],
     busy: bool,
     editable: bool,
     saving: bool,
@@ -656,5 +682,29 @@ mod tests {
         assert_eq!(reorder(&v("ABA"), &[2], 0), v("AAB"));
         assert_eq!(reorder(&v("AB"), &[7], 0), v("AB"));
         assert_eq!(reorder(&v("AB"), &[0], 9), v("BA"));
+    }
+}
+
+#[cfg(test)]
+mod drop_tests {
+    use super::DragAmTracks;
+    use eframe::egui;
+    use crate::{take_drop, DragDriveTrack, Dropped};
+
+    #[test]
+    fn music_tracks_dropped_on_a_deck_are_taken() {
+        let ctx = egui::Context::default();
+        let payload = DragAmTracks { pids: vec!["A".into(), "B".into()], from: None };
+        egui::DragAndDrop::set_payload(&ctx, payload);
+        assert!(matches!(take_drop(&ctx), Some(Dropped::Music(p)) if p == "A"));
+        assert!(!crate::dragging_loadable(&ctx));
+    }
+
+    #[test]
+    fn a_drive_track_dropped_on_a_deck_is_taken() {
+        let ctx = egui::Context::default();
+        let payload = DragDriveTrack { root: "/Volumes/USB".into(), index: 3 };
+        egui::DragAndDrop::set_payload(&ctx, payload);
+        assert!(matches!(take_drop(&ctx), Some(Dropped::Drive(d)) if d.index == 3));
     }
 }

@@ -675,25 +675,42 @@ impl Default for Prefs {
 /// Drag-and-drop payloads.
 #[derive(Clone)]
 pub struct DragTracks(pub Vec<u32>);
-/// Whether something a deck can load is being dragged: collection tracks or a drive's track.
+/// Whether something a deck can load is being dragged: collection tracks, a drive's track or
+/// Music tracks.
 pub fn dragging_loadable(ctx: &egui::Context) -> bool {
-    egui::DragAndDrop::has_payload_of_type::<DragTracks>(ctx) || egui::DragAndDrop::has_payload_of_type::<DragDriveTrack>(ctx)
+    egui::DragAndDrop::has_payload_of_type::<DragTracks>(ctx)
+        || egui::DragAndDrop::has_payload_of_type::<DragDriveTrack>(ctx)
+        || egui::DragAndDrop::has_payload_of_type::<applemusic::DragAmTracks>(ctx)
 }
 
-/// Take what was dropped on a deck: the first collection track's id, or a drive's track.
-pub fn take_drop(ctx: &egui::Context) -> Option<Result<u32, DragDriveTrack>> {
-    if let Some(p) = egui::DragAndDrop::take_payload::<DragTracks>(ctx) {
-        return p.0.first().copied().map(Ok);
+/// What was dropped on a deck.
+pub enum Dropped {
+    Track(u32),
+    Drive(DragDriveTrack),
+    /// A Music track's persistent id: it joins the collection first.
+    Music(String),
+}
+
+/// Take what was dropped on a deck: the first collection or Music track, or a drive's track.
+pub fn take_drop(ctx: &egui::Context) -> Option<Dropped> {
+    use egui::DragAndDrop as Dnd;
+    // `take_payload` clears the payload whatever its type, so look at the type first.
+    if Dnd::has_payload_of_type::<DragTracks>(ctx) {
+        return Dnd::take_payload::<DragTracks>(ctx)?.0.first().copied().map(Dropped::Track);
     }
-    egui::DragAndDrop::take_payload::<DragDriveTrack>(ctx).map(|d| Err((*d).clone()))
+    if Dnd::has_payload_of_type::<applemusic::DragAmTracks>(ctx) {
+        return Dnd::take_payload::<applemusic::DragAmTracks>(ctx)?.pids.first().cloned().map(Dropped::Music);
+    }
+    Dnd::take_payload::<DragDriveTrack>(ctx).map(|d| Dropped::Drive((*d).clone()))
 }
 
 impl App {
     /// The id a deck loads for a drop ([`take_drop`]).
-    pub(crate) fn resolve_drop(&mut self, x: Result<u32, DragDriveTrack>) -> Option<u32> {
+    pub(crate) fn resolve_drop(&mut self, x: Dropped) -> Option<u32> {
         match x {
-            Ok(id) => Some(id),
-            Err(d) => self.device_track_id(&d.root, d.index),
+            Dropped::Track(id) => Some(id),
+            Dropped::Drive(d) => self.device_track_id(&d.root, d.index),
+            Dropped::Music(pid) => self.am_add(&[pid])?.ids.first().copied(),
         }
     }
 

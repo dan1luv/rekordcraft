@@ -277,6 +277,28 @@ impl App {
         self.deck.cue_point = 0.0;
     }
 
+    /// The decks a track's "Load" menu offers, as rekordbox: Deck 1–2 (or 1–4) in
+    /// Performance, Player A and B in 2 PLAYER, else Player A. `None`: the focused deck.
+    pub fn load_targets(&self) -> Vec<(Option<u8>, String)> {
+        if self.performance() {
+            let last = if self.perf_four() { 4u8 } else { 2 };
+            (1..=last).map(|n| (Some(n), format!("Deck {n}"))).collect()
+        } else if self.prefs.player_layout == PlayerLayout::Two {
+            [1u8, 2].into_iter().map(|n| (Some(n), format!("Player {}", deck_letter(n)))).collect()
+        } else {
+            vec![(None, "Player A".to_string())]
+        }
+    }
+
+    /// Load a collection track into deck `n`, or the focused deck with `None`.
+    pub fn load_to(&mut self, n: Option<u8>, id: u32) {
+        match n {
+            None => self.load_into_deck(id),
+            Some(n) if self.performance() => self.perf_load(n, id),
+            Some(n) => self.with_deck(n, |s| s.load_into_deck(id)),
+        }
+    }
+
     pub fn load_into_deck(&mut self, id: u32) {
         // The keyboard goes back to the players, as in rekordbox: CUE (C) right after a
         // double-click in the list cues the track instead of starting an Alphabet Search.
