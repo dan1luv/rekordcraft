@@ -24,8 +24,6 @@ pub struct AmState {
     /// Selected rows: positions in the shown list (a track can be in a playlist twice).
     pub selection: BTreeSet<usize>,
     pub anchor: Option<usize>,
-    /// Playlists and folders whose tracks were sent for analysis since Music was last read.
-    pub auto_done: HashSet<String>,
 }
 
 /// Music tracks being dragged; `from` is set when they come from an editable playlist's
@@ -104,29 +102,24 @@ impl App {
         am_tree(ui, &ctx, None, 0, actions);
     }
 
-    /// A playlist or folder opened for the first time: its tracks with a file that are not in
-    /// the collection yet join it and are analysed, so the list shows our key, BPM and so on.
-    /// Only with auto analysis on, and not for All Tracks (the whole Music library).
-    pub(crate) fn am_auto_analyze(&mut self, node: Option<&str>) {
-        let (Some(pid), true) = (node, self.prefs.settings.auto_analyze) else { return };
-        if !self.am.auto_done.insert(pid.to_string()) {
-            return;
-        }
+    /// "Analyze" on a playlist or folder: its tracks with a file join the collection, and
+    /// those not analysed yet are analysed (whatever the auto analysis setting says).
+    pub(crate) fn am_analyze(&mut self, pid: &str) {
         let Some(am) = &self.am.lib else { return };
-        let known: HashSet<&Path> = self.lib.tracks.iter().map(|t| t.path.as_path()).collect();
-        let new: Vec<String> = am
-            .node_tracks(Some(pid))
+        let pids = am.node_tracks(Some(pid));
+        let Some(r) = self.am_add(&pids) else { return };
+        // `am_add` already sent the new ones when auto analysis is on.
+        let sent = self.prefs.settings.auto_analyze;
+        let ids: Vec<u32> = r
+            .ids
             .into_iter()
-            .filter(|p| am.tracks.get(p).is_some_and(|t| t.available && !known.contains(t.path.as_path()) && t.path.canonicalize().is_ok_and(|c| !known.contains(c.as_path()))))
+            .filter(|id| !(sent && r.added.contains(id)) && self.lib.track(*id).is_some_and(|t| !t.analyzed))
             .collect();
-        if !new.is_empty() {
-            self.am_add(&new);
-        }
+        self.analyze(ids);
     }
 
     /// The list of the chosen node: All Tracks, a playlist, or every track under a folder.
     pub(crate) fn apple_music_view(&mut self, ui: &mut egui::Ui, node: Option<String>) {
-        self.am_auto_analyze(node.as_deref());
         let Some(am) = &self.am.lib else {
             ui.add_space(20.0);
             ui.vertical_centered(|ui| {
@@ -250,8 +243,6 @@ impl App {
             Ok(lib) => {
                 self.am.lib = Some(lib);
                 self.am.error = None;
-                // Files may have come back (a drive connected): look at each list again.
-                self.am.auto_done.clear();
             }
             Err(e) => self.am.error = Some(e),
         }
@@ -666,6 +657,11 @@ fn am_tree(ui: &mut egui::Ui, c: &TreeCtx, parent: Option<&str>, depth: usize, a
                 actions.push(Action::AmImport(p.pid.clone(), None));
                 ui.close();
             }
+            let analyze = egui::Button::new("Analyze (adds to Collection)");
+            if ui.add_enabled(!c.busy, analyze).on_hover_text("Add its tracks to the collection and analyse them, to show their key and BPM here").clicked() {
+                actions.push(Action::AmAnalyze(p.pid.clone()));
+                ui.close();
+            }
             for d in c.devices {
                 let label = format!("Export to {}", crate::device::device_name(d));
                 if ui.add_enabled(!c.busy, egui::Button::new(label)).clicked() {
@@ -860,25 +856,12 @@ mod auto_analyze_tests {
     }
 
     #[test]
-    fn opening_a_playlist_adds_its_tracks_with_a_file_for_analysis() {
+    fn analyze_adds_the_playlists_tracks_with_a_file_even_with_auto_analysis_off() {
         let (mut app, file) = app();
-        app.am_auto_analyze(Some("P"));
+        app.prefs.settings.auto_analyze = false;
+        app.am_analyze("P");
         let canon = file.canonicalize().unwrap();
         assert_eq!(app.lib.tracks.len(), 1, "only the track whose file exists");
         assert!(app.lib.track_by_path(&canon).is_some());
-        // Once per playlist until Music is read again.
-        app.lib.tracks.clear();
-        app.am_auto_analyze(Some("P"));
-        assert!(app.lib.tracks.is_empty());
-    }
-
-    #[test]
-    fn all_tracks_and_auto_analyze_off_add_nothing() {
-        let (mut app, _) = app();
-        app.am_auto_analyze(None);
-        assert!(app.lib.tracks.is_empty(), "All Tracks would bring in the whole Music library");
-        app.prefs.settings.auto_analyze = false;
-        app.am_auto_analyze(Some("P"));
-        assert!(app.lib.tracks.is_empty());
     }
 }
