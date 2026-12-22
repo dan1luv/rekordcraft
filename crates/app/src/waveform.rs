@@ -977,7 +977,8 @@ pub fn detail(
         if rect.x_range().contains(x) {
             p.line_segment([Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())], Stroke::new(1.0, Color32::from_gray(0xa0)));
         }
-    } else if half_of.is_none() {
+    } else {
+        // In 2 PLAYER the painter is clipped to this deck's half, so each deck draws its own.
         p.line_segment([Pos2::new(cx, rect.top()), Pos2::new(cx, rect.bottom())], Stroke::new(1.0, PLAYHEAD));
     }
     // The bar counter by the playhead (deck B: at the bottom).
