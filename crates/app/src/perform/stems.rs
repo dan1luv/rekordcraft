@@ -1,7 +1,7 @@
 //! ACTIVE STEM: the VOCAL / INST / BASS / DRUMS buttons under a deck's overview, and the
 //! separation of the loaded track behind them (`crate::stems`).
 
-use super::{e, DIM_TEXT};
+use super::e;
 use crate::stems::{Status, Track};
 use crate::App;
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
@@ -9,17 +9,23 @@ use rekordcraft_engine::stems::{BASS, DRUMS, INST, VOCAL};
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Arc;
 
-/// The row's height, in units of 1/1383 of the window (rekordbox's manual, measured).
-pub const ROW: f32 = 31.0;
+/// The row's height with the black line under it, in units of 1/1383 of the window (measured on
+/// rekordbox 7, as all sizes here).
+pub const ROW: f32 = 16.1;
+const LINE: f32 = 2.3;
 /// A button's size, and from one to the next.
-const BUTTON: Vec2 = Vec2::new(74.0, 23.0);
-const PITCH: f32 = 83.5;
+const BUTTON: Vec2 = Vec2::new(33.8, 12.2);
+const PITCH: f32 = 38.4;
+/// From the label's middle to the first button.
+const LABEL: f32 = 20.0;
+
+const LABEL_COLOR: Color32 = Color32::from_gray(0x96);
 
 const PARTS: [(usize, &str, Color32); 4] = [
-    (VOCAL, "VOCAL", Color32::from_rgb(0x20, 0xc8, 0x40)),
-    (INST, "INST", Color32::from_rgb(0xe0, 0x38, 0x28)),
-    (BASS, "BASS", Color32::from_rgb(0xd0, 0x28, 0xa0)),
-    (DRUMS, "DRUMS", Color32::from_rgb(0x60, 0x68, 0xff)),
+    (VOCAL, "VOCAL", Color32::from_rgb(0x00, 0xda, 0x0d)),
+    (INST, "INST", Color32::from_rgb(0xda, 0x1c, 0x01)),
+    (BASS, "BASS", Color32::from_rgb(0xd6, 0x00, 0x94)),
+    (DRUMS, "DRUMS", Color32::from_rgb(0x46, 0x55, 0xff)),
 ];
 
 /// The mutes after a click on part `k`. SOLO: that part alone, or all again when it was alone.
@@ -75,13 +81,15 @@ impl App {
         let (error, done) = d.stems.as_ref().map_or((None, 0.0), |t| (t.error(), t.stems.done()));
         let loaded = d.player.is_ready();
         let parts: Vec<_> = PARTS.into_iter().filter(|p| four || p.0 != BASS).collect();
-        let size = 11.0 * u;
+        let font = egui::FontId::proportional(7.6 * u);
         let p = ui.painter().clone();
-        let y = row.center().y;
-        // From the row's inner edge: the label, then the buttons (rekordbox's order both sides).
-        let wide = PITCH * parts.len() as f32 + 48.0;
-        let x0 = if i.is_multiple_of(2) { row.right() - (wide + 0.5) * u } else { row.left() + 10.0 * u };
-        p.text(Pos2::new(x0 + 20.0 * u, y), egui::Align2::CENTER_CENTER, if solo { "SOLO" } else { "MUTE" }, egui::FontId::proportional(size), DIM_TEXT);
+        p.rect_filled(Rect::from_min_max(Pos2::new(row.left(), row.bottom() - LINE * u), row.max), 0.0, Color32::BLACK);
+        let y = row.center().y - LINE / 2.0 * u;
+        // Left-hand decks: the last button near the mixer. Right-hand: the label at the mixer.
+        let left = i.is_multiple_of(2);
+        let wide = PITCH * (parts.len() - 1) as f32 + BUTTON.x;
+        let x0 = if left { row.right() - (5.4 + wide) * u } else { row.left() + 36.5 * u };
+        p.text(Pos2::new(x0 - LABEL * u, y), egui::Align2::CENTER_CENTER, if solo { "SOLO" } else { "MUTE" }, font.clone(), LABEL_COLOR);
         // How far the separation is, on the label's outer side.
         let note = if !loaded {
             String::new()
@@ -97,8 +105,8 @@ impl App {
         } else {
             String::new()
         };
-        let (at, align) = if i.is_multiple_of(2) { (x0 - 6.0 * u, egui::Align2::RIGHT_CENTER) } else { (x0 + wide * u + 6.0 * u, egui::Align2::LEFT_CENTER) };
-        p.text(Pos2::new(at, y), align, note, egui::FontId::proportional(size), DIM_TEXT);
+        let (at, align) = if left { (x0 - (LABEL + 16.0) * u, egui::Align2::RIGHT_CENTER) } else { (x0 + (wide + 6.0) * u, egui::Align2::LEFT_CENTER) };
+        p.text(Pos2::new(at, y), align, note, font.clone(), LABEL_COLOR);
         if loaded && error.is_none() && done < 1.0 {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
         }
@@ -106,15 +114,18 @@ impl App {
         let mutes: [bool; 4] = std::array::from_fn(|k| c.stem_mute[k].get_bool());
         let mut retry = false;
         for (j, (k, name, color)) in parts.into_iter().enumerate() {
-            let b = Rect::from_min_size(Pos2::new(x0 + (48.0 + PITCH * j as f32) * u, y - BUTTON.y / 2.0 * u), BUTTON * u);
+            let b = Rect::from_min_size(Pos2::new(x0 + PITCH * j as f32 * u, y - BUTTON.y / 2.0 * u), BUTTON * u);
             let resp = ui.interact(b, ui.scope_id().with(name), Sense::click());
             let usable = loaded && error.is_none();
-            let on = usable && !mutes[k];
-            let line = if on { color } else { Color32::from_gray(if usable { 0x60 } else { 0x38 }) };
-            let text = if on { color } else { Color32::from_gray(if usable { 0x80 } else { 0x48 }) };
-            p.rect_filled(b, 3.0 * u, if resp.hovered() && usable { Color32::from_gray(0x2c) } else { Color32::from_gray(0x14) });
-            p.rect_stroke(b, 3.0 * u, Stroke::new(1.2 * u, line), egui::StrokeKind::Inside);
-            p.text(b.center(), egui::Align2::CENTER_CENTER, name, crate::theme::bold(size), text);
+            // Lit on an empty deck too, as rekordbox's.
+            let line = match (error.is_none(), mutes[k]) {
+                (true, false) => color,
+                (true, true) => Color32::from_gray(0x60),
+                (false, _) => Color32::from_gray(0x38),
+            };
+            p.rect_filled(b, 1.8 * u, if resp.hovered() && usable { Color32::from_gray(0x28) } else { Color32::BLACK });
+            p.rect_stroke(b, 1.8 * u, Stroke::new(0.8 * u, line), egui::StrokeKind::Inside);
+            p.text(b.center(), egui::Align2::CENTER_CENTER, name, font.clone(), if mutes[k] && error.is_none() { Color32::from_gray(0x80) } else { line });
             if resp.clicked() && usable {
                 for (m, v) in c.stem_mute.iter().zip(clicked(mutes, k, solo, four)) {
                     e().set(m, v as u8 as f64);
