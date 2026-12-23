@@ -683,6 +683,14 @@ pub fn dragging_loadable(ctx: &egui::Context) -> bool {
         || egui::DragAndDrop::has_payload_of_type::<applemusic::DragAmTracks>(ctx)
 }
 
+/// Take a `T` let go over `r`. Use this where a widget takes several kinds of payload: egui's
+/// own `dnd_release_payload` clears the payload whatever its type, so asking for one kind loses
+/// the others.
+pub(crate) fn dropped_on<T: std::any::Any + Send + Sync>(r: &egui::Response) -> Option<std::sync::Arc<T>> {
+    r.dnd_hover_payload::<T>()?;
+    r.dnd_release_payload::<T>()
+}
+
 /// What was dropped on a deck.
 pub enum Dropped {
     Track(u32),
@@ -702,6 +710,24 @@ pub fn take_drop(ctx: &egui::Context) -> Option<Dropped> {
         return Dnd::take_payload::<applemusic::DragAmTracks>(ctx)?.pids.first().cloned().map(Dropped::Music);
     }
     Dnd::take_payload::<DragDriveTrack>(ctx).map(|d| Dropped::Drive((*d).clone()))
+}
+
+/// Test harness: carry `payload` from an empty corner and let go at `pos`, drawing with `draw`.
+#[cfg(test)]
+pub(crate) fn drop_at<T: std::any::Any + Send + Sync>(payload: T, pos: egui::Pos2, mut draw: impl FnMut(&mut egui::Ui)) {
+    let ctx = egui::Context::default();
+    theme::apply(&ctx);
+    let mut frame = |events| {
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 400.0))), events, ..Default::default() };
+        let _ = ctx.run_ui(input, &mut draw);
+    };
+    let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    let corner = egui::pos2(1190.0, 390.0);
+    frame(vec![]);
+    frame(vec![egui::Event::PointerMoved(corner), button(corner, true)]);
+    egui::DragAndDrop::set_payload(&ctx, payload);
+    frame(vec![egui::Event::PointerMoved(pos)]);
+    frame(vec![button(pos, false)]);
 }
 
 impl App {

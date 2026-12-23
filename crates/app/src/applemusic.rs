@@ -479,10 +479,10 @@ fn am_table(ui: &mut egui::Ui, c: &TableCtx, actions: &mut Vec<Row>) {
                         let y = if below { r.rect.bottom() } else { r.rect.top() };
                         ui_line(&r, y);
                     }
-                    if let Some(p) = r.dnd_release_payload::<DragAmTracks>() {
+                    if let Some(p) = crate::dropped_on::<DragAmTracks>(&r) {
                         actions.push(Row::Drop(k + usize::from(below), (*p).clone()));
                     }
-                    if let Some(p) = r.dnd_release_payload::<DragTracks>() {
+                    if let Some(p) = crate::dropped_on::<DragTracks>(&r) {
                         actions.push(Row::DropFiles(p.0.clone()));
                     }
                 }
@@ -640,14 +640,14 @@ fn am_tree(ui: &mut egui::Ui, c: &TreeCtx, parent: Option<&str>, depth: usize, a
                 ui.painter().rect_stroke(r.rect, 2.0, egui::Stroke::new(1.5, theme::ACCENT), egui::StrokeKind::Inside);
             }
             let own_rows = |d: &DragAmTracks| d.from.as_ref().is_some_and(|(from, _)| *from == p.pid);
-            if let Some(d) = r.dnd_release_payload::<DragAmTracks>().filter(|d| !own_rows(d)) {
+            if let Some(d) = crate::dropped_on::<DragAmTracks>(&r).filter(|d| !own_rows(d)) {
                 let edit = Edit::Append {
                     playlist: p.pid.clone(),
                     tracks: d.pids.clone(),
                 };
                 actions.push(Action::AmEdit(edit));
             }
-            if let Some(d) = r.dnd_release_payload::<DragTracks>() {
+            if let Some(d) = crate::dropped_on::<DragTracks>(&r) {
                 actions.push(Action::AmAddFiles(p.pid.clone(), d.0.clone()));
             }
         }
@@ -863,5 +863,55 @@ mod auto_analyze_tests {
         let canon = file.canonicalize().unwrap();
         assert_eq!(app.lib.tracks.len(), 1, "only the track whose file exists");
         assert!(app.lib.track_by_path(&canon).is_some());
+    }
+}
+
+#[cfg(test)]
+mod music_playlist_drop_tests {
+    use super::*;
+    use crate::{drop_at, DragTracks};
+    use egui::pos2;
+    use rekordcraft_core::applemusic::{AmPlaylist, AmTrack};
+
+    /// A Music library with a plain playlist "P" of one track, "A".
+    fn music() -> AmLibrary {
+        let mut am = AmLibrary::default();
+        am.tracks.insert("A".into(), AmTrack { pid: "A".into(), title: "Song".into(), available: true, ..Default::default() });
+        am.playlists.push(AmPlaylist { pid: "P".into(), parent: None, name: "P".into(), kind: AmKind::Playlist, tracks: vec!["A".into()], hidden: 0 });
+        am
+    }
+
+    fn from_music() -> DragAmTracks {
+        DragAmTracks { pids: vec!["B".into()], from: None }
+    }
+
+    fn on_tree<T: std::any::Any + Send + Sync>(payload: T) -> Vec<Action> {
+        let (am, editing) = (music(), HashSet::new());
+        let c = TreeCtx { am: &am, view: &View::Collection, devices: &[], editing: &editing, busy: false };
+        let mut actions = vec![];
+        drop_at(payload, pos2(60.0, 15.0), |ui| am_tree(ui, &c, None, 0, &mut actions));
+        actions
+    }
+
+    fn on_list<T: std::any::Any + Send + Sync>(payload: T) -> Vec<Row> {
+        let (am, keys, sel) = (music(), HashMap::new(), BTreeSet::new());
+        let (rows, node) = (["A".to_string()], Some("P".to_string()));
+        let c = TableCtx { am: &am, keys: &keys, rows: &rows, sel: &sel, node: &node, editable: true, saving: false, devices: &[], load_to: &[], busy: false };
+        let mut actions = vec![];
+        drop_at(payload, pos2(100.0, 42.0), |ui| am_table(ui, &c, &mut actions));
+        actions
+    }
+
+    #[test]
+    fn music_and_collection_tracks_drop_on_a_music_playlist() {
+        assert!(matches!(&on_tree(from_music())[..], [Action::AmEdit(Edit::Append { tracks, .. })] if tracks[0] == "B"), "Music tracks");
+        assert!(matches!(&on_tree(DragTracks(vec![7]))[..], [Action::AmAddFiles(p, t)] if p == "P" && t[..] == [7]), "collection tracks");
+    }
+
+    #[test]
+    fn music_and_collection_tracks_drop_in_an_open_music_list() {
+        let dropped = |rows: Vec<Row>| rows.into_iter().filter(|r| matches!(r, Row::Drop(..) | Row::DropFiles(_))).collect::<Vec<_>>();
+        assert!(matches!(&dropped(on_list(from_music()))[..], [Row::Drop(_, d)] if d.pids[0] == "B"), "Music tracks");
+        assert!(matches!(&dropped(on_list(DragTracks(vec![7])))[..], [Row::DropFiles(t)] if t[..] == [7]), "collection tracks");
     }
 }
