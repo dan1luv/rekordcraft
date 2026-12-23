@@ -4,6 +4,7 @@
 use crate::control::{Behavior, ButtonMode, ConfigKey, Control, ControlId, Registry};
 use crate::dsp::Isolator;
 use crate::perform::{Notice, PerfControls, PerfState, SyncState};
+use crate::stems::{StemMix, Stems};
 use crossbeam_queue::ArrayQueue;
 use signalsmith_stretch::Stretch;
 use std::sync::Arc;
@@ -122,6 +123,11 @@ pub struct DeckControls {
     /// `[QuickEffectRack1_[ChannelN]]`: super1 (the filter knob), enabled.
     pub filter: Arc<Control>,
     pub filter_enabled: Arc<Control>,
+    /// STEMS (decks only): each part's mute, in the order of [`crate::stems`]. The names are
+    /// Mixxx's, `[ChannelN_StemM],mute`, in the order of a stem file: drums, bass, other, vocals.
+    pub stem_mute: Vec<Arc<Control>>,
+    /// How many parts the loaded track has, 0 without (Mixxx's name).
+    pub stem_count: Arc<Control>,
     /// Hot cues, sync, scratch, slip: see [`crate::perform`].
     pub p: PerfControls,
 }
@@ -229,6 +235,13 @@ impl DeckControls {
             eq_enabled: r.add(&eq_group, "enabled", Behavior::TOGGLE, 1.0, false),
             filter: r.add(&qfx_group, "super1", Behavior::pot(0.0, 1.0), 0.5, false),
             filter_enabled: r.add(&qfx_group, "enabled", Behavior::TOGGLE, 1.0, false),
+            stem_mute: if kind == Kind::Deck {
+                let stem = |n: usize| r.add(&format!("{}_Stem{n}]", group.trim_end_matches(']')), "mute", Behavior::TOGGLE, 0.0, true);
+                vec![stem(4), stem(3), stem(2), stem(1)]
+            } else {
+                Vec::new()
+            },
+            stem_count: out("stem_count"),
             p: PerfControls::new(r, group),
         };
         // Names from before effect racks (Mixxx 1.x), still used by many mappings.
@@ -272,6 +285,8 @@ pub enum DeckCmd {
     Loop(Option<(f64, f64)>),
     /// A keylock stretcher for a new output sample rate.
     Stretch(Stretch),
+    /// The loaded track's parts (they may still be filling), or none.
+    Stems(Option<Arc<Stems>>),
 }
 
 /// Longest input the keylock reads for one buffer: 4096 frames at up to 4× speed, plus latency.
@@ -283,6 +298,7 @@ pub enum Garbage {
     Samples(Arc<Vec<f32>>),
     Beats(Arc<Vec<(f64, bool)>>),
     Pattern(Arc<Vec<(u8, f64)>>),
+    Stems(Arc<Stems>),
 }
 
 /// The audio-thread state of a channel.
@@ -312,6 +328,7 @@ pub struct Deck {
     pub(crate) perf: PerfState,
     notices: Arc<ArrayQueue<Notice>>,
     keylock: Keylock,
+    stem_mix: StemMix,
 }
 
 /// Keylock: the track is read at its own speed and stretched in time to the tempo, so the
@@ -355,6 +372,7 @@ impl Deck {
             perf: PerfState { sync: SyncState { nudge: 1.0, ..SyncState::default() }, ..PerfState::default() },
             notices,
             keylock: Keylock { stretch, input: vec![0.0; KEYLOCK_MAX_IN * 2], active: false, lead: 0.0, expect: 0.0, carry: 0.0, key: 0.0 },
+            stem_mix: StemMix::default(),
         }
     }
 
@@ -437,6 +455,7 @@ impl Deck {
     pub fn command(&mut self, cmd: DeckCmd, trash: &mut dyn FnMut(Garbage)) {
         match cmd {
             DeckCmd::Load { samples, rate } => {
+                self.set_stems(None, trash);
                 trash(Garbage::Samples(std::mem::replace(&mut self.samples, samples)));
                 self.rate = rate;
                 self.pos = 0.0;
@@ -454,6 +473,7 @@ impl Deck {
                 self.c.duration.publish(if loaded { self.frames() as f64 / f64::from(rate) } else { 0.0 });
             }
             DeckCmd::Unload => {
+                self.set_stems(None, trash);
                 trash(Garbage::Samples(std::mem::take(&mut self.samples)));
                 trash(Garbage::Beats(std::mem::take(&mut self.beats)));
                 trash(Garbage::Beats(std::mem::take(&mut self.clicks)));
@@ -493,12 +513,22 @@ impl Deck {
                 self.click = None;
             }
             DeckCmd::Loop(l) => self.set_loop(l, l.is_some()),
+            // Parts of another track are of no use.
+            DeckCmd::Stems(Some(st)) if st.frames() != self.frames() => trash(Garbage::Stems(st)),
+            DeckCmd::Stems(st) => self.set_stems(st, trash),
             DeckCmd::Stretch(st) => {
                 self.keylock.active = false;
                 if let Some(old) = self.keylock.stretch.replace(st) {
                     trash(Garbage::Stretch(old));
                 }
             }
+        }
+    }
+
+    fn set_stems(&mut self, st: Option<Arc<Stems>>, trash: &mut dyn FnMut(Garbage)) {
+        self.c.stem_count.publish(st.as_ref().map_or(0.0, |s| s.parts() as f64 + 1.0));
+        if let Some(old) = std::mem::replace(&mut self.stem_mix.stems, st) {
+            trash(Garbage::Stems(old));
         }
     }
 
@@ -872,6 +902,8 @@ impl Deck {
         if !self.loaded() {
             return;
         }
+        let gains = std::array::from_fn(|k| if self.c.stem_mute.get(k).is_some_and(|m| m.get_bool()) { 0.0 } else { 1.0 });
+        self.stem_mix.begin(gains, out_rate);
         let frames = self.frames();
         let step = f64::from(self.rate) / f64::from(out_rate);
         let samples_arc = self.samples.clone();
@@ -887,7 +919,7 @@ impl Deck {
                 self.pos = (self.pos + sc.vel).clamp(0.0, (frames - 3) as f64);
                 let speed = (sc.vel / step).abs() as f32;
                 sc.gain += ((speed * 3.0).min(1.0) - sc.gain) * 0.01;
-                let (l, r) = interp(samples, self.pos);
+                let (l, r) = self.stem_mix.apply(interp(samples, self.pos), self.pos);
                 o[0] = l * sc.gain;
                 o[1] = r * sc.gain;
             }
@@ -946,7 +978,7 @@ impl Deck {
                 self.pos = self.pos.clamp(0.0, (frames - 3) as f64);
                 break;
             }
-            let (mut l, mut r) = interp(samples, self.pos);
+            let (mut l, mut r) = self.stem_mix.apply(interp(samples, self.pos), self.pos);
             if let Some((at, down)) = clicks.get(next_click) {
                 if *at < self.pos + step {
                     self.click = Some((0.0, if *down { hi } else { lo }, cgain));
@@ -1010,7 +1042,7 @@ impl Deck {
                     input[i * 2..count * 2].fill(0.0);
                     return i;
                 }
-                let (l, r) = interp(&samples, deck.pos);
+                let (l, r) = deck.stem_mix.apply(interp(&samples, deck.pos), deck.pos);
                 input[i * 2] = l;
                 input[i * 2 + 1] = r;
                 deck.pos += step;
@@ -1188,8 +1220,13 @@ fn interp(s: &[f32], pos: f64) -> (f32, f32) {
         s[k * 2 + ch]
     };
     let cr = |ch: usize| {
-        let (p0, p1, p2, p3) = (at(-1, ch), at(0, ch), at(1, ch), at(2, ch));
-        p1 + 0.5 * t * (p2 - p0 + t * (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3 + t * (3.0 * (p1 - p2) + p3 - p0)))
+        catmull_rom(at(-1, ch), at(0, ch), at(1, ch), at(2, ch), t)
     };
     (cr(0), cr(1))
+}
+
+/// Between `p1` and `p2` at `t`.
+#[inline]
+pub(crate) fn catmull_rom(p0: f32, p1: f32, p2: f32, p3: f32, t: f32) -> f32 {
+    p1 + 0.5 * t * (p2 - p0 + t * (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3 + t * (3.0 * (p1 - p2) + p3 - p0)))
 }

@@ -23,6 +23,7 @@ mod perform;
 mod platform;
 mod sidebar;
 mod smart_ui;
+mod stems;
 mod theme;
 mod thumbs;
 mod update;
@@ -58,7 +59,9 @@ fn main() -> eframe::Result {
             .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../../../assets/rekordcraft.png")).expect("app icon")),
         ..Default::default()
     };
-    eframe::run_native("rekordcraft", options, Box::new(|cc| Ok(Box::new(App::new(cc)))))
+    let done = eframe::run_native("rekordcraft", options, Box::new(|cc| Ok(Box::new(App::new(cc)))));
+    stems::shutdown();
+    done
 }
 
 /// How many backups of the collection are kept.
@@ -443,6 +446,8 @@ pub struct Settings {
     pub preview_cue_markers: bool,
     /// Advanced › rekordbox xml: write the beat grids (BPM change points) into an exported XML.
     pub xml_grid: bool,
+    /// Extensions › STEMS.
+    pub stems: StemsSettings,
     // DJ System › General: shown on the players, written to the drive on export.
     /// 0 BLUE, 1 RGB, 2 3Band.
     pub cdj_wave_color: u8,
@@ -530,6 +535,7 @@ impl Default for Settings {
             wave_order_v: 0,
             preview_cue_markers: true,
             xml_grid: true,
+            stems: Default::default(),
             cdj_wave_color: 1,
             cdj_wave_left: false,
             cdj_divisions_phrase: true,
@@ -555,6 +561,35 @@ impl Default for Settings {
             check_updates: true,
             skipped_update: String::new(),
         }
+    }
+}
+
+/// Preferences › Extensions › STEMS, with rekordbox's names and defaults.
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct StemsSettings {
+    pub enabled: bool,
+    /// STEMS mode: four parts (VOCAL, INST, BASS, DRUMS) or three (the bass with INST).
+    pub four: bool,
+    /// STEMS Analysis Process: sound quality before speed.
+    pub quality: bool,
+    /// ACTIVE STEM Setting: SOLO (all parts or one) instead of MUTE.
+    pub solo: bool,
+    /// Reset the MUTE/SOLO state while loading.
+    pub reset: bool,
+    /// The Stemd program, when it is not in the usual place.
+    pub program: Option<PathBuf>,
+}
+
+impl Default for StemsSettings {
+    fn default() -> Self {
+        StemsSettings { enabled: false, four: true, quality: false, solo: false, reset: true, program: None }
+    }
+}
+
+impl StemsSettings {
+    pub fn config(&self) -> stems::Config {
+        stems::Config { path: self.program.clone(), quality: self.quality }
     }
 }
 

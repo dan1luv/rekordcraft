@@ -1242,3 +1242,125 @@ fn metronome_clicks_with_master_tempo() {
         }
     }
 }
+
+/// A deck playing a track made of three known parts (quiet enough for the limiter to rest), and the parts as they are stored.
+fn stem_setup(secs: f64, four: bool) -> (Engine, Core, Arc<stems::Stems>, Vec<Vec<i16>>) {
+    let n = (secs * f64::from(RATE)) as usize;
+    let part = |hz: f32| -> Vec<i16> { (0..n * 2).map(|i| ((((i / 2) as f32 * hz * TAU / RATE as f32).sin() * 0.08) * 32767.0) as i16).collect() };
+    let mut parts = vec![part(500.0), part(1_100.0)];
+    if four {
+        parts.push(part(60.0));
+    }
+    let drums = tone(secs, 3_000.0);
+    // Stored at half level: `scale` brings them back.
+    let mix: Vec<f32> = (0..n * 2).map(|i| drums[i] * 0.4 + parts.iter().map(|p| f32::from(p[i]) * 2.0 / 32767.0).sum::<f32>()).collect();
+    let (e, mut core) = Engine::offline();
+    let ch = Channel::Deck(1);
+    e.send(ch, DeckCmd::Load { samples: Arc::new(mix), rate: RATE });
+    let st = Arc::new(stems::Stems::new(n, four));
+    e.send(ch, DeckCmd::Stems(Some(st.clone())));
+    st.set_scale(2.0 / 32767.0);
+    run(&mut core, 64);
+    e.set(&e.deck(ch).play, 1.0);
+    (e, core, st, parts)
+}
+
+fn fill(st: &stems::Stems, parts: &[Vec<i16>], k: usize) {
+    let r = st.range(k);
+    assert!(st.set(k, parts.iter().map(|p| p[r.start * 2..r.end * 2].to_vec()).collect()));
+}
+
+/// The level of `hz` in the left channel.
+fn level(v: &[f32], hz: f32) -> f32 {
+    let (mut s, mut c) = (0.0f32, 0.0f32);
+    for (i, f) in v.chunks_exact(2).enumerate() {
+        let a = i as f32 * hz * TAU / RATE as f32;
+        s += f[0] * a.sin();
+        c += f[0] * a.cos();
+    }
+    (s * s + c * c).sqrt() * 2.0 / (v.len() / 2) as f32
+}
+
+#[test]
+fn stems_mute_each_part_and_leave_the_track_alone_with_all_on() {
+    let hz = [500.0, 1_100.0, 60.0, 3_000.0];
+    for keylock in [false, true] {
+        let (e, mut core, st, parts) = stem_setup(12.0, true);
+        (0..st.pieces()).for_each(|k| fill(&st, &parts, k));
+        let d = e.deck(Channel::Deck(1));
+        assert_eq!(d.stem_count.get(), 4.0);
+        assert!(e.controls.find("[Channel1_Stem4]", "mute").is_some(), "Mixxx's name of the vocal");
+        // With keylock the stretcher reads the parts instead of the plain player.
+        e.set(&d.keylock, keylock as u8 as f64);
+        e.set(&d.p.pitch_adjust, if keylock { 12.0 } else { 0.0 });
+        let k = if keylock { 2.0 } else { 1.0 };
+        run(&mut core, 24_000);
+        let whole = run(&mut core, 24_000);
+        for (off, mute) in d.stem_mute.iter().enumerate() {
+            e.set(mute, 1.0);
+            run(&mut core, 24_000);
+            let out = run(&mut core, 24_000);
+            for (i, hz) in hz.iter().enumerate() {
+                let (was, is) = (level(&whole, hz * k), level(&out, hz * k));
+                if i == off {
+                    assert!(is < was * 0.02, "keylock {keylock}: part {i} muted, {was} then {is}");
+                } else {
+                    assert!((is - was).abs() < was * 0.1, "keylock {keylock}: part {i} stays while {off} is muted, {was} then {is}");
+                }
+            }
+            e.set(mute, 0.0);
+        }
+    }
+    // All on: the very samples of the track.
+    let (e, mut core, st, parts) = stem_setup(4.0, true);
+    let bare = { let (_e, mut core, ..) = stem_setup(4.0, true); run(&mut core, 48_000) };
+    (0..st.pieces()).for_each(|k| fill(&st, &parts, k));
+    assert_eq!(run(&mut core, 48_000), bare);
+    drop(e);
+}
+
+#[test]
+fn stems_not_there_yet_play_the_whole_track_without_a_click() {
+    let (e, mut core, st, parts) = stem_setup(6.0, true);
+    let d = e.deck(Channel::Deck(1));
+    // Only the first two pieces are there: 2.7 s.
+    fill(&st, &parts, 0);
+    fill(&st, &parts, 1);
+    assert!(!st.set(1, Vec::new()) && !st.set(2, vec![vec![0; 4]; 3]), "a filled piece and a wrong size are refused");
+    e.set(&d.stem_mute[stems::VOCAL], 1.0);
+    run(&mut core, 9_600);
+    let muted = run(&mut core, 48_000);
+    assert!(level(&muted, 500.0) < 0.01);
+    let edge = run(&mut core, 96_000);
+    let after = run(&mut core, 48_000);
+    assert!(level(&after, 500.0) > 0.12, "the vocal is heard where the parts are missing");
+    // The steepest step over the edge is no more than the track's own.
+    let step = |v: &[f32]| v.chunks_exact(2).zip(v.chunks_exact(2).skip(1)).map(|(a, b)| (a[0] - b[0]).abs()).fold(0.0, f32::max);
+    assert!(step(&edge) <= step(&after) * 1.1, "{} against {}", step(&edge), step(&after));
+}
+
+#[test]
+fn three_stems_keep_the_bass_with_the_instruments_and_leave_with_the_track() {
+    let (e, mut core, st, parts) = stem_setup(4.0, false);
+    (0..st.pieces()).for_each(|k| fill(&st, &parts, k));
+    let ch = Channel::Deck(1);
+    let d = e.deck(ch);
+    assert_eq!(d.stem_count.get(), 3.0);
+    // The bass switch does nothing: there is no such part.
+    e.set(&d.stem_mute[stems::BASS], 1.0);
+    run(&mut core, 4_800);
+    assert!(level(&run(&mut core, 24_000), 1_100.0) > 0.12);
+    e.set(&d.stem_mute[stems::DRUMS], 1.0);
+    run(&mut core, 4_800);
+    let out = run(&mut core, 24_000);
+    assert!(level(&out, 3_000.0) < 0.005 && level(&out, 500.0) > 0.12 && level(&out, 1_100.0) > 0.12);
+    // Another track: the old parts go, those of a different length are not taken.
+    e.send(ch, DeckCmd::Load { samples: tone(2.0, 440.0), rate: RATE });
+    run(&mut core, 64);
+    assert_eq!(d.stem_count.get(), 0.0);
+    e.send(ch, DeckCmd::Stems(Some(st.clone())));
+    run(&mut core, 64);
+    assert_eq!(d.stem_count.get(), 0.0);
+    e.collect();
+    assert_eq!(Arc::strong_count(&st), 1, "handed back, not freed on the audio thread");
+}

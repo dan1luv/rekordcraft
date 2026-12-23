@@ -19,6 +19,7 @@ pub mod fx;
 mod output;
 pub mod perform;
 pub mod seq;
+pub mod stems;
 
 use control::{Behavior, ButtonMode, Control, ConfigKey, Registry};
 use crossbeam_queue::ArrayQueue;

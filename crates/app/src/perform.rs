@@ -8,6 +8,7 @@
 mod mpl;
 mod padfx;
 mod sampler;
+mod stems;
 
 use rekordcraft_engine::fx::SAMPLER_ROUTE;
 use crate::audio::{self, CueChange, Player};
@@ -107,6 +108,8 @@ pub struct PerfDeck {
     grid_tab: bool,
     /// GRID EDIT's state, as Export mode's deck keeps it.
     grid: GridState,
+    /// STEMS: the loaded track's parts, as far as they are separated.
+    stems: Option<Arc<crate::stems::Track>>,
 }
 
 /// What GRID EDIT keeps per deck: "grid from here", TAP times, undo / redo and the metronome.
@@ -122,7 +125,7 @@ pub(crate) struct GridState {
 
 impl PerfDeck {
     fn new(n: u8) -> Self {
-        PerfDeck { player: Player::deck(n), track: None, cue_point: 0.0, visible_s: 8.0, scrub: None, jog_vel: 0.0, coast: None, clone_from: None, played_s: 0.0, recorded: false, pad_scroll: 0.0, pad_mode: PadMode::HotCue, padfx_bank: 1, slicer: Slicer::default(), censor: Censor::default(), key_cue: None, key_scroll: 0.0, key_edit: false, pad_page: [4, 1, 1], mem_top: 0, mem_edit: None, bpm_edit: None, bpm_notice: None, key_sync: false, manual_loop: false, grid_tab: false, grid: GridState::default() }
+        PerfDeck { player: Player::deck(n), track: None, cue_point: 0.0, visible_s: 8.0, scrub: None, jog_vel: 0.0, coast: None, clone_from: None, played_s: 0.0, recorded: false, pad_scroll: 0.0, pad_mode: PadMode::HotCue, padfx_bank: 1, slicer: Slicer::default(), censor: Censor::default(), key_cue: None, key_scroll: 0.0, key_edit: false, pad_page: [4, 1, 1], mem_top: 0, mem_edit: None, bpm_edit: None, bpm_notice: None, key_sync: false, manual_loop: false, grid_tab: false, grid: GridState::default(), stems: None }
     }
 
     fn reset_for_track(&mut self, id: u32) {
@@ -641,6 +644,11 @@ impl App {
         d.player.load(id, path.clone(), ctx);
         d.reset_for_track(id);
         d.cue_point = cue;
+        if self.prefs.settings.stems.reset {
+            for m in &d.c().stem_mute {
+                e().set(m, 0.0);
+            }
+        }
         if a.is_none() && !analyzed {
             self.analyze(vec![id]);
         } else if a.as_ref().is_some_and(|a| a.three_band.is_empty() || a.wave < rekordcraft_core::analysis::WAVE) {
@@ -698,6 +706,7 @@ impl App {
             if let Some(err) = self.perf.decks[i].player.poll() {
                 self.status = format!("Could not play track: {err}");
             }
+            self.stems_tick(i);
             let Some(id) = self.perf.decks[i].track else { continue };
             let a = self.analysis_for(id);
             let d = &mut self.perf.decks[i];
@@ -965,7 +974,7 @@ impl App {
             let x = if n % 2 == 1 { rect.left() } else { mixer.right() };
             let y = top + if n >= 3 { deck_h } else { 0.0 };
             let r = Rect::from_min_size(Pos2::new(x, y), Vec2::new(deck_w, deck_h));
-            ui.push_id(("perf-deck", n), |ui| self.perf_deck(ui, r, n));
+            ui.push_id(("perf-deck", n), |ui| self.perf_deck(ui, r, n, sz.stem_h));
         }
         let show_mixer = mixer_w > 0.0 && !(self.perf_vertical() && self.prefs.perf_hide_mixer) && !self.perf_browse();
         if show_mixer {
@@ -1016,8 +1025,10 @@ impl App {
                 deck_w: (w - 4.0 * u) / 2.0,
                 deck_h: if four { 74.0 } else { 71.5 } * u,
                 vwave_h: 0.0,
+                stem_h: 0.0,
             };
         }
+        let stem_h = if self.prefs.settings.stems.enabled { stems::ROW * u } else { 0.0 };
         if self.perf_vertical() {
             // rekordbox 7's Vertical layouts, measured at 1383 units across: no waveform band;
             // between the decks a column 193.5 units wide, the waveforms at its top and the
@@ -1031,8 +1042,9 @@ impl App {
                 sampler_h: if self.prefs.perf_show_sampler { sampler::HEIGHT * u } else { 0.0 },
                 mixer_w: col_w,
                 deck_w: (w - col_w) / 2.0,
-                deck_h: if four { 160.0 } else { 231.0 } * u,
+                deck_h: if four { 160.0 } else { 231.0 } * u + stem_h,
                 vwave_h: if four { 140.0 } else { 116.0 } * u,
+                stem_h,
             };
         }
         // Four decks: measured on rekordbox 7 in 4Deck Horizontal (its mixer 148 units across).
@@ -1051,8 +1063,9 @@ impl App {
             sampler_h: if self.prefs.perf_show_sampler { sampler::HEIGHT * u } else { 0.0 },
             mixer_w,
             deck_w,
-            deck_h,
+            deck_h: deck_h + stem_h,
             vwave_h: 0.0,
+            stem_h,
         }
     }
 
@@ -1317,7 +1330,7 @@ impl App {
     /// One deck, as rekordbox draws it: the header (artwork, title, artist, BPM, key, times,
     /// KEY SYNC, BEAT SYNC, MASTER), the overview, then pads, the loop block, CUE and PLAY, the
     /// jog and SLIP / Q / MT. The right-hand decks have the pads and loop block on the outside.
-    fn perf_deck(&mut self, ui: &mut egui::Ui, r: Rect, n: u8) {
+    fn perf_deck(&mut self, ui: &mut egui::Ui, r: Rect, n: u8, stem_h: f32) {
         let i = usize::from(n - 1);
         let four = self.perf_four();
         let right = n.is_multiple_of(2);
@@ -1348,9 +1361,10 @@ impl App {
         } };
         let sum = head_u + ov_u + low_u;
         let sx = r.width() / 1430.0;
-        let hy = r.height() * head_u / sum;
-        let oy = r.height() * ov_u / sum;
-        let ly = r.height() * low_u / sum;
+        let h = r.height() - stem_h;
+        let hy = h * head_u / sum;
+        let oy = h * ov_u / sum;
+        let ly = h * low_u / sum;
         // 4Deck Vertical: the header is as tall as two decks' but its contents are smaller (82 %,
         // centred), as rekordbox's.
         let head = if self.perf_vertical() && four {
@@ -1369,7 +1383,7 @@ impl App {
         };
         // 2Deck Vertical: one column of pads, the rest moved left.
         let one_col = self.perf_vertical() && !four;
-        let low = Grid { o: Pos2::new(r.left(), r.top() + hy + oy), sx, sy: (ly / 220.0).max(1e-3), warp: one_col.then_some(right) };
+        let low = Grid { o: Pos2::new(r.left(), r.top() + hy + oy + stem_h), sx, sy: (ly / 220.0).max(1e-3), warp: one_col.then_some(right) };
         // The row under the pads (the pad mode and its buttons): lower in 2Deck Vertical.
         let (dy0, dy1) = if one_col { (187.0, 205.0) } else { (172.0, 204.0) };
         let row_y = |y: f32| if one_col { 187.0 + (y - 172.0) * 18.0 / 32.0 } else { y };
@@ -1469,6 +1483,10 @@ impl App {
                 p.text(head.p(1125.0, 31.0), egui::Align2::RIGHT_CENTER, format!("{pct:.1}%"), egui::FontId::proportional(19.0 * hs), grey);
             }
             p.text(head.p(1030.0, 62.0), egui::Align2::LEFT_CENTER, clock_t(pos), egui::FontId::proportional(24.0 * hs), dim);
+        }
+        if stem_h > 0.0 {
+            let row = Rect::from_min_size(Pos2::new(r.left(), r.top() + hy + oy), Vec2::new(r.width(), stem_h));
+            ui.push_id("stems", |ui| self.stem_buttons(ui, row, i));
         }
         // KEY SYNC and the key shift under it.
         let key_on = self.perf.decks[i].key_sync;
@@ -3393,6 +3411,8 @@ struct PerfSizes {
     deck_h: f32,
     /// Vertical layouts: the height of the waveforms over the mixer.
     vwave_h: f32,
+    /// The STEMS buttons' row, part of `deck_h`; 0 with STEMS off.
+    stem_h: f32,
 }
 
 impl App {

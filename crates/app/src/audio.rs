@@ -527,6 +527,11 @@ impl Player {
         self.e().take_peak(self.ch)
     }
 
+    /// The loaded track's parts for the engine, or none.
+    pub fn set_stems(&self, stems: Option<Arc<rekordcraft_engine::stems::Stems>>) {
+        self.send(DeckCmd::Stems(stems));
+    }
+
     /// Set the playback speed (1 = original tempo; the pitch follows).
     pub fn set_speed(&self, speed: f64) {
         set_if_changed(self.e(), &self.c().rate_ratio, speed.clamp(0.25, 4.0));
