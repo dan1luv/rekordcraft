@@ -102,7 +102,7 @@ impl Col {
         !matches!(self, Col::Index | Col::Color | Col::Preview | Col::Rating | Col::Artwork)
     }
 
-    fn menu_name(self) -> &'static str {
+    pub(crate) fn menu_name(self) -> &'static str {
         match self {
             Col::Color => "Color",
             Col::FileType => "File Type",

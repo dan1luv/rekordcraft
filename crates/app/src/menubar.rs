@@ -2,6 +2,7 @@
 //! On macOS it is the system menu bar; on Windows it sits in the window, with Preferences and
 //! Exit under File and About under Help, as Windows apps have them. Items run the same actions as the buttons and right-click menus in the window.
 
+use crate::playlist_files::Format;
 use crate::browser::{RowAction, Side};
 use crate::deck::PlayerLayout;
 use crate::sidebar::Action;
@@ -47,7 +48,8 @@ enum Cmd {
     ShowInFinder,
     Relocate,
     ExportPlaylist,
-    ExportPlaylistFile,
+    ExportPlaylistFile(Format),
+    SortItems,
     Renumber,
     NewPlaylist,
     NewSmart,
@@ -248,7 +250,9 @@ impl MenuBar {
 
         let playlist = Submenu::new("Список воспроизведения", true);
         let export_pl = item("Export Playlist", Cmd::ExportPlaylist, None);
-        let export_file = item("Export playlist to file…", Cmd::ExportPlaylistFile, None);
+        let export_txt = item("Export a playlist to a file (*.txt)", Cmd::ExportPlaylistFile(Format::Txt), None);
+        let export_m3u8 = item("Export a playlist to a file for music apps (*.m3u8)", Cmd::ExportPlaylistFile(Format::M3u8), None);
+        let export_file = Submenu::with_items("Export a playlist to a file", true, &[&export_txt, &export_m3u8]).ok()?;
         let renumber = item("Renumber track order", Cmd::Renumber, None);
         let delete_pl = item("Delete Playlist…", Cmd::DeletePlaylist, None);
         playlist
@@ -262,6 +266,7 @@ impl MenuBar {
                 &PredefinedMenuItem::separator(),
                 &delete_pl,
                 &PredefinedMenuItem::separator(),
+                &item("Sort Items…", Cmd::SortItems, None),
                 &renumber,
                 &export_file,
             ])
@@ -310,7 +315,7 @@ impl MenuBar {
             export_to,
             filled: (Vec::new(), Vec::new()),
             track_items,
-            playlist_items: vec![export_pl, export_file, renumber, delete_pl],
+            playlist_items: vec![export_pl, export_txt, export_m3u8, renumber, delete_pl],
         })
     }
 
@@ -397,6 +402,14 @@ impl App {
         }
     }
 
+    /// The open folder of the playlist tree, or the one the open playlist is in (0 = root).
+    fn open_folder(&self) -> u32 {
+        match self.view {
+            View::Playlist(id) => self.lib.playlists.iter().find(|p| p.id == id).map_or(0, |p| if p.is_folder { p.id } else { p.parent }),
+            _ => 0,
+        }
+    }
+
     fn run_menu(&mut self, ctx: &egui::Context, c: Cmd) {
         let rows = self.visible_tracks();
         let playlist = self.current_playlist();
@@ -429,8 +442,8 @@ impl App {
                 }
             }
             Cmd::ImportPlaylist => {
-                for f in rfd::FileDialog::new().add_filter("Playlist", &["m3u", "m3u8"]).pick_files().unwrap_or_default() {
-                    self.import_m3u(&f);
+                for f in rfd::FileDialog::new().add_filter("Playlist", &crate::playlist_files::IMPORTED).pick_files().unwrap_or_default() {
+                    self.import_playlist_file(&f);
                 }
             }
             Cmd::ExportXml => {
@@ -545,9 +558,9 @@ impl App {
                     self.sidebar_action(ctx, Action::Export(pid));
                 }
             }
-            Cmd::ExportPlaylistFile => {
+            Cmd::ExportPlaylistFile(format) => {
                 if let View::Playlist(pid) = self.view {
-                    self.export_m3u(pid);
+                    self.export_playlist_file(pid, format);
                 }
             }
             Cmd::Renumber => {
@@ -562,12 +575,12 @@ impl App {
                     }
                 }
             }
+            Cmd::SortItems => {
+                let parent = self.open_folder();
+                self.sidebar_action(ctx, Action::SortItems(parent));
+            }
             Cmd::NewPlaylist | Cmd::NewFolder => {
-                // Inside the open folder, or next to the open playlist.
-                let parent = match self.view {
-                    View::Playlist(id) => self.lib.playlists.iter().find(|p| p.id == id).map_or(0, |p| if p.is_folder { p.id } else { p.parent }),
-                    _ => 0,
-                };
+                let parent = self.open_folder();
                 self.sidebar_action(ctx, Action::NewNode { parent, folder: c == Cmd::NewFolder });
             }
             Cmd::NewSmart => self.sidebar_action(ctx, Action::NewSmart(0)),
