@@ -72,6 +72,17 @@ impl App {
         }
     }
 
+    /// The question and the progress of getting the STEMS Engine; then the decks try again.
+    pub(crate) fn stems_window(&mut self, ctx: &egui::Context) {
+        if self.stems_setup.show(ctx, &mut self.prefs.settings.stems) {
+            for d in &mut self.perf.decks {
+                if d.stems.as_ref().is_some_and(|t| t.error().is_some()) {
+                    d.stems = None;
+                }
+            }
+        }
+    }
+
     /// The buttons: at the inner end of the left-hand decks' row, mirrored on the right.
     pub(super) fn stem_buttons(&mut self, ui: &mut egui::Ui, row: Rect, i: usize) {
         let s = &self.prefs.settings.stems;

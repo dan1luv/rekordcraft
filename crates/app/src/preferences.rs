@@ -200,7 +200,9 @@ impl App {
         ctx.show_viewport_immediate(id, builder, |ctx, _class| {
             let assigning_key = egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::BLACK)).show(ctx, |ui| {
                 let h = ui.available_height();
-                self.prefs_body(ui, h)
+                let assigning_key = self.prefs_body(ui, h);
+                self.stems_window(&ui.ctx().clone());
+                assigning_key
             }).inner;
             if preferences_close_requested(ctx, assigning_key) {
                 open = false;
@@ -683,7 +685,7 @@ impl App {
         let program = stems::find(&s.config());
         let status = stems::status();
         card(ui, "Stemd", |ui| {
-            note(ui, "Tracks are separated by Stemd, a free program that is installed on its own. rekordcraft runs it in the background, for this computer only.");
+            note(ui, "Tracks are separated by Stemd, a separate free program. rekordcraft runs it in the background, for this computer only.");
             note(ui, "Stemd downloads its models itself. Their authors allow research (speed) or non-commercial use (sound quality) only.");
             let text = match (&status, &program) {
                 (Status::Running { preset, own: false }, _) => format!("Using the Stemd that is open ({preset}); the analysis process is chosen there"),
@@ -700,7 +702,7 @@ impl App {
             });
             ui.horizontal(|ui| {
                 ui.add_space(30.0);
-                if ui.button("Get Stemd…").on_hover_text(stems::HOME_PAGE).clicked() {
+                if ui.button("About Stemd…").on_hover_text(stems::HOME_PAGE).clicked() {
                     crate::platform::open(stems::HOME_PAGE);
                 }
                 if ui.button("Choose the program…").clicked() {

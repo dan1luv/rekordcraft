@@ -130,7 +130,7 @@ fn listed_sum(sums: &str, file: &str) -> Option<String> {
     })
 }
 
-fn sha256_file(path: &Path) -> std::io::Result<String> {
+pub(crate) fn sha256_file(path: &Path) -> std::io::Result<String> {
     let mut f = std::fs::File::open(path)?;
     let mut h = Sha256::new();
     std::io::copy(&mut f, &mut h)?;
@@ -141,7 +141,7 @@ fn sha256_file(path: &Path) -> std::io::Result<String> {
 // Downloads and processes
 // ---------------------------------------------------------------------------------------------
 
-fn command(program: &str) -> Command {
+pub(crate) fn command(program: &str) -> Command {
     #[allow(unused_mut)]
     let mut c = Command::new(program);
     #[cfg(windows)]
@@ -154,7 +154,7 @@ fn command(program: &str) -> Command {
 }
 
 /// Run a command; its error output becomes the error.
-fn run(mut c: Command, what: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn run(mut c: Command, what: &str) -> Result<Vec<u8>, String> {
     let out = c.output().map_err(|e| format!("{what}: {e}"))?;
     if out.status.success() {
         Ok(out.stdout)
@@ -170,6 +170,24 @@ fn curl() -> Command {
     c.args(["--fail", "--silent", "--show-error", "--location", "--proto", "=https", "--proto-redir", "=https"]);
     c.args(["--user-agent", concat!("rekordcraft/", env!("CARGO_PKG_VERSION"))]);
     c
+}
+
+/// Download `url` into `to`. `progress` gets the bytes so far and says whether to go on.
+pub(crate) fn download(url: &str, to: &Path, progress: impl Fn(u64) -> bool) -> Result<(), String> {
+    let mut c = curl();
+    c.args(["--connect-timeout", "30", "--output"]).arg(to).arg(url);
+    let mut child = c.spawn().map_err(|e| format!("Download: {e}"))?;
+    loop {
+        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+            return if status.success() { Ok(()) } else { Err(format!("The download failed ({status}).")) };
+        }
+        if !progress(std::fs::metadata(to).map(|m| m.len()).unwrap_or(0)) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("The download was stopped.".into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
 }
 
 fn fetch_text(url: &str) -> Result<String, String> {
@@ -229,19 +247,10 @@ fn install(r: &Release, progress: impl Fn(u64)) -> Result<Installed, String> {
     std::fs::create_dir_all(&staging).map_err(|e| format!("No permission to update the app in {}: {e}", app.parent().unwrap_or(&app).display()))?;
     let result = (|| {
         let zip = staging.join(&name);
-        let mut c = curl();
-        c.args(["--connect-timeout", "30", "--output"]).arg(&zip).arg(&url);
-        let mut child = c.spawn().map_err(|e| format!("Download: {e}"))?;
-        loop {
-            if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
-                if !status.success() {
-                    return Err(format!("The download failed ({status})."));
-                }
-                break;
-            }
-            progress(std::fs::metadata(&zip).map(|m| m.len()).unwrap_or(0).min(size));
-            std::thread::sleep(std::time::Duration::from_millis(200));
-        }
+        download(&url, &zip, |got| {
+            progress(got.min(size));
+            true
+        })?;
         progress(size);
         let got = sha256_file(&zip).map_err(|e| e.to_string())?;
         if got != expected {

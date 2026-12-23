@@ -1,10 +1,13 @@
 //! STEMS: a deck's track split into its parts by Stemd (<https://github.com/NTSR-Division/stemd>),
-//! a separate program the user installs. rekordcraft has no separation model of its own.
+//! a separate program. rekordcraft has no separation model of its own; it offers to download
+//! Stemd when STEMS is switched on ([`engine`]).
 //!
 //! A Stemd that is already open on this computer is used as it is; otherwise rekordcraft starts
 //! the installed one without a window, reachable from this computer only, and stops it when it
 //! quits. A worker per track uploads the audio, asks for the parts around the playhead first and
 //! hands the pieces to the engine as they come. The protocol is Stemd's `docs/api.md`, version 2.
+
+pub mod engine;
 
 use rekordcraft_engine::stems::Stems;
 use serde_json::Value;
@@ -85,6 +88,7 @@ pub fn find(config: &Config) -> Option<PathBuf> {
     } else {
         places.push("/usr/bin/stemd".into());
     }
+    places.push(engine::own_program());
     places.into_iter().find(|p| p.is_file())
 }
 

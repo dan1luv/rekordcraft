@@ -1029,6 +1029,7 @@ pub struct App {
     sidebar_w: f32,
     /// The Preferences window: open, its category and tab, and its search field.
     prefs_open: bool,
+    stems_setup: stems::engine::Setup,
     /// The Related Tracks conditions being edited, with the list's place in the prefs.
     related_edit: Option<(usize, RelatedList)>,
     /// rekordbox's condition lists were asked for in this session.
@@ -1226,6 +1227,7 @@ impl App {
             sub_rect: None,
             sidebar_w: 305.0,
             prefs_open: false,
+            stems_setup: Default::default(),
             related_edit: None,
             related_asked: false,
             played: Default::default(),
@@ -2437,6 +2439,13 @@ impl eframe::App for App {
         self.confirm_dialog(&ctx);
         self.preferences_window(&ctx);
         self.related_window(&ctx);
+        if !self.prefs_open {
+            let before = self.prefs.settings.stems.clone();
+            self.stems_window(&ctx);
+            if self.prefs.settings.stems != before {
+                self.save_prefs();
+            }
+        }
         match self.updater.window(&ctx, &self.prefs.settings.skipped_update) {
             Some(update::Action::Skip(v)) => {
                 self.prefs.settings.skipped_update = v;
