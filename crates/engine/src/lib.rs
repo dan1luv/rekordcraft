@@ -91,6 +91,11 @@ pub struct MasterControls {
     pub head_enabled: Arc<Control>,
     /// Whether the master limiter is reducing gain now.
     pub limiter_active: Arc<Control>,
+    /// STEM FX: the parts every deck's effects are for, in the order of [`stems`] (rekordcraft's
+    /// own names, `[Master],stem_fx_vocal`).
+    pub stem_fx: Vec<Arc<Control>>,
+    /// The effects are for every part for now, whatever `stem_fx` says (ACTIVE CENSOR).
+    pub stem_fx_all: Arc<Control>,
 }
 
 impl MasterControls {
@@ -116,6 +121,8 @@ impl MasterControls {
             xfader_reverse: ev(p, "xFaderReverse", Behavior::TOGGLE, 0.0),
             samplerate: out("[App]", "samplerate"),
             head_enabled: out(m, "headEnabled"),
+            stem_fx: ["vocal", "inst", "bass", "drums"].iter().map(|k| ev(m, &format!("stem_fx_{k}"), Behavior::TOGGLE, 1.0)).collect(),
+            stem_fx_all: ev(m, "stem_fx_all", Behavior::TOGGLE, 0.0),
             limiter_active: out(m, "limiter_active"),
             latency_usage: out("[App]", "audio_latency_usage"),
         };
@@ -208,6 +215,10 @@ pub struct Core {
     decks: Vec<Deck>,
     master: Arc<MasterControls>,
     buf: Vec<f32>,
+    /// A deck's parts past the effects (STEM FX), all decks' of them, and a deck's whole sound.
+    past: Vec<f32>,
+    past_mix: Vec<f32>,
+    whole: Vec<f32>,
     /// The recording source when it is not the master.
     rec_buf: Vec<f32>,
     mix: Vec<f32>,
@@ -228,6 +239,16 @@ pub struct Core {
     seq: seq::SeqCore,
     /// Sampler slots pressed with the sampler's Q on, waiting for the next beat (bit per slot).
     q_pending: u32,
+}
+
+/// What a deck sounds like: `buf`, with the parts past the effects if there are any.
+fn sum<'a>(to: &'a mut [f32], buf: &'a [f32], past: Option<&[f32]>) -> &'a [f32] {
+    let Some(past) = past else { return buf };
+    let to = &mut to[..buf.len()];
+    for ((o, a), b) in to.iter_mut().zip(buf).zip(past) {
+        *o = a + b;
+    }
+    to
 }
 
 impl Core {
@@ -469,6 +490,9 @@ impl Core {
         };
         let click = (hi, lo, [0.25, 0.5, 0.85][CLICK_LEVEL.load(Relaxed).min(2) as usize]);
         self.fx.begin(frames);
+        let stem_fx: [bool; 4] = std::array::from_fn(|k| m.stem_fx[k].get_bool() || m.stem_fx_all.get_bool());
+        let past_mix = &mut self.past_mix[..frames * 2];
+        let mut any_past = false;
         let rec_source = if self.shared.recording.load(Relaxed) { self.shared.record_source.load(Relaxed) } else { 0 };
         if rec_source != 0 {
             self.rec_buf[..frames * 2].fill(0.0);
@@ -486,17 +510,21 @@ impl Core {
         });
         for (i, d) in self.decks.iter_mut().enumerate() {
             let buf = &mut self.buf[..frames * 2];
-            d.render(buf, rate, click);
+            // STEM FX: the parts the effects are not for go past them.
+            let past = &mut self.past[..frames * 2];
+            let fx_for = if i < NUM_DECKS { stem_fx } else { [true; 4] };
+            let mut past = d.render(buf, past, rate, click, fx_for).then_some(past);
             // Channel strip (pregain, EQ, the decks' CFX), meters, the PFL tap: all before the
             // fader.
-            d.strip(buf, rate);
+            d.strip(buf, past.as_deref_mut(), rate);
             if i < NUM_DECKS {
                 let beat = d.bpm_now().filter(|b| *b > 0.0).map(|b| f64::from(rate) * 60.0 / b);
                 self.cfx.run(i, buf, rate, beat);
             }
-            d.publish(buf, rate);
+            let whole = sum(&mut self.whole, buf, past.as_deref());
+            d.publish(whole, rate);
             if headphones && d.c.pfl.get_bool() {
-                for (o, s) in pfl.chunks_exact_mut(2).zip(buf.chunks_exact(2)) {
+                for (o, s) in pfl.chunks_exact_mut(2).zip(whole.chunks_exact(2)) {
                     o[0] += s[0];
                     o[1] += s[1];
                 }
@@ -506,16 +534,25 @@ impl Core {
                 2 => gr,
                 _ => 1.0,
             };
-            d.fader(buf, xf, rate);
+            d.fader(buf, past.as_deref_mut(), xf, rate);
             // PAD FX, on this deck alone.
             if i < NUM_DECKS {
                 let beat = d.bpm_now().filter(|b| *b > 0.0).map(|b| f64::from(rate) * 60.0 / b);
                 self.fx.pad(i, buf, rate, beat);
             }
+            if let Some(past) = past.as_deref() {
+                if !std::mem::replace(&mut any_past, true) {
+                    past_mix.fill(0.0);
+                }
+                for (o, s) in past_mix.iter_mut().zip(past) {
+                    *o += s;
+                }
+            }
             // A channel being recorded, as it goes to the mix.
+            let whole = sum(&mut self.whole, buf, past.as_deref());
             let sampler = i >= NUM_DECKS + NUM_PREVIEW;
             if (rec_source >= 1 && usize::from(rec_source) == i + 1 && i < NUM_DECKS) || (rec_source == 5 && sampler) {
-                for (o, s) in self.rec_buf.iter_mut().zip(buf.iter()) {
+                for (o, s) in self.rec_buf.iter_mut().zip(whole) {
                     *o += s;
                 }
             }
@@ -530,6 +567,8 @@ impl Core {
             for (o, s) in to.chunks_exact_mut(2).zip(buf.chunks_exact(2)) {
                 o[0] += s[0];
                 o[1] += s[1];
+            }
+            for s in whole.chunks_exact(2) {
                 pl = pl.max(s[0].abs());
                 pr = pr.max(s[1].abs());
             }
@@ -547,6 +586,11 @@ impl Core {
         }
         self.fx.master(mix, rate, lead);
         self.cfx.run(cfx::MASTER, mix, rate, lead);
+        if any_past {
+            for (o, s) in mix.iter_mut().zip(&self.past_mix) {
+                *o += s;
+            }
+        }
         // Master: balance and gain (eased).
         let bal = m.balance.get() as f32;
         let (bl, br) = (if bal > 0.0 { 1.0 - bal } else { 1.0 }, if bal < 0.0 { 1.0 + bal } else { 1.0 });
@@ -696,6 +740,13 @@ pub struct Engine {
 }
 
 impl Engine {
+    /// The stretcher for deck `i`'s parts past the effects (STEM FX); only the decks have any.
+    fn stretch_past(&self, i: usize, rate: u32) {
+        if i < NUM_DECKS {
+            let _ = self.shared.cmds.push((i, DeckCmd::StretchPast(signalsmith_stretch::Stretch::preset_default(2, rate))));
+        }
+    }
+
     /// Build the engine and its audio-thread half, without opening an output (tests, or to
     /// drive [`Core::process`] yourself).
     pub fn offline() -> (Engine, Core) {
@@ -753,6 +804,9 @@ impl Engine {
             decks: cores,
             master: master.clone(),
             buf: vec![0.0; MAX_FRAMES * 2],
+            past: vec![0.0; MAX_FRAMES * 2],
+            past_mix: vec![0.0; MAX_FRAMES * 2],
+            whole: vec![0.0; MAX_FRAMES * 2],
             rec_buf: vec![0.0; MAX_FRAMES * 2],
             mix: vec![0.0; MAX_FRAMES * 2],
             pfl: vec![0.0; MAX_FRAMES * 2],
@@ -799,6 +853,7 @@ impl Engine {
                     for i in (0..self.decks.len()).filter(|&i| self.stretched[i].load(Relaxed)) {
                         let st = signalsmith_stretch::Stretch::preset_default(2, o.rate);
                         let _ = self.shared.cmds.push((i, DeckCmd::Stretch(st)));
+                        self.stretch_past(i, o.rate);
                     }
                 }
                 *self.output.lock().unwrap() = Some(o);
@@ -861,6 +916,7 @@ impl Engine {
             let rate = self.output.lock().unwrap().as_ref().map_or(48_000, |o| o.rate);
             if self.shared.cmds.push((i, DeckCmd::Stretch(signalsmith_stretch::Stretch::preset_default(2, rate)))).is_ok() {
                 self.stretched[i].store(true, Relaxed);
+                self.stretch_past(i, rate);
             }
         }
         if switching {

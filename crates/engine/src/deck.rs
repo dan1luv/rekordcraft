@@ -297,6 +297,8 @@ pub enum DeckCmd {
     Loop(Option<(f64, f64)>),
     /// A keylock stretcher for a new output sample rate.
     Stretch(Stretch),
+    /// The same for the parts that go past the effects.
+    StretchPast(Stretch),
     /// The loaded track's parts (they may still be filling), or none.
     Stems(Option<Arc<Stems>>),
 }
@@ -341,6 +343,9 @@ pub struct Deck {
     notices: Arc<ArrayQueue<Notice>>,
     keylock: Keylock,
     stem_mix: StemMix,
+    /// The last buffer had sound past the effects.
+    past_used: bool,
+    past_eq: Isolator,
 }
 
 /// Keylock: the track is read at its own speed and stretched in time to the tempo, so the
@@ -357,11 +362,32 @@ struct Keylock {
     carry: f64,
     /// Transposition now set on the stretcher, semitones.
     key: f32,
+    /// The parts past the effects (STEM FX) go through a stretcher of their own, while there
+    /// are any and until it has let go of the last of them (`past_tail` frames).
+    past: Option<Stretch>,
+    past_input: Vec<f32>,
+    past_on: bool,
+    past_tail: usize,
+}
+
+/// Multiply `buf`, and `past` alike, by a gain eased from `now` towards `target`.
+fn ramp(buf: &mut [f32], past: Option<&mut [f32]>, now: &mut f32, target: f32, ease: f32) {
+    let from = *now;
+    for b in [Some(buf), past].into_iter().flatten() {
+        *now = from;
+        for fr in b.chunks_exact_mut(2) {
+            *now += (target - *now) * ease;
+            fr[0] *= *now;
+            fr[1] *= *now;
+        }
+    }
 }
 
 impl Deck {
     /// `stretch`: the keylock stretcher for the output's sample rate (made off the audio thread).
     pub fn new(c: Arc<DeckControls>, notices: Arc<ArrayQueue<Notice>>, stretch: Option<Stretch>) -> Self {
+        // Only the decks have STEMS.
+        let past_input = vec![0.0; if c.stem_mute.is_empty() { 0 } else { KEYLOCK_MAX_IN * 2 }];
         Deck {
             c,
             samples: Arc::new(Vec::new()),
@@ -383,8 +409,10 @@ impl Deck {
             peak_hold: 0,
             perf: PerfState { sync: SyncState { nudge: 1.0, ..SyncState::default() }, ..PerfState::default() },
             notices,
-            keylock: Keylock { stretch, input: vec![0.0; KEYLOCK_MAX_IN * 2], active: false, lead: 0.0, expect: 0.0, carry: 0.0, key: 0.0 },
+            keylock: Keylock { stretch, input: vec![0.0; KEYLOCK_MAX_IN * 2], active: false, lead: 0.0, expect: 0.0, carry: 0.0, key: 0.0, past: None, past_input, past_on: false, past_tail: 0 },
             stem_mix: StemMix::default(),
+            past_used: false,
+            past_eq: Isolator::new(48_000.0),
         }
     }
 
@@ -528,6 +556,12 @@ impl Deck {
             // Parts of another track are of no use.
             DeckCmd::Stems(Some(st)) if st.frames() != self.frames() => trash(Garbage::Stems(st)),
             DeckCmd::Stems(st) => self.set_stems(st, trash),
+            DeckCmd::StretchPast(st) => {
+                self.keylock.past_on = false;
+                if let Some(old) = self.keylock.past.replace(st) {
+                    trash(Garbage::Stretch(old));
+                }
+            }
             DeckCmd::Stretch(st) => {
                 self.keylock.active = false;
                 if let Some(old) = self.keylock.stretch.replace(st) {
@@ -908,12 +942,28 @@ impl Deck {
         }
     }
 
-    /// Render `out.len() / 2` stereo frames at `out_rate` (pre-fader).
-    pub fn render(&mut self, out: &mut [f32], out_rate: u32, click: (f32, f32, f32)) {
+    /// Render `out.len() / 2` stereo frames at `out_rate` (pre-fader): what goes through the
+    /// effects into `out`, the parts that go past them (those not in `fx`, STEM FX) into `past`.
+    /// Whether `past` holds anything.
+    pub fn render(&mut self, out: &mut [f32], past: &mut [f32], out_rate: u32, click: (f32, f32, f32), fx: [bool; 4]) -> bool {
         out.fill(0.0);
-        if !self.loaded() {
-            return;
+        self.begin_stems(fx, out_rate);
+        // The sound left in the stretcher still has to come out.
+        let used = self.loaded() && (self.stem_mix.split() || self.keylock.past_on);
+        let was = std::mem::replace(&mut self.past_used, used);
+        if self.past_used {
+            past.fill(0.0);
+            if !was {
+                self.past_eq = self.eq.silent();
+            }
         }
+        if self.loaded() {
+            self.render_track(out, past, out_rate, click);
+        }
+        self.past_used
+    }
+
+    fn begin_stems(&mut self, fx: [bool; 4], out_rate: u32) {
         let gains = std::array::from_fn(|k| {
             let knob = [0, 1, 1, 2][k];
             match (self.c.stem_mute.get(k), self.c.stem_iso.get(knob)) {
@@ -922,7 +972,10 @@ impl Deck {
                 _ => 1.0,
             }
         });
-        self.stem_mix.begin(gains, out_rate);
+        self.stem_mix.begin(gains, fx, out_rate);
+    }
+
+    fn render_track(&mut self, out: &mut [f32], past: &mut [f32], out_rate: u32, click: (f32, f32, f32)) {
         let frames = self.frames();
         let step = f64::from(self.rate) / f64::from(out_rate);
         let samples_arc = self.samples.clone();
@@ -932,15 +985,19 @@ impl Deck {
             // one that would reach the target in ~25 ms.
             let lag = f64::from(out_rate) * 0.025;
             let ease = 1.0 - (-1.0 / (f64::from(out_rate) * 0.008)).exp();
-            for o in out.chunks_exact_mut(2) {
+            for (o, q) in out.chunks_exact_mut(2).zip(past.chunks_exact_mut(2)) {
                 let want = ((sc.target - self.pos) / lag).clamp(-8.0 * step, 8.0 * step);
                 sc.vel += (want - sc.vel) * ease;
                 self.pos = (self.pos + sc.vel).clamp(0.0, (frames - 3) as f64);
                 let speed = (sc.vel / step).abs() as f32;
                 sc.gain += ((speed * 3.0).min(1.0) - sc.gain) * 0.01;
-                let (l, r) = self.stem_mix.apply(interp(samples, self.pos), self.pos);
+                let [(l, r), (pl, pr)] = self.stem_mix.apply(interp(samples, self.pos), self.pos);
                 o[0] = l * sc.gain;
                 o[1] = r * sc.gain;
+                if self.past_used {
+                    q[0] = pl * sc.gain;
+                    q[1] = pr * sc.gain;
+                }
             }
             self.scrub = Some(sc);
             return;
@@ -962,7 +1019,7 @@ impl Deck {
         let stretched = (self.c.keylock.get_bool() && (speed - 1.0).abs() > 1e-4) || pitch != 0.0;
         let keylock = stretched && manual.is_none() && self.search == 0.0 && speed > 0.0 && self.keylock.stretch.is_some();
         if keylock {
-            if let Some(heard) = self.render_keylock(out, step, speed) {
+            if let Some(heard) = self.render_keylock(out, past, step, speed) {
                 self.mix_clicks(out, heard, step * speed, out_rate, click);
             }
             return;
@@ -976,7 +1033,7 @@ impl Deck {
         let (hi, lo, cgain) = click;
         let click_step = std::f32::consts::TAU / out_rate as f32;
         let click_decay = (-1.0 / (out_rate as f32 * 0.012)).exp();
-        for o in out.chunks_exact_mut(2) {
+        for (o, q) in out.chunks_exact_mut(2).zip(past.chunks_exact_mut(2)) {
             if let Some((a, b)) = self.looping {
                 if step > 0.0 && self.pos >= b {
                     self.pos = a + (self.pos - b) % (b - a);
@@ -997,7 +1054,7 @@ impl Deck {
                 self.pos = self.pos.clamp(0.0, (frames - 3) as f64);
                 break;
             }
-            let (mut l, mut r) = self.stem_mix.apply(interp(samples, self.pos), self.pos);
+            let [(mut l, mut r), (mut pl, mut pr)] = self.stem_mix.apply(interp(samples, self.pos), self.pos);
             if let Some((at, down)) = clicks.get(next_click) {
                 if *at < self.pos + step {
                     self.click = Some((0.0, if *down { hi } else { lo }, cgain));
@@ -1014,9 +1071,15 @@ impl Deck {
                 self.perf.motion_gain += (m - self.perf.motion_gain) * 0.01;
                 l *= self.perf.motion_gain;
                 r *= self.perf.motion_gain;
+                pl *= self.perf.motion_gain;
+                pr *= self.perf.motion_gain;
             }
             o[0] = l;
             o[1] = r;
+            if self.past_used {
+                q[0] = pl;
+                q[1] = pr;
+            }
             self.pos += step;
         }
     }
@@ -1024,6 +1087,7 @@ impl Deck {
     /// Leave keylock (stopped, or back to plain resampling): the read position, which ran
     /// ahead by the stretcher's latency, returns to what was heard.
     fn keylock_off(&mut self) {
+        self.keylock.past_on = false;
         if self.keylock.active {
             self.keylock.active = false;
             if self.pos == self.keylock.expect {
@@ -1037,17 +1101,17 @@ impl Deck {
     /// frame at speed 1), `speed` times as many frames as `out` holds, and stretch them to fit.
     /// Returns where in the track the first frame of `out` is heard (the read position less
     /// the stretcher's latency), or None if nothing was rendered.
-    fn render_keylock(&mut self, out: &mut [f32], step: f64, speed: f64) -> Option<f64> {
+    fn render_keylock(&mut self, out: &mut [f32], past: &mut [f32], step: f64, speed: f64) -> Option<f64> {
         let n = out.len() / 2;
         let frames = self.frames();
         let samples = self.samples.clone();
-        let mut kl = std::mem::replace(&mut self.keylock, Keylock { stretch: None, input: Vec::new(), active: false, lead: 0.0, expect: 0.0, carry: 0.0, key: 0.0 });
+        let mut kl = std::mem::replace(&mut self.keylock, Keylock { stretch: None, input: Vec::new(), active: false, lead: 0.0, expect: 0.0, carry: 0.0, key: 0.0, past: None, past_input: Vec::new(), past_on: false, past_tail: 0 });
         let Some(st) = kl.stretch.as_mut() else {
             self.keylock = kl;
             return None;
         };
         // Gather `count` frames from the track into the input buffer, looping as playback does.
-        let gather = |deck: &mut Deck, count: usize, input: &mut [f32]| -> usize {
+        let gather = |deck: &mut Deck, count: usize, input: &mut [f32], past: &mut [f32]| -> usize {
             for i in 0..count {
                 if let Some((a, b)) = deck.looping {
                     if deck.pos >= b {
@@ -1059,11 +1123,18 @@ impl Deck {
                 }
                 if deck.pos >= (frames - 3) as f64 {
                     input[i * 2..count * 2].fill(0.0);
+                    if !past.is_empty() {
+                        past[i * 2..count * 2].fill(0.0);
+                    }
                     return i;
                 }
-                let (l, r) = deck.stem_mix.apply(interp(&samples, deck.pos), deck.pos);
+                let [(l, r), (pl, pr)] = deck.stem_mix.apply(interp(&samples, deck.pos), deck.pos);
                 input[i * 2] = l;
                 input[i * 2 + 1] = r;
+                if !past.is_empty() {
+                    past[i * 2] = pl;
+                    past[i * 2 + 1] = pr;
+                }
                 deck.pos += step;
             }
             count
@@ -1073,24 +1144,55 @@ impl Deck {
         let key = if self.c.keylock.get_bool() { pitch } else { pitch + 12.0 * speed.log2() as f32 };
         if key != kl.key {
             st.set_transpose_factor_semitones(key, None);
+            if let Some(ps) = kl.past.as_mut() {
+                ps.set_transpose_factor_semitones(key, None);
+            }
             kl.key = key;
         }
+        let split = self.stem_mix.split();
         if !kl.active || (self.pos - kl.expect).abs() > 1.0 {
             // Started, or the position jumped: start the stretcher over, pre-rolled from here.
             st.reset();
             let latency = st.input_latency().min(KEYLOCK_MAX_IN);
-            gather(self, latency, &mut kl.input);
+            gather(self, latency, &mut kl.input, &mut kl.past_input);
             st.seek(&kl.input[..latency * 2], speed);
+            kl.past_on = false;
+            if let Some(ps) = kl.past.as_mut().filter(|_| split) {
+                ps.reset();
+                ps.set_transpose_factor_semitones(key, None);
+                ps.seek(&kl.past_input[..latency * 2], speed);
+                kl.past_on = true;
+            }
             kl.lead = latency as f64 * step;
             kl.active = true;
             kl.carry = 0.0;
+        }
+        if let Some(ps) = kl.past.as_mut().filter(|_| split && !kl.past_on) {
+            // Parts leave the effects while playing: they fade in from silence there.
+            let latency = ps.input_latency().min(KEYLOCK_MAX_IN);
+            kl.past_input[..latency * 2].fill(0.0);
+            ps.reset();
+            ps.set_transpose_factor_semitones(key, None);
+            ps.seek(&kl.past_input[..latency * 2], speed);
+            kl.past_on = true;
         }
         let heard = self.pos - kl.lead;
         let want = n as f64 * speed + kl.carry;
         let m = (want.floor() as usize).min(KEYLOCK_MAX_IN);
         kl.carry = want - m as f64;
-        let got = gather(self, m, &mut kl.input);
+        let got = gather(self, m, &mut kl.input, &mut kl.past_input);
+        if split && kl.past.is_none() {
+            // No stretcher for them yet: everything through the effects rather than lost.
+            for (o, p) in kl.input[..m * 2].iter_mut().zip(&kl.past_input) {
+                *o += p;
+            }
+        }
         st.process(&kl.input[..m * 2], &mut *out);
+        if let Some(ps) = kl.past.as_mut().filter(|_| kl.past_on) {
+            ps.process(&kl.past_input[..m * 2], &mut *past);
+            kl.past_tail = if split { ps.input_latency() + ps.output_latency() } else { kl.past_tail.saturating_sub(n) };
+            kl.past_on = kl.past_tail > 0;
+        }
         if got < m {
             self.playing = false;
             self.c.end_of_track.publish(1.0);
@@ -1142,18 +1244,14 @@ impl Deck {
 
     /// The channel strip before the fader: pregain and EQ (the decks' CFX follows it, in the
     /// engine). What PFL hears.
-    pub fn strip(&mut self, buf: &mut [f32], out_rate: u32) {
+    pub fn strip(&mut self, buf: &mut [f32], mut past: Option<&mut [f32]>, out_rate: u32) {
         let rate = f64::from(out_rate);
         let ease = 1.0 - (-1.0 / (out_rate as f32 * 0.005)).exp();
         let pregain = self.c.pregain.get() as f32;
         if pregain != 1.0 || self.pregain_now != 1.0 {
-            for fr in buf.chunks_exact_mut(2) {
-                self.pregain_now += (pregain - self.pregain_now) * ease;
-                if (self.pregain_now - pregain).abs() < 1e-6 {
-                    self.pregain_now = pregain;
-                }
-                fr[0] *= self.pregain_now;
-                fr[1] *= self.pregain_now;
+            ramp(buf, past.as_deref_mut(), &mut self.pregain_now, pregain, ease);
+            if (self.pregain_now - pregain).abs() < 1e-6 {
+                self.pregain_now = pregain;
             }
         }
         let gains: [f32; 3] = if self.c.eq_enabled.get_bool() {
@@ -1165,17 +1263,19 @@ impl Deck {
         if !self.eq.is_flat(gains) {
             self.eq.process(buf, gains);
         }
+        if let Some(past) = past {
+            self.past_eq.configure(rate, crate::dsp::EQ_LOW_HZ, crate::dsp::EQ_HIGH_HZ);
+            if !self.past_eq.is_flat(gains) {
+                self.past_eq.process(past, gains);
+            }
+        }
     }
 
     /// The fader's gain (volume, mute) times the crossfader's `xf`, eased per frame.
-    pub fn fader(&mut self, buf: &mut [f32], xf: f32, out_rate: u32) {
+    pub fn fader(&mut self, buf: &mut [f32], past: Option<&mut [f32]>, xf: f32, out_rate: u32) {
         let target = if self.c.mute.get_bool() { 0.0 } else { self.c.volume.get() as f32 * xf };
         let ease = 1.0 - (-1.0 / (out_rate as f32 * 0.005)).exp();
-        for fr in buf.chunks_exact_mut(2) {
-            self.fader_now += (target - self.fader_now) * ease;
-            fr[0] *= self.fader_now;
-            fr[1] *= self.fader_now;
-        }
+        ramp(buf, past, &mut self.fader_now, target, ease);
     }
 
     /// Publish position, meters and indicators after a buffer.

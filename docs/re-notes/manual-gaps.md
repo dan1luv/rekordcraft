@@ -94,8 +94,7 @@ BEAT JUMP (FINE…128, окно из четырёх, сдвиг на одно з
   Внизу ◀ ▶ бита («not ready yet» у нас). На волне участки затенены серым, с флажками
   (стр. 203). Затенение сделано.
 - **[нет] SAMPLE SCRATCH** (стр. 206): только с контроллера и горячими клавишами.
-- **[нет] Режимы пэдов, которых нет вовсе:** DRUM-режимы GROOVE CIRCUIT. В режиме STEMS
-  нет второй четвёрки пэдов (STEM FX).
+- **[нет] Режимы пэдов, которых нет вовсе:** DRUM-режимы GROOVE CIRCUIT.
 
 ## 3. PERFORMANCE: большая волна (стр. 142)
 
@@ -132,7 +131,7 @@ BEAT JUMP (FINE…128, окно из четырёх, сдвиг на одно з
   («not ready yet»). Нет режима multi (свой эффект на канал).
 - **[нет] MERGE FX** (стр. 185–187): панель MFX, BUILD FX / BUILD SAMPLE / RELEASE FX /
   DROP SAMPLE, замок.
-- **[нет] STEM FX:** кнопки INST / VOCAL / DRUMS справа от FX2 (стр. 122).
+- **[есть] STEM FX:** кнопки INST / VOCAL / DRUMS справа от FX2 (стр. 122).
 - **[есть] Выбор деки S** (сэмплер) **и M** (мастер), сверено с rekordbox 7: назначения
   складываются (1, 2 и S горят вместе), S — эффект на сэмплер (`group_[Sampler]_enable`).
   В rekordbox без контроллера M неактивна; у нас M работает и идёт одна: снимает остальные,
@@ -179,8 +178,8 @@ One Shot.
 
 - **[частично] STEMS** (стр. 207–209): есть ACTIVE STEM (MUTE / SOLO, 3 или 4 части) под
   обзором трека, разделяет отдельная программа Stemd. Есть STEM ISO с кнопкой STEM
-  под фейдером и режим пэдов STEMS. Нет STEM FX и волны только звучащих частей (STEM
-  Waveform Display).
+  под фейдером, режим пэдов STEMS, STEM FX и волна только звучащих частей (STEM
+  Waveform Display). Нет настройки порядка частей (Layout).
 - **[нет] GROOVE CIRCUIT** (стр. 138, 210–215).
 - **[нет] Микрофон** (стр. 169–171): MIC ON, LOW MID HI, эффект, TALK OVER,
   FEEDBACK REDUCER. Строка микрофона на стр. 122.
@@ -400,8 +399,7 @@ Controller (MIDI/HID), Keyboard (только просмотр), Advanced.
   - Browse: Display speed, Drop-down menu по удержанию, Library Protection, Edit Library;
   - Playback time setting (1–60 с);
   - Others: Export Loop As Wav (частота), стриминги.
-- **Extensions:** STEMS есть, кроме «ACTIVE STEM/STEM ISO/STEM FX Layout» и «STEM Waveform
-  Display»; нет GROOVE CIRCUIT, Video, Lighting.
+- **Extensions:** STEMS есть, кроме «ACTIVE STEM/STEM ISO/STEM FX Layout»; нет GROOVE CIRCUIT, Video, Lighting.
 
 ## 10. Меню (стр. 245–250)
 

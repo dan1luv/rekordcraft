@@ -1398,3 +1398,96 @@ fn three_stems_keep_the_bass_with_the_instruments_and_leave_with_the_track() {
     e.collect();
     assert_eq!(Arc::strong_count(&st), 1, "handed back, not freed on the audio thread");
 }
+
+/// STEM FX: the effects are for the parts chosen; the others go past them, all else the same.
+#[test]
+fn stem_fx_leaves_the_other_parts_alone() {
+    let hz = [500.0, 1_100.0, 60.0, 3_000.0];
+    for keylock in [false, true] {
+        let (e, mut core, st, parts) = stem_setup(12.0, true);
+        (0..st.pieces()).for_each(|k| fill(&st, &parts, k));
+        let d = e.deck(Channel::Deck(1));
+        e.set(&d.keylock, keylock as u8 as f64);
+        e.set(&d.p.pitch_adjust, if keylock { 12.0 } else { 0.0 });
+        let k = if keylock { 2.0 } else { 1.0 };
+        run(&mut core, 24_000);
+        let whole = run(&mut core, 24_000);
+        // Splitting changes nothing while no effect is on, the EQ and the fader turned too.
+        let same = |out: &[f32], gain: f32, what: &str| {
+            for (i, hz) in hz.iter().enumerate() {
+                let (was, is) = (level(&whole, hz * k) * gain, level(out, hz * k));
+                assert!((is - was).abs() < was * 0.1, "keylock {keylock}, {what}: part {i}, {was} then {is}");
+            }
+        };
+        e.set(&e.master.stem_fx[stems::VOCAL], 0.0);
+        run(&mut core, 24_000);
+        same(&run(&mut core, 24_000), 1.0, "split");
+        e.set(&d.volume, 0.5);
+        run(&mut core, 24_000);
+        same(&run(&mut core, 24_000), d.volume.get() as f32, "split, the fader down");
+        e.set(&d.volume, 1.0);
+        // CFX's filter, turned all the way: only the vocal is left of a closed low pass.
+        let c = &e.cfx.channels[0];
+        e.set(&c.knob, -1.0);
+        let filtered = |core: &mut Core| {
+            run(core, 24_000);
+            let out = run(core, 24_000);
+            [level(&out, 500.0 * k) / level(&whole, 500.0 * k), level(&out, 3_000.0 * k) / level(&whole, 3_000.0 * k)]
+        };
+        let [vocal, drums] = filtered(&mut core);
+        assert!((vocal - 1.0).abs() < 0.1 && drums < 0.05, "keylock {keylock}: vocal {vocal}, drums {drums}");
+        // Everything through it again, by the button or by force.
+        e.set(&e.master.stem_fx_all, 1.0);
+        let [vocal, drums] = filtered(&mut core);
+        assert!(vocal < 0.1 && drums < 0.05, "keylock {keylock}: vocal {vocal}, drums {drums}");
+        e.set(&e.master.stem_fx_all, 0.0);
+        // None chosen: no effect at all.
+        e.master.stem_fx.iter().for_each(|f| e.set(f, 0.0));
+        e.set(&d.p.pitch_adjust, if keylock { 12.0 } else { 0.0 });
+        run(&mut core, 24_000);
+        same(&run(&mut core, 24_000), 1.0, "none");
+        e.set(&c.knob, 0.0);
+    }
+}
+
+/// Three parts: INST's button carries the bass; without parts everything goes through.
+#[test]
+fn stem_fx_without_a_bass_part_or_without_parts() {
+    let (e, mut core, st, parts) = stem_setup(8.0, false);
+    let d = e.deck(Channel::Deck(1));
+    run(&mut core, 24_000);
+    let whole = run(&mut core, 24_000);
+    e.set(&e.cfx.channels[0].knob, -1.0);
+    e.set(&e.master.stem_fx[stems::INST], 0.0);
+    run(&mut core, 24_000);
+    let out = run(&mut core, 24_000);
+    assert!(level(&out, 1_100.0) < level(&whole, 1_100.0) * 0.05, "no parts yet: the whole track is filtered");
+    (0..st.pieces()).for_each(|k| fill(&st, &parts, k));
+    run(&mut core, 24_000);
+    let out = run(&mut core, 24_000);
+    let kept = |hz: f32| level(&out, hz) / level(&whole, hz);
+    assert!((kept(1_100.0) - 1.0).abs() < 0.05 && kept(500.0) < 0.1 && kept(3_000.0) < 0.05, "{} {} {}", kept(1_100.0), kept(500.0), kept(3_000.0));
+    // The meters show the whole deck.
+    assert!(d.vu_meter.get() > 0.0);
+}
+
+/// Pressing a STEM FX button while playing makes no click, with keylock and without.
+#[test]
+fn stem_fx_switches_without_a_click() {
+    for keylock in [false, true] {
+        let (e, mut core, st, parts) = stem_setup(12.0, true);
+        (0..st.pieces()).for_each(|k| fill(&st, &parts, k));
+        let d = e.deck(Channel::Deck(1));
+        e.set(&d.keylock, keylock as u8 as f64);
+        e.set(&d.rate, if keylock { 0.5 } else { 0.0 });
+        run(&mut core, 24_000);
+        let step = |v: &[f32]| v.chunks_exact(2).zip(v.chunks_exact(2).skip(1)).map(|(a, b)| (a[0] - b[0]).abs()).fold(0.0, f32::max);
+        let plain = step(&run(&mut core, 48_000));
+        let mut worst = 0f32;
+        for (k, on) in [(0, 0.0), (3, 0.0), (0, 1.0), (3, 1.0), (1, 0.0), (1, 1.0)] {
+            e.set(&e.master.stem_fx[k], on);
+            worst = worst.max(step(&run(&mut core, 24_000)));
+        }
+        assert!(worst < plain * 1.15, "keylock {keylock}: {worst} against {plain}");
+    }
+}

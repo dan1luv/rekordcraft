@@ -1,13 +1,19 @@
 //! ACTIVE STEM: the VOCAL / INST / BASS / DRUMS buttons under a deck's overview, and the
-//! separation of the loaded track behind them (`crate::stems`).
+//! separation of the loaded track behind them (`crate::stems`); the STEM FX buttons, which
+//! choose the parts the effects are for; and the waveform of the parts that sound.
 
 use super::e;
 use crate::stems::{Status, Track};
 use crate::App;
+use crate::wave::{Frame, WaveData};
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
-use rekordcraft_engine::stems::{BASS, DRUMS, INST, VOCAL};
+use rekordcraft_core::analysis::Analysis;
+use rekordcraft_core::wave_creator::{WaveCreator, Waves};
+use rekordcraft_engine::stems::{Stems, BASS, DRUMS, INST, VOCAL};
 use std::sync::atomic::Ordering::Relaxed;
+use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 /// The row's height with the black line under it, in units of 1/1383 of the window (measured on
 /// rekordbox 7, as all sizes here).
@@ -49,6 +55,110 @@ fn clicked(mutes: [bool; 4], k: usize, solo: bool, four: bool) -> [bool; 4] {
     m
 }
 
+/// Whether the effects are for part `k` now.
+pub(super) fn fx_on(k: usize) -> bool {
+    let m = &e().master;
+    m.stem_fx_all.get_bool() || m.stem_fx[k].get_bool()
+}
+
+/// A click on part `k`'s STEM FX button or pad. While the effects are for every part anyway
+/// the buttons do nothing.
+pub(super) fn fx_click(k: usize) {
+    let m = &e().master;
+    if !m.stem_fx_all.get_bool() {
+        e().set(&m.stem_fx[k], if m.stem_fx[k].get_bool() { 0.0 } else { 1.0 });
+    }
+}
+
+/// STEM Waveform Display: a deck's waveform with only the parts that sound. The shape changes at
+/// once, read from the parts; the colours are worked out aside and follow.
+pub(super) struct Sounding {
+    on: [bool; 4],
+    stems: Arc<Stems>,
+    /// How many of the track's pieces the colours were worked out with, and when.
+    pieces: usize,
+    at: Instant,
+    pub wave: Arc<WaveData>,
+    waves: Option<Waves>,
+    job: Option<Receiver<(Vec<Frame>, Waves)>>,
+    /// The analysis with these colours, and the one it was made from.
+    over: Option<(Arc<Analysis>, Arc<Analysis>)>,
+}
+
+impl Sounding {
+    fn new(wave: &WaveData, stems: &Arc<Stems>, on: [bool; 4]) -> Sounding {
+        let wave = WaveData {
+            samples: wave.samples.clone(),
+            rate: wave.rate,
+            frames: wave.frames.clone(),
+            // Against the whole track's levels, so a quiet part stays low.
+            max_band: wave.max_band,
+            loud_peak: wave.loud_peak,
+            parts: Some((stems.clone(), on)),
+        };
+        Sounding { on, stems: stems.clone(), pieces: 0, at: Instant::now(), wave: Arc::new(wave), waves: None, job: None, over: None }
+    }
+
+    /// Take the finished colours, and start on them again when more of the parts are there.
+    fn tick(&mut self, ctx: &egui::Context) {
+        if let Some(Ok((frames, waves))) = self.job.as_ref().map(|j| j.try_recv()) {
+            let w = &self.wave;
+            self.wave = Arc::new(WaveData { samples: w.samples.clone(), rate: w.rate, frames, max_band: w.max_band, loud_peak: w.loud_peak, parts: w.parts.clone() });
+            (self.waves, self.job, self.over) = (Some(waves), None, None);
+        }
+        let there = (0..self.stems.pieces()).filter(|&k| self.stems.has(k)).count();
+        if self.job.is_some() || there == self.pieces {
+            return;
+        }
+        if self.pieces > 0 && there < self.stems.pieces() && self.at.elapsed() < Duration::from_secs(3) {
+            ctx.request_repaint_after(Duration::from_secs(1));
+            return;
+        }
+        (self.pieces, self.at) = (there, Instant::now());
+        let (tx, rx) = channel();
+        self.job = Some(rx);
+        let (wave, ctx) = (self.wave.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(colours(&wave));
+            ctx.request_repaint();
+        });
+    }
+
+    /// `a` with the waveforms of the parts that sound.
+    pub fn over(&mut self, a: &Arc<Analysis>) -> Arc<Analysis> {
+        let Some(w) = &self.waves else { return a.clone() };
+        if let Some((_, over)) = self.over.as_ref().filter(|(of, _)| Arc::ptr_eq(of, a)) {
+            return over.clone();
+        }
+        let mut o = (**a).clone();
+        o.detail = w.pwv3.clone();
+        o.color_detail = w.pwv5.as_chunks::<2>().0.iter().map(|&b| u16::from_be_bytes(b)).collect();
+        // The three bands are stored against their own loudest; back to the whole track's.
+        let gain = |k: usize| a.wave_gain.map_or(1.0, |g| f32::from(g[k]) / f32::from(w.pwvc[k].max(1)));
+        let gains = [gain(0), gain(1), gain(2)];
+        o.three_band = w.pwv7.iter().enumerate().map(|(i, v)| (f32::from(*v) * gains[i % 3]).min(127.0) as u8).collect();
+        let o = Arc::new(o);
+        self.over = Some((a.clone(), o.clone()));
+        o
+    }
+}
+
+/// The envelope and rekordbox's waveforms of what `w` draws.
+fn colours(w: &WaveData) -> (Vec<Frame>, Waves) {
+    let n = w.samples.len() / 2;
+    std::thread::scope(|s| {
+        let frames = s.spawn(|| crate::wave::envelope(n, w.rate, |i| w.at(i)));
+        let mut c = WaveCreator::new(w.rate);
+        let mut buf = Vec::with_capacity(8_192);
+        for from in (0..n).step_by(8_192) {
+            buf.clear();
+            buf.extend((from..n.min(from + 8_192)).map(|i| w.at(i).map(|x| (x * 32_768.0) as i16)));
+            c.push(&buf);
+        }
+        (frames.join().unwrap_or_default(), c.finish())
+    })
+}
+
 impl App {
     /// STEMS: have deck `i`'s track separated, while the function is on.
     pub(super) fn stems_tick(&mut self, i: usize) {
@@ -56,7 +166,7 @@ impl App {
         if !s.enabled {
             // STEM ISO goes with the function, back to the middle.
             let c = self.perf.decks[i].c();
-            for k in c.stem_iso.iter().chain([&c.stem_iso_mode]).filter(|k| k.get() != k.default) {
+            for k in c.stem_iso.iter().chain([&c.stem_iso_mode]).chain(&e().master.stem_fx).filter(|k| k.get() != k.default) {
                 e().controls.reset(k);
             }
         }
@@ -65,6 +175,7 @@ impl App {
             if self.perf.decks[i].stems.take().is_some() {
                 self.perf.decks[i].player.set_stems(None);
             }
+            self.perf.decks[i].sounding = None;
             return;
         };
         let config = s.config();
@@ -74,10 +185,78 @@ impl App {
             let t = Arc::new(Track::start(&samples, rate, four, &config, self.ctx.clone()));
             self.perf.decks[i].player.set_stems(Some(t.stems.clone()));
             self.perf.decks[i].stems = Some(t);
+            self.perf.decks[i].sounding = None;
         }
+        self.sounding_tick(i);
         let d = &self.perf.decks[i];
         if let Some(t) = &d.stems {
             t.stems.playhead.store((d.player.position_s() * f64::from(rate)) as u64, Relaxed);
+        }
+    }
+
+    /// STEM Waveform Display: deck `i`'s waveform of the parts that sound.
+    fn sounding_tick(&mut self, i: usize) {
+        let show = self.prefs.settings.stems.waveform;
+        let d = &mut self.perf.decks[i];
+        let (Some(t), Some(w)) = (&d.stems, &d.player.wave) else { return };
+        let c = d.player.controls();
+        let mut on: [bool; 4] = std::array::from_fn(|k| !c.stem_mute[k].get_bool());
+        if !t.four {
+            on[BASS] = on[INST];
+        }
+        if !show || on == [true; 4] || w.frames.is_empty() {
+            d.sounding = None;
+            return;
+        }
+        if d.sounding.as_ref().is_none_or(|s| s.on != on) {
+            d.sounding = Some(Sounding::new(w, &t.stems, on));
+        }
+        if let Some(s) = &mut d.sounding {
+            s.tick(&self.ctx);
+        }
+    }
+
+    /// While ACTIVE CENSOR is on the effects are for every part, as in rekordbox.
+    pub(super) fn stem_fx_force(&self) {
+        let all = self.prefs.settings.stems.enabled && self.perf.decks.iter().any(|d| d.censor.on);
+        let c = &e().master.stem_fx_all;
+        if c.get_bool() != all {
+            e().set(c, all as u8 as f64);
+        }
+    }
+
+    /// The STEM FX buttons at the right of FX2 and CFX: two by two, or three in a column
+    /// (measured on rekordbox 7). With the FX row hidden they stand in the CFX row, side by side.
+    pub(super) fn stem_fx_panel(&self, ui: &mut egui::Ui, r: Rect, u: f32, tall: bool) {
+        let four = self.prefs.settings.stems.four;
+        let parts: Vec<_> = PARTS.into_iter().filter(|p| four || p.0 != BASS).collect();
+        let cols = match (tall, four) {
+            (true, true) => 2,
+            (true, false) => 1,
+            (false, _) => parts.len(),
+        };
+        let wide = if tall { 85.5 } else { 38.0 * parts.len() as f32 + 1.0 };
+        let r = Rect::from_min_max(Pos2::new(r.right() - wide * u, r.top()), r.max);
+        let p = ui.painter().clone();
+        p.rect_filled(Rect::from_min_max(r.min - Vec2::new(1.5 * u, 0.0), r.max), 0.0, Color32::BLACK);
+        p.rect_filled(Rect::from_min_max(r.min, r.max - Vec2::new(0.0, 1.0)), 0.0, super::DECK_BG);
+        let (gap, edge) = (1.8 * u, 1.8 * u);
+        let rows = parts.len().div_ceil(cols);
+        let size = Vec2::new((r.width() - 2.0 * edge - gap * (cols - 1) as f32) / cols as f32, (r.height() - 2.0 * edge - gap * (rows - 1) as f32) / rows as f32);
+        let all = e().master.stem_fx_all.get_bool();
+        for (j, (k, name, color)) in parts.into_iter().enumerate() {
+            let at = r.min + Vec2::splat(edge) + Vec2::new((size.x + gap) * (j % cols) as f32, (size.y + gap) * (j / cols) as f32);
+            let b = Rect::from_min_size(at, size);
+            let resp = ui.interact(b, ui.scope_id().with(name), Sense::click());
+            let on = fx_on(k);
+            p.rect_filled(b, 1.8 * u, if resp.hovered() && !all { Color32::from_gray(0x28) } else { Color32::BLACK });
+            if on {
+                p.rect_stroke(b, 1.8 * u, Stroke::new(0.8 * u, color), egui::StrokeKind::Inside);
+            }
+            p.text(b.center(), egui::Align2::CENTER_CENTER, name, egui::FontId::proportional(7.6 * u), if on { color } else { MUTED });
+            if resp.on_hover_text(format!("STEM FX ({name}): the effects are for this part")).clicked() {
+                fx_click(k);
+            }
         }
     }
 
@@ -182,4 +361,52 @@ fn stem_clicks_mute_or_solo() {
     assert_eq!(clicked(all, INST, false, false), [false, true, true, false]);
     assert_eq!(clicked(all, INST, true, false), [true, false, false, true]);
     assert_eq!(clicked([true, false, true, true], INST, true, false), all);
+}
+
+#[test]
+fn stem_fx_pads_and_buttons() {
+    crate::audio::init_offline();
+    let m = &e().master;
+    assert!((0..4).all(fx_on));
+    fx_click(BASS);
+    assert!(!fx_on(BASS) && fx_on(INST));
+    // Forced (ACTIVE CENSOR): every part, clicks do nothing, and the choice comes back.
+    e().set(&m.stem_fx_all, 1.0);
+    fx_click(VOCAL);
+    assert!((0..4).all(fx_on));
+    e().set(&m.stem_fx_all, 0.0);
+    assert!(!fx_on(BASS) && fx_on(VOCAL));
+    fx_click(BASS);
+}
+
+#[test]
+fn the_waveform_follows_the_parts_that_sound() {
+    use rekordcraft_engine::stems::PIECE;
+    let n = PIECE * 2;
+    let bass = |i: usize| (i as f32 * 0.01).sin() * 0.5;
+    let drum = |i: usize| (i as f32 * 0.9).sin() * 0.25;
+    let mix: Vec<f32> = (0..n).flat_map(|i| [bass(i) + drum(i); 2]).collect();
+    let whole = crate::wave::compute(Arc::new(mix), 44_100);
+    let stems = Arc::new(Stems::new(n, true));
+    stems.set_scale(1.0 / 32_767.0);
+    // Only the first half is separated.
+    let part: Vec<i16> = stems.range(0).flat_map(|i| [(bass(i) * 32_767.0) as i16; 2]).collect();
+    assert!(stems.set(0, vec![vec![0; PIECE * 2], vec![0; PIECE * 2], part]));
+
+    let only = |k: usize| Sounding::new(&whole, &stems, std::array::from_fn(|j| j == k)).wave;
+    let near = |a: f32, b: f32| (a - b).abs() < 0.001;
+    let (b, d, v) = (only(BASS), only(DRUMS), only(VOCAL));
+    for i in [100, 5_000, PIECE - 1] {
+        assert!(near(b.at(i)[0], bass(i)) && near(d.at(i)[0], drum(i)) && near(v.at(i)[0], 0.0));
+    }
+    // Not separated yet: the whole track.
+    assert_eq!(b.at(PIECE + 7), whole.at(PIECE + 7));
+    // A short span is read from the parts at once, without waiting for the envelope.
+    assert!(near(d.peak(0.5, 0.505), 0.25));
+
+    // The colours: only the bass band is left of the bass, in the half that is separated.
+    let sum = |w: &Waves, k: usize| w.pwv7.as_chunks::<3>().0.iter().take(200).map(|c| u32::from(c[k])).sum::<u32>();
+    let (lows, highs) = (colours(&b).1, colours(&whole).1);
+    assert!(sum(&lows, 0) > 0);
+    assert!(sum(&lows, 1) + sum(&lows, 2) < sum(&highs, 1) + sum(&highs, 2));
 }

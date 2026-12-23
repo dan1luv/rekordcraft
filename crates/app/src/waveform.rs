@@ -237,8 +237,7 @@ fn signal(p: &egui::Painter, rect: Rect, mid: f32, half: f32, wd: &crate::wave::
     let px_per_s = f64::from(rect.width() / visible_s);
     let r = f64::from(wd.rate);
     let n = wd.samples.len() / 2;
-    let s = &wd.samples;
-    let mono_at = |i: usize| 0.5 * (s[i * 2] + s[i * 2 + 1]);
+    let mono_at = |i: usize| wd.at(i).iter().sum::<f32>() * 0.5;
     let scale = half * 0.92 / wd.loud_peak.max(1e-6);
     let y = |v: f32| mid - (v * scale).clamp(-half, half);
     let span = f64::from(col) / px_per_s;

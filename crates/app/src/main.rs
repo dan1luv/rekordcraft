@@ -577,13 +577,15 @@ pub struct StemsSettings {
     pub solo: bool,
     /// Reset the MUTE/SOLO state while loading.
     pub reset: bool,
+    /// STEM Waveform Display: the enlarged waveform shows the parts that sound.
+    pub waveform: bool,
     /// The Stemd program, when it is not in the usual place.
     pub program: Option<PathBuf>,
 }
 
 impl Default for StemsSettings {
     fn default() -> Self {
-        StemsSettings { enabled: false, four: true, model: Default::default(), solo: false, reset: true, program: None }
+        StemsSettings { enabled: false, four: true, model: Default::default(), solo: false, reset: true, waveform: true, program: None }
     }
 }
 

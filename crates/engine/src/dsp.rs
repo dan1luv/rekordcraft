@@ -133,6 +133,11 @@ impl Isolator {
         self.lo_ap = Biquad::new(Shape::AllPass, hi, BUTTERWORTH_Q, rate);
     }
 
+    /// The same settings with nothing played through yet.
+    pub fn silent(&self) -> Self {
+        Isolator { now: self.now, ..Isolator::new(self.rate) }
+    }
+
     /// Whether the EQ is flat now and wants to stay flat: it can be skipped.
     pub fn is_flat(&self, gains: [f32; 3]) -> bool {
         gains == [1.0; 3] && self.now == [1.0; 3]
