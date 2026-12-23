@@ -11,13 +11,49 @@ const CATS: [&str; 7] = ["View", "Audio", "Analysis", "DJ System", "Controller",
 fn tabs_of(cat: usize) -> &'static [&'static str] {
     match cat {
         0 => &["Display Type", "Layout", "Color"],
-        1 => &["Configuration"],
+        1 => &["Configuration", "Input/Output"],
         2 => &["Track Analysis"],
-        3 => &["General", "Category", "Device"],
+        3 => &["General", "Category", "Sort", "Column", "My Settings", "Device", "Other"],
         4 => &["MIDI / HID"],
         5 => &[],
-        _ => &["Database", "Browse", "Other"],
+        _ => &["Database", "Browse", "Recordings", "Other"],
     }
+}
+
+#[test]
+fn recordings_preferences_display_and_reset_the_output_folder() {
+    assert_eq!(tabs_of(6), ["Database", "Browse", "Recordings", "Other"]);
+    let _guard = crate::audio::ENGINE_TEST.lock().unwrap();
+    let mut app = App::test_app();
+    app.prefs_cat = 6;
+    app.prefs_tab = tabs_of(6).iter().position(|tab| *tab == "Recordings").expect("Recordings tab in Advanced preferences");
+    let folder = std::path::PathBuf::from("custom-recording-folder");
+    app.prefs.settings = serde_json::from_value(serde_json::json!({"recordings_folder": folder, "write_tags": false})).unwrap();
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 400.0));
+    let frame = |app: &mut App| {
+        let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| app.prefs_page(ui));
+        output.textures_delta.clear();
+        output
+    };
+    let contains = |output: &egui::FullOutput, text: &str| output.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == text));
+    let output = frame(&mut app);
+    assert!(contains(&output, "Recording folder"));
+    assert!(contains(&output, "Browse"));
+    assert!(contains(&output, folder.to_str().unwrap()));
+    assert_eq!(app.prefs.settings.recordings_dir(), folder);
+    let saved = serde_json::to_value(&app.prefs.settings).unwrap();
+    assert_eq!(saved["recordings_folder"], serde_json::json!(folder));
+    let restored: crate::Settings = serde_json::from_value(saved).unwrap();
+    assert_eq!(restored.recordings_dir(), folder);
+    let old: crate::Settings = serde_json::from_value(serde_json::json!({})).unwrap();
+    assert_eq!(old.recordings_dir(), audio::recordings_dir());
+    app.reset_page();
+    let saved = serde_json::to_value(&app.prefs.settings).unwrap();
+    assert!(saved["recordings_folder"].is_null());
+    assert_eq!(app.prefs.settings.recordings_dir(), audio::recordings_dir());
+    assert!(!app.prefs.settings.write_tags, "resetting recordings must not affect other pages");
+    assert!(contains(&frame(&mut app), &audio::recordings_dir().to_string_lossy()));
 }
 
 const BLUE: Color32 = Color32::from_rgb(0x2f, 0x6f, 0xe0);
@@ -140,11 +176,11 @@ impl App {
         let builder = egui::ViewportBuilder::default().with_title("Preferences").with_inner_size([800.0, 828.0]).with_resizable(false);
         // (Without window support egui shows it as a window inside the main one.)
         ctx.show_viewport_immediate(id, builder, |ctx, _class| {
-            egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::BLACK)).show(ctx, |ui| {
+            let assigning_key = egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::BLACK)).show(ctx, |ui| {
                 let h = ui.available_height();
-                self.prefs_body(ui, h);
-            });
-            if ctx.input(|i| i.viewport().close_requested()) {
+                self.prefs_body(ui, h)
+            }).inner;
+            if preferences_close_requested(ctx, assigning_key) {
                 open = false;
             }
         });
@@ -158,7 +194,7 @@ impl App {
     }
 
     /// The window's content: categories on the left, the chosen page on the right.
-    fn prefs_body(&mut self, ui: &mut egui::Ui, h: f32) {
+    fn prefs_body(&mut self, ui: &mut egui::Ui, h: f32) -> bool {
         ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
         // Sliders as rekordbox draws them: a thin light rail and a white handle.
         let v = ui.visuals_mut();
@@ -180,15 +216,18 @@ impl App {
             let mut r = ui.new_child(egui::UiBuilder::new().max_rect(right.shrink(4.0)).layout(egui::Layout::top_down(egui::Align::Min)));
             self.prefs_tabs(&mut r);
             let body_h = r.available_height() - 40.0;
-            egui::ScrollArea::vertical().id_salt("prefs-page").max_height(body_h).auto_shrink([false, false]).show(&mut r, |ui| {
+            let assigning_key = egui::ScrollArea::vertical().id_salt("prefs-page").max_height(body_h).auto_shrink([false, false]).show(&mut r, |ui| {
                 ui.spacing_mut().item_spacing.y = 6.0;
+                let assigning_key = self.prefs_cat == 5 && ui.data(|d| d.get_temp::<u16>(ui.make_persistent_id("assign-player-key")).is_some());
                 self.prefs_page(ui);
-            });
+                assigning_key
+            }).inner;
             r.add_space(6.0);
             if r.add(egui::Button::new(RichText::new("Reset to default settings").size(13.0)).fill(Color32::from_gray(0x2a)).min_size(egui::vec2(250.0, 30.0))).clicked() {
                 self.reset_page();
             }
-        });
+            assigning_key
+        }).inner
     }
 
     fn prefs_categories(&mut self, ui: &mut egui::Ui) {
@@ -244,6 +283,7 @@ impl App {
             (0, 0) => self.page_display(ui),
             (0, 1) => self.page_layout(ui),
             (0, _) => self.page_color(ui),
+            (1, 1) => self.page_routing(ui),
             (1, _) => self.page_audio(ui),
             (2, _) => self.page_analysis(ui),
             (3, t) => self.page_dj_system(ui, t),
@@ -410,34 +450,9 @@ impl App {
         });
     }
 
-    fn page_audio(&mut self, ui: &mut egui::Ui) {
-        let pc_was = self.prefs.settings.pc_master_out;
-        let mut pc = pc_was;
-        let s = &mut self.prefs.settings;
-        let devices = audio::output_devices();
-        let info = audio::output_info().map(|(_, r)| r);
-        card(ui, "Audio", |ui| {
-            let cur = s.output_device.clone().unwrap_or_else(|| "System default".into());
-            dropdown(ui, "device", &cur, |ui| {
-                if ui.selectable_label(s.output_device.is_none(), "System default").clicked() {
-                    s.output_device = None;
-                }
-                for d in &devices {
-                    if ui.selectable_label(s.output_device.as_deref() == Some(d), d).clicked() {
-                        s.output_device = Some(d.clone());
-                    }
-                }
-            });
-            ui.horizontal(|ui| {
-                ui.add_space(30.0);
-                ui.label(RichText::new("Takes effect the next time rekordcraft starts.").size(11.5).color(Color32::from_gray(0x90)));
-            });
-            ui.add_space(6.0);
-            toggle(ui, &mut pc, "Output audio through the computer's speakers and the DJ equipment (PC MASTER OUT)");
-        });
-        if pc != pc_was {
-            self.set_pc_master_out(pc);
-        }
+    fn page_routing(&mut self, ui: &mut egui::Ui) {
+        let sources = self.record_sources();
+        let recording = self.perf.recorder.is_some();
         let s = &mut self.prefs.settings;
         card(ui, "Outputs", |ui| {
             // A controller's sound card has 4 outputs or more: master on one pair, headphones
@@ -472,6 +487,47 @@ impl App {
                 ui.label(RichText::new("A pair the device does not have plays nothing until rekordcraft restarts with a device that has it.").size(11.5).color(Color32::from_gray(0x90)));
             });
         });
+        card(ui, "Input Record", |ui| {
+            let current = sources.iter().find(|(n, _)| *n == s.record_source).map_or("Master Out", |(_, label)| label.as_str());
+            ui.add_enabled_ui(!recording, |ui| {
+                dropdown(ui, "record_source", current, |ui| {
+                    for (n, name) in &sources {
+                        ui.selectable_value(&mut s.record_source, *n, name);
+                    }
+                });
+            });
+        });
+    }
+
+    fn page_audio(&mut self, ui: &mut egui::Ui) {
+        let pc_was = self.prefs.settings.pc_master_out;
+        let mut pc = pc_was;
+        let s = &mut self.prefs.settings;
+        let devices = audio::output_devices();
+        let info = audio::output_info().map(|(_, r)| r);
+        card(ui, "Audio", |ui| {
+            let cur = s.output_device.clone().unwrap_or_else(|| "System default".into());
+            dropdown(ui, "device", &cur, |ui| {
+                if ui.selectable_label(s.output_device.is_none(), "System default").clicked() {
+                    s.output_device = None;
+                }
+                for d in &devices {
+                    if ui.selectable_label(s.output_device.as_deref() == Some(d), d).clicked() {
+                        s.output_device = Some(d.clone());
+                    }
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.add_space(30.0);
+                ui.label(RichText::new("Takes effect the next time rekordcraft starts.").size(11.5).color(Color32::from_gray(0x90)));
+            });
+            ui.add_space(6.0);
+            toggle(ui, &mut pc, "Output audio through the computer's speakers and the DJ equipment (PC MASTER OUT)");
+        });
+        if pc != pc_was {
+            self.set_pc_master_out(pc);
+        }
+        let s = &mut self.prefs.settings;
         card(ui, "Sample rate", |ui| {
             let rate = info.map(|r| format!("{r} Hz")).unwrap_or_else(|| "—".into());
             dropdown(ui, "rate", &rate, |ui| {
@@ -582,12 +638,13 @@ impl App {
                     });
                 });
             }
-            1 => card(ui, "Category", |ui| {
-                ui.horizontal(|ui| {
-                    ui.add_space(30.0);
-                    ui.label(RichText::new("Active on the players: ARTIST, ALBUM, KEY, PLAYLIST, HISTORY, DATE ADDED").size(12.5).color(Color32::from_gray(0xc0)));
+            1..=4 | 6 => {
+                ui.label("Настройки для новых носителей. Существующие настройки устройства сохраняются.");
+                ui.add_space(8.0);
+                ui.push_id(("dj-template", tab), |ui| {
+                    crate::device_settings::edit_defaults(ui, tab, &mut self.prefs.settings);
                 });
-            }),
+            }
             _ => {
                 let s = &mut self.prefs.settings;
                 card(ui, "Delete tracks", |ui| {
@@ -602,7 +659,24 @@ impl App {
 
     fn page_keyboard(&mut self, ui: &mut egui::Ui) {
         use crate::deck::keys::{APP_KEYS, DECK1_KEYS, DECK_KEYS};
-        let player: Vec<(String, String)> = DECK_KEYS.iter().map(|(_, n, c, _)| (n.to_string(), format!("{}   ⇧{}", c.label(), c.label()))).collect();
+        let capture = ui.make_persistent_id("assign-player-key");
+        let mut editing = ui.data(|d| d.get_temp::<u16>(capture));
+        let bindings = &mut self.prefs.settings.export_keys;
+        if let Some(id) = editing {
+            if let Some((key, modifiers)) = ui.input(|input| input.events.iter().find_map(|event| match event {
+                egui::Event::Key { key, physical_key, modifiers, pressed: true, repeat: false } =>
+                    Some((physical_key.unwrap_or(*key), *modifiers)),
+                _ => None,
+            })) {
+                if key == egui::Key::Escape {
+                    editing = None;
+                } else if let Err(message) = bindings.assign(id, key, modifiers) {
+                    ui.colored_label(Color32::LIGHT_RED, message);
+                } else {
+                    editing = None;
+                }
+            }
+        }
         let player1: Vec<(String, String)> = DECK1_KEYS.iter().map(|(_, n, c, _)| (n.to_string(), c.label())).collect();
         let app: Vec<(String, String)> = APP_KEYS.iter().map(|(_, n, c, _)| (n.to_string(), c.label())).collect();
         let browse: Vec<(String, String)> = [
@@ -616,11 +690,31 @@ impl App {
         .iter()
         .map(|(a, b)| (a.to_string(), b.to_string()))
         .collect();
-        let groups = [("Player 1   (with ⇧: Player 2)", player), ("Player 1", player1), ("Application", app), ("Browse", browse)];
-        ui.label(RichText::new("Export (Preset): the same keys as rekordbox. Keys work by their place on the keyboard, in any layout.").size(11.5).color(Color32::from_gray(0x90)));
+        let groups = [("Player 1", player1), ("Application", app), ("Browse", browse)];
+        ui.label(RichText::new("Нажмите сочетание для замены. Shift управляет второй декой, Esc отменяет ввод.").size(11.5).color(Color32::from_gray(0x90)));
         egui::ScrollArea::vertical().show(ui, |ui| {
             egui::Frame::new().fill(Color32::from_gray(0x10)).inner_margin(12).show(ui, |ui| {
                 ui.set_width(ui.available_width());
+                ui.label(RichText::new("▼ Player 1 / Player 2").strong().color(Color32::WHITE));
+                for &(id, name, default, _) in DECK_KEYS {
+                    let combo = bindings.get(id, default).label();
+                    ui.horizontal(|ui| {
+                        ui.add_space(22.0);
+                        ui.label(name);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let text = if editing == Some(id) { "Нажмите клавишу…".into() } else { format!("{combo}   ⇧{combo}") };
+                            if ui.button(text).clicked() {
+                                editing = Some(id);
+                            }
+                        });
+                    });
+                }
+                ui.data_mut(|d| {
+                    d.remove::<u16>(capture);
+                    if let Some(id) = editing {
+                        d.insert_temp(capture, id);
+                    }
+                });
                 for (group, items) in groups {
                     ui.label(RichText::new(format!("▼ {group}")).strong().color(Color32::WHITE));
                     for (what, key) in items {
@@ -748,6 +842,24 @@ impl App {
                     check(ui, &mut s.write_tags, "Write Track Information edits to the audio files' tags");
                 });
             }
+            2 => {
+                let s = &mut self.prefs.settings;
+                card(ui, "Recordings", |ui| {
+                    sub(ui, "Recording folder");
+                    ui.horizontal(|ui| {
+                        ui.add_space(30.0);
+                        let folder = s.recordings_dir();
+                        let path = folder.display().to_string();
+                        let w = (ui.available_width() - 90.0).max(0.0);
+                        ui.add_sized([w, 22.0], egui::Label::new(RichText::new(&path).monospace().size(11.5)).truncate()).on_hover_text(&path);
+                        if ui.button("Browse").clicked() {
+                            if let Some(folder) = rfd::FileDialog::new().set_directory(folder).pick_folder() {
+                                s.recordings_folder = Some(folder);
+                            }
+                        }
+                    });
+                });
+            }
             _ => {
                 card(ui, "Updates", |ui| {
                     check(ui, &mut self.prefs.settings.check_updates, "Check for a new version at start (pre-releases included)");
@@ -795,11 +907,14 @@ impl App {
                 self.prefs.show_palette = true;
             }
             (0, _) => self.prefs.set_wave_color(crate::waveform::WaveColor::Rgb),
+            (1, 1) => {
+                s.main_pair = 0;
+                s.head_pair = None;
+                s.record_source = 0;
+            }
             (1, _) => {
                 s.output_device = None;
                 s.buffer = 0;
-                s.main_pair = 0;
-                s.head_pair = None;
                 s.click_sound = 0;
                 s.click_level = 1;
             }
@@ -816,10 +931,31 @@ impl App {
                 s.cdj_divisions_phrase = d.cdj_divisions_phrase;
                 s.jog_image_source = None;
             }
+            (3, tab @ (1..=4 | 6)) => {
+                let factory = rekordcraft_core::device_settings::DeviceSettings::factory();
+                if let Some(template) = &mut s.device_template {
+                    match tab {
+                        1 => template.menu.categories = factory.menu.categories,
+                        2 => template.menu.sorts = factory.menu.sorts,
+                        3 => template.menu.column = factory.menu.column,
+                        4 => {
+                            let menu = template.menu.clone();
+                            *template = factory;
+                            template.menu = menu;
+                        }
+                        _ => template.set(2, 25, factory.value(2, 25)),
+                    }
+                }
+                if tab == 4 {
+                    s.cdj_divisions_phrase = d.cdj_divisions_phrase;
+                }
+            }
             (3, _) => {
                 s.remove_playlist_tracks = true;
                 s.auto_import_history = false;
             }
+            (5, _) => s.export_keys = Default::default(),
+            (6, 2) => s.recordings_folder = None,
             (6, _) => {
                 s.color_names = d.color_names;
                 s.tag_list_remove_on_load = false;
@@ -876,4 +1012,91 @@ fn draw_cat_icon(p: &egui::Painter, c: egui::Pos2, k: usize, col: Color32) {
             }
         }
     }
+}
+
+#[test]
+fn dj_defaults_pages_are_available_before_a_drive_is_connected() {
+    assert_eq!(tabs_of(3), ["General", "Category", "Sort", "Column", "My Settings", "Device", "Other"]);
+}
+
+#[test]
+fn export_keyboard_can_rebind_quantize_and_reset() {
+    let _guard = crate::audio::ENGINE_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    let mut app = App::test_app();
+    app.prefs.mode = crate::perform::Mode::Export;
+    app.prefs_cat = 5;
+    let ctx = egui::Context::default();
+    let mut frame = |events| {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640., 800.))),
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| app.page_keyboard(ui));
+        output.textures_delta.clear();
+        output
+    };
+    let output = frame(vec![]);
+    let pos = output.shapes.iter().find_map(|s| match &s.shape {
+        egui::Shape::Text(t) if t.galley.text().starts_with('Q') && !t.galley.text().contains("Quantize") => Some(t.pos + egui::vec2(3., 4.)),
+        _ => None,
+    }).unwrap();
+    let click = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    frame(vec![egui::Event::PointerMoved(pos), click(true)]);
+    frame(vec![click(false)]);
+    let event = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+    frame(vec![event(egui::Key::F8)]);
+    let press = |app: &mut App, key| {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput { events: vec![event(key)], ..Default::default() };
+        ctx.run_ui(input, |ui| app.handle_shortcuts(ui.ctx())).textures_delta.clear();
+    };
+    let before = app.deck.quantize;
+    press(&mut app, egui::Key::F8);
+    assert_ne!(app.deck.quantize, before);
+    press(&mut app, egui::Key::Q);
+    assert_ne!(app.deck.quantize, before);
+    app.reset_page();
+    press(&mut app, egui::Key::Q);
+    assert_eq!(app.deck.quantize, before);
+}
+
+fn preferences_close_requested(ctx: &egui::Context, assigning_key: bool) -> bool {
+    ctx.input_mut(|i| {
+        i.viewport().close_requested()
+            || (!assigning_key
+                && (i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
+                    || i.consume_key(egui::Modifiers::COMMAND, egui::Key::W)))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preferences_dismissal_shortcuts() {
+        for (key, modifiers, assigning_key, expected) in [
+            (egui::Key::Escape, egui::Modifiers::NONE, false, true),
+            (egui::Key::W, egui::Modifiers::COMMAND, false, true),
+            (egui::Key::W, egui::Modifiers::NONE, false, false),
+            (egui::Key::Escape, egui::Modifiers::NONE, true, false),
+            (egui::Key::W, egui::Modifiers::COMMAND, true, false),
+        ] {
+            let ctx = egui::Context::default();
+            let input = egui::RawInput {
+                events: vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }],
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                assert_eq!(preferences_close_requested(ui.ctx(), assigning_key), expected, "{key:?} {modifiers:?}");
+            });
+            output.textures_delta.clear();
+        }
+    }
+}
+
+#[test]
+fn parity_audio_routing_has_an_input_record_tab() {
+    assert_eq!(tabs_of(1), ["Configuration", "Input/Output"]);
 }

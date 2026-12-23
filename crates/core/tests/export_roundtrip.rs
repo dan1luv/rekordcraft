@@ -799,3 +799,30 @@ fn unknown_settings_file_does_not_stop_the_export() {
     assert_eq!(std::fs::read(device.join("PIONEER/DEVSETTING.DAT")).unwrap(), odd);
     read_rows(&pdb_of(&device));
 }
+
+#[test]
+fn dj_defaults_apply_only_on_first_export() {
+    use rekordcraft_core::device_settings::DeviceSettings;
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::open(&tmp.path().join("lib")).unwrap();
+    let device = tmp.path().join("drive");
+    let mut template = DeviceSettings::factory();
+    template.menu.categories.swap(0, 1);
+    template.menu.sorts.swap(2, 3);
+    template.menu.column = Some(21);
+    template.set(2, 25, 0x80);
+    let req = ExportRequest { device_template: Some(template.clone()), ..Default::default() };
+    export_to_device(&lib, &device, &req, |_, _, _| {}).unwrap();
+    let saved = DeviceSettings::load(&device, None).unwrap();
+    assert_eq!(saved.menu.categories, template.menu.categories);
+    assert_eq!(saved.menu.sorts, template.menu.sorts);
+    assert_eq!(saved.menu.column, Some(21));
+    assert_eq!(saved.value(2, 25), 0x80);
+    template.menu.column = None;
+    template.set(2, 25, 0x81);
+    let other = ExportRequest { device_template: Some(template), ..Default::default() };
+    export_to_device(&lib, &device, &other, |_, _, _| {}).unwrap();
+    let reloaded = DeviceSettings::load(&device, None).unwrap();
+    assert_eq!(reloaded.menu, saved.menu);
+    assert_eq!(reloaded.value(2, 25), 0x80);
+}

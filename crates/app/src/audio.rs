@@ -541,7 +541,7 @@ pub struct Recorder {
     pub started: std::time::Instant,
 }
 
-/// Where recordings go: Music/rekordcraft/Recordings.
+/// Default recording folder: Music/rekordcraft/Recordings.
 pub fn recordings_dir() -> PathBuf {
     dirs::audio_dir().or_else(dirs::home_dir).unwrap_or_else(|| PathBuf::from(".")).join("rekordcraft").join("Recordings")
 }
@@ -571,12 +571,11 @@ impl Recorder {
         self.thread.as_ref().is_some_and(|thread| !thread.is_finished())
     }
 
-    /// Start recording the master into a new file in [`recordings_dir`].
-    pub fn start() -> Result<Recorder, String> {
-        let dir = recordings_dir();
-        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    /// Start recording the master into a new file in the chosen folder.
+    pub fn start(dir: &std::path::Path) -> Result<Recorder, String> {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let name = chrono::Local::now().format("mix %Y-%m-%d %H-%M-%S.wav").to_string();
-        let (path, file) = create_recording(&dir, &name).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let (path, file) = create_recording(dir, &name).map_err(|e| format!("{}: {e}", dir.display()))?;
         let rate = engine().sample_rate().unwrap_or(48_000);
         let mut file = std::io::BufWriter::new(file);
         use std::io::Write;

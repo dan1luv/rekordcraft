@@ -41,6 +41,30 @@ pub(crate) struct Editor {
 /// How long edits are gathered before they go to the drive (typing a name, quick clicks).
 const SAVE_DELAY: std::time::Duration = std::time::Duration::from_millis(if cfg!(test) { 0 } else { 400 });
 
+/// Reuse the drive controls, without creating a writer or attaching to a drive.
+pub(crate) fn edit_defaults(ui: &mut Ui, tab: usize, st: &mut crate::Settings) {
+    let mut editor = Editor {
+        settings: st.device_template.clone().unwrap_or_else(DeviceSettings::factory),
+        ..Default::default()
+    };
+    editor.settings.set(3, 4, 0x80 + u8::from(st.cdj_divisions_phrase));
+    let before = editor.settings.clone();
+    let id = ui.make_persistent_id("dj-system-selection");
+    editor.selected = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+    match tab {
+        1 | 2 => editor.lists(ui, tab == 2),
+        3 => editor.column(ui),
+        4 => my::tree(ui, &mut editor.settings),
+        6 => my::hot_cue_auto_load(ui, &mut editor.settings),
+        _ => return,
+    }
+    ui.data_mut(|d| d.insert_temp(id, editor.selected));
+    if before != editor.settings {
+        st.cdj_divisions_phrase = editor.settings.value(3, 4) == 0x81;
+        st.device_template = Some(editor.settings);
+    }
+}
+
 impl App {
     /// Finish every drive's settings write.
     pub(crate) fn flush_device_settings(&mut self) {
@@ -59,13 +83,14 @@ impl App {
             key_alphanumeric: self.prefs.camelot,
             divisions_phrase: st.cdj_divisions_phrase,
         };
+        let template = st.device_template.clone();
         let source = st.jog_image_source.clone();
         let cache = self.device_cache(root);
         let space = cache.space;
         let known = cache.manifest.settings.is_some();
         let state = cache.settings_editor.get_or_insert_with(|| {
-            let mut settings = DeviceSettings::load(root, Some(&defaults))?;
-            if !known && !root.join("PIONEER/rekordbox/export.pdb").exists() {
+            let mut settings = DeviceSettings::load_with_template(root, Some(&defaults), template.as_ref())?;
+            if template.is_none() && !known && !root.join("PIONEER/rekordbox/export.pdb").exists() {
                 let _ = settings.use_library_menu(&device_name(root));
             }
             Ok(Editor {
@@ -417,7 +442,7 @@ impl Editor {
         caption(ui, "Настройка по умолчанию для 2-ой колонки на CDJ/XDJ");
         ui.add_space(5.);
         ui.label("Выберите тип информации, отображаемой рядом с названием композиции на CDJ/XDJ");
-        let (rule, _) = ui.allocate_exact_size(egui::vec2(656., 7.), egui::Sense::hover());
+        let (rule, _) = ui.allocate_exact_size(egui::vec2(ui.available_width().min(656.), 7.), egui::Sense::hover());
         ui.painter().hline(
             rule.x_range(),
             rule.top(),
@@ -470,9 +495,11 @@ impl Editor {
             .iter()
             .filter_map(|id| items(sort).find(|x| x.0 == *id))
             .collect();
+        let margin = (ui.available_width() - 675.).clamp(0., 50.);
+        let width = ((ui.available_width() - margin - 70.) / 2.).clamp(220., 305.);
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 10.;
-            ui.add_space(50.);
+            ui.add_space(margin);
             ui.vertical(|ui| {
                 list_caption(
                     ui,
@@ -482,7 +509,7 @@ impl Editor {
                         "Неактивные категории"
                     },
                 );
-                list(ui, &off, selected, |_| false, 266.);
+                list(ui, &off, selected, |_| false, 266., width);
             });
             ui.vertical(|ui| {
                 ui.add_space(108.);
@@ -511,10 +538,10 @@ impl Editor {
                         "Активные категории"
                     },
                 );
-                list(ui, &on, selected, fixed, 227.);
+                list(ui, &on, selected, fixed, 227., width);
                 ui.add_space(7.);
                 ui.horizontal(|ui| {
-                    ui.add_space(54.);
+                    ui.add_space(((width - 196.) / 2.).max(0.));
                     ui.spacing_mut().item_spacing.x = 6.;
                     let index = active.iter().position(|id| Some(*id) == *selected);
                     for (title, delta) in [("Вверх", -1), ("Вниз", 1)] {
@@ -545,9 +572,10 @@ fn list(
     selected: &mut Option<u16>,
     fixed: impl Fn(u16) -> bool,
     height: f32,
+    width: f32,
 ) {
     egui::Frame::new().fill(DARK).show(ui, |ui| {
-        ui.set_width(305.);
+        ui.set_width(width);
         ui.set_height(height);
         egui::ScrollArea::vertical()
             .max_height(height)
@@ -555,7 +583,7 @@ fn list(
                 ui.spacing_mut().item_spacing.y = 0.;
                 for &(id, name) in rows {
                     let (rect, response) =
-                        ui.allocate_exact_size(egui::vec2(292., 20.), egui::Sense::click());
+                        ui.allocate_exact_size(egui::vec2(width - 13., 20.), egui::Sense::click());
                     if response.clicked() {
                         *selected = Some(id);
                     }
@@ -664,7 +692,7 @@ fn selector(id: &str, width: f32, label: &str) -> egui::ComboBox<'static> {
         })
 }
 fn list_caption(ui: &mut Ui, title: &str) {
-    let (r, _) = ui.allocate_exact_size(egui::vec2(305., 14.), egui::Sense::hover());
+    let (r, _) = ui.allocate_exact_size(egui::vec2(220., 14.), egui::Sense::hover());
     ui.painter().text(
         r.left_center() + egui::vec2(6., 0.),
         egui::Align2::LEFT_CENTER,

@@ -22,6 +22,7 @@ enum Cmd {
     #[cfg_attr(not(windows), allow(dead_code))]
     Quit,
     ImportTracks,
+    ImportToCollection,
     ImportFolder,
     ImportPlaylist,
     MissingTracks,
@@ -55,6 +56,10 @@ enum Cmd {
     Keyboard,
     Website,
     CheckUpdates,
+}
+
+fn track_menu_requires_selection(cmd: Cmd) -> bool {
+    matches!(cmd, Cmd::ImportToCollection | Cmd::LockAnalysis(_) | Cmd::RelocateMissing | Cmd::AnalyzeTrack | Cmd::ReloadTag | Cmd::RemoveFromCollection | Cmd::ShowInFinder | Cmd::Relocate)
 }
 
 const LAYOUTS: [(PlayerLayout, &str); 4] =
@@ -201,16 +206,20 @@ impl MenuBar {
         let sub_horizontal = check(&mut items, "Horizontal sub-browser", Cmd::SubBrowser(false));
         view.append_items(&[&my_tag, &related, &suggestion, &information, &PredefinedMenuItem::separator(), &sub_vertical, &sub_horizontal]).ok()?;
 
+        let mut track_items = Vec::new();
         let mut item = |label: &str, cmd: Cmd, key: Option<Accelerator>| {
             let i = MenuItem::new(label, true, key);
             items.push((i.id().0.clone(), cmd));
+            if track_menu_requires_selection(cmd) {
+                track_items.push(i.clone());
+            }
             i
         };
         let track = Submenu::new("Дорожка", true);
         let lock = Submenu::with_items("Analysis Lock", true, &[&item("Enable", Cmd::LockAnalysis(true), None), &item("Disable", Cmd::LockAnalysis(false), None)]).ok()?;
         let add_to = Submenu::new("Add to Playlist", true);
         let export_to = Submenu::new("Export Track", true);
-        let track_items = vec![
+        let row_items = [
             item("Analyze Track", Cmd::AnalyzeTrack, None),
             item("Reload Tag", Cmd::ReloadTag, None),
             item("Remove from Collection…", Cmd::RemoveFromCollection, None),
@@ -219,21 +228,21 @@ impl MenuBar {
         ];
         track
             .append_items(&[
-                &item("Import to Collection…", Cmd::ImportTracks, None),
+                &item("Import to Collection…", Cmd::ImportToCollection, None),
                 &PredefinedMenuItem::separator(),
-                &track_items[0],
+                &row_items[0],
                 &lock,
                 &PredefinedMenuItem::separator(),
                 &add_to,
-                &track_items[1],
+                &row_items[1],
                 &PredefinedMenuItem::separator(),
                 &export_to,
                 &PredefinedMenuItem::separator(),
-                &track_items[2],
-                &track_items[3],
+                &row_items[2],
+                &row_items[3],
                 &PredefinedMenuItem::separator(),
                 &item("Auto Relocate", Cmd::RelocateMissing, None),
-                &track_items[4],
+                &row_items[4],
             ])
             .ok()?;
 
@@ -409,7 +418,7 @@ impl App {
                 crate::platform::open("https://github.com/dan1luv/rekordcraft");
             }
             Cmd::CheckUpdates => self.updater.check(ctx, true),
-            Cmd::ImportTracks => {
+            Cmd::ImportTracks | Cmd::ImportToCollection => {
                 let picked = rfd::FileDialog::new().add_filter("Audio", &rekordcraft_core::library::AUDIO_EXTENSIONS).pick_files();
                 self.import(picked.unwrap_or_default());
             }
@@ -568,5 +577,18 @@ impl App {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn track_menu_commands_need_selection() {
+        for cmd in [Cmd::ImportToCollection, Cmd::LockAnalysis(true), Cmd::LockAnalysis(false), Cmd::RelocateMissing] {
+            assert!(track_menu_requires_selection(cmd));
+        }
+        assert!(!track_menu_requires_selection(Cmd::ImportTracks));
     }
 }

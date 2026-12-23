@@ -10,7 +10,13 @@ pub(super) fn show(ui: &mut egui::Ui, s: &mut DeviceSettings) {
         .show(ui, |ui| tree(ui, s));
 }
 
-fn tree(ui: &mut egui::Ui, s: &mut DeviceSettings) {
+pub(super) fn hot_cue_auto_load(ui: &mut egui::Ui, s: &mut DeviceSettings) {
+    if let Some(field) = FIELDS.iter().find(|f| f.label == "HOT CUE AUTO LOAD") {
+        field_row(ui, s, field, field.label);
+    }
+}
+
+pub(super) fn tree(ui: &mut egui::Ui, s: &mut DeviceSettings) {
     ui.spacing_mut().item_spacing.y = 0.0;
     ui.add_space(20.0);
     section(ui, "player", "Проигрыватель", 44.0, |ui| {

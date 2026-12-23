@@ -1,13 +1,43 @@
 //! Left tree: Collection, the playlist/folder tree and connected devices.
 
+use chrono::{Datelike, NaiveDate};
 use eframe::egui::{self, RichText, Sense};
 use rekordcraft_core::export::ExportRequest;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
 use crate::controllers::TreeItem;
 use crate::{theme, App, Category, Confirm, DevNode, DragNode, DragTracks, View};
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum RelatedRule {
+    #[default]
+    BpmKey,
+    RecentGenre,
+    Artist,
+}
+
+impl RelatedRule {
+    const ALL: [Self; 3] = [Self::BpmKey, Self::RecentGenre, Self::Artist];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::BpmKey => "BPM + KEY",
+            Self::RecentGenre => "Same genre (last 30 days)",
+            Self::Artist => "Same artist",
+        }
+    }
+
+    pub(crate) fn current(ctx: &egui::Context) -> Self {
+        ctx.data(|d| d.get_temp(egui::Id::unique("related_rule"))).unwrap_or_default()
+    }
+
+    fn select(self, ctx: &egui::Context) {
+        ctx.data_mut(|d| d.insert_temp(egui::Id::unique("related_rule"), self));
+    }
+}
 
 struct Node {
     id: u32,
@@ -80,7 +110,7 @@ const TITLE_H: f32 = 17.0;
 const PANEL_BG: egui::Color32 = egui::Color32::from_gray(0x1e);
 const TITLE_BG: egui::Color32 = PANEL_BG;
 
-/// The sections of the sidebar. Suggestion, Streaming, the two cloud sections and Recordings
+/// The sections of the sidebar. Suggestion, Streaming and the two cloud sections
 /// are rekordbox features rekordcraft lacks: they stay in the enum only so that
 /// prefs saved by 0.8.x (which name them) still load, and are never shown.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
@@ -104,7 +134,7 @@ pub enum Section {
 impl Section {
     /// The strip, top to bottom, as in rekordbox. Apple Music (Music.app) is macOS only.
     #[cfg(target_os = "macos")]
-    const ALL: [Section; 8] = [
+    const ALL: [Section; 9] = [
         Section::Collection,
         Section::Playlists,
         Section::Related,
@@ -113,9 +143,10 @@ impl Section {
         Section::Explorer,
         Section::Devices,
         Section::Histories,
+        Section::Recordings,
     ];
     #[cfg(not(target_os = "macos"))]
-    const ALL: [Section; 7] = [
+    const ALL: [Section; 8] = [
         Section::Collection,
         Section::Playlists,
         Section::Related,
@@ -123,6 +154,7 @@ impl Section {
         Section::Explorer,
         Section::Devices,
         Section::Histories,
+        Section::Recordings,
     ];
 
     fn title(self) -> &'static str {
@@ -135,7 +167,8 @@ impl Section {
             Section::Explorer => "Explorer",
             Section::Devices => "Устройства",
             Section::Histories => "Histories",
-            Section::Suggestion | Section::Streaming | Section::CloudLibrary | Section::CloudSync | Section::Recordings => "",
+            Section::Recordings => "Recordings",
+            Section::Suggestion | Section::Streaming | Section::CloudLibrary | Section::CloudSync => "",
         }
     }
 
@@ -150,7 +183,8 @@ impl Section {
             Section::Explorer => "Display Explorer",
             Section::Devices => "Display Devices",
             Section::Histories => "Display Histories",
-            Section::Suggestion | Section::Streaming | Section::CloudLibrary | Section::CloudSync | Section::Recordings => "",
+            Section::Recordings => "Display Recordings",
+            Section::Suggestion | Section::Streaming | Section::CloudLibrary | Section::CloudSync => "",
         }
     }
 }
@@ -297,7 +331,11 @@ fn draw_section_icon(p: &egui::Painter, c: egui::Pos2, s: Section, col: egui::Co
             p.line_segment([c + egui::vec2(4.7, 2.5), c + egui::vec2(4.7, -5.5)], egui::Stroke::new(1.3, egui::Color32::WHITE));
             p.line_segment([c + egui::vec2(-0.8, -4.5), c + egui::vec2(4.7, -5.5)], egui::Stroke::new(1.6, egui::Color32::WHITE));
         }
-        Section::Suggestion | Section::Streaming | Section::CloudLibrary | Section::CloudSync | Section::Recordings => {}
+        Section::Recordings => {
+            p.circle_stroke(c, 6.0, st);
+            p.circle_filled(c, 3.0, col);
+        }
+        Section::Suggestion | Section::Streaming | Section::CloudLibrary | Section::CloudSync => {}
     }
 }
 
@@ -354,6 +392,22 @@ fn section_row(ui: &mut egui::Ui, key: &str, label: &str) -> (bool, egui::Respon
     (open, r)
 }
 
+fn history_group_row(ui: &mut egui::Ui, key: impl egui::AsIdSalt, depth: usize, label: &str) -> bool {
+    ui.push_id(key, |ui| {
+        let id = ui.scope_id().with("open");
+        let mut open = ui.ctx().data_mut(|d| *d.get_persisted_mut_or(id, true));
+        let mut row = tree_row(ui, depth, Some(open), label, false);
+        if row.clicked() {
+            open = !open;
+            ui.ctx().data_mut(|d| d.insert_persisted(id, open));
+            row.mark_changed();
+        }
+        row.widget_info(|| egui::WidgetInfo::labeled(egui::Role::DisclosureTriangle, ui.is_enabled(), label));
+        ui.ctx().accesskit_node_builder(row.id, |node| node.set_expanded(open));
+        open
+    }).inner
+}
+
 /// A small drive: a rounded body with a light at the front.
 fn draw_drive(p: &egui::Painter, c: egui::Pos2, col: egui::Color32) {
     let body = egui::Rect::from_center_size(c, egui::vec2(9.0, 12.0));
@@ -385,6 +439,18 @@ fn drop_export(ui: &egui::Ui, r: &egui::Response, d: &std::path::Path, actions: 
 
 pub(crate) fn open_id(id: u32) -> egui::Id {
     egui::Id::unique(("folder-open", id))
+}
+
+/// Paths and direct track counts shown in Explorer.
+fn explorer_folders(folders: Vec<(PathBuf, usize)>) -> Vec<(PathBuf, usize)> {
+    let mut tree = std::collections::BTreeMap::new();
+    for (dir, count) in folders {
+        for parent in dir.ancestors().skip(1).filter(|p| !p.as_os_str().is_empty()) {
+            tree.entry(parent.to_path_buf()).or_insert(0);
+        }
+        tree.insert(dir, count);
+    }
+    tree.into_iter().collect()
 }
 
 impl App {
@@ -541,12 +607,20 @@ impl App {
                     Section::Collection => self.collection_section(ui, &mut actions),
                     Section::Histories => self.histories_section(ui, &mut actions),
                     Section::Explorer => self.explorer_section(ui, &mut actions),
+                    Section::Recordings => self.recordings_section(ui, &mut actions),
                     Section::Devices => self.devices_section(ui, &mut actions),
                     Section::AppleMusic => self.apple_music_section(ui, &mut actions),
                     Section::Related => {
-                        let on = self.prefs.side == Some(crate::browser::Side::Related);
-                        if tree_row_ex(ui, 0, None, "Related Tracks panel", None, on, Sense::click()).on_hover_text("Tracks that mix with the loaded one, at the right of the list").clicked() {
-                            self.toggle_side(Some(crate::browser::Side::Related));
+                        let side = Some(crate::browser::Side::Related);
+                        let current = RelatedRule::current(ui.ctx());
+                        for rule in RelatedRule::ALL {
+                            let on = self.prefs.side == side && current == rule;
+                            if tree_row_ex(ui, 0, None, rule.label(), None, on, Sense::click()).clicked() {
+                                rule.select(ui.ctx());
+                                if self.prefs.side != side {
+                                    self.toggle_side(side);
+                                }
+                            }
                         }
                     }
                     Section::RekordboxXml => {
@@ -706,6 +780,16 @@ impl App {
             draw_section_icon(p, c, s, egui::Color32::WHITE);
             let resp = resp.on_hover_text(s.tooltip());
             if resp.clicked() {
+                match s {
+                    Section::Collection => self.set_view(View::Collection),
+                    Section::Devices if !matches!(self.view, View::Device(_)) => {
+                        let last = self.last_browsed_device.as_ref().filter(|d| self.devices.contains(d));
+                        if let Some(root) = last.or_else(|| self.devices.first()) {
+                            self.set_view(View::Device(root.clone()));
+                        }
+                    }
+                    _ => {}
+                }
                 self.prefs.sidebar_section = s;
                 self.prefs.tree_collapsed = false;
                 self.save_prefs();
@@ -953,39 +1037,119 @@ impl App {
     }
 
     fn histories_section(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
-        let mut hist: Vec<(u32, String, String, usize)> = self.lib.history.iter().map(|h| (h.id, h.name.clone(), h.date.clone(), h.track_ids.len())).collect();
-        hist.sort_by(|a, b| b.2.cmp(&a.2).then(b.0.cmp(&a.0)));
-        if hist.is_empty() {
+        if self.lib.history.is_empty() {
             empty_note(ui, "Tracks played for a few seconds are kept here by day");
+            return;
         }
-        for (hid, name, _, n) in hist {
-            let r = tree_row_ex(ui, 0, None, &name, Some(n), self.view == View::History(hid), Sense::click());
-            if r.clicked() {
-                actions.push(Action::Select(View::History(hid)));
+        let mut hist: Vec<_> = self.lib.history.iter().collect();
+        hist.sort_by(|a, b| b.date.cmp(&a.date).then(b.id.cmp(&a.id)));
+        let mut years: BTreeMap<_, BTreeMap<_, Vec<_>>> = BTreeMap::new();
+        for h in hist {
+            let date = NaiveDate::parse_from_str(&h.date, "%Y-%m-%d").ok();
+            let year = date.map(|d| d.year());
+            let month = date.map(|d| d.month());
+            years.entry(year).or_default().entry(month).or_default().push(h);
+        }
+        for (year, months) in years.into_iter().rev() {
+            let label = year.map_or_else(|| "Unknown date".to_owned(), |y| format!("{y:04}"));
+            if !history_group_row(ui, ("history-year", year), 0, &label) {
+                continue;
             }
-            r.context_menu(|ui| {
-                theme::rb_menu_style(ui);
-                if ui.button("Save as Playlist").clicked() {
-                    actions.push(Action::HistoryToPlaylist(hid));
-                    ui.close();
+            for (month, histories) in months.into_iter().rev() {
+                if let Some(m) = month {
+                    if !history_group_row(ui, ("history-month", year, m), 1, &format!("{m:02}")) {
+                        continue;
+                    }
                 }
-                if ui.button("Delete…").clicked() {
-                    actions.push(Action::DeleteHistory(hid));
-                    ui.close();
+                let depth = if month.is_some() { 2 } else { 1 };
+                for h in histories {
+                    let hid = h.id;
+                    let selected = self.view == View::History(hid);
+                    ui.push_id(("history-leaf", hid), |ui| {
+                        let r = tree_row_ex(ui, depth, None, &h.name, Some(h.track_ids.len()), selected, Sense::click());
+                        r.widget_info(|| egui::WidgetInfo::selected(egui::Role::TreeItem, ui.is_enabled(), selected, &h.name));
+                        if r.clicked() {
+                            actions.push(Action::Select(View::History(hid)));
+                        }
+                        r.context_menu(|ui| {
+                            theme::rb_menu_style(ui);
+                            if ui.button("Save as Playlist").clicked() {
+                                actions.push(Action::HistoryToPlaylist(hid));
+                                ui.close();
+                            }
+                            if ui.button("Delete…").clicked() {
+                                actions.push(Action::DeleteHistory(hid));
+                                ui.close();
+                            }
+                        });
+                    });
                 }
-            });
+            }
         }
     }
 
     fn explorer_section(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
-        for (dir, n) in self.track_folders() {
+        let mut rows = explorer_folders(self.track_folders()).into_iter().peekable();
+        let mut closed: Option<PathBuf> = None;
+        while let Some((dir, n)) = rows.next() {
+            if closed.as_ref().is_some_and(|parent| dir.starts_with(parent)) {
+                continue;
+            }
+            closed = None;
+            let depth = dir.components().count().saturating_sub(1);
+            let has_children = rows.peek().is_some_and(|(next, _)| next.starts_with(&dir));
+            let id = egui::Id::unique(("explorer-open", &dir));
+            let open = has_children.then(|| ui.ctx().data_mut(|d| *d.get_persisted_mut_or(id, true)));
             let name = dir.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| dir.display().to_string());
             let sel = self.view == View::Folder(dir.clone());
-            let r = tree_row_ex(ui, 0, None, &format!("📁 {name}"), Some(n), sel, Sense::click());
+            let r = tree_row_ex(ui, depth, open, &format!("📁 {name}"), Some(n), sel, Sense::click());
             if r.clicked() {
-                actions.push(Action::Select(View::Folder(dir.clone())));
+                let arrow_x = r.rect.left() + 12.0 + depth as f32 * 14.0;
+                if has_children && r.interact_pointer_pos().is_some_and(|p| p.x < arrow_x) {
+                    ui.ctx().data_mut(|d| d.insert_persisted(id, open == Some(false)));
+                } else {
+                    actions.push(Action::Select(View::Folder(dir.clone())));
+                }
             }
             r.on_hover_text(format!("{}\n{n} tracks", dir.display()));
+            if open == Some(false) {
+                closed = Some(dir);
+            }
+        }
+    }
+
+    fn recordings_section(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        let dir = self.prefs.settings.recordings_dir();
+        let recordings = recordings_cached(ui.ctx(), &dir);
+        let folder_view = View::Folder(dir.clone());
+        if tree_row_ex(ui, 0, None, "Recordings", Some(recordings.len()), self.view == folder_view, Sense::click()).clicked() {
+            actions.push(Action::Select(folder_view));
+        }
+        if recordings.is_empty() {
+            empty_note(ui, "No recordings yet");
+        }
+        for path in recordings.iter() {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let r = tree_row(ui, 1, None, &name, false);
+            if r.double_clicked() {
+                crate::platform::open(path);
+            }
+            r.context_menu(|ui| {
+                theme::rb_menu_style(ui);
+                if ui.button("Open").clicked() {
+                    crate::platform::open(path);
+                    ui.close();
+                }
+                if ui.button("Import to Collection").clicked() {
+                    self.set_view(View::Folder(dir.clone()));
+                    self.import(vec![path.clone()]);
+                    ui.close();
+                }
+                if ui.button(format!("Show in {}", crate::platform::FILE_MANAGER)).clicked() {
+                    crate::platform::reveal(path);
+                    ui.close();
+                }
+            });
         }
     }
 
@@ -1473,6 +1637,30 @@ impl App {
     }
 }
 
+/// The recordings in `dir`, read again at most every two seconds, not on every frame.
+fn recordings_cached(ctx: &egui::Context, dir: &std::path::Path) -> std::sync::Arc<Vec<PathBuf>> {
+    const KEEP: std::time::Duration = std::time::Duration::from_secs(2);
+    let id = egui::Id::unique(("recordings", dir));
+    let kept = ctx.data(|d| d.get_temp::<(std::time::Instant, std::sync::Arc<Vec<PathBuf>>)>(id));
+    if let Some((read, files)) = kept.filter(|(read, _)| read.elapsed() < KEEP) {
+        ctx.request_repaint_after(KEEP.saturating_sub(read.elapsed()));
+        return files;
+    }
+    let files = std::sync::Arc::new(recording_files(dir));
+    ctx.data_mut(|d| d.insert_temp(id, (std::time::Instant::now(), files.clone())));
+    ctx.request_repaint_after(KEEP);
+    files
+}
+
+fn recording_files(dir: &std::path::Path) -> Vec<PathBuf> {
+    let mut files: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.is_file() && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("wav")))
+        .collect();
+    files.sort();
+    files
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1512,7 +1700,99 @@ mod tests {
 
 
     /// Sections rekordcraft has no function for: kept in the enum for saved prefs only.
-    const STUBS: [Section; 5] = [Section::Suggestion, Section::Streaming, Section::CloudLibrary, Section::CloudSync, Section::Recordings];
+    const STUBS: [Section; 4] = [Section::Suggestion, Section::Streaming, Section::CloudLibrary, Section::CloudSync];
+
+    #[test]
+    fn recordings_section_lists_wav_files() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["b.wav", "a.WAV", "notes.txt"] {
+            std::fs::File::create(dir.path().join(name)).unwrap();
+        }
+        std::fs::create_dir(dir.path().join("folder.wav")).unwrap();
+        assert_eq!(recording_files(dir.path()), vec![dir.path().join("a.WAV"), dir.path().join("b.wav")]);
+        assert!(recording_files(&dir.path().join("missing")).is_empty());
+        let ctx = egui::Context::default();
+        let first = recordings_cached(&ctx, dir.path());
+        assert_eq!(first.len(), 2);
+        assert!(std::sync::Arc::ptr_eq(&first, &recordings_cached(&ctx, dir.path())), "not read again on the next frame");
+    }
+
+    #[test]
+    fn recordings_section_is_available() {
+        assert_eq!(shown_section(Section::Recordings, &[]), Section::Recordings);
+        assert_eq!(shown_section(Section::Recordings, &[Section::Recordings]), Section::Playlists);
+        assert_eq!(Section::Recordings.title(), "Recordings");
+    }
+
+    #[test]
+    fn local_histories_expand_by_year_and_month() {
+        let _guard = crate::audio::ENGINE_TEST.lock().unwrap();
+        let mut app = App::test_app();
+        app.lib.add_history("Older December", "2025-12-01", vec![1]);
+        app.lib.add_history("November", "2026-11-23", vec![1]);
+        app.lib.add_history("December early", "2026-12-03", vec![1]);
+        app.lib.add_history("December first", "2026-12-23", vec![1]);
+        let recent = app.lib.add_history("December latest", "2026-12-23", vec![1, 2, 3]);
+        app.lib.add_history("Undated", "invalid date", vec![1]);
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(350.0, 500.0));
+        let mut frame = |events| {
+            let mut actions = Vec::new();
+            let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| app.histories_section(ui, &mut actions));
+            output.textures_delta.clear();
+            (output, actions)
+        };
+        let find = |output: &egui::FullOutput, label: &str| {
+            output.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == label => Some(t.pos),
+                _ => None,
+            })
+        };
+        let (output, _) = frame(vec![]);
+        let year = find(&output, "2026").expect("year folder");
+        let month = find(&output, "12").expect("month folder");
+        let leaf = find(&output, "December latest").expect("history leaf");
+        assert!(year.x < month.x && month.x < leaf.x);
+        assert!(leaf.y < find(&output, "December first").unwrap().y);
+        assert!(find(&output, "December first").unwrap().y < find(&output, "December early").unwrap().y);
+        assert!(find(&output, "December early").unwrap().y < find(&output, "November").unwrap().y);
+        assert!(find(&output, "November").unwrap().y < find(&output, "Older December").unwrap().y);
+        assert!(find(&output, "Undated").is_some());
+        assert_eq!(find(&output, "3").unwrap().y, leaf.y);
+        let click = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        let pos = leaf + egui::vec2(5.0, 6.0);
+        frame(vec![egui::Event::PointerMoved(pos), click(pos, true)]);
+        let (_, actions) = frame(vec![click(pos, false)]);
+        assert!(matches!(actions.as_slice(), [Action::Select(View::History(id))] if *id == recent));
+        let pos = month + egui::vec2(5.0, 6.0);
+        frame(vec![egui::Event::PointerMoved(pos), click(pos, true)]);
+        frame(vec![click(pos, false)]);
+        let (closed, _) = frame(vec![]);
+        assert!(find(&closed, "December latest").is_none());
+        assert!(find(&closed, "November").is_some());
+        assert!(find(&closed, "Older December").is_some());
+        let pos = year + egui::vec2(5.0, 6.0);
+        frame(vec![egui::Event::PointerMoved(pos), click(pos, true)]);
+        frame(vec![click(pos, false)]);
+        let (closed, _) = frame(vec![]);
+        assert!(find(&closed, "November").is_none());
+        assert!(find(&closed, "Older December").is_some());
+        frame(vec![egui::Event::PointerMoved(pos), click(pos, true)]);
+        frame(vec![click(pos, false)]);
+        let (opened, _) = frame(vec![]);
+        assert!(find(&opened, "November").is_some());
+        assert!(find(&opened, "December latest").is_none());
+    }
+
+    #[test]
+    fn explorer_includes_ancestors_and_preserves_direct_counts() {
+        let parent = PathBuf::from("music");
+        let child = parent.join("album");
+        let grandchild = child.join("bonus");
+        let peer = parent.join("singles");
+        let rows = explorer_folders(vec![(child.clone(), 2), (grandchild.clone(), 3), (peer.clone(), 1)]);
+        assert_eq!(rows, vec![(parent, 0), (child, 2), (grandchild, 3), (peer, 1)]);
+    }
 
     #[test]
     fn strip_shows_only_working_sections() {
@@ -1520,7 +1800,7 @@ mod tests {
             assert!(!Section::ALL.contains(&s), "{s:?} is a stub");
         }
         assert_eq!(Section::ALL.contains(&Section::AppleMusic), cfg!(target_os = "macos"));
-        assert_eq!(Section::ALL.len(), if cfg!(target_os = "macos") { 8 } else { 7 });
+        assert_eq!(Section::ALL.len(), if cfg!(target_os = "macos") { 9 } else { 8 });
     }
 
     #[test]
@@ -1544,5 +1824,30 @@ mod tests {
         v["settings"]["hidden_sections"] = serde_json::json!(["Recordings", "Streaming"]);
         let p: crate::Prefs = serde_json::from_value(v).expect("old prefs load");
         assert_eq!(shown_section(p.sidebar_section, &p.settings.hidden_sections), Section::Playlists);
+    }
+}
+
+#[test]
+fn audit_device_collection_roundtrip() {
+    let mut app = App::test_app();
+    let drive = std::path::PathBuf::from("drive");
+    app.devices = vec![std::path::PathBuf::from("other"), drive.clone()];
+    app.view = View::Device(drive.clone());
+    app.prefs.sidebar_section = Section::Devices;
+    let ctx = egui::Context::default();
+    for section in [Section::Collection, Section::Devices] {
+        let row = Section::ALL.iter().position(|s| *s == section).unwrap();
+        let pos = egui::pos2(16.5, 13.5 + row as f32 * STRIP_PITCH);
+        for pressed in [false, true, false] {
+            let input = egui::RawInput {
+                events: vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton {
+                    pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default(),
+                }],
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| app.strip_buttons(ui, ui.max_rect())).textures_delta.clear();
+        }
+        assert!(app.prefs.sidebar_section == section);
+        assert!(app.view == if section == Section::Collection { View::Collection } else { View::Device(drive.clone()) });
     }
 }

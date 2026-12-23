@@ -1,4 +1,5 @@
 use super::*;
+use crate::sidebar::RelatedRule;
 
 #[derive(Clone, Copy)]
 enum PanelIcon {
@@ -66,6 +67,7 @@ enum RelatedBase {
 
 #[derive(Clone, Default)]
 struct RelatedOptions {
+    rule: RelatedRule,
     base: RelatedBase,
     current_list: bool,
     manual: bool,
@@ -176,19 +178,34 @@ impl App {
         }
     }
 
-    /// Tracks that mix with the deck's track: BPM within 6 % (or half/double) and a key next
-    /// to it on the Camelot wheel, closest BPM first.
+    /// Tracks matching the chosen rule, or Mood's local similarity proxy.
     fn related_tracks(&self, base: &Track, options: &RelatedOptions) -> Vec<u32> {
         let source = options.current_list.then(|| self.view_ids().into_iter().collect::<std::collections::HashSet<_>>());
         let key = camelot_num(&base.key);
         let mood = self.prefs.side == Some(Side::Sampler);
+        let today = chrono::Local::now().date_naive();
         let mut v: Vec<(f32, u32)> = self
             .lib
             .tracks
             .iter()
-            .filter(|t| t.id != base.id && t.bpm > 0.0 && base.bpm > 0.0)
+            .filter(|t| t.id != base.id)
             .filter(|t| source.as_ref().is_none_or(|ids| ids.contains(&t.id)))
             .filter_map(|t| {
+                if !mood {
+                    match options.rule {
+                        RelatedRule::Artist => {
+                            return (!base.artist.is_empty() && base.artist.eq_ignore_ascii_case(&t.artist)).then_some((0.0, t.id));
+                        }
+                        RelatedRule::RecentGenre => {
+                            let recent = chrono::NaiveDate::parse_from_str(&t.date_added, "%Y-%m-%d").is_ok_and(|date| (0..=30).contains(&(today - date).num_days()));
+                            return (recent && !base.genre.is_empty() && base.genre.eq_ignore_ascii_case(&t.genre)).then_some((0.0, t.id));
+                        }
+                        RelatedRule::BpmKey => {}
+                    }
+                }
+                if !(t.bpm > 0.0 && base.bpm > 0.0) {
+                    return None;
+                }
                 let d = [1.0f32, 0.5, 2.0].iter().map(|m| (t.bpm * m / base.bpm - 1.0).abs()).fold(f32::MAX, f32::min);
                 let key_ok = match (key, camelot_num(&t.key)) {
                     (Some(a), Some(b)) => keys_match(a, b),
@@ -214,6 +231,9 @@ impl App {
         let mood = self.prefs.side == Some(Side::Sampler);
         let state_id = ui.make_persistent_id(if mood { "mood_options" } else { "related_options" });
         let mut options = ui.ctx().data(|d| d.get_temp::<RelatedOptions>(state_id)).unwrap_or_default();
+        if !mood {
+            options.rule = RelatedRule::current(ui.ctx());
+        }
         let previous_spacing = ui.spacing().item_spacing.y;
         let start = ui.cursor().top();
         ui.spacing_mut().item_spacing.y = 0.0;
@@ -221,8 +241,8 @@ impl App {
             ui.set_height(27.0);
             ui.add_space(6.0);
             panel_icon(ui, if mood { PanelIcon::Mood } else { PanelIcon::Related }, false);
-            ui.label(RichText::new(if mood { "Mood" } else { "BPM + KEY" }).size(14.0).color(theme::TEXT));
-            if mood {
+            ui.label(RichText::new(if mood { "Mood" } else { options.rule.label() }).size(14.0).color(theme::TEXT));
+            if mood || options.rule != RelatedRule::BpmKey {
                 return;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -520,6 +540,27 @@ fn related_rows_keep_artwork_and_two_lines_when_resized() {
         assert!(artist_clip.right() <= bpm.x && title_clip.right() > bpm.x && text("8A").0.x > bpm.x);
         assert!(output.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Mesh(m) if m.texture_id == cover.id())));
         assert!(output.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Circle(c) if c.radius >= 16.0)));
+    }
+}
+
+#[test]
+fn related_tree_rules_filter_tracks() {
+    let mut app = App::test_app();
+    let today = chrono::Local::now().date_naive();
+    let base = Track { id: 1, artist: "Artist".into(), genre: "House".into(), key: "Am".into(), bpm: 120.0, ..Default::default() };
+    app.lib.tracks = vec![
+        base.clone(),
+        Track { id: 2, key: "Am".into(), bpm: 121.0, ..Default::default() },
+        Track { id: 3, genre: "house".into(), date_added: today.to_string(), ..Default::default() },
+        Track { id: 4, genre: "House".into(), date_added: (today - chrono::Duration::days(31)).to_string(), ..Default::default() },
+        Track { id: 5, artist: "artist".into(), ..Default::default() },
+        Track { id: 6, genre: "House".into(), date_added: "invalid".into(), ..Default::default() },
+        Track { id: 7, genre: "House".into(), date_added: (today + chrono::Duration::days(1)).to_string(), ..Default::default() },
+    ];
+    app.prefs.side = Some(Side::Related);
+    for (rule, expected) in [(RelatedRule::BpmKey, vec![2]), (RelatedRule::RecentGenre, vec![3]), (RelatedRule::Artist, vec![5])] {
+        let options = RelatedOptions { rule, ..Default::default() };
+        assert_eq!(app.related_tracks(&base, &options), expected);
     }
 }
 
