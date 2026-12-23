@@ -39,7 +39,8 @@
 //! `share/PIONEER/Artwork/<first 3 of the playlist's UUID>/<the rest>/artwork.jpg` with an
 //! 80-pixel `artwork_s.jpg`, `djmdPlaylist.ImagePath`, and a row of `imageFile` whose id is
 //! `djmdPlaylist_<UUID>_<the path, percent-encoded>`, with the file's MD5 and size. Taking a
-//! picture off is not written: how rekordbox records that is not known.
+//! picture off deletes the files (their folder stays) and the `imageFile` row, and empties
+//! `ImagePath`; a row the cloud already has is marked deleted instead, as others are.
 //!
 //! **How it writes**, following rbxport's `rbl-db/src/write.rs` (Copyright (C) the rbxport
 //! authors, GPL-2.0-or-later), whose row shapes were read off real libraries:
@@ -341,9 +342,9 @@ pub struct Wanted {
     pub new_tags: Vec<(u32, String, String, usize)>,
     /// Each linked track's My Tags: rekordbox's id, or (made here) the id here.
     pub track_tags: BTreeMap<String, Vec<Result<String, u32>>>,
-    /// Pictures chosen here for playlists: (the playlist's id here, its rekordbox id if it has
-    /// one, the JPEG).
-    pub artwork: Vec<(u32, Option<String>, Vec<u8>)>,
+    /// Pictures chosen or taken off here: (the playlist's id here, its rekordbox id if it has
+    /// one, the JPEG, or none: taken off).
+    pub artwork: Vec<(u32, Option<String>, Option<Vec<u8>>)>,
 }
 
 impl Wanted {
@@ -398,8 +399,10 @@ pub fn wanted(lib: &Library) -> Wanted {
     }
     walk(lib, 0, Ok(ROOT.to_owned()), &content, &mut w, &pushable);
     for p in lib.playlists.iter().filter(|p| p.artwork_edited && p.editable()) {
-        if let Ok(jpeg) = std::fs::read(lib.playlist_artwork_path(p.id)) {
-            w.artwork.push((p.id, p.rekordbox_id.clone(), jpeg));
+        match std::fs::read(lib.playlist_artwork_path(p.id)) {
+            Ok(jpeg) => w.artwork.push((p.id, p.rekordbox_id.clone(), Some(jpeg))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && p.rekordbox_artwork.is_some() => w.artwork.push((p.id, p.rekordbox_id.clone(), None)),
+            Err(_) => {}
         }
     }
     // My Tags of the categories linked to rekordbox's.
@@ -450,8 +453,8 @@ pub struct Written {
     pub grids: Vec<(String, Vec<crate::analysis::GridSection>)>,
     /// My Tags made in rekordbox: (id here, rekordbox id).
     pub created_tags: Vec<(u32, String)>,
-    /// Playlists' pictures written: (id here, the picture's MD5).
-    pub artwork: Vec<(u32, String)>,
+    /// Playlists' pictures written: (id here, the picture's MD5, or none: taken off).
+    pub artwork: Vec<(u32, Option<String>)>,
 }
 
 /// Whether rekordbox or its agent is running: while either is, rekordbox's library is left
@@ -629,37 +632,50 @@ fn write_file(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// Give the playlist `id` a picture as rekordbox does (see the module's header). The files
+/// Give the playlist `id` a picture, or take it off, as rekordbox does (see the module's header). The files
 /// written are added to `rewritten`, with where the old ones were copied. Returns false when
 /// the playlist is not there any more.
 #[allow(clippy::too_many_arguments)]
-fn write_artwork(tx: &Connection, files: &Files, id: &str, jpeg: &[u8], rewritten: &mut Vec<(PathBuf, PathBuf)>, rng: &mut Rng, now: &str, usn: &mut i64) -> Result<bool> {
+fn write_artwork(tx: &Connection, files: &Files, id: &str, jpeg: Option<&[u8]>, rewritten: &mut Vec<(PathBuf, PathBuf)>, rng: &mut Rng, now: &str, usn: &mut i64) -> Result<bool> {
     let uuid: Option<String> = tx.query_row("SELECT COALESCE(UUID, '') FROM djmdPlaylist WHERE ID = ?1 AND rb_local_deleted = 0", [id], |r| r.get(0)).optional()?;
     let Some(uuid) = uuid.filter(|u| u.len() == 36 && u.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')) else { return Ok(false) };
     let rel = format!("/PIONEER/Artwork/{}/{}/artwork.jpg", &uuid[..3], &uuid[3..]);
     let picture = files.share.join(&rel[1..]);
-    std::fs::create_dir_all(picture.parent().context("no folder for the picture")?)?;
+    if jpeg.is_some() {
+        std::fs::create_dir_all(picture.parent().context("no folder for the picture")?)?;
+    }
     for (suffix, size) in [("", None), ("_m", Some(240)), ("_s", Some(80))] {
         let path = picture.with_file_name(format!("artwork{suffix}.jpg"));
         let old = path.exists();
         // rekordbox makes the middle one for tracks only: renewed if it is there.
-        if suffix == "_m" && !old {
+        if !old && (suffix == "_m" || jpeg.is_none()) {
             continue;
         }
-        let bytes = size.map_or_else(|| Ok(jpeg.to_vec()), |s| crate::artwork::boxed_jpeg(jpeg, s))?;
         let copy = files.backup.join(format!("{rel}-{usn}{suffix}").trim_start_matches('/'));
         if old {
             std::fs::create_dir_all(copy.parent().unwrap_or(&files.backup))?;
             std::fs::copy(&path, &copy)?;
         }
         rewritten.push((path.clone(), copy));
-        write_file(&path, &bytes)?;
+        match (jpeg, size) {
+            (Some(jpeg), None) => write_file(&path, jpeg)?,
+            (Some(jpeg), Some(size)) => write_file(&path, &crate::artwork::boxed_jpeg(jpeg, size)?)?,
+            (None, _) => std::fs::remove_file(&path)?,
+        }
     }
     let mut bump = || {
         *usn += 1;
         *usn - 1
     };
-    tx.execute("UPDATE djmdPlaylist SET ImagePath = ?1, rb_local_usn = ?2, updated_at = ?3 WHERE ID = ?4", params![rel, bump(), now, id])?;
+    tx.execute("UPDATE djmdPlaylist SET ImagePath = ?1, rb_local_usn = ?2, updated_at = ?3 WHERE ID = ?4", params![if jpeg.is_some() { rel.as_str() } else { "" }, bump(), now, id])?;
+    let row = format!("djmdPlaylist_{uuid}_{}", rel.replace('/', "%2F"));
+    let Some(jpeg) = jpeg else {
+        tx.execute("DELETE FROM imageFile WHERE ID = ?1 AND usn IS NULL", [&row])?;
+        if tx.query_row("SELECT EXISTS(SELECT 1 FROM imageFile WHERE ID = ?1 AND rb_local_deleted = 0)", [&row], |r| r.get(0))? {
+            tx.execute("UPDATE imageFile SET rb_local_deleted = 1, rb_local_usn = ?1, updated_at = ?2 WHERE ID = ?3", params![bump(), now, row])?;
+        }
+        return Ok(true);
+    };
     // The path on this computer the way rekordbox writes it for tracks' pictures.
     let known: Option<(String, String)> = tx
         .query_row("SELECT rb_local_path, Path FROM contentFile WHERE Path LIKE '/PIONEER/Artwork/%' AND length(rb_local_path) > length(Path) LIMIT 1", [], |r| Ok((r.get(0)?, r.get(1)?)))
@@ -674,7 +690,7 @@ fn write_artwork(tx: &Connection, files: &Files, id: &str, jpeg: &[u8], rewritte
          VALUES (?1, 'djmdPlaylist', ?2, ?3, ?4, ?5, ?6, ?7, 0, 0, 0, 0, 50, 0, ?8, 0, 0, 0, 0, NULL, ?9, ?10, ?10)
          ON CONFLICT (ID) DO UPDATE SET Hash = excluded.Hash, Size = excluded.Size, rb_local_path = excluded.rb_local_path, rb_local_deleted = 0,
              rb_local_usn = excluded.rb_local_usn, updated_at = excluded.updated_at",
-        params![format!("djmdPlaylist_{uuid}_{}", rel.replace('/', "%2F")), uuid, id, rel, crate::artwork::md5_hex(jpeg), jpeg.len() as i64, local, rng.uuid4(), bump(), now],
+        params![row, uuid, id, rel, crate::artwork::md5_hex(jpeg), jpeg.len() as i64, local, rng.uuid4(), bump(), now],
     )?;
     Ok(true)
 }
@@ -1077,9 +1093,9 @@ pub(crate) fn apply(conn: &mut Connection, wanted: &Wanted, base: &Base, files: 
         let mut done = Vec::new();
         for (local, id, jpeg) in &wanted.artwork {
             let Some(id) = id.as_ref().or_else(|| made.get(local)) else { continue };
-            if write_artwork(&tx, files, id, jpeg, &mut rewritten, &mut rng, &now, &mut usn)? {
+            if write_artwork(&tx, files, id, jpeg.as_deref(), &mut rewritten, &mut rng, &now, &mut usn)? {
                 rows += 2;
-                done.push((*local, crate::artwork::md5_hex(jpeg)));
+                done.push((*local, jpeg.as_deref().map(crate::artwork::md5_hex)));
             }
         }
         Ok(done)
@@ -1123,10 +1139,10 @@ impl Library {
         }
         for (id, hash) in &w.artwork {
             // Another picture may have been chosen while this one was written.
-            let same = std::fs::read(self.playlist_artwork_path(*id)).is_ok_and(|b| crate::artwork::md5_hex(&b) == *hash);
+            let present = std::fs::read(self.playlist_artwork_path(*id)).ok().map(|b| crate::artwork::md5_hex(&b));
             if let Some(p) = self.playlist_mut(*id) {
-                p.rekordbox_artwork = Some(hash.clone());
-                p.artwork_edited = p.artwork_edited && !same;
+                p.rekordbox_artwork = hash.clone();
+                p.artwork_edited = present != *hash;
             }
         }
         for (id, rb) in &w.created_tags {
@@ -1417,6 +1433,29 @@ mod tests {
         lib.rekordbox_written(&apply(&mut c, &w, lib.rekordbox_base.as_ref().unwrap(), Some(&files)).unwrap());
         assert_eq!(c.query_row("select count(*) from imageFile", [], |r| r.get::<_, i64>(0)).unwrap(), 2);
         assert_eq!(shade(&share.join(&PATH[1..])), Some(200));
+
+        // Taken off: as rekordbox 7 leaves it. When that fails, the files are back.
+        lib.set_playlist_artwork(id, None).unwrap();
+        lib.sync_rekordbox(&read(&c, &share));
+        assert_eq!(shade(&lib.playlist_artwork_path(id)), None, "rekordbox's does not come back");
+        let w = lib.rekordbox_changes().unwrap();
+        c.execute_batch("create trigger stop before update on agentRegistry begin select raise(abort, 'no'); end;").unwrap();
+        assert!(apply(&mut c, &w, lib.rekordbox_base.as_ref().unwrap(), Some(&files)).is_err());
+        assert_eq!(shade(&share.join(&PATH[1..])), Some(200));
+        c.execute_batch("drop trigger stop").unwrap();
+        let before: i64 = c.query_row("select int_1 from agentRegistry", [], |r| r.get(0)).unwrap();
+        lib.rekordbox_written(&apply(&mut c, &w, lib.rekordbox_base.as_ref().unwrap(), Some(&files)).unwrap());
+        assert_eq!(c.query_row("select ImagePath from djmdPlaylist where ID = 'p1'", [], |r| r.get::<_, String>(0)).unwrap(), "");
+        assert_eq!(c.query_row("select count(*) from imageFile where TargetID = 'p1'", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        assert_eq!(c.query_row("select int_1 from agentRegistry", [], |r| r.get::<_, i64>(0)).unwrap(), before + 1);
+        assert_eq!(std::fs::read_dir(share.join(&PATH[1..]).parent().unwrap()).unwrap().count(), 0);
+        lib.sync_rekordbox(&read(&c, &share));
+        assert!(lib.rekordbox_changes().is_none());
+
+        // One chosen and taken off again before it was written: nothing to write.
+        lib.set_playlist_artwork(id, Some(&picture(9))).unwrap();
+        lib.set_playlist_artwork(id, None).unwrap();
+        assert!(lib.rekordbox_changes().is_none());
     }
 
     #[test]

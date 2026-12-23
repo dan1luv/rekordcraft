@@ -149,7 +149,7 @@ pub struct Playlist {
     /// the same when the picture is changed). One chosen here stays until rekordbox's changes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rekordbox_artwork: Option<String>,
-    /// The picture was chosen here and rekordbox does not have it yet.
+    /// The picture was chosen or taken off here and rekordbox does not know yet.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub artwork_edited: bool,
 }
@@ -635,7 +635,7 @@ impl Library {
     pub fn set_playlist_artwork(&mut self, id: u32, picture: Option<&[u8]>) -> Result<()> {
         self.store_playlist_artwork(id, picture)?;
         if let Some(p) = self.playlist_mut(id) {
-            p.artwork_edited = picture.is_some();
+            p.artwork_edited = picture.is_some() || p.rekordbox_artwork.is_some();
         }
         Ok(())
     }
