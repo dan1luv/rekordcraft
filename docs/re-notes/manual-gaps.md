@@ -239,12 +239,11 @@ One Shot.
   (`core/src/intelligent_cue.rs`). Auto ставит метки по нашим фразам: у rekordbox для этого своя
   нейросеть (`detect_cue_model`), места будут отличаться. Список значений Bars Setting не сверен.
   Нет: CUE Analysis Playlist (личные привычки, `cue_personal_trend.json`).
-- **[нет] Playlist:**
-  - экспорт в .txt (есть только m3u8);
-  - импорт .pls;
-  - обложка плейлиста (Add Artwork);
-  - Sort Items для плейлистов в папке;
-  - перетаскивание папки Explorer в Playlists создаёт плейлист.
+- **[часть] Playlist** (стр. 40, 45, 249–250): экспорт в .txt и .m3u8, импорт .pls, Sort Items, плейлист из
+  папки Explorer (`app/src/playlist_files.rs`). .txt — UTF-16 с BOM, колонки списка через табуляцию, рейтинг
+  звёздочками, строки через LF, без колонки «Просмотр»; .m3u8 — UTF-8 без BOM, CRLF, секунды без
+  округления вверх. Оба побайтно сверены с файлами rekordbox 7 (русский язык, 56 треков).
+  - **[нет]** обложка плейлиста (Add Artwork).
 - **[нет] Collaborative Playlist:** нужен облачный аккаунт, не делаем.
 - **[нет] SYNC MANAGER** (iTunes и синхронизация с устройством), Mobile, Cloud — не делаем.
 - **[нет] iTunes / Apple Music XML** в дереве (стр. 15–16).

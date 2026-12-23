@@ -9,7 +9,8 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::controllers::TreeItem;
-use crate::{theme, App, Category, Confirm, DevNode, DragNode, DragTracks, View};
+use crate::playlist_files::Format;
+use crate::{theme, App, Category, Confirm, DevNode, DragFolder, DragNode, DragTracks, View};
 
 struct Node {
     id: u32,
@@ -34,6 +35,11 @@ pub(crate) enum Action {
     CancelRename,
     Delete(u32),
     Export(u32),
+    ExportFile(u32, Format),
+    /// Put a folder's playlists (0 = root) in order of name (asks first).
+    SortItems(u32),
+    /// A playlist of the tracks in a folder on disk.
+    FolderToPlaylist(PathBuf),
     AddTracks(u32, Vec<u32>),
     Move(u32, u32),
     Eject(PathBuf),
@@ -938,12 +944,21 @@ impl App {
                     actions.push(Action::NewNode { parent: 0, folder: true });
                     ui.close();
                 }
+                ui.separator();
+                if ui.button("Sort Items…").clicked() {
+                    actions.push(Action::SortItems(0));
+                    ui.close();
+                }
             });
             // Dropping a node on the header moves it to the root.
-            if let Some(p) = header.dnd_release_payload::<DragNode>() {
+            if let Some(p) = crate::dropped_on::<DragNode>(&header) {
                 actions.push(Action::Move(p.0, 0));
             }
-            if header.dnd_hover_payload::<DragNode>().is_some() {
+            // A folder of Explorer becomes a playlist.
+            if let Some(p) = crate::dropped_on::<DragFolder>(&header) {
+                actions.push(Action::FolderToPlaylist(p.0.clone()));
+            }
+            if header.dnd_hover_payload::<DragNode>().is_some() || header.dnd_hover_payload::<DragFolder>().is_some() {
                 ui.painter().rect_stroke(header.rect, 0.0, egui::Stroke::new(1.0, theme::ACCENT), egui::StrokeKind::Inside);
             }
             let mut nodes = Vec::new();
@@ -1088,7 +1103,17 @@ impl App {
             let open = has_children.then(|| ui.ctx().data_mut(|d| *d.get_persisted_mut_or(id, true)));
             let name = dir.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| dir.display().to_string());
             let sel = self.view == View::Folder(dir.clone());
-            let r = tree_row_ex(ui, depth, open, &format!("📁 {name}"), Some(n), sel, Sense::click());
+            let r = tree_row_ex(ui, depth, open, &format!("📁 {name}"), Some(n), sel, Sense::click_and_drag());
+            if r.drag_started() {
+                r.dnd_set_drag_payload(DragFolder(dir.clone()));
+            }
+            r.context_menu(|ui| {
+                theme::rb_menu_style(ui);
+                if ui.button("Create Playlist from Folder").clicked() {
+                    actions.push(Action::FolderToPlaylist(dir.clone()));
+                    ui.close();
+                }
+            });
             if r.clicked() {
                 let arrow_x = r.rect.left() + 12.0 + depth as f32 * 14.0;
                 if has_children && r.interact_pointer_pos().is_some_and(|p| p.x < arrow_x) {
@@ -1460,6 +1485,10 @@ impl App {
                         actions.push(Action::NewNode { parent: node.id, folder: true });
                         ui.close();
                     }
+                    if ui.button("Sort Items…").clicked() {
+                        actions.push(Action::SortItems(node.id));
+                        ui.close();
+                    }
                     ui.separator();
                 }
                 if node.smart {
@@ -1480,6 +1509,16 @@ impl App {
                 {
                     actions.push(Action::Export(node.id));
                     ui.close();
+                }
+                if !node.is_folder {
+                    if ui.button("Export a playlist to a file (*.txt)").clicked() {
+                        actions.push(Action::ExportFile(node.id, Format::Txt));
+                        ui.close();
+                    }
+                    if ui.button("Export a playlist to a file for music apps (*.m3u8)").clicked() {
+                        actions.push(Action::ExportFile(node.id, Format::M3u8));
+                        ui.close();
+                    }
                 }
                 ui.separator();
                 if ui.button("Delete…").clicked() {
@@ -1544,6 +1583,9 @@ impl App {
             }
             Action::CancelRename => self.renaming = None,
             Action::Delete(id) => self.confirm = Some(Confirm::DeleteNode(id)),
+            Action::ExportFile(id, format) => self.export_playlist_file(id, format),
+            Action::SortItems(parent) => self.confirm = Some(Confirm::SortItems(parent)),
+            Action::FolderToPlaylist(dir) => self.folder_to_playlist(&dir),
             Action::Export(id) => self.export(ExportRequest { track_ids: vec![], playlist_ids: vec![id], ..Default::default() }),
             Action::AddTracks(pid, ids) => {
                 if let Some(p) = self.lib.playlist_mut(pid) {
@@ -1688,6 +1730,55 @@ mod tests {
         let music = DragAmTracks { pids: vec!["A".into()], from: None };
         crate::drop_at(music, egui::pos2(60.0, 15.0), |ui| app.node_row(ui, &node, &mut actions));
         assert!(matches!(&actions[..], [Action::AmTo(p, AmTarget::Playlist(5))] if p[0] == "A"), "Music tracks");
+    }
+
+    #[test]
+    fn an_explorer_folder_drops_on_playlists() {
+        let _guard = crate::audio::ENGINE_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let mut app = App::test_app();
+        // The section is drawn whole; the drop goes down it until it meets the title row.
+        let dropped = (0..20).any(|k| {
+            let mut actions = vec![];
+            crate::drop_at(DragFolder("/music/set".into()), egui::pos2(60.0, 4.0 + 8.0 * k as f32), |ui| app.playlists_section(ui, &mut actions));
+            matches!(&actions[..], [Action::FolderToPlaylist(d)] if d == std::path::Path::new("/music/set"))
+        });
+        assert!(dropped);
+    }
+
+    #[test]
+    fn sort_items_asks_and_then_sorts() {
+        let _guard = crate::audio::ENGINE_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = App::test_app();
+        app.lib = rekordcraft_core::library::Library::open(dir.path()).unwrap();
+        for n in ["Warm up", "Closing", "ambient"] {
+            app.lib.create_playlist(n);
+        }
+        let names = |app: &App| app.lib.children(0).iter().map(|p| p.name.clone()).collect::<Vec<_>>();
+        let ctx = egui::Context::default();
+        app.sidebar_action(&ctx, Action::SortItems(0));
+        assert_eq!(names(&app), ["Warm up", "Closing", "ambient"], "asked first");
+        let mut events = vec![];
+        for _ in 0..6 {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800., 600.))),
+                events: std::mem::take(&mut events),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| app.confirm_dialog(&ui.ctx().clone()));
+            output.textures_delta.clear();
+            let sort = output.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == "Sort" => Some(t.pos + egui::vec2(4., 5.)),
+                _ => None,
+            });
+            if let Some(pos) = sort {
+                let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+                let down = ctx.input(|i| i.pointer.primary_down());
+                events = if down { vec![button(false)] } else { vec![egui::Event::PointerMoved(pos), button(true)] };
+            }
+        }
+        assert_eq!(names(&app), ["ambient", "Closing", "Warm up"]);
+        assert!(app.confirm.is_none());
     }
 
 

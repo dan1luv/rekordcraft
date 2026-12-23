@@ -572,6 +572,16 @@ impl Library {
         self.playlists.iter().filter(|p| p.parent == parent).collect()
     }
 
+    /// Sort Items: put the playlists and folders directly under `parent` in order of name.
+    pub fn sort_children(&mut self, parent: u32) {
+        let slots: Vec<usize> = self.playlists.iter().enumerate().filter(|(_, p)| p.parent == parent).map(|(i, _)| i).collect();
+        let mut kids: Vec<Playlist> = slots.iter().map(|i| self.playlists[*i].clone()).collect();
+        kids.sort_by_cached_key(|p| p.name.to_lowercase());
+        for (slot, p) in slots.into_iter().zip(kids) {
+            self.playlists[slot] = p;
+        }
+    }
+
     /// All playlists (not folders) inside `id`, recursively; `id` itself if it is a playlist.
     pub fn playlists_under(&self, id: u32) -> Vec<u32> {
         match self.playlists.iter().find(|p| p.id == id) {
@@ -830,6 +840,21 @@ mod drive_track_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sort_items_orders_one_folder_by_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut lib = Library::open(dir.path()).unwrap();
+        lib.create_node("beta", 0, false);
+        let f = lib.create_node("Folder", 0, true);
+        lib.create_node("z", f, false);
+        lib.create_node("Alpha", 0, false);
+        lib.create_node("a", f, false);
+        lib.sort_children(0);
+        let names = |lib: &Library, p| lib.children(p).iter().map(|x| x.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&lib, 0), ["Alpha", "beta", "Folder"]);
+        assert_eq!(names(&lib, f), ["z", "a"], "what is inside a folder keeps its order");
+    }
 
     #[test]
     fn failed_analysis_write_preserves_track() {

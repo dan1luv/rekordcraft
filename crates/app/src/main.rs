@@ -14,6 +14,7 @@ mod device_settings;
 mod diag;
 mod drives;
 mod filters;
+mod playlist_files;
 mod preferences;
 mod related;
 mod jobs;
@@ -817,6 +818,9 @@ pub struct DragDriveTrack {
 }
 #[derive(Clone)]
 pub struct DragNode(pub u32);
+/// A folder of Explorer.
+#[derive(Clone)]
+pub struct DragFolder(pub PathBuf);
 
 pub struct DeviceCache {
     settings_editor: Option<anyhow::Result<device_settings::Editor>>,
@@ -1032,6 +1036,8 @@ pub enum Confirm {
     Sync { root: PathBuf, plan: rekordcraft_core::export::SyncPlan },
     RemoveFromCollection(Vec<u32>),
     DeleteNode(u32),
+    /// Sort Items: the playlists and folders of a folder (0 = root) by name.
+    SortItems(u32),
     DeleteHistory(u32),
     RemoveFromDevice { root: PathBuf, tracks: Vec<String>, playlists: Vec<(Vec<String>, String)> },
 }
@@ -1321,45 +1327,6 @@ impl App {
             let root = if cfg!(test) { self.lib.root().to_path_buf() } else { Library::default_root() };
             let _ = std::fs::write(root.join("ui.json"), b);
         }
-    }
-
-    /// File/Playlist ▸ Import Playlist: an .m3u / .m3u8 becomes a playlist of its tracks,
-    /// importing the files not in the collection yet.
-    pub(crate) fn import_m3u(&mut self, file: &std::path::Path) {
-        let Ok(bytes) = std::fs::read(file) else {
-            self.status = format!("Can't read {}", file.display());
-            return;
-        };
-        let text = String::from_utf8_lossy(&bytes);
-        let dir = file.parent().unwrap_or(std::path::Path::new("/"));
-        let paths = m3u_paths(&text, dir);
-        let new: Vec<PathBuf> = paths.iter().filter(|p| self.lib.track_by_path(p).is_none()).cloned().collect();
-        let added = self.lib.import_paths(&new);
-        let ids: Vec<u32> = paths.iter().filter_map(|p| self.lib.track_by_path(p)).collect();
-        let name = file.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Imported".into());
-        let pid = self.lib.new_node(&name, 0, false);
-        if let Some(p) = self.lib.playlist_mut(pid) {
-            p.track_ids = ids.clone();
-        }
-        self.status = format!("Imported playlist \"{name}\": {} tracks ({} new)", ids.len(), added.len());
-        self.save();
-        if self.prefs.settings.auto_analyze && !added.is_empty() {
-            self.analyze(added);
-        }
-    }
-
-    /// Playlist ▸ Export playlist to file: an .m3u8 of the playlist's files.
-    pub(crate) fn export_m3u(&mut self, pid: u32) {
-        let Some(p) = self.lib.playlists.iter().find(|p| p.id == pid) else { return };
-        let Some(f) = rfd::FileDialog::new().add_filter("m3u8", &["m3u8"]).set_file_name(format!("{}.m3u8", p.name)).save_file() else { return };
-        let mut out = String::from("#EXTM3U\n");
-        for t in p.track_ids.iter().filter_map(|id| self.lib.track(*id)) {
-            out.push_str(&format!("#EXTINF:{},{} - {}\n{}\n", t.duration_s.round() as u32, t.artist, t.display_title(), t.path.display()));
-        }
-        self.status = match std::fs::write(&f, out) {
-            Ok(()) => format!("Saved {}", f.display()),
-            Err(e) => format!("Save failed: {e}"),
-        };
     }
 
     fn import(&mut self, paths: Vec<PathBuf>) {
@@ -2122,7 +2089,7 @@ impl App {
         }
     }
 
-    fn confirm_dialog(&mut self, ctx: &egui::Context) {
+    pub(crate) fn confirm_dialog(&mut self, ctx: &egui::Context) {
         let Some(c) = &self.confirm else { return };
         let text = match c {
             Confirm::Restore(p) => format!(
@@ -2159,6 +2126,10 @@ impl App {
                 let name = self.lib.playlists.iter().find(|p| p.id == *id).map(|p| p.name.clone()).unwrap_or_default();
                 format!("Delete \"{name}\" and everything inside it? Tracks stay in the collection.")
             }
+            Confirm::SortItems(parent) => {
+                let name = self.lib.playlists.iter().find(|p| p.id == *parent).map_or("Playlists", |p| p.name.as_str());
+                format!("Sort the {} items of \"{name}\" by name? The order they are in now is lost.", self.lib.children(*parent).len())
+            }
             Confirm::DeleteHistory(id) => {
                 let name = self.lib.history.iter().find(|h| h.id == *id).map(|h| h.name.clone()).unwrap_or_default();
                 format!("Delete the history \"{name}\"? Tracks stay in the collection.")
@@ -2173,6 +2144,7 @@ impl App {
         let action = match c {
             Confirm::Restore(_) => "Restore",
             Confirm::Sync { .. } => "Sync",
+            Confirm::SortItems(_) => "Sort",
             _ => "Remove",
         };
         let mut answer = None;
@@ -2249,6 +2221,10 @@ impl App {
                 if matches!(self.view, View::Playlist(p) if self.lib.playlists.iter().all(|x| x.id != p)) {
                     self.set_view(View::Collection);
                 }
+                self.save();
+            }
+            Confirm::SortItems(parent) => {
+                self.lib.sort_children(parent);
                 self.save();
             }
             Confirm::DeleteHistory(id) => {
@@ -2452,24 +2428,6 @@ fn battery_percent() -> Option<u8> {
     g.1
 }
 
-fn m3u_paths(text: &str, dir: &std::path::Path) -> Vec<PathBuf> {
-    text
-        .lines()
-        .map(|l| l.trim().trim_start_matches('\u{feff}'))
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .map(|l| {
-            let p = PathBuf::from(l.strip_prefix("file://").unwrap_or(l));
-            if p.is_absolute() {
-                p
-            } else {
-                dir.join(p)
-            }
-        })
-        .filter(|p| p.is_file())
-        .map(|p| p.canonicalize().unwrap_or(p))
-        .collect()
-}
-
 fn footer_totals(rows: &[&Track], selection: &BTreeSet<u32>) -> String {
     let selected = rows.iter().any(|t| selection.contains(&t.id));
     let (count, secs, bytes) = rows.iter()
@@ -2539,17 +2497,6 @@ mod tests {
         assert!(text_center(&hidden, "00:00:00").is_none());
         assert!(app.perf.recorder.is_none());
         assert_eq!(app.prefs.perf_hide_rec, perf_hidden);
-    }
-
-    #[test]
-    fn m3u_paths_resolve_parent_components_in_playlist_order() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let manifest = dir.join("../Cargo.toml").canonicalize().unwrap();
-        let main = dir.join("main.rs").canonicalize().unwrap();
-
-        let paths = m3u_paths("#EXTM3U\n../Cargo.toml\nmain.rs\n../Cargo.toml\n", &dir);
-
-        assert_eq!(paths, [manifest.clone(), main, manifest]);
     }
 }
 
