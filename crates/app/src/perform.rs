@@ -10,6 +10,7 @@ mod padfx;
 mod sampler;
 mod stems;
 
+use rekordcraft_control::surface::PadKind;
 use rekordcraft_engine::fx::SAMPLER_ROUTE;
 use crate::audio::{self, CueChange, Player};
 use crate::waveform::{self, DetailInput};
@@ -84,6 +85,8 @@ pub struct PerfDeck {
     slicer: Slicer,
     censor: Censor,
     pad_mode: PadMode,
+    /// The SLICER pads a controller holds, a bit each.
+    ctl_slices: u8,
     /// KEYBOARD: the hot cue (0–15) the pads play at their keys.
     key_cue: Option<usize>,
     /// KEYBOARD: the first key column shown (of `KEY_COLS`), and the Edit button's state
@@ -125,7 +128,7 @@ pub(crate) struct GridState {
 
 impl PerfDeck {
     fn new(n: u8) -> Self {
-        PerfDeck { player: Player::deck(n), track: None, cue_point: 0.0, visible_s: 8.0, scrub: None, jog_vel: 0.0, coast: None, clone_from: None, played_s: 0.0, recorded: false, pad_scroll: 0.0, pad_mode: PadMode::HotCue, padfx_bank: 1, slicer: Slicer::default(), censor: Censor::default(), key_cue: None, key_scroll: 0.0, key_edit: false, pad_page: [4, 1, 1], mem_top: 0, mem_edit: None, bpm_edit: None, bpm_notice: None, key_sync: false, manual_loop: false, grid_tab: false, grid: GridState::default(), stems: None }
+        PerfDeck { player: Player::deck(n), track: None, cue_point: 0.0, visible_s: 8.0, scrub: None, jog_vel: 0.0, coast: None, clone_from: None, played_s: 0.0, recorded: false, pad_scroll: 0.0, pad_mode: PadMode::HotCue, ctl_slices: 0, padfx_bank: 1, slicer: Slicer::default(), censor: Censor::default(), key_cue: None, key_scroll: 0.0, key_edit: false, pad_page: [4, 1, 1], mem_top: 0, mem_edit: None, bpm_edit: None, bpm_notice: None, key_sync: false, manual_loop: false, grid_tab: false, grid: GridState::default(), stems: None }
     }
 
     fn reset_for_track(&mut self, id: u32) {
@@ -1945,15 +1948,8 @@ impl App {
                     if saved {
                         resp.clone().on_hover_text("Call this sequence and play it");
                     }
-                    if resp.clicked() && saved {
-                        if q.rec.get_bool() {
-                            self.status = "Invalid operation. Not available during sequencer playback/recording.".into();
-                        } else if playing {
-                            e().set(&q.play, 0.0);
-                        } else {
-                            self.load_pattern(k as u8);
-                            e().set(&q.play, 1.0);
-                        }
+                    if resp.clicked() {
+                        self.seq_call(k as u8);
                     }
                     let label = if saved { format!("SEQUENCE {}", k + 1) } else { String::new() };
                     (label, playing, theme::ACCENT)
@@ -1978,17 +1974,18 @@ impl App {
                 }
                 PadMode::Slicer => {
                     let Some((st, per, now)) = slicer_now else { break 'pad ((k + 1).to_string(), false, PAD_BG) };
-                    let down = resp.is_pointer_button_down_on();
+                    let held = self.perf.decks[i].ctl_slices;
+                    let down = resp.is_pointer_button_down_on() || held & (1 << k) != 0;
                     let was = ui.data(|d| d.get_temp::<bool>(pid)).unwrap_or(false);
                     if down != was {
                         ui.data_mut(|d| d.insert_temp(pid, down));
-                        ui.data_mut(|d| d.insert_temp(ui.scope_id().with("slice-held"), down));
+                        ui.data_mut(|d| d.insert_temp(ui.scope_id().with("slice-held"), down || held != 0));
                         if down {
                             let t = beat_s.get(st + k * per).copied().unwrap_or(0.0);
                             let size = per as f64 * self.perf.decks[i].slicer.roll;
                             e().set(&c.p.slice_size, size);
                             e().set(&c.p.slice, t * c.track_samplerate.get());
-                        } else {
+                        } else if held == 0 {
                             e().set(&c.p.slice, -1.0);
                         }
                     }
@@ -3625,6 +3622,45 @@ impl App {
         d.pad_mode = *m;
         d.padfx_bank = bank.unwrap_or(d.padfx_bank);
         d.grid_tab = false;
+    }
+
+    /// A controller's pad of deck `n` in one of the app's own pad modes.
+    pub fn controller_pad(&mut self, n: u8, kind: PadKind, pad: u8, down: bool) {
+        let i = usize::from(n).wrapping_sub(1);
+        if i >= self.perf.decks.len() || pad > 7 {
+            return;
+        }
+        match kind {
+            PadKind::Fx(bank) => padfx::set(i, self.perf.decks[i].c(), padfx::pad(bank, pad.into()), down),
+            PadKind::SeqCall if down => self.seq_call(pad),
+            PadKind::SeqStop if down => e().set(&e().seq.play, 0.0),
+            PadKind::Slicer => {
+                // The SLICER pads on screen know the range: they play the slice.
+                let d = &mut self.perf.decks[i];
+                let was = d.ctl_slices;
+                d.ctl_slices = if down { was | 1 << pad } else { was & !(1 << pad) };
+                if was != 0 && d.ctl_slices == 0 {
+                    e().set(&d.c().p.slice, -1.0);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// SEQUENCE CALL: load saved sequence `k` and play it; the one playing stops.
+    fn seq_call(&mut self, k: u8) {
+        let q = &e().seq;
+        if self.prefs.perf_sampler_seqs.get(usize::from(k)).is_none_or(|s| s.hits.is_empty()) {
+            return;
+        }
+        if q.rec.get_bool() {
+            self.status = "Invalid operation. Not available during sequencer playback/recording.".into();
+        } else if q.play.get_bool() && self.prefs.perf_sampler_pattern == k {
+            e().set(&q.play, 0.0);
+        } else {
+            self.load_pattern(k);
+            e().set(&q.play, 1.0);
+        }
     }
 
     /// Deck `i`'s pad mode and PAD FX bank.

@@ -268,6 +268,12 @@ impl App {
                     self.controller_pad_mode(n, mode);
                 }
             }
+            AppAction::Pad { group, kind, pad, down } => {
+                let n = group.strip_prefix("[Channel").and_then(|g| g.strip_suffix(']')).and_then(|n| n.parse::<u8>().ok());
+                if let Some(n) = n {
+                    self.controller_pad(n, kind, pad, down);
+                }
+            }
             AppAction::SortColumn(col) => {
                 // Mixxx's column ids.
                 let c = match col {
@@ -848,4 +854,37 @@ fn pad_mode_follows_the_controller() {
     assert_eq!(go(2), ("PAD FX", 1));
     assert_eq!(go(13), ("PAD FX", 1));
     assert_eq!(app.pad_mode_label(0), ("HOT CUE", 1));
+}
+
+/// A controller's PAD FX pad holds its effect; SLICER pads are held until the last is let go.
+#[test]
+fn controller_pads_play_the_modes_of_the_app() {
+    use rekordcraft_control::surface::PadKind;
+    let _guard = crate::audio::ENGINE_TEST.lock().unwrap();
+    let mut app = crate::App::test_app();
+    let mut pad = |kind, pad, down| app.controller_action(AppAction::Pad { group: "[Channel2]".into(), kind, pad, down });
+    let en = crate::audio::engine();
+    let c = en.deck(rekordcraft_engine::Channel::Deck(2));
+    let state = || {
+        let rolls: Vec<bool> = c.p.rolls.iter().map(|r| r.get_bool()).collect();
+        let on: Vec<bool> = en.fx.units[rekordcraft_engine::fx::UNITS + 1].slots.iter().map(|s| s.enabled.get_bool()).collect();
+        (rolls, on, c.p.reverseroll.get_bool(), c.reverse.get_bool())
+    };
+    let idle = state();
+    for bank in [1, 2] {
+        for k in 0..8 {
+            pad(PadKind::Fx(bank), k, true);
+            let held = state();
+            pad(PadKind::Fx(bank), k, false);
+            assert_ne!(held, idle, "PAD FX{bank} pad {k}");
+            assert_eq!(state(), idle, "PAD FX{bank} pad {k} stayed on");
+        }
+    }
+    en.set(&c.p.slice, 100.0);
+    pad(PadKind::Slicer, 0, true);
+    pad(PadKind::Slicer, 1, true);
+    pad(PadKind::Slicer, 0, false);
+    assert_eq!(c.p.slice.get(), 100.0);
+    pad(PadKind::Slicer, 1, false);
+    assert_eq!(c.p.slice.get(), -1.0);
 }
