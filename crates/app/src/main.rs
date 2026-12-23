@@ -975,11 +975,13 @@ pub struct App {
     waveform_cache: HashMap<u32, Arc<Analysis>>,
     artwork: HashMap<u32, Option<egui::TextureHandle>>,
     /// The pictures of playlists shown so far, each with its file's time.
-    playlist_artwork: HashMap<u32, (std::time::SystemTime, Option<egui::TextureHandle>)>,
+    list_artwork: HashMap<PathBuf, (std::time::SystemTime, Option<egui::TextureHandle>)>,
     pub thumbs: thumbs::Thumbs,
     /// Waveform previews, cues and covers of tracks on drives, from the drives' files.
     pub device_thumbs: thumbs::DeviceThumbs,
     renaming: Option<(u32, String)>,
+    /// The same for a hot cue bank list or its folder.
+    bank_renaming: Option<(u32, String)>,
     rename_needs_focus: bool,
     editing: Option<browser::TrackEdit>,
     /// The Information panel: its tab (0 brief, 1 information, 2 artwork), the fields being
@@ -1098,6 +1100,8 @@ pub enum Confirm {
     Sync { root: PathBuf, plan: rekordcraft_core::export::SyncPlan },
     RemoveFromCollection(Vec<u32>),
     DeleteNode(u32),
+    /// A hot cue bank list, or a folder with everything in it.
+    DeleteBank(u32),
     /// Sort Items: the playlists and folders of a folder (0 = root) by name.
     SortItems(u32),
     DeleteHistory(u32),
@@ -1205,10 +1209,11 @@ impl App {
             device_selection: BTreeSet::new(),
             waveform_cache: HashMap::new(),
             artwork: HashMap::new(),
-            playlist_artwork: HashMap::new(),
+            list_artwork: HashMap::new(),
             thumbs: thumbs::Thumbs::new(root.clone(), cc.egui_ctx.clone()),
             device_thumbs: thumbs::DeviceThumbs::new(cc.egui_ctx.clone()),
             renaming: None,
+            bank_renaming: None,
             rename_needs_focus: false,
             editing: None,
             info_tab: 0,
@@ -1744,22 +1749,21 @@ impl App {
         tex
     }
 
-    /// A playlist's picture, read again when its file changed.
-    pub(crate) fn playlist_artwork_texture(&mut self, ctx: &egui::Context, id: u32) -> Option<egui::TextureHandle> {
-        let path = self.lib.playlist_artwork_path(id);
+    /// A playlist's or bank list's picture, read again when its file changed.
+    pub(crate) fn list_artwork_texture(&mut self, ctx: &egui::Context, path: &std::path::Path) -> Option<egui::TextureHandle> {
         let Ok(time) = path.metadata().and_then(|m| m.modified()) else {
-            self.playlist_artwork.remove(&id);
+            self.list_artwork.remove(path);
             return None;
         };
-        if let Some((_, tex)) = self.playlist_artwork.get(&id).filter(|(t, _)| *t == time) {
+        if let Some((_, tex)) = self.list_artwork.get(path).filter(|(t, _)| *t == time) {
             return tex.clone();
         }
-        let tex = image::open(&path).ok().map(|img| {
+        let tex = image::open(path).ok().map(|img| {
             let rgba = img.to_rgba8();
             let size = [rgba.width() as usize, rgba.height() as usize];
-            ctx.load_texture(format!("playlist-art{id}"), egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw()), egui::TextureOptions::LINEAR)
+            ctx.load_texture(format!("list-art{}", path.display()), egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw()), egui::TextureOptions::LINEAR)
         });
-        self.playlist_artwork.insert(id, (time, tex.clone()));
+        self.list_artwork.insert(path.to_path_buf(), (time, tex.clone()));
         tex
     }
 
@@ -2209,6 +2213,10 @@ impl App {
                 let name = self.lib.playlists.iter().find(|p| p.id == *id).map(|p| p.name.clone()).unwrap_or_default();
                 format!("Delete \"{name}\" and everything inside it? Tracks stay in the collection.")
             }
+            Confirm::DeleteBank(id) => match self.bank(*id) {
+                Some(b) if b.is_folder => format!("Delete the folder \"{}\" and every Hot Cue Bank List inside it? Tracks and their cues stay.", b.name),
+                b => format!("Delete the Hot Cue Bank List \"{}\"? Tracks and their cues stay.", b.map_or("", |b| &b.name)),
+            },
             Confirm::SortItems(parent) => {
                 let name = self.lib.playlists.iter().find(|p| p.id == *parent).map_or("Playlists", |p| p.name.as_str());
                 format!("Sort the {} items of \"{name}\" by name? The order they are in now is lost.", self.lib.children(*parent).len())
@@ -2306,6 +2314,7 @@ impl App {
                 }
                 self.save();
             }
+            Confirm::DeleteBank(id) => self.delete_bank(id),
             Confirm::SortItems(parent) => {
                 self.lib.sort_children(parent);
                 self.save();

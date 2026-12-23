@@ -166,9 +166,12 @@ fn fill(c: &Connection, db: &Database, ext: &ExtDatabase, menu: &Menu) -> rusqli
         )?;
     }
     for b in &db.hot_cue_banks {
-        c.execute("insert into hotCueBankList values (?1, ?2, ?3, NULL, 0, 0)", params![b.id, b.sort_order, b.name])?;
-        for (i, (_, point)) in b.entries.iter().enumerate() {
-            c.execute("insert into hotCueBankList_cue values (?1, ?2, ?3)", params![b.id, point, i as i64 + 1])?;
+        c.execute(
+            "insert into hotCueBankList values (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![b.id, b.sort_order, b.name, opt(b.artwork_id), i64::from(b.is_folder), b.parent_id],
+        )?;
+        for (slot, _, point) in &b.entries {
+            c.execute("insert into hotCueBankList_cue values (?1, ?2, ?3)", params![b.id, point, slot])?;
         }
     }
 
@@ -259,11 +262,20 @@ pub(crate) fn read_property(path: &Path) -> Result<(String, u8)> {
     Ok((name.unwrap_or_default(), u8::try_from(color.unwrap_or(0)).ok().filter(|c| *c <= 8).unwrap_or(0)))
 }
 
-/// The playlists' pictures in a device library: folders above it and name, path on the drive.
-pub(crate) fn playlist_artwork(path: &Path) -> Result<HashMap<(Vec<String>, String), String>> {
+/// Pictures in a device library, by the folders above their list and its name: the paths on the drive.
+pub(crate) type Pictures = HashMap<(Vec<String>, String), String>;
+
+/// The pictures of the playlists and of the hot cue bank lists.
+pub(crate) fn list_artwork(path: &Path) -> Result<[Pictures; 2]> {
     let dir = tempfile::tempdir()?;
     let c = open(&snapshot(path, dir.path())?)?;
-    let mut st = c.prepare("select p.playlist_id, coalesce(p.playlist_id_parent, 0), coalesce(p.name, ''), i.path from playlist p left join image i on i.image_id = p.image_id")?;
+    Ok([tree_artwork(&c, "playlist")?, tree_artwork(&c, "hotCueBankList")?])
+}
+
+fn tree_artwork(c: &Connection, table: &str) -> Result<Pictures> {
+    let mut st = c.prepare(&format!(
+        "select p.{table}_id, coalesce(p.{table}_id_parent, 0), coalesce(p.name, ''), i.path from {table} p left join image i on i.image_id = p.image_id"
+    ))?;
     let rows = st.query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?))))?;
     let nodes: HashMap<i64, (i64, String, Option<String>)> = rows.collect::<rusqlite::Result<_>>()?;
     let mut out = HashMap::new();
