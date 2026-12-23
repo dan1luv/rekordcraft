@@ -44,6 +44,8 @@ pub struct MidiWindow {
     sort: Option<(usize, bool)>,
     /// The field being typed in.
     edit: Option<(Line, usize, String)>,
+    /// What was typed, once the field is left: kept apart from the click that left it.
+    typed: Option<(Line, usize, String)>,
     /// IMPORT asks first whether to export the setting there is.
     ask: Option<Ask>,
     message: String,
@@ -266,7 +268,12 @@ impl App {
             close = ctx.input_mut(|i| i.viewport().close_requested() || i.consume_key(egui::Modifiers::COMMAND, egui::Key::W));
         });
         if close {
-            // LEARN ends with the window.
+            // What is being typed is kept; LEARN ends with the window.
+            self.ctl.midi.typed = self.ctl.midi.edit.take();
+            if let Some(key) = self.ctl.midi.device.clone() {
+                let own = self.midi_controls(&key);
+                self.midi_apply(None, &key, "", &own);
+            }
             let w = &mut self.ctl.midi;
             (w.open, w.learn, w.edit, w.ask, w.message) = (false, false, None, None, String::new());
         }
@@ -314,7 +321,8 @@ impl App {
                 if ui.add(egui::Button::new(text).fill(if on { Color32::from_gray(0x3a) } else { Color32::from_gray(0x5e) }).corner_radius(0.0).min_size(egui::vec2(74.0, 24.0))).clicked() {
                     let w = &mut self.ctl.midi;
                     w.tab = k;
-                    (w.selected, w.learn, w.edit) = (None, false, None);
+                    w.typed = w.edit.take().or(w.typed.take());
+                    (w.selected, w.learn) = (None, false);
                 }
             }
         });
@@ -354,8 +362,26 @@ impl App {
         ui.add_space(4.0);
         ui.label(RichText::new(hint).size(12.0).color(theme::DIM));
         self.midi_ask(ui, &key, &device);
+        self.midi_apply(act, &key, &device, &own);
+    }
+
+    /// What was typed, then what was clicked: one click may end the first and begin the second.
+    fn midi_apply(&mut self, act: Option<Do>, key: &str, device: &str, own: &[Own]) {
+        let setting = |app: &App| app.prefs.controllers.get(key).map(|p| p.midi.clone()).unwrap_or_default();
+        let mut message = String::new();
+        if let Some((line, k, text)) = self.ctl.midi.typed.take() {
+            let s = setting(self);
+            if cells(&s, own, line)[k] != text {
+                self.midi_do(Do::Text(line, k, text), key, device, s);
+                message = self.ctl.midi.message.clone();
+            }
+        }
         if let Some(a) = act {
-            self.midi_do(a, &key, &device, setting);
+            let select = matches!(a, Do::Select(_));
+            self.midi_do(a, key, device, setting(self));
+            if select {
+                self.ctl.midi.message = message;
+            }
         }
     }
 
@@ -476,13 +502,13 @@ impl App {
     fn midi_field(&mut self, ui: &mut egui::Ui, c: egui::Rect, line: Line, k: usize, text: &str, act: &mut Option<Do>) -> bool {
         let w = &mut self.ctl.midi;
         let id = ui.scope_id().with(("midi-field", line, k));
-        if let Some((l, col, typed)) = w.edit.as_mut().filter(|e| (e.0, e.1) == (line, k)) {
+        if let Some((_, col, typed)) = w.edit.as_mut().filter(|e| (e.0, e.1) == (line, k)) {
             let resp = ui.put(c, egui::TextEdit::singleline(typed).id(id).font(egui::FontId::proportional(12.0)).background_color(BOX).char_limit(if *col == 5 { 200 } else { 4 }));
             if resp.lost_focus() {
-                if !ui.input(|i| i.key_pressed(egui::Key::Escape)) && typed.as_str() != text {
-                    *act = Some(Do::Text(*l, *col, typed.clone()));
+                let done = w.edit.take();
+                if !ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    w.typed = done;
                 }
-                w.edit = None;
             }
             return true;
         }
@@ -748,6 +774,70 @@ mod tests {
         assert_eq!(runs("PadFX"), ["PadFX1 Pad1–8", "PadFX2 Pad1–8"]);
         assert_eq!(runs("Pads of the mode on screen"), ["Screen Pad1–8", "Screen Pad1–8 Shift"]);
         assert!(runs("STEMS").is_empty());
+    }
+
+    /// MIDI IN of a mapping's control erased by hand: with Enter, by a click on another line or
+    /// on the same one, or by a click outside the list. Escape leaves it.
+    #[test]
+    fn a_code_is_erased_by_hand() {
+        use egui::{pos2, Event, Key, PointerButton};
+        let _guard = crate::audio::ENGINE_TEST.lock().unwrap();
+        let own: Vec<Own> = (0..4).map(|k| Own { code: 0x9700 + k, name: format!("HOT CUE {k}"), tab: Tab::Pad, deck: 1, kind: Kind::Button }).collect();
+        let code_x = COLUMNS[0].1 + COLUMNS[1].1 + 20.0;
+        let line_y = |n: usize| 21.0 + ROW_H * (n as f32 + 0.5);
+        #[derive(Debug, Clone, Copy, PartialEq)]
+        enum End {
+            Enter,
+            Line,
+            Code,
+            SameLine,
+            Outside,
+            Escape,
+        }
+        for end in [End::Code, End::Enter, End::Line, End::SameLine, End::Outside, End::Escape] {
+            let mut app = App::test_app();
+            let ctx = egui::Context::default();
+            let mut time = 0.0;
+            let mut frame = |app: &mut App, events: Vec<Event>| {
+                time += 0.1;
+                let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(1000.0, 500.0))), time: Some(time), events, ..Default::default() };
+                ctx.run_ui(input, |ui| {
+                    let s = app.prefs.controllers.get("x").map(|p| p.midi.clone()).unwrap_or_default();
+                    let mut act = None;
+                    app.midi_table(ui, &s, &own, Tab::Pad, &mut act);
+                    app.midi_apply(act, "x", "x", &own);
+                })
+                .textures_delta
+                .clear();
+            };
+            let mut click = |app: &mut App, x: f32, y: f32| {
+                let pos = pos2(x, y);
+                let button = |pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Default::default() };
+                for events in [vec![Event::PointerMoved(pos)], vec![button(true)], vec![button(false)], vec![], vec![]] {
+                    frame(app, events);
+                }
+            };
+            click(&mut app, code_x, line_y(1));
+            assert_eq!(app.ctl.midi.selected, Some(Line::Own(0x9701)));
+            click(&mut app, code_x, line_y(1));
+            app.ctl.midi.edit.as_mut().expect("a field").2.clear();
+            match end {
+                End::Line => click(&mut app, 60.0, line_y(3)),
+                End::Code => click(&mut app, code_x, line_y(3)),
+                End::SameLine => click(&mut app, 60.0, line_y(1)),
+                End::Outside => click(&mut app, 60.0, 470.0),
+                End::Enter | End::Escape => {
+                    let key = if end == End::Enter { Key::Enter } else { Key::Escape };
+                    frame(&mut app, vec![Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]);
+                    frame(&mut app, vec![]);
+                }
+            }
+            assert!(app.ctl.midi.edit.is_none(), "{end:?}: still a field");
+            let to = app.prefs.controllers.get("x").map(|p| p.midi.to_mapping(0x9701)).unwrap_or(vec![0x9701]);
+            assert_eq!(to.is_empty(), end != End::Escape, "{end:?}");
+            let selected = if matches!(end, End::Line | End::Code) { 0x9703 } else { 0x9701 };
+            assert_eq!(app.ctl.midi.selected, Some(Line::Own(selected)), "{end:?}");
+        }
     }
 
     /// A code on two lines is seen on both, until one of them is cleared.
