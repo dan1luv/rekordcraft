@@ -1381,6 +1381,7 @@ impl App {
                     let r = ui.add(egui::TextEdit::singleline(text).desired_width(ui.available_width() - 8.0));
                     if self.rename_needs_focus {
                         r.request_focus();
+                        r.scroll_to_me(None);
                         self.rename_needs_focus = false;
                     }
                     if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -1501,7 +1502,7 @@ impl App {
             }),
             Action::NewNode { parent, folder } => {
                 let name = if folder { "New Folder" } else { "New Playlist" };
-                let id = self.lib.create_node(name, parent, folder);
+                let id = self.lib.new_node(name, parent, folder);
                 if parent != 0 {
                     ctx.data_mut(|d| d.insert_persisted(open_id(parent), true));
                 }
@@ -1564,7 +1565,7 @@ impl App {
             }
             Action::HistoryToPlaylist(hid) => {
                 if let Some(h) = self.lib.history.iter().find(|h| h.id == hid).cloned() {
-                    let id = self.lib.create_node(&h.name, 0, false);
+                    let id = self.lib.new_node(&h.name, 0, false);
                     if let Some(p) = self.lib.playlist_mut(id) {
                         p.track_ids = h.track_ids;
                     }

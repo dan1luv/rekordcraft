@@ -1169,7 +1169,7 @@ mod tests {
         lib.playlist_mut(first).unwrap().track_ids = vec![b, a];
         let folder = lib.children(0)[1].id;
         lib.delete_node(folder);
-        let new = lib.create_node("Made here", 0, false);
+        let new = lib.new_node("Made here", 0, false);
         lib.playlist_mut(new).unwrap().track_ids = vec![b];
 
         let w = lib.rekordbox_changes().expect("there is something to write");
@@ -1197,23 +1197,23 @@ mod tests {
 
         let rb = read(&c, dir.path());
         let pl: Vec<(&str, Vec<String>)> = rb.playlists.iter().map(|n| (n.name.as_str(), n.keys.clone())).collect();
-        assert_eq!(pl, [("First renamed", vec!["2".to_string(), "1".to_string()]), ("Made here", vec!["2".to_string()])], "the Smart list keeps its place, unread");
+        assert_eq!(pl, [("Made here", vec!["2".to_string()]), ("First renamed", vec!["2".to_string(), "1".to_string()])], "the Smart list keeps its place, unread");
         let seqs: Vec<(String, i64)> = {
             let mut st = c.prepare("select Name, Seq from djmdPlaylist where ParentID = 'root' and rb_local_deleted = 0 order by Seq").unwrap();
             st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect()
         };
-        assert_eq!(seqs.iter().map(|s| s.0.as_str()).collect::<Vec<_>>(), ["First renamed", "Smart", "Made here"], "rekordbox's own list keeps its place; the new one is appended");
+        assert_eq!(seqs.iter().map(|s| s.0.as_str()).collect::<Vec<_>>(), ["Made here", "Smart", "First renamed"], "rekordbox's own list keeps its place; the new one is on top");
 
         // Reading back changes nothing here.
         lib.sync_rekordbox(&rb);
-        assert_eq!(names(&lib, 0), ["First renamed", "Made here"]);
+        assert_eq!(names(&lib, 0), ["Made here", "First renamed"]);
         assert!(lib.rekordbox_changes().is_none());
 
         // Both sides change: rekordbox renames, this library rates. Each keeps the other's.
         c.execute("update djmdPlaylist set Name = 'Renamed in rekordbox' where ID = 'p1'", []).unwrap();
         lib.track_mut(b).unwrap().rating = 2;
         lib.sync_rekordbox(&read(&c, dir.path()));
-        assert_eq!(names(&lib, 0)[0], "Renamed in rekordbox");
+        assert_eq!(names(&lib, 0), ["Made here", "Renamed in rekordbox"]);
         assert_eq!(lib.track(b).unwrap().rating, 2, "the rating made here stays");
         let w = lib.rekordbox_changes().unwrap();
         assert_eq!(w.state.tracks["2"].rating, 2);
