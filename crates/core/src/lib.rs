@@ -19,6 +19,7 @@ pub mod phrase;
 pub mod rbbrowse;
 pub mod rbsync;
 pub mod rbxml;
+pub mod related;
 pub mod smart;
 pub mod tags;
 pub mod tidy;
