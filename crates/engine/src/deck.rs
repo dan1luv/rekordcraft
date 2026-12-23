@@ -126,6 +126,12 @@ pub struct DeckControls {
     /// STEMS (decks only): each part's mute, in the order of [`crate::stems`]. The names are
     /// Mixxx's, `[ChannelN_StemM],mute`, in the order of a stem file: drums, bass, other, vocals.
     pub stem_mute: Vec<Arc<Control>>,
+    /// STEM ISO (decks only): the vocal's, the instruments' (with the bass) and the drums' volume
+    /// knobs, 0..1 with the part's own level in the middle ([`crate::stems::iso_gain`]).
+    pub stem_iso: Vec<Arc<Control>>,
+    /// STEM ISO mode: the mixer's HIGH, MID and LOW knobs are the parts' volumes. The volumes
+    /// themselves, like the EQ, count either way.
+    pub stem_iso_mode: Arc<Control>,
     /// How many parts the loaded track has, 0 without (Mixxx's name).
     pub stem_count: Arc<Control>,
     /// Hot cues, sync, scratch, slip: see [`crate::perform`].
@@ -241,6 +247,12 @@ impl DeckControls {
             } else {
                 Vec::new()
             },
+            stem_iso: if kind == Kind::Deck {
+                ["vocal", "inst", "drums"].iter().map(|k| r.add(group, &format!("stem_iso_{k}"), Behavior::pot(0.0, 1.0), 0.5, true)).collect()
+            } else {
+                Vec::new()
+            },
+            stem_iso_mode: tog("stem_iso"),
             stem_count: out("stem_count"),
             p: PerfControls::new(r, group),
         };
@@ -902,7 +914,14 @@ impl Deck {
         if !self.loaded() {
             return;
         }
-        let gains = std::array::from_fn(|k| if self.c.stem_mute.get(k).is_some_and(|m| m.get_bool()) { 0.0 } else { 1.0 });
+        let gains = std::array::from_fn(|k| {
+            let knob = [0, 1, 1, 2][k];
+            match (self.c.stem_mute.get(k), self.c.stem_iso.get(knob)) {
+                (Some(m), Some(v)) if !m.get_bool() => crate::stems::iso_gain(v.get()),
+                (Some(_), _) => 0.0,
+                _ => 1.0,
+            }
+        });
         self.stem_mix.begin(gains, out_rate);
         let frames = self.frames();
         let step = f64::from(self.rate) / f64::from(out_rate);

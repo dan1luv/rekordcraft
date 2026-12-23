@@ -372,7 +372,7 @@ impl App {
                 // Back to Export's own mixer settings.
                 for n in 1..=4u8 {
                     let c = e().deck(rekordcraft_engine::Channel::Deck(n));
-                    for k in c.eq.iter().chain([&c.filter, &c.pregain, &c.volume]) {
+                    for k in c.eq.iter().chain(&c.stem_iso).chain([&c.stem_iso_mode, &c.filter, &c.pregain, &c.volume]) {
                         e().controls.reset(k);
                     }
                     e().set(&c.pfl, 0.0);
@@ -980,7 +980,9 @@ impl App {
         if show_mixer {
             let locked = !self.ctl.manager.as_ref().is_some_and(|m| m.any_open());
             let vertical = self.perf_vertical();
-            ui.push_id("perf-mixer", |ui| if vertical { perf_vmixer(ui, mixer, four, locked) } else { perf_mixer(ui, mixer, four, locked) });
+            let rows = if four { 2.0 } else { 1.0 };
+            let stem = self.prefs.settings.stems.enabled.then_some(StemStrip { four: self.prefs.settings.stems.four, extra: sz.stem_h * rows });
+            ui.push_id("perf-mixer", |ui| if vertical { perf_vmixer(ui, mixer, four, locked, stem) } else { perf_mixer(ui, mixer, four, locked, stem) });
         }
         let bottom = Rect::from_min_size(Pos2::new(rect.left(), mixer.bottom()), Vec2::new(w, bottom_h));
         if sampler_h > 0.0 {
@@ -1682,7 +1684,8 @@ impl App {
         } else if one_list {
             low.r(pads_x0, row0, pads_x1, row0 + 8.0 * row_dy - (row_dy - row_h))
         } else {
-            low.r(pads_x0, 20.0, pads_x1, 150.0)
+            // STEMS pads are framed: the last row's frame shows whole.
+            low.r(pads_x0, 20.0, pads_x1, if mode == PadMode::Stems { 155.0 } else { 150.0 })
         };
         let pad_mode = mode != PadMode::MemoryCue && !keys;
         // The modes that page rather than scroll with a controller.
@@ -1703,7 +1706,7 @@ impl App {
             }
         }
         let cols = pad_cols(mode);
-        let scroll = if matches!(mode, PadMode::Slicer | PadMode::SeqCall | PadMode::Censor) { 0.0 } else { self.perf.decks[i].pad_scroll.min(cols as f32 - 2.0) };
+        let scroll = if matches!(mode, PadMode::Slicer | PadMode::SeqCall | PadMode::Censor | PadMode::Stems) { 0.0 } else { self.perf.decks[i].pad_scroll.min(cols as f32 - 2.0) };
         let first = scroll.floor() as usize;
         // SLICER: the beats in seconds, the range's first beat (it follows the playhead from one
         // range to the next) and the slice playing now.
@@ -1724,7 +1727,7 @@ impl App {
         };
         // Hot cue names (their comments), for HOT CUE's pads.
         let names: Vec<String> = (1..=16u32).map(|n| track.as_ref().and_then(|t| t.cues.iter().find(|c| c.hot_cue == n)).map(|c| c.comment.clone()).unwrap_or_default()).collect();
-        let fixed8 = matches!(mode, PadMode::Slicer | PadMode::SeqCall | PadMode::Censor);
+        let fixed8 = matches!(mode, PadMode::Slicer | PadMode::SeqCall | PadMode::Censor | PadMode::Stems);
         let pages = self.perf.decks[i].pad_page;
         // The pads shown, each with its index in the mode's table and its place.
         let visible: Vec<(usize, Rect)> = if !pad_mode {
@@ -1955,6 +1958,24 @@ impl App {
                     let label = if saved { format!("SEQUENCE {}", k + 1) } else { String::new() };
                     (label, playing, theme::ACCENT)
                 }
+                PadMode::Stems => {
+                    // The parts on their pads; the second four are STEM FX's.
+                    let (part, name, color) = stems::PARTS[k % 4];
+                    let s = &self.prefs.settings.stems;
+                    let on = s.enabled && (s.four || part != rekordcraft_engine::stems::BASS) && k < 4;
+                    let lit = on && !c.stem_mute[part].get_bool();
+                    // On the press, as rekordbox's.
+                    if on && resp.hovered() && ui.input(|inp| inp.pointer.primary_pressed()) {
+                        self.stem_click(i, part);
+                    }
+                    if !s.enabled {
+                        resp.clone().on_hover_text("Turn on Preferences > Extensions > STEMS > Enable the STEMS Function");
+                    } else if k >= 4 {
+                        resp.clone().on_hover_text("STEM FX is not ready yet");
+                    }
+                    let name = if k < 4 { name.to_string() } else { format!("FX {name}") };
+                    break 'pad (name, lit, if on { color } else { color.gamma_multiply(0.5) });
+                }
                 PadMode::Slicer => {
                     let Some((st, per, now)) = slicer_now else { break 'pad ((k + 1).to_string(), false, PAD_BG) };
                     let down = resp.is_pointer_button_down_on();
@@ -2117,6 +2138,28 @@ impl App {
                     let bars = if sq.bars <= 1 { "1Bar".to_string() } else { format!("{}Bars", sq.bars) };
                     p.text(Pos2::new(b.right() - 10.0 * ls, b.center().y), egui::Align2::RIGHT_CENTER, bars, font, Color32::from_gray(0xa0));
                 }
+            } else if mode == PadMode::Stems {
+                // A STEMS pad: the part's colour chip and its name at the left; blue and framed
+                // while the part sounds.
+                p.rect_filled(b, 1.5, if resp.hovered() { Color32::from_gray(0x1e) } else { PAD_BG });
+                let off = fill != stems::PARTS[k % 4].2;
+                let col = if off { Color32::from_gray(0x5a) } else if lit { theme::ACCENT } else { Color32::WHITE };
+                if lit {
+                    p.rect_stroke(b, 1.5, Stroke::new(1.5, theme::ACCENT), egui::StrokeKind::Inside);
+                }
+                p.rect_filled(Rect::from_center_size(Pos2::new(b.left() + 12.0 * ls, b.center().y), Vec2::splat(11.0 * ls)), 0.0, fill);
+                let at = Pos2::new(b.left() + 25.0 * ls, b.center().y);
+                let font = egui::FontId::proportional(16.0 * ls);
+                match label.split_once(' ').filter(|_| grid4) {
+                    // Two lines on the tall pads.
+                    Some((a, z)) => {
+                        p.text(at - Vec2::new(0.0, 9.0 * ls), egui::Align2::LEFT_CENTER, a, font.clone(), col);
+                        p.text(at + Vec2::new(0.0, 9.0 * ls), egui::Align2::LEFT_CENTER, z, font, col);
+                    }
+                    None => {
+                        p.text(at, egui::Align2::LEFT_CENTER, &label, font, col);
+                    }
+                }
             } else if mode == PadMode::Slicer {
                 // A slice pad: its number in the middle; the slice playing is lit.
                 p.rect_filled(b, 1.5, if lit { fill } else if resp.hovered() { Color32::from_gray(0x1e) } else { PAD_BG });
@@ -2192,7 +2235,7 @@ impl App {
         } else if grid4 {
             // HOT CUE, BEAT LOOP and PAD FX: a thin bar at the right of the pads, two rows of
             // the four long; a click or a drag moves them there.
-            if !matches!(mode, PadMode::MemoryCue | PadMode::Slicer | PadMode::SeqCall | PadMode::Censor) {
+            if !matches!(mode, PadMode::MemoryCue | PadMode::Slicer | PadMode::SeqCall | PadMode::Censor | PadMode::Stems) {
                 let bar = low.r(pads_x1 - 5.0, 18.0, pads_x1 - 1.0, 163.0);
                 let max = cols as f32 - 2.0;
                 let h = bar.height() * 2.0 / cols as f32;
@@ -2204,7 +2247,7 @@ impl App {
                     self.perf.decks[i].pad_scroll = f * max;
                 }
             }
-        } else if one_list && !keys && !matches!(mode, PadMode::MemoryCue | PadMode::Slicer | PadMode::SeqCall | PadMode::Censor) {
+        } else if one_list && !keys && !matches!(mode, PadMode::MemoryCue | PadMode::Slicer | PadMode::SeqCall | PadMode::Censor | PadMode::Stems) {
             // 2Deck Vertical: a thin bar beside the pads (on the jog's side), eight rows long.
             let (bx0, bx1) = if right { (pads_x0 - 6.0, pads_x0 - 2.0) } else { (pads_x1 + 2.0, pads_x1 + 6.0) };
             let bar = low.r(bx0, row0, bx1, row0 + 8.0 * row_dy - (row_dy - row_h));
@@ -2217,7 +2260,7 @@ impl App {
                 let f = ((pt.y - bar.top() - h / 2.0) / (bar.height() - h)).clamp(0.0, 1.0);
                 self.perf.decks[i].pad_scroll = f * max;
             }
-        } else if !matches!(mode, PadMode::MemoryCue | PadMode::Slicer | PadMode::SeqCall | PadMode::Censor) {
+        } else if !matches!(mode, PadMode::MemoryCue | PadMode::Slicer | PadMode::SeqCall | PadMode::Censor | PadMode::Stems) {
             // The page bar under the pads: A–H or I–P.
             let bar = low.r(pads_x0, 158.0, pads_x1, 162.0);
             let p = ui.painter();
@@ -2261,14 +2304,9 @@ impl App {
                 theme::rb_menu_style(ui);
                 // rekordbox's list; the modes rekordcraft lacks are there, greyed.
                 for (label, m) in PAD_MENU {
-                    let top = ui.cursor().top();
-                    if theme::menu_tick(ui, m == Some(mode), m.is_some(), label) {
-                        pick = m;
+                    if theme::menu_tick(ui, m == mode, true, label) {
+                        pick = Some(m);
                         ui.close();
-                    }
-                    if m.is_none() {
-                        let r = Rect::from_min_max(Pos2::new(ui.min_rect().left(), top), Pos2::new(ui.min_rect().right(), ui.cursor().top()));
-                        ui.interact(r, ui.scope_id().with(("pad-mode-nr", label)), Sense::hover()).on_hover_text(format!("{label} is not ready yet"));
                     }
                 }
             });
@@ -3555,21 +3593,22 @@ pub enum PadMode {
     Slicer,
     SeqCall,
     Censor,
+    Stems,
 }
 
-/// rekordbox's pad mode menu, in its order; `None` for the modes rekordcraft lacks.
-const PAD_MENU: [(&str, Option<PadMode>); 11] = [
-    ("HOT CUE", Some(PadMode::HotCue)),
-    ("PAD FX", Some(PadMode::PadFx)),
-    ("SLICER", Some(PadMode::Slicer)),
-    ("BEAT JUMP", Some(PadMode::BeatJump)),
-    ("BEAT LOOP", Some(PadMode::BeatLoop)),
-    ("KEYBOARD", Some(PadMode::Keyboard)),
-    ("KEY SHIFT", Some(PadMode::KeyShift)),
-    ("SEQ. CALL", Some(PadMode::SeqCall)),
-    ("ACT. CENSR", Some(PadMode::Censor)),
-    ("STEMS", None),
-    ("MEMORY CUE", Some(PadMode::MemoryCue)),
+/// rekordbox's pad mode menu, in its order.
+const PAD_MENU: [(&str, PadMode); 11] = [
+    ("HOT CUE", PadMode::HotCue),
+    ("PAD FX", PadMode::PadFx),
+    ("SLICER", PadMode::Slicer),
+    ("BEAT JUMP", PadMode::BeatJump),
+    ("BEAT LOOP", PadMode::BeatLoop),
+    ("KEYBOARD", PadMode::Keyboard),
+    ("KEY SHIFT", PadMode::KeyShift),
+    ("SEQ. CALL", PadMode::SeqCall),
+    ("ACT. CENSR", PadMode::Censor),
+    ("STEMS", PadMode::Stems),
+    ("MEMORY CUE", PadMode::MemoryCue),
 ];
 
 impl PadMode {
@@ -3586,6 +3625,7 @@ impl PadMode {
             PadMode::Slicer => "SLICER",
             PadMode::SeqCall => "SEQ. CALL",
             PadMode::Censor => "ACT. CENSR",
+            PadMode::Stems => "STEMS",
         }
     }
 }
@@ -3823,7 +3863,7 @@ fn fx_rows(ui: &mut egui::Ui, r: Rect, u: f32) {
             }
             chevron_down(&p, Pos2::new(name_r.right() - 6.5 * u, name_r.center().y), 3.0 * u, Color32::WHITE);
             // Its blue arc runs from the minimum, as rekordbox's level knobs.
-            ui.push_id(("fx-knob", n, k), |ui| knob_from(ui, g.p(x + 10.0, y2), 6.5 * u, &sc.meta, "LEVEL/DEPTH", Some(0.0)));
+            ui.push_id(("fx-knob", n, k), |ui| knob_from(ui, g.p(x + 10.0, y2), 6.5 * u, &sc.meta, "LEVEL/DEPTH", Some(0.0), None));
             // The beat value, for effects that keep time.
             let beat = loaded.and_then(|m| m.beat_param());
             let steps = rekordcraft_engine::fx::BEATS.len();
@@ -4177,7 +4217,7 @@ fn cfx_bar(ui: &mut egui::Ui, r: Rect, u: f32, cfg: &mut CfxPrefs, locked: bool)
 
 /// The mixer: per channel TRIM, HIGH, MID, LOW, headphone cue, level meter and fader, in the
 /// order of a four-channel mixer (3 1 2 4).
-fn perf_mixer(ui: &mut egui::Ui, r: Rect, four: bool, locked: bool) {
+fn perf_mixer(ui: &mut egui::Ui, r: Rect, four: bool, locked: bool, stem: Option<StemStrip>) {
     ui.painter().rect_filled(r, 0.0, DECK_BG);
     // rekordbox's mixer works only with a controller connected: without one its knobs lose
     // their pointers, CUE and the fader caps go, and the channels play at unity.
@@ -4188,6 +4228,8 @@ fn perf_mixer(ui: &mut egui::Ui, r: Rect, four: bool, locked: bool) {
     let strips: &[u8] = if four { &[3, 1, 2, 4] } else { &[1, 2] };
     // Unit grids measured on rekordbox: 180 × 383 for two channels, 280 × 594 for four.
     let (uw, uh) = if four { (280.0, 594.0) } else { (180.0, 383.0) };
+    // STEMS: the mixer grows with the decks' rows, and STEM goes under the faders.
+    let uh = uh * r.height() / (r.height() - stem.map_or(0.0, |s| s.extra)).max(1.0);
     let g = Grid { o: r.min, sx: r.width() / uw, sy: r.height() / uh, warp: None };
     let s = g.s();
     // rekordbox's four strips are 64 units apart, 2.5 right of the middle; two fill their halves.
@@ -4202,7 +4244,7 @@ fn perf_mixer(ui: &mut egui::Ui, r: Rect, four: bool, locked: bool) {
     } else {
         // Measured again with a DDJ-RB connected (the mixer is live only then): rows 56
         // units apart, CUE and fader lower.
-        ([32.5, 88.0, 143.5, 200.0], 263.5, (285.0, 381.0))
+        ([32.5, 88.0, 143.5, 200.0], 263.5, (285.0, if stem.is_some() { 374.5 } else { 381.0 }))
     };
     let label_dy = if four { 22.0 } else { 24.0 };
     // Sizes follow the width: our two-channel mixer is shorter than rekordbox's (the decks are),
@@ -4216,19 +4258,20 @@ fn perf_mixer(ui: &mut egui::Ui, r: Rect, four: bool, locked: bool) {
         if four {
             ui.painter().text(g.p(cx, 25.5), egui::Align2::CENTER_CENTER, n.to_string(), theme::bold(19.0 * s), Color32::WHITE);
         }
-        let controls: [(&Arc<Control>, &str); 4] = [(&c.pregain, "TRIM"), (&c.eq[2], "HIGH"), (&c.eq[1], "MID"), (&c.eq[0], "LOW")];
+        let iso = stem.is_some() && c.stem_iso_mode.get_bool();
+        let controls = mixer_knobs(c, stem.filter(|_| iso));
         if locked {
-            for ctl in [&c.pregain, &c.eq[0], &c.eq[1], &c.eq[2], &c.eq_kill[0], &c.eq_kill[1], &c.eq_kill[2], &c.volume, &c.pfl] {
+            for ctl in [&c.pregain, &c.eq[0], &c.eq[1], &c.eq[2], &c.eq_kill[0], &c.eq_kill[1], &c.eq_kill[2], &c.volume, &c.pfl].into_iter().chain(&c.stem_iso) {
                 if (ctl.get() - ctl.default).abs() > 1e-9 {
                     e().controls.reset(ctl);
                 }
             }
         }
-        for (j, (ctrl, label)) in controls.iter().enumerate() {
+        for (j, (ctrl, label, tint)) in controls.iter().enumerate() {
             let kc = g.p(cx, knobs[j]);
             // HIGH, MID and LOW: a click on the word turns the band off (rekordbox turns the
             // word blue; while lit, the knob does nothing).
-            let kill = (j > 0).then(|| &c.eq_kill[3 - j]);
+            let kill = (j > 0 && !iso).then(|| &c.eq_kill[3 - j]);
             let killed = kill.is_some_and(|k| k.get_bool());
             if locked {
                 // Locked, rekordbox keeps TRIM's white pointer (at the top) and draws only
@@ -4244,7 +4287,7 @@ fn perf_mixer(ui: &mut egui::Ui, r: Rect, four: bool, locked: bool) {
                 let dir = Vec2::new(a.cos(), a.sin());
                 ui.painter().line_segment([kc + dir * (r * 0.5), kc + dir * r], Stroke::new((r * 0.22).max(1.4), Color32::from_gray(0x6a)));
             } else {
-                knob(ui, kc, knob_r * s, ctrl, label);
+                knob_from(ui, kc, knob_r * s, ctrl, label, None, *tint);
             }
             let col = if j == 0 || (!four && !locked) { Color32::WHITE } else if locked { Color32::from_gray(0x58) } else { Color32::from_gray(0x80) };
             let lp = g.p(cx, knobs[j] + label_dy);
@@ -4259,7 +4302,16 @@ fn perf_mixer(ui: &mut egui::Ui, r: Rect, four: bool, locked: bool) {
                 }
                 continue;
             }
-            ui.painter().text(lp, egui::Align2::CENTER_CENTER, *label, theme::bold(label_size * s), col);
+            // INST/BA. is wider than the strip in the four-channel mixer.
+            let size = if four && label.len() > 6 { 11.0 } else { label_size };
+            ui.painter().text(lp, egui::Align2::CENTER_CENTER, *label, theme::bold(size * s), col);
+        }
+        if stem.is_some() {
+            // Measured on rekordbox 7 with two channels: 54 × 34 units, 7.5 under the fader.
+            let (h, font) = if four { (26.0, 11.0) } else { (34.0, 15.0) };
+            let (w, y) = (if four { 22.0 } else { 27.25 }, fader.1 + 7.5);
+            let b = g.r(cx - w, y, cx + w, y + h);
+            stem_button(ui, b, n, c, font * s);
         }
         // Level meter along the channel's inner edge.
         let mxp = if four { cx - 28.0 } else if k == 0 { cx + 32.0 } else { cx - 32.0 };
@@ -4285,13 +4337,43 @@ fn perf_mixer(ui: &mut egui::Ui, r: Rect, four: bool, locked: bool) {
     }
 }
 
+/// STEMS in the mixer: whether the bass is a part of its own, and how much taller the mixer is
+/// for the decks' STEMS rows beside it.
+#[derive(Clone, Copy)]
+struct StemStrip {
+    four: bool,
+    extra: f32,
+}
+
+/// A channel's four knobs with their names and, for STEM ISO's, their colours: the equalizer's,
+/// or with STEM ISO on the parts' volumes.
+fn mixer_knobs(c: &DeckControls, iso: Option<StemStrip>) -> [(&Arc<Control>, &'static str, Option<Color32>); 4] {
+    let trim = (&c.pregain, "TRIM", None);
+    match iso {
+        Some(s) => {
+            let part = |k: usize| Some(stems::PARTS[k].2);
+            [trim, (&c.stem_iso[0], "VOCAL", part(0)), (&c.stem_iso[1], if s.four { "INST/BA." } else { "INST" }, part(1)), (&c.stem_iso[2], "DRUMS", part(3))]
+        }
+        None => [trim, (&c.eq[2], "HIGH", None), (&c.eq[1], "MID", None), (&c.eq[0], "LOW", None)],
+    }
+}
+
+/// The STEM button under channel `n`'s fader. It works without a controller too.
+fn stem_button(ui: &mut egui::Ui, r: Rect, n: u8, c: &DeckControls, size: f32) {
+    let on = c.stem_iso_mode.get_bool();
+    let resp = flat(ui, r, ui.scope_id().with(("stem-iso", n)), &["STEM"], on, Look::Fill, size);
+    if resp.on_hover_text("STEM ISO Mode: on, the knobs set the volume of each Stem; off, HIGH, MID and LOW").clicked() {
+        e().set(&c.stem_iso_mode, if on { 0.0 } else { 1.0 });
+    }
+}
+
 /// (x, y, y) in a mixer strip: a knob's centre and its label, or a fader's or meter's ends.
 type Spot = (f32, f32, f32);
 
 /// The Vertical layouts' mixer, under the waveforms: two channels with TRIM over the fader
 /// on the outside and HIGH / MID / LOW inside, or four narrow strips 3 1 2 4. Measured on
 /// rekordbox 7 in a column 192 points across (locked, without a controller).
-fn perf_vmixer(ui: &mut egui::Ui, r: Rect, four: bool, locked: bool) {
+fn perf_vmixer(ui: &mut egui::Ui, r: Rect, four: bool, locked: bool, stem: Option<StemStrip>) {
     ui.painter().rect_filled(r, 0.0, DECK_BG);
     if locked {
         ui.interact(r, ui.scope_id().with("mixer-locked"), Sense::hover()).on_hover_text("The mixer works with a DJ controller connected, as in rekordbox");
@@ -4305,7 +4387,7 @@ fn perf_vmixer(ui: &mut egui::Ui, r: Rect, four: bool, locked: bool) {
     for (k, &n) in strips.iter().enumerate() {
         let c = e().deck(rekordcraft_engine::Channel::Deck(n));
         if locked {
-            for ctl in [&c.pregain, &c.eq[0], &c.eq[1], &c.eq[2], &c.eq_kill[0], &c.eq_kill[1], &c.eq_kill[2], &c.volume, &c.pfl] {
+            for ctl in [&c.pregain, &c.eq[0], &c.eq[1], &c.eq[2], &c.eq_kill[0], &c.eq_kill[1], &c.eq_kill[2], &c.volume, &c.pfl].into_iter().chain(&c.stem_iso) {
                 if (ctl.get() - ctl.default).abs() > 1e-9 {
                     e().controls.reset(ctl);
                 }
@@ -4320,17 +4402,22 @@ fn perf_vmixer(ui: &mut egui::Ui, r: Rect, four: bool, locked: bool) {
             let m = |x: f32| if k == 0 { x } else { 192.0 - x };
             ([(m(35.6), 13.5, 24.5), (m(64.2), 13.5, 24.5), (m(64.2), 39.4, 51.6), (m(64.2), 65.0, 77.5)], (m(35.6), 54.6, 89.0), (m(15.0), 6.0, 89.0))
         };
-        let controls: [(&Arc<Control>, &str); 4] = [(&c.pregain, "TRIM"), (&c.eq[2], "HIGH"), (&c.eq[1], "MID"), (&c.eq[0], "LOW")];
-        for (j, (ctrl, label)) in controls.iter().enumerate() {
+        let iso = stem.is_some() && c.stem_iso_mode.get_bool();
+        let controls = mixer_knobs(c, stem.filter(|_| iso));
+        for (j, (ctrl, label, tint)) in controls.iter().enumerate() {
             let (x, ky, ly) = places[j];
             let kc = at(x, ky);
             if locked {
                 open_ring(ui.painter(), kc, knob_r, Color32::from_gray(0x2b), (j == 0).then_some(Color32::WHITE));
             } else {
-                knob(ui, kc, knob_r, ctrl, label);
+                knob_from(ui, kc, knob_r, ctrl, label, None, *tint);
             }
             let col = if j == 0 || !locked { Color32::WHITE } else { Color32::from_gray(0x58) };
-            ui.painter().text(at(x, ly), egui::Align2::CENTER_CENTER, *label, font.clone(), col);
+            let font = if four && label.len() > 6 { theme::bold(5.8 * s) } else { font.clone() };
+            ui.painter().text(at(x, ly), egui::Align2::CENTER_CENTER, *label, font, col);
+        }
+        if stem.is_some() {
+            stem_button(ui, Rect::from_center_size(at(fader.0, fader.2 + 13.0), Vec2::new(26.0, 13.0) * s), n, c, 6.8 * s);
         }
         let vr = Rect::from_min_max(at(vu.0 - 1.2, vu.1), at(vu.0 + 1.2, vu.2));
         if locked {
@@ -4537,11 +4624,12 @@ fn headphones(p: &egui::Painter, c: Pos2, r: f32, col: Color32) {
 /// A knob on a control's 0..1 parameter, drawn as rekordbox's: a thin ring with a white
 /// pointer. Drag up or down (Shift: finer), scroll; double-click resets.
 fn knob(ui: &mut egui::Ui, center: Pos2, r: f32, c: &Control, tip: &str) {
-    knob_from(ui, center, r, c, tip, None);
+    knob_from(ui, center, r, c, tip, None, None);
 }
 
-/// [`knob`] whose blue arc starts at `base` (0–1) instead of the default.
-fn knob_from(ui: &mut egui::Ui, center: Pos2, r: f32, c: &Control, tip: &str, base: Option<f32>) {
+/// [`knob`] whose blue arc starts at `base` (0–1) instead of the default, or all of whose parts
+/// are shades of `tint` (STEM ISO).
+fn knob_from(ui: &mut egui::Ui, center: Pos2, r: f32, c: &Control, tip: &str, base: Option<f32>, tint: Option<Color32>) {
     let rect = Rect::from_center_size(center, Vec2::splat(r * 2.0 + 4.0));
     let resp = ui.interact(rect, ui.scope_id().with(("knob", c.id)), Sense::click_and_drag());
     let mut p = c.get_param();
@@ -4563,7 +4651,10 @@ fn knob_from(ui: &mut egui::Ui, center: Pos2, r: f32, c: &Control, tip: &str, ba
     let painter = ui.painter();
     let changed = (c.get() - c.default).abs() > 1e-6;
     // rekordbox's knob: an open grey ring, from 7 o'clock round to 5 o'clock, on the panel.
-    let ring = Color32::from_gray(if resp.hovered() { 0x58 } else { 0x3c });
+    let ring = match tint {
+        Some(t) => DECK_BG.lerp_to_gamma(t, if resp.hovered() { 0.5 } else { 0.4 }),
+        None => Color32::from_gray(if resp.hovered() { 0x58 } else { 0x3c }),
+    };
     let ring_w = (r * 0.28).max(1.2);
     let arc = |t0: f32, t1: f32, rad: f32| -> Vec<Pos2> {
         let n = ((t1 - t0) * 48.0).ceil().max(2.0) as usize;
@@ -4579,14 +4670,14 @@ fn knob_from(ui: &mut egui::Ui, center: Pos2, r: f32, c: &Control, tip: &str, ba
     let p0 = base.unwrap_or(c.behavior.value_to_param(c.default) as f32);
     if (p as f32 - p0).abs() > 0.005 {
         let (a0, a1) = (p0.min(p as f32), p0.max(p as f32));
-        painter.add(egui::Shape::line(arc(a0, a1, r - ring_w / 2.0), Stroke::new(ring_w, theme::ACCENT)));
+        painter.add(egui::Shape::line(arc(a0, a1, r - ring_w / 2.0), Stroke::new(ring_w, tint.unwrap_or(theme::ACCENT))));
     }
     // Pointer: from 7 o'clock (0) round to 5 o'clock (1).
     let a = std::f32::consts::PI * (0.75 + 1.5 * p as f32);
     let dir = Vec2::new(a.cos(), a.sin());
     let _ = changed;
     // The pointer: a short white tick across the ring.
-    painter.line_segment([center + dir * (r * 0.5), center + dir * r], Stroke::new((r * 0.22).max(1.4), Color32::WHITE));
+    painter.line_segment([center + dir * (r * 0.5), center + dir * r], Stroke::new((r * 0.22).max(1.4), tint.unwrap_or(Color32::WHITE)));
     if resp.hovered() || resp.dragged() {
         resp.on_hover_text(format!("{tip}: {:.2}", c.get()));
     }

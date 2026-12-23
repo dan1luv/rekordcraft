@@ -11,6 +11,23 @@ pub mod session;
 pub mod soft;
 pub mod surface;
 
+use rekordcraft_engine::control::{Control, Registry};
+use std::sync::Arc;
+
+/// With STEM ISO on, a controller's HIGH, MID and LOW knobs are the volumes of the vocal, the
+/// instruments and the drums, as in rekordbox: the control to use in place of `c`, if any.
+pub(crate) fn stem_iso(reg: &Registry, c: &Control) -> Option<Arc<Control>> {
+    let part = match c.key.item.as_str() {
+        "parameter3" => "stem_iso_vocal",
+        "parameter2" => "stem_iso_inst",
+        "parameter1" => "stem_iso_drums",
+        _ => return None,
+    };
+    let deck = c.key.group.strip_prefix("[EqualizerRack1_")?.strip_suffix("_Effect1]")?;
+    reg.find(deck, "stem_iso").filter(|on| on.get_bool())?;
+    reg.find(deck, part)
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -172,6 +189,40 @@ mod tests {
         core.process(&mut buf, 2, 48_000);
         assert_eq!(get("scratch2_enable").get(), 0.0, "VINYL pressed after start-up did not switch to CDJ mode");
         s.receive(&[0x90, 0x36, 0]);
+    }
+
+    /// STEM ISO: the EQ knobs become the parts' volumes, for the mapping and for scripts, and
+    /// the EQ stays where it was.
+    #[test]
+    fn stem_iso_takes_the_eq_knobs() {
+        let dir = bundled();
+        let (maps, _) = crate::mapping::scan(&dir, &dir);
+        let m = maps.into_iter().find(|m| m.name == "Pioneer DDJ-RB").expect("DDJ-RB mapping");
+        let (engine, _core) = rekordcraft_engine::Engine::offline();
+        let reg = engine.controls.clone();
+        let mut s = crate::session::Session::new(m, reg.clone(), None, Default::default(), "DDJ-RB", None);
+        let d = engine.deck(rekordcraft_engine::Channel::Deck(1));
+        // HIGH, MID, LOW: coarse, then fine, to a value.
+        let turn = |s: &mut crate::session::Session, to: u8| {
+            for cc in [0x07, 0x0B, 0x0F] {
+                s.receive(&[0xB0, cc, to]);
+                s.receive(&[0xB0, cc + 0x20, 0]);
+            }
+        };
+        let eq = || [2, 1, 0].map(|k| d.eq[k].get_param());
+        let iso = || [0, 1, 2].map(|k| d.stem_iso[k].get());
+        turn(&mut s, 32);
+        let low = eq();
+        assert!(low.iter().all(|p| (p - 0.25).abs() < 0.01), "{low:?}");
+        assert_eq!(iso(), [0.5; 3]);
+        engine.set(&d.stem_iso_mode, 1.0);
+        turn(&mut s, 96);
+        assert!(iso().iter().all(|p| (p - 0.75).abs() < 0.01), "{:?}", iso());
+        assert_eq!(eq(), low);
+        engine.set(&d.stem_iso_mode, 0.0);
+        turn(&mut s, 64);
+        assert!(eq().iter().all(|p| (p - 0.5).abs() < 0.01), "{:?}", eq());
+        assert!(iso().iter().all(|p| (p - 0.75).abs() < 0.01), "{:?}", iso());
     }
 
     /// The DDJ-RB has eight pads a deck (rekordbox's table: HOT CUE 0x00–07, SHIFT +8 deletes;

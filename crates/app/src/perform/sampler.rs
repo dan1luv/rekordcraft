@@ -390,7 +390,7 @@ impl App {
         // Centre: GAIN, CUE, the volume fader and the BPM.
         let cx = r.left() + 5.0 * u + 4.0 * slot_w + centre_w / 2.0 - 3.0 * u;
         let s = shared();
-        knob_from(ui, Pos2::new(cx - 12.0 * u, row0 + 7.0 * u), 6.5 * u, panel_gain(), "Sampler gain", Some(0.0));
+        knob_from(ui, Pos2::new(cx - 12.0 * u, row0 + 7.0 * u), 6.5 * u, panel_gain(), "Sampler gain", Some(0.0), None);
         ui.painter().text(Pos2::new(cx - 12.0 * u, row0 + 18.0 * u), egui::Align2::CENTER_CENTER, "GAIN", egui::FontId::proportional(6.5 * u), Color32::from_gray(0xb0));
         let cue = Rect::from_center_size(Pos2::new(cx - 12.0 * u, row0 + 28.0 * u), Vec2::new(18.0 * u, 9.0 * u));
         if flat(ui, cue, ui.scope_id().with("sampler-cue"), &["CUE"], s.pfl.get_bool(), Look::Fill, 6.5 * u).on_hover_text("Sampler to the headphones").clicked() {
@@ -815,7 +815,7 @@ impl App {
         // The slot's GAIN and BPM.
         {
             let c = Pos2::new(r.left() + r.width() * 0.34, r.top() + r.height() * 0.47);
-            knob_from(ui, c, r.height() * 0.1, slot_gain(k), "Slot Gain: Adjust volume of sample audio.", Some(0.0));
+            knob_from(ui, c, r.height() * 0.1, slot_gain(k), "Slot Gain: Adjust volume of sample audio.", Some(0.0), None);
             ui.painter().text(Pos2::new(c.x, r.top() + r.height() * 0.66), egui::Align2::CENTER_CENTER, "GAIN", egui::FontId::proportional(6.0 * u), Color32::from_gray(0x9a));
         }
         let bpm = self.slot_bpm(k);
