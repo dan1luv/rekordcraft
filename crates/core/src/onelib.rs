@@ -8,6 +8,7 @@
 
 use anyhow::{Context, Result};
 use rusqlite::{params, Connection};
+use std::collections::HashMap;
 use std::path::Path;
 
 use crate::device_settings::Menu;
@@ -137,8 +138,8 @@ fn fill(c: &Connection, db: &Database, ext: &ExtDatabase, menu: &Menu) -> rusqli
 
     for p in &db.playlists {
         c.execute(
-            "insert into playlist values (?1, ?2, ?3, NULL, ?4, ?5)",
-            params![p.id, p.sort_order, p.name, i64::from(p.is_folder), p.parent_id],
+            "insert into playlist values (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![p.id, p.sort_order, p.name, opt(p.artwork_id), i64::from(p.is_folder), p.parent_id],
         )?;
         for (i, tid) in p.track_ids.iter().enumerate() {
             c.execute("insert into playlist_content values (?1, ?2, ?3)", params![p.id, tid, i as i64 + 1])?;
@@ -256,6 +257,27 @@ pub(crate) fn read_property(path: &Path) -> Result<(String, u8)> {
     let (name, color): (Option<String>, Option<i64>) =
         c.query_row("select deviceName, backGroundColorType from property", [], |r| Ok((r.get(0)?, r.get(1)?)))?;
     Ok((name.unwrap_or_default(), u8::try_from(color.unwrap_or(0)).ok().filter(|c| *c <= 8).unwrap_or(0)))
+}
+
+/// The playlists' pictures in a device library: folders above it and name, path on the drive.
+pub(crate) fn playlist_artwork(path: &Path) -> Result<HashMap<(Vec<String>, String), String>> {
+    let dir = tempfile::tempdir()?;
+    let c = open(&snapshot(path, dir.path())?)?;
+    let mut st = c.prepare("select p.playlist_id, coalesce(p.playlist_id_parent, 0), coalesce(p.name, ''), i.path from playlist p left join image i on i.image_id = p.image_id")?;
+    let rows = st.query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?))))?;
+    let nodes: HashMap<i64, (i64, String, Option<String>)> = rows.collect::<rusqlite::Result<_>>()?;
+    let mut out = HashMap::new();
+    for (parent, name, image) in nodes.values() {
+        let Some(image) = image.clone().filter(|p| !p.is_empty()) else { continue };
+        let (mut folder, mut up) = (Vec::new(), *parent);
+        while let Some((next, name, _)) = nodes.get(&up).filter(|_| folder.len() < nodes.len()) {
+            folder.push(name.clone());
+            up = *next;
+        }
+        folder.reverse();
+        out.insert((folder, name.clone()), image);
+    }
+    Ok(out)
 }
 
 /// The bytes of the device library at `path` with a new name and background colour, its

@@ -275,12 +275,14 @@ pub(crate) fn read_conn(c: &rusqlite::Connection, share: &Path) -> Result<(RbCol
     }
     // The playlist tree: Attribute 0 playlist, 1 folder, 4 intelligent playlist; others (rekordbox's
     // own, e.g. the Cloud Library Sync trial list) are left out.
-    let mut nodes: Vec<(String, String, i64, i64, String)> = Vec::new();
+    let mut nodes: Vec<NodeRow> = Vec::new();
     {
-        let mut st = c.prepare("select ID, coalesce(ParentID, 'root'), coalesce(Seq, 0), coalesce(Attribute, 0), coalesce(Name, '') from djmdPlaylist where coalesce(rb_local_deleted, 0) = 0")?;
+        let mut st = c.prepare("select ID, coalesce(ParentID, 'root'), coalesce(Seq, 0), coalesce(Attribute, 0), coalesce(Name, ''), coalesce(ImagePath, '') from djmdPlaylist where coalesce(rb_local_deleted, 0) = 0")?;
         let mut rows = st.query([])?;
         while let Some(r) = rows.next()? {
-            nodes.push((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?));
+            let image: String = r.get(5)?;
+            let artwork = (!image.is_empty()).then(|| share.join(image.trim_start_matches('/')));
+            nodes.push((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, artwork));
         }
     }
     let mut entries: HashMap<String, Vec<(i64, String)>> = HashMap::new();
@@ -291,16 +293,16 @@ pub(crate) fn read_conn(c: &rusqlite::Connection, share: &Path) -> Result<(RbCol
             entries.entry(r.get(0)?).or_default().push((r.get(1)?, r.get(2)?));
         }
     }
-    fn children(parent: &str, nodes: &[(String, String, i64, i64, String)], entries: &mut HashMap<String, Vec<(i64, String)>>, notes: &mut ReadNotes) -> Vec<RbNode> {
-        let mut kids: Vec<&(String, String, i64, i64, String)> = nodes.iter().filter(|n| n.1 == parent).collect();
+    fn children(parent: &str, nodes: &[NodeRow], entries: &mut HashMap<String, Vec<(i64, String)>>, notes: &mut ReadNotes) -> Vec<RbNode> {
+        let mut kids: Vec<&NodeRow> = nodes.iter().filter(|n| n.1 == parent).collect();
         kids.sort_by_key(|n| n.2);
         let mut out = Vec::new();
-        for (id, _, _, attr, name) in kids {
+        for (id, _, _, attr, name, image) in kids {
             match attr {
                 0 => {
                     let mut e = entries.remove(id).unwrap_or_default();
                     e.sort_by_key(|x| x.0);
-                    out.push(RbNode { id: id.clone(), name: name.clone(), keys: e.into_iter().map(|x| x.1).collect(), ..Default::default() });
+                    out.push(RbNode { id: id.clone(), name: name.clone(), keys: e.into_iter().map(|x| x.1).collect(), artwork: image.clone(), ..Default::default() });
                 }
                 1 => out.push(RbNode { id: id.clone(), name: name.clone(), folder: true, children: children(id, nodes, entries, notes), ..Default::default() }),
                 4 => notes.smart_playlists += 1,
@@ -312,6 +314,9 @@ pub(crate) fn read_conn(c: &rusqlite::Connection, share: &Path) -> Result<(RbCol
     let playlists = children("root", &nodes, &mut entries, &mut notes);
     Ok((RbCollection { tracks, playlists, my_tags }, notes))
 }
+
+/// A `djmdPlaylist` row: id, parent, place, kind, name, picture.
+type NodeRow = (String, String, i64, i64, String, Option<PathBuf>);
 
 /// The beat grid of a track's analysis file (`AnalysisDataPath` is under `share`).
 fn grid(share: &Path, rel: &str) -> Vec<crate::analysis::GridSection> {
@@ -368,7 +373,7 @@ mod tests {
              create table djmdArtist (ID, Name); create table djmdAlbum (ID, Name, AlbumArtistID); create table djmdGenre (ID, Name);
              create table djmdLabel (ID, Name); create table djmdKey (ID, ScaleName); create table djmdColor (ID, SortKey);
              create table djmdCue (ContentID, InMsec, OutMsec, Kind, ActiveLoop, Comment, rb_local_deleted);
-             create table djmdPlaylist (ID, ParentID, Seq, Attribute, Name, rb_local_deleted);
+             create table djmdPlaylist (ID, ParentID, Seq, Attribute, Name, ImagePath, rb_local_deleted);
              create table djmdSongPlaylist (PlaylistID, TrackNo, ContentID, rb_local_deleted);
              insert into djmdArtist values ('a1', 'Artist'), ('a2', 'Remixer');
              insert into djmdKey values ('k1', 'Am');
@@ -381,7 +386,7 @@ mod tests {
                  null, null, null, 0, 0, 0, null, null, '', 1, null, null, null, null, null, null, null, null, null);
              insert into djmdCue values ('1', 1000, -1, 0, 0, 'drop', 0), ('1', 2000, -1, 1, 0, '', 0),
                  ('1', 3000, 5000, 5, 1, 'loop', 0), ('1', 4000, -1, 9, 0, '', 1);
-             insert into djmdPlaylist values ('f', 'root', 2, 1, 'Folder', 0), ('p1', 'root', 1, 0, 'First', 0),
+             insert into djmdPlaylist (ID, ParentID, Seq, Attribute, Name, rb_local_deleted) values ('f', 'root', 2, 1, 'Folder', 0), ('p1', 'root', 1, 0, 'First', 0),
                  ('p2', 'f', 1, 0, 'Inner', 0), ('s', 'root', 3, 4, 'Smart', 0), ('t', 'root', 4, -128, 'Trial', 0);
              insert into djmdSongPlaylist values ('p1', 2, '1', 0), ('p1', 1, '2', 0), ('p2', 1, '1', 0), ('p2', 2, '2', 1);",
         )

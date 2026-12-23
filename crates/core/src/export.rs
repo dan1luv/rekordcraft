@@ -46,6 +46,9 @@ pub struct DevicePlaylist {
     /// Read from a library rekordbox wrote; Sync never removes it.
     #[serde(default)]
     pub from_rekordbox: bool,
+    /// Its picture on the device, as a track's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artwork: Option<String>,
 }
 
 /// A Hot Cue Bank List on a device: each slot is a cue on a track (by device path).
@@ -415,6 +418,7 @@ fn export_into(
             name: p.name.clone(),
             tracks,
             from_rekordbox: false,
+            artwork: export_playlist_artwork(lib, device_root, *pid),
         });
     }
 
@@ -514,6 +518,7 @@ fn read_device_library(device_root: &Path) -> Result<DeviceManifest> {
             name: p.3.clone(),
             tracks: p.4.iter().filter_map(path_of).collect(),
             from_rekordbox: true,
+            artwork: None,
         })
         .collect();
     let hot_cue_banks = contents
@@ -613,6 +618,12 @@ pub fn write_player_settings(device_root: &Path, ps: &PlayerSettings) -> Result<
 fn write_device(device_root: &Path, manifest: &mut DeviceManifest) -> Result<()> {
     if (manifest.settings_only || !has_manifest(device_root)) && device_root.join(PDB).exists() {
         backup_rekordbox_databases(device_root)?;
+        // The playlists' pictures are in no other file of the drive (an older drive has none).
+        if let Ok(pictures) = crate::onelib::playlist_artwork(&device_root.join("PIONEER/rekordbox/exportLibrary.db")) {
+            for p in manifest.playlists.iter_mut().filter(|p| p.from_rekordbox) {
+                p.artwork = pictures.get(&(p.folder.clone(), p.name.clone())).cloned();
+            }
+        }
     }
     manifest.settings_only = false;
     if manifest.settings.is_none() {
@@ -749,20 +760,31 @@ fn fnv(bytes: &[u8]) -> u32 {
     bytes.iter().fold(0x811c_9dc5u32, |h, b| (h ^ u32::from(*b)).wrapping_mul(0x0100_0193))
 }
 
-/// Copy a track's cover to the device: `a{hash}.jpg` (80 px) and `a{hash}_m.jpg` (240 px).
+/// Copy a track's cover to the device.
 fn export_artwork(lib: &Library, root: &Path, track: &Track) -> Option<String> {
     if !track.has_artwork {
         return None;
     }
     let big = std::fs::read(lib.artwork_path(track.id)).ok()?;
-    let name = format!("a{:08x}", fnv(&big));
+    export_picture(root, &big, crate::artwork::thumbnail_jpeg)
+}
+
+/// Copy a playlist's picture to the device, whole on a black square.
+fn export_playlist_artwork(lib: &Library, root: &Path, id: u32) -> Option<String> {
+    let picture = std::fs::read(lib.playlist_artwork_path(id)).ok()?;
+    export_picture(root, &crate::artwork::boxed_jpeg(&picture, 240).ok()?, crate::artwork::boxed_jpeg)
+}
+
+/// Write a picture (240 px) to the device: `a{hash}.jpg` (80 px) and `a{hash}_m.jpg` (240 px).
+fn export_picture(root: &Path, big: &[u8], smaller: fn(&[u8], u32) -> Result<Vec<u8>>) -> Option<String> {
+    let name = format!("a{:08x}", fnv(big));
     let rel = format!("PIONEER/Artwork/00001/{name}.jpg");
     let dir = root.join("PIONEER/Artwork/00001");
     std::fs::create_dir_all(&dir).ok()?;
     if !root.join(&rel).exists() {
-        let small = crate::artwork::thumbnail_jpeg(&big, 80).ok()?;
+        let small = smaller(big, 80).ok()?;
         std::fs::write(root.join(&rel), small).ok()?;
-        std::fs::write(dir.join(format!("{name}_m.jpg")), &big).ok()?;
+        std::fs::write(dir.join(format!("{name}_m.jpg")), big).ok()?;
     }
     Some(format!("/{rel}"))
 }
@@ -1143,11 +1165,11 @@ pub fn build_database(manifest: &DeviceManifest, today: &str) -> Database {
     let mut folder_ids: HashMap<Vec<String>, u32> = HashMap::new();
     let mut sort: HashMap<u32, u32> = HashMap::new();
     let mut next_id = 1u32;
-    let mut node = |playlists: &mut Vec<PlaylistNode>, parent: u32, name: &str, is_folder: bool, track_ids: Vec<u32>| {
+    let mut node = |playlists: &mut Vec<PlaylistNode>, parent: u32, name: &str, is_folder: bool, track_ids: Vec<u32>, artwork_id: u32| {
         let order = sort.entry(parent).or_insert(0);
         let id = next_id;
         next_id += 1;
-        playlists.push(PlaylistNode { id, parent_id: parent, sort_order: *order, is_folder, name: name.to_string(), track_ids });
+        playlists.push(PlaylistNode { id, parent_id: parent, sort_order: *order, is_folder, name: name.to_string(), track_ids, artwork_id });
         *order += 1;
         id
     };
@@ -1158,14 +1180,15 @@ pub fn build_database(manifest: &DeviceManifest, today: &str) -> Database {
             parent = match folder_ids.get(&path) {
                 Some(id) => *id,
                 None => {
-                    let id = node(&mut playlists, parent, &path[depth - 1], true, Vec::new());
+                    let id = node(&mut playlists, parent, &path[depth - 1], true, Vec::new(), 0);
                     folder_ids.insert(path, id);
                     id
                 }
             };
         }
         let ids = p.tracks.iter().filter_map(|d| by_path.get(d.as_str()).copied()).collect();
-        node(&mut playlists, parent, &p.name, false, ids);
+        let picture = p.artwork.as_deref().map_or(0, |a| artwork.id(a));
+        node(&mut playlists, parent, &p.name, false, ids, picture);
     }
 
     // Hot Cue Bank Lists: one point per slot; slots whose track is gone are dropped.

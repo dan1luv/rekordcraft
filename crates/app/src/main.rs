@@ -915,6 +915,8 @@ pub struct App {
     device_selection: BTreeSet<String>,
     waveform_cache: HashMap<u32, Arc<Analysis>>,
     artwork: HashMap<u32, Option<egui::TextureHandle>>,
+    /// The pictures of playlists shown so far, each with its file's time.
+    playlist_artwork: HashMap<u32, (std::time::SystemTime, Option<egui::TextureHandle>)>,
     pub thumbs: thumbs::Thumbs,
     /// Waveform previews, cues and covers of tracks on drives, from the drives' files.
     pub device_thumbs: thumbs::DeviceThumbs,
@@ -1143,6 +1145,7 @@ impl App {
             device_selection: BTreeSet::new(),
             waveform_cache: HashMap::new(),
             artwork: HashMap::new(),
+            playlist_artwork: HashMap::new(),
             thumbs: thumbs::Thumbs::new(root.clone(), cc.egui_ctx.clone()),
             device_thumbs: thumbs::DeviceThumbs::new(cc.egui_ctx.clone()),
             renaming: None,
@@ -1677,6 +1680,25 @@ impl App {
                 ctx.load_texture(format!("art{id}"), ci, egui::TextureOptions::LINEAR)
             });
         self.artwork.insert(id, tex.clone());
+        tex
+    }
+
+    /// A playlist's picture, read again when its file changed.
+    pub(crate) fn playlist_artwork_texture(&mut self, ctx: &egui::Context, id: u32) -> Option<egui::TextureHandle> {
+        let path = self.lib.playlist_artwork_path(id);
+        let Ok(time) = path.metadata().and_then(|m| m.modified()) else {
+            self.playlist_artwork.remove(&id);
+            return None;
+        };
+        if let Some((_, tex)) = self.playlist_artwork.get(&id).filter(|(t, _)| *t == time) {
+            return tex.clone();
+        }
+        let tex = image::open(&path).ok().map(|img| {
+            let rgba = img.to_rgba8();
+            let size = [rgba.width() as usize, rgba.height() as usize];
+            ctx.load_texture(format!("playlist-art{id}"), egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw()), egui::TextureOptions::LINEAR)
+        });
+        self.playlist_artwork.insert(id, (time, tex.clone()));
         tex
     }
 

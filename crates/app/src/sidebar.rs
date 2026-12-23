@@ -24,6 +24,9 @@ struct Node {
 }
 
 pub(crate) enum Action {
+    /// Choose a picture for a playlist.
+    PickArtwork(u32),
+    DeleteArtwork(u32),
     Select(View),
     Toggle(u32),
     NewNode { parent: u32, folder: bool },
@@ -1498,6 +1501,9 @@ impl App {
                     }
                     ui.separator();
                 }
+                if !node.is_folder {
+                    self.artwork_menu(ui, node.id, actions);
+                }
                 if ui.button("Rename").clicked() {
                     actions.push(Action::StartRename(node.id));
                     ui.close();
@@ -1526,6 +1532,32 @@ impl App {
                     ui.close();
                 }
             });
+        }
+    }
+
+    /// The playlist's picture in its menu, as in rekordbox, and the commands for it.
+    fn artwork_menu(&mut self, ui: &mut egui::Ui, id: u32, actions: &mut Vec<Action>) {
+        let picture = self.playlist_artwork_texture(ui.ctx(), id);
+        if let Some(t) = &picture {
+            ui.add(egui::Image::new(t).max_size(egui::vec2(120.0, 120.0)));
+        }
+        if ui.button(if picture.is_some() { "Change Artwork…" } else { "Add Artwork…" }).clicked() {
+            actions.push(Action::PickArtwork(id));
+            ui.close();
+        }
+        if picture.is_some() && ui.button("Delete Artwork").clicked() {
+            actions.push(Action::DeleteArtwork(id));
+            ui.close();
+        }
+        ui.separator();
+    }
+
+    fn set_artwork(&mut self, id: u32, file: Option<&std::path::Path>) {
+        let set = file.map(std::fs::read).transpose().map_err(Into::into).and_then(|b| self.lib.set_playlist_artwork(id, b.as_deref()));
+        self.playlist_artwork.remove(&id);
+        self.save();
+        if let Err(e) = set {
+            self.status = format!("Can't change the artwork: {e:#}");
         }
     }
 
@@ -1581,6 +1613,12 @@ impl App {
                     self.save();
                 }
             }
+            Action::PickArtwork(id) => {
+                if let Some(f) = rfd::FileDialog::new().add_filter("JPEG, PNG", &["jpg", "jpeg", "png"]).pick_file() {
+                    self.set_artwork(id, Some(&f));
+                }
+            }
+            Action::DeleteArtwork(id) => self.set_artwork(id, None),
             Action::CancelRename => self.renaming = None,
             Action::Delete(id) => self.confirm = Some(Confirm::DeleteNode(id)),
             Action::ExportFile(id, format) => self.export_playlist_file(id, format),
@@ -1717,6 +1755,38 @@ mod tests {
         assert!(matches!(&on_drive(DragAmNode("P".into()))[..], [Action::AmImport(p, Some(_))] if p == "P"), "Music playlist");
         assert!(matches!(&on_drive(DragTracks(vec![7]))[..], [Action::ExportTo(_, t, None)] if t[..] == [7]), "collection tracks");
         assert!(matches!(&on_drive(DragNode(3))[..], [Action::ExportTo(_, _, Some(3))]), "collection playlist");
+    }
+
+    #[test]
+    fn a_playlists_menu_shows_its_picture() {
+        let _guard = crate::audio::ENGINE_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = App::test_app();
+        app.lib = rekordcraft_core::library::Library::open(dir.path()).unwrap();
+        let id = app.lib.create_playlist("List");
+        let ctx = egui::Context::default();
+        let menu = |app: &mut App| {
+            let mut out = ctx.run_ui(Default::default(), |ui| app.artwork_menu(ui, id, &mut vec![]));
+            out.textures_delta.clear();
+            let texts = out.shapes.iter().filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                _ => None,
+            });
+            texts.collect::<Vec<_>>()
+        };
+        assert_eq!(menu(&mut app), ["Add Artwork…"]);
+        let file = dir.path().join("cover.png");
+        image::RgbImage::new(4, 8).save(&file).unwrap();
+        app.set_artwork(id, Some(&file));
+        assert_eq!(menu(&mut app), ["Change Artwork…", "Delete Artwork"]);
+        assert!(app.playlist_artwork[&id].1.is_some());
+
+        std::fs::write(&file, b"no picture").unwrap();
+        app.set_artwork(id, Some(&file));
+        assert!(app.status.starts_with("Can't change the artwork"));
+        assert_eq!(menu(&mut app).len(), 2, "the old one stays");
+        app.sidebar_action(&egui::Context::default(), Action::DeleteArtwork(id));
+        assert_eq!(menu(&mut app), ["Add Artwork…"]);
     }
 
     #[test]

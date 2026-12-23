@@ -82,6 +82,10 @@ fn import_analyze_export_read_back() {
     std::fs::create_dir_all(lib.artwork_path(ids[0]).parent().unwrap()).unwrap();
     std::fs::write(lib.artwork_path(ids[0]), jpg).unwrap();
     lib.track_mut(ids[0]).unwrap().has_artwork = true;
+    // A picture on the playlist.
+    let mut png = Vec::new();
+    image::RgbImage::from_pixel(300, 200, image::Rgb([200, 30, 60])).write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+    lib.set_playlist_artwork(pl, Some(&png)).unwrap();
     lib.track_mut(ids[1]).unwrap().cues = vec![
         rekordcraft_core::anlz::Cue { hot_cue: 1, time_ms: 500, loop_end_ms: Some(1000), comment: "Intro".into(), active_loop: false },
         rekordcraft_core::anlz::Cue { hot_cue: 0, time_ms: 2000, loop_end_ms: Some(4000), comment: String::new(), active_loop: true },
@@ -116,7 +120,7 @@ fn import_analyze_export_read_back() {
     let rows = read_rows(&pdb);
     assert_eq!(count(&rows, PageType::Tracks), 3);
     assert_eq!(count(&rows, PageType::PlaylistTree), 2, "folder + playlist");
-    assert_eq!(count(&rows, PageType::Artwork), 1);
+    assert_eq!(count(&rows, PageType::Artwork), 2, "a track's and the playlist's");
     let art: Vec<&String> = rows.iter().filter(|(p, _)| *p == PageType::Artwork).map(|(_, s)| s).collect();
     let art_path = art[0].split('"').nth(1).unwrap().trim_start_matches('/').to_string();
     assert!(device.join(&art_path).exists(), "{art_path}");
@@ -194,6 +198,10 @@ fn import_analyze_export_read_back() {
         assert_eq!(n("select count(*) from hotCueBankList_cue"), 1);
         assert_eq!(n("select inUsec from cue"), 500_000);
         assert_eq!(n("select count(*) from content c join image i on c.image_id = i.image_id"), 1);
+        let picture: String = c.query_row("select i.path from playlist p join image i on p.image_id = i.image_id where p.name = 'Warmup'", [], |r| r.get(0)).unwrap();
+        assert!(device.join(picture.trim_start_matches('/')).exists(), "{picture}");
+        assert!(device.join(picture.trim_start_matches('/').replace(".jpg", "_m.jpg")).exists());
+        assert_eq!(n("select count(*) from playlist where image_id is not null"), 1, "not the folder");
         assert_eq!(n("select numberOfContents from property"), 3);
         let path: String = c.query_row("select path from content where title like 'Kick 128%'", [], |r| r.get(0)).unwrap();
         assert_eq!(path, "/Contents/UnknownArtist/UnknownAlbum/Kick 128.wav");
@@ -250,6 +258,17 @@ fn import_analyze_export_read_back() {
     let rows = read_rows(&std::fs::read(device.join("PIONEER/rekordbox/export.pdb")).unwrap());
     assert_eq!(count(&rows, PageType::Tracks), 2);
     assert_eq!(count(&rows, PageType::PlaylistEntries), 2);
+
+    // The same drive as if rekordbox had written it (no manifest): the next export keeps its
+    // playlist's picture.
+    std::fs::remove_file(device.join("PIONEER/rekordcraft.json")).unwrap();
+    let other = lib.create_playlist("Other");
+    lib.playlist_mut(other).unwrap().track_ids = vec![ids[0]];
+    export_to_device(&lib, &device, &ExportRequest { playlist_ids: vec![other], ..Default::default() }, |_, _, _| {}).unwrap();
+    let c = rekordcraft_core::onelib::open(&device.join("PIONEER/rekordbox/exportLibrary.db")).unwrap();
+    let mut st = c.prepare("select p.name from playlist p join image i on p.image_id = i.image_id").unwrap();
+    let with_picture: Vec<String> = st.query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+    assert_eq!(with_picture, ["Warmup"]);
 }
 
 #[test]
@@ -274,6 +293,7 @@ fn many_rows_span_pages() {
         is_folder: false,
         name: "All".into(),
         track_ids: (1..=700).collect(),
+        artwork_id: 0,
     });
     let bytes = db.to_bytes();
     assert_eq!(bytes.len() % 4096, 0);

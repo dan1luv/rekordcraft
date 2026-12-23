@@ -731,7 +731,7 @@ fn browse_and_load_in_a_drives_list() {
     };
     let manifest = DeviceManifest {
         tracks: vec![dt("/music/a.mp3".into(), "/Contents/a.mp3"), dt(root.join("Contents/b.mp3"), "/Contents/b.mp3")],
-        playlists: vec![DevicePlaylist { folder: vec![], name: "Set".into(), tracks: vec!["/Contents/b.mp3".into()], from_rekordbox: true }],
+        playlists: vec![DevicePlaylist { folder: vec![], name: "Set".into(), tracks: vec!["/Contents/b.mp3".into()], from_rekordbox: true, artwork: None }],
         ..Default::default()
     };
     app.device_cache(&root).manifest = manifest;

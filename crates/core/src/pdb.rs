@@ -501,6 +501,8 @@ pub struct PlaylistNode {
     pub is_folder: bool,
     pub name: String,
     pub track_ids: Vec<u32>,
+    /// Its picture (0 none); only `exportLibrary.db` has a place for it.
+    pub artwork_id: u32,
 }
 
 /// A Hot Cue Bank List for the device: `entries` are (track id, point id) per slot.
@@ -600,6 +602,7 @@ impl Database {
                         is_folder: false,
                         name: b.name.clone(),
                         track_ids: Vec::new(),
+                        artwork_id: 0,
                     })
                 })
                 .collect(),
@@ -1234,8 +1237,8 @@ mod tests {
         for (id, path) in [(1, "/Contents/a.mp3"), (2, "/Contents/b.wav")] {
             db.tracks.push(TrackRow { id, file_path: path.into(), title: path.into(), ..Default::default() });
         }
-        db.playlists.push(PlaylistNode { id: 1, parent_id: 0, sort_order: 0, is_folder: true, name: "Sets".into(), track_ids: vec![] });
-        db.playlists.push(PlaylistNode { id: 2, parent_id: 1, sort_order: 0, is_folder: false, name: "Friday".into(), track_ids: vec![2, 1] });
+        db.playlists.push(PlaylistNode { id: 1, parent_id: 0, sort_order: 0, is_folder: true, name: "Sets".into(), track_ids: vec![], artwork_id: 0 });
+        db.playlists.push(PlaylistNode { id: 2, parent_id: 1, sort_order: 0, is_folder: false, name: "Friday".into(), track_ids: vec![2, 1], artwork_id: 0 });
         db.bank_points = vec![
             BankPoint { id: 1, track_id: 2, in_ms: 61_000, out_ms: None },
             BankPoint { id: 2, track_id: 1, in_ms: 1_500, out_ms: Some(3_500) },
