@@ -13,6 +13,8 @@ const SELECTED: Color32 = Color32::from_rgb(0x36, 0x25, 0x86);
 const BOX: Color32 = Color32::from_gray(0x1e);
 const HEAD: Color32 = Color32::from_rgb(0x1f, 0x1c, 0x2c);
 const LINE: Color32 = Color32::from_gray(0x50);
+/// A code that several functions have.
+const SHARED: Color32 = Color32::from_rgb(0xf0, 0xb0, 0x40);
 const ROW_H: f32 = 22.0;
 /// Function, Deck, MIDI IN, Type, MIDI OUT, Comment.
 const COLUMNS: [(&str, f32); 6] = [("Function", 230.0), ("Deck", 70.0), ("MIDI IN", 74.0), ("Type", 178.0), ("MIDI OUT", 74.0), ("Comment", 300.0)];
@@ -70,10 +72,10 @@ enum Do {
 }
 
 /// Put a code on a line.
-fn give(s: &mut MidiSetting, line: Line, code: u16, known: &BTreeSet<u16>) {
+fn give(s: &mut MidiSetting, line: Line, code: u16) {
     match line {
-        Line::User(i) => s.assign(i, code, known),
-        Line::Own(from) => s.shift(from, code, known),
+        Line::User(i) => s.assign(i, code),
+        Line::Own(from) => s.shift(from, code),
     }
 }
 
@@ -131,6 +133,17 @@ fn cells(s: &MidiSetting, own: &[Own], line: Line) -> [String; 6] {
             [short.into(), deck(o.deck), hex(now), o.kind.name().into(), String::new(), o.name.clone()]
         }
     }
+}
+
+/// The names of the other lines with this line's MIDI IN, on any tab: they all work at once.
+fn sharing(s: &MidiSetting, own: &[Own], line: Line) -> Vec<String> {
+    let input = |l: Line| match l {
+        Line::User(i) => s.rows[i].input,
+        Line::Own(c) => s.moved.get(&c).map_or(Some(c), |m| m.input),
+    };
+    let Some(code) = input(line) else { return Vec::new() };
+    let all = own.iter().map(|o| Line::Own(o.code)).chain((0..s.rows.len()).map(Line::User));
+    all.filter(|l| *l != line && input(*l) == Some(code)).map(|l| cells(s, own, l)[0].clone()).collect()
 }
 
 /// rekordbox's own file for a device, if rekordbox is installed: what an exported file changed is
@@ -229,9 +242,8 @@ impl App {
     fn midi_learned(&mut self, key: &str, code: u16) {
         let w = &self.ctl.midi;
         let (true, Some(line)) = (w.learn && w.last != Some(code), w.selected) else { return };
-        let known: BTreeSet<u16> = self.midi_controls(key).iter().map(|o| o.code).collect();
         let mut s = self.prefs.controllers.get(key).map(|p| p.midi.clone()).unwrap_or_default();
-        give(&mut s, line, code, &known);
+        give(&mut s, line, code);
         let w = &mut self.ctl.midi;
         w.last = Some(code);
         if let Line::User(i) = line {
@@ -343,7 +355,7 @@ impl App {
         ui.label(RichText::new(hint).size(12.0).color(theme::DIM));
         self.midi_ask(ui, &key, &device);
         if let Some(a) = act {
-            self.midi_do(a, &key, &device, setting, &own);
+            self.midi_do(a, &key, &device, setting);
         }
     }
 
@@ -399,6 +411,7 @@ impl App {
                 ui.painter().rect_filled(r, 0.0, fill);
                 ui.painter().vline(rects(r)[1].left() - 5.0, r.y_range(), egui::Stroke::new(1.0, LINE));
                 let text = cells(s, own, line);
+                let shared = sharing(s, own, line);
                 let at = rects(r);
                 let user = match line {
                     Line::User(i) => Some((i, &s.rows[i])),
@@ -436,7 +449,11 @@ impl App {
                             if can && self.midi_field(ui, cell, line, k, &text[k], act) {
                                 continue;
                             }
-                            let col = if user.is_none() && !selected { Color32::from_gray(0xb4) } else { Color32::WHITE };
+                            let col = match () {
+                                _ if k == 2 && !shared.is_empty() => SHARED,
+                                _ if user.is_none() && !selected => Color32::from_gray(0xb4),
+                                _ => Color32::WHITE,
+                            };
                             let size = if k == 0 { 14.0 } else { 12.0 };
                             ui.painter().with_clip_rect(c.intersect(ui.clip_rect())).text(c.left_center(), egui::Align2::LEFT_CENTER, &text[k], egui::FontId::proportional(size), col);
                         }
@@ -445,7 +462,9 @@ impl App {
                 if resp.clicked() || resp.secondary_clicked() {
                     *act = act.take().or(Some(Do::Select(line)));
                 }
-                if text[0].len() > 34 || text[5].len() > 40 {
+                if !shared.is_empty() {
+                    resp.on_hover_text(format!("{} is also on: {}. They all work; clear MIDI IN of what is not needed.", text[2], shared.join(", ")));
+                } else if text[0].len() > 34 || text[5].len() > 40 {
                     resp.on_hover_text(if user.is_some() { &text[0] } else { &text[5] });
                 }
             }
@@ -513,8 +532,7 @@ impl App {
         }
     }
 
-    fn midi_do(&mut self, a: Do, key: &str, device: &str, mut s: MidiSetting, own: &[Own]) {
-        let known: BTreeSet<u16> = own.iter().map(|o| o.code).collect();
+    fn midi_do(&mut self, a: Do, key: &str, device: &str, mut s: MidiSetting) {
         let sel = self.ctl.midi.selected;
         self.ctl.midi.message.clear();
         match a {
@@ -542,8 +560,8 @@ impl App {
                     return;
                 }
                 match (k, l, code) {
-                    (2, l, Some(c)) => give(&mut s, l, c, &known),
-                    (2, Line::User(i), None) => s.rows[i].input = None,
+                    (2, l, Some(c)) => give(&mut s, l, c),
+                    (2, Line::User(i), None) => s.clear(i),
                     (2, Line::Own(from), None) => {
                         s.moved.insert(from, Moved::default());
                     }
@@ -730,6 +748,21 @@ mod tests {
         assert_eq!(runs("PadFX"), ["PadFX1 Pad1–8", "PadFX2 Pad1–8"]);
         assert_eq!(runs("Pads of the mode on screen"), ["Screen Pad1–8", "Screen Pad1–8 Shift"]);
         assert!(runs("STEMS").is_empty());
+    }
+
+    /// A code on two lines is seen on both, until one of them is cleared.
+    #[test]
+    fn lines_with_one_code_are_named() {
+        let own = [Own { code: 0x9700, name: "HOT CUE A, press".into(), tab: Tab::Pad, deck: 1, kind: Kind::Button }];
+        let mut s = MidiSetting::default();
+        s.rows.push(Row { function: "ActivePartVocal".into(), deck: 1, ..Default::default() });
+        assert!(sharing(&s, &own, Line::Own(0x9700)).is_empty());
+        give(&mut s, Line::User(0), 0x9700);
+        assert_eq!(sharing(&s, &own, Line::Own(0x9700)), ["ActiveStem Vocal"]);
+        assert_eq!(sharing(&s, &own, Line::User(0)), ["HOT CUE A"]);
+        s.clear(0);
+        assert!(sharing(&s, &own, Line::Own(0x9700)).is_empty());
+        assert_eq!(s.rows[0].output, None);
     }
 
     /// Eight pads in a row: LEARN goes on by itself and stops at the last; a button held or

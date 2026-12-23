@@ -2,9 +2,10 @@
 //! and knobs, on top of its mapping. A code here is four hex digits: the status byte (with the
 //! MIDI channel) and the note or controller number, `900B`.
 //!
-//! The mapping itself is not changed. A code given to a function no longer reaches the mapping;
-//! one of the mapping's own controls moved to another code is translated at the door, both
-//! ways, so its script still sees the number it was written for.
+//! The mapping itself is not changed. A code given to a function reaches the mapping as well,
+//! until the user takes the mapping's control off it; one of the mapping's own controls moved to
+//! another code is translated at the door, both ways, so its script still sees the number it was
+//! written for.
 
 use crate::mapping::{opt, Mapping};
 use serde::{Deserialize, Serialize};
@@ -139,36 +140,25 @@ impl MidiSetting {
         self.rows.is_empty() && self.moved.is_empty()
     }
 
-    /// One code has one function: take `code` from all that have it. `known` are the codes of
-    /// the mapping's own controls.
-    pub fn free(&mut self, code: u16, known: &BTreeSet<u16>) {
-        for r in &mut self.rows {
-            if r.input == Some(code) {
-                if r.output == r.input {
-                    r.output = None;
-                }
-                r.input = None;
-            }
-        }
-        for m in self.moved.values_mut().filter(|m| m.input == Some(code)) {
-            m.input = None;
-        }
-        if known.contains(&code) {
-            self.moved.entry(code).or_default();
-        }
-    }
-
-    /// Give row `i` a code; its light gets the same one, as in rekordbox.
-    pub fn assign(&mut self, i: usize, code: u16, known: &BTreeSet<u16>) {
-        self.free(code, known);
+    /// Give row `i` a code; its light gets the same one, as in rekordbox. What else has that code
+    /// keeps it, as there: one button may do several things until the user clears the others.
+    pub fn assign(&mut self, i: usize, code: u16) {
         let Some(r) = self.rows.get_mut(i) else { return };
         r.input = Some(code);
         r.output = function(&r.function).filter(|f| r.kind.unwrap_or(f.kind).pressed() && f.light != Light::None).map(|_| code);
     }
 
+    /// Take row `i`'s code off, and the light that came with it.
+    pub fn clear(&mut self, i: usize) {
+        let Some(r) = self.rows.get_mut(i) else { return };
+        if r.output == r.input {
+            r.output = None;
+        }
+        r.input = None;
+    }
+
     /// Move the mapping's control `from` to `code`.
-    pub fn shift(&mut self, from: u16, code: u16, known: &BTreeSet<u16>) {
-        self.free(code, known);
+    pub fn shift(&mut self, from: u16, code: u16) {
         if from == code {
             self.moved.remove(&from);
         } else {
@@ -176,35 +166,30 @@ impl MidiSetting {
         }
     }
 
-    /// The code a message is for in the mapping: None when it is taken from it.
-    pub fn to_mapping(&self, code: u16) -> Option<u16> {
-        let fine = |c: u16| c.checked_sub(0x20).filter(|_| c >> 12 == 0xB && c & 0xFF >= 0x20 && c & 0xFF < 0x40);
-        if let Some((from, _)) = self.moved.iter().find(|(_, m)| m.input == Some(code)) {
-            return Some(*from);
-        }
-        if self.moved.contains_key(&code) {
-            return None;
-        }
+    /// The mapping's controls a message is for, by their own codes: none when its control was
+    /// taken off, several when others were moved here.
+    pub fn to_mapping(&self, code: u16) -> Vec<u16> {
+        let moved_to = |c: u16| self.moved.iter().filter(move |(_, m)| m.input == Some(c)).map(|(from, _)| *from);
+        let mut to: Vec<u16> = moved_to(code).collect();
         // The fine half of a moved fader goes with it.
-        if let Some(c) = fine(code) {
-            if let Some((from, _)) = self.moved.iter().find(|(_, m)| m.input == Some(c)) {
-                return Some(from + 0x20);
-            }
-            if self.moved.contains_key(&c) {
-                return None;
-            }
+        let coarse = code.checked_sub(0x20).filter(|_| code >> 12 == 0xB && (0x20..0x40).contains(&(code & 0xFF)));
+        if let Some(c) = coarse {
+            to.extend(moved_to(c).map(|from| from + 0x20));
         }
-        Some(code)
+        if !self.moved.contains_key(&code) && !coarse.is_some_and(|c| self.moved.contains_key(&c)) {
+            to.push(code);
+        }
+        to
     }
 
-    /// Where a light the mapping sends to `code` goes: None when its place is taken.
+    /// Where a light the mapping sends to `code` goes: None when its control was taken off, or a
+    /// function added there has its light on it.
     pub fn from_mapping(&self, code: u16) -> Option<u16> {
-        if self.rows.iter().any(|r| r.input == Some(code) || r.output == Some(code)) {
+        if self.rows.iter().any(|r| r.output == Some(code)) {
             return None;
         }
         match self.moved.get(&code) {
             Some(m) => m.input,
-            None if self.moved.values().any(|m| m.input == Some(code)) => None,
             None => Some(code),
         }
     }

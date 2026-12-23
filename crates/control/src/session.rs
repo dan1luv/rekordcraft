@@ -177,13 +177,13 @@ impl Session {
     }
 
     /// Run a message the user's setting has a function for.
-    fn receive_assigned(&mut self, code: u16, value: u8) -> bool {
+    fn receive_assigned(&mut self, code: u16, value: u8) {
         let coarse = code.wrapping_sub(0x20);
         let is_fine = code >> 12 == 0xB && (0x20..0x40).contains(&(code & 0xFF));
         let hit = |a: &Assigned| a.input == code || (is_fine && a.kind == Kind::KnobFine && a.input == coarse);
         let hits: Vec<usize> = (0..self.assigned.len()).filter(|&i| hit(&self.assigned[i])).collect();
         if hits.is_empty() {
-            return false;
+            return;
         }
         // Both halves of a 14-bit turn, in either order.
         let other = self.half.take();
@@ -225,7 +225,6 @@ impl Session {
                 }
             }
         }
-        true
     }
 
     fn update_lamps(&mut self) {
@@ -309,14 +308,11 @@ impl Session {
         // Note off is a note on with 0.
         let off = status & 0xF0 == 0x80;
         let code = learn::code(if off { status | 0x10 } else { status }, control);
-        if self.receive_assigned(code, if off { 0 } else { value }) {
-            return;
+        for c in self.user.to_mapping(code) {
+            self.receive_short((c >> 8) as u8 & if off { 0xEF } else { 0xFF }, c as u8, value);
         }
-        match self.user.to_mapping(code) {
-            Some(c) if c == code => self.receive_short(status, control, value),
-            Some(c) => self.receive_short((c >> 8) as u8 & if off { 0xEF } else { 0xFF }, c as u8, value),
-            None => {}
-        }
+        // After the mapping: of two pad modes on one button, the one added here is shown.
+        self.receive_assigned(code, if off { 0 } else { value });
     }
 
     fn receive_short(&mut self, status: u8, control: u8, value: u8) {

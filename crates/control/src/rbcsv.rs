@@ -12,6 +12,8 @@ use std::collections::{BTreeMap, BTreeSet};
 /// rekordcraft's own line: a control of the mapping that is elsewhere now, or nowhere. A remark
 /// to rekordbox.
 const MOVED: &str = "#rekordcraft-moved";
+/// A file rekordcraft wrote: its lines are what the user added, not the whole table.
+const OURS: &str = "#rekordcraft";
 
 struct Line {
     name: String,
@@ -102,25 +104,29 @@ pub fn read(text: &str, factory: Option<&str>, known: &BTreeSet<u16>) -> Result<
         return Err("This is not a MIDI setting file".into());
     }
     let mut out = Imported::default();
-    let by_code = |ls: &[Line]| -> BTreeMap<u16, String> { ls.iter().flat_map(|l| l.input.iter().map(|(_, c)| (*c, l.name.clone()))).collect() };
+    // One code may have several functions.
+    let by_code = |ls: &[Line]| -> BTreeMap<u16, BTreeSet<String>> {
+        let mut m = BTreeMap::<u16, BTreeSet<String>>::new();
+        for (l, (_, c)) in ls.iter().flat_map(|l| l.input.iter().map(move |i| (l, i))) {
+            m.entry(*c).or_default().insert(l.name.clone());
+        }
+        m
+    };
+    let ours = text.lines().any(|l| l.starts_with(OURS));
+    let factory = factory.filter(|_| !ours);
     let table = lines(text);
     let was = factory.map(|f| by_code(&lines(f))).unwrap_or_default();
     let now = by_code(&table);
     for l in &table {
         for &(deck, code) in &l.input {
-            if was.get(&code) == Some(&l.name) {
+            if was.get(&code).is_some_and(|w| w.contains(&l.name)) {
                 continue;
             }
             let Some(id) = function(&l.name) else {
                 // Without rekordbox's own file there is no telling whether it was changed: the
                 // mapping keeps it.
-                if factory.is_some() && !l.name.is_empty() {
-                    if !out.unknown.contains(&l.name) {
-                        out.unknown.push(l.name.clone());
-                    }
-                    if known.contains(&code) {
-                        out.setting.moved.insert(code, Moved::default());
-                    }
+                if factory.is_some() && !l.name.is_empty() && !out.unknown.contains(&l.name) {
+                    out.unknown.push(l.name.clone());
                 }
                 continue;
             };
@@ -129,12 +135,22 @@ pub fn read(text: &str, factory: Option<&str>, known: &BTreeSet<u16>) -> Result<
             let kind = kind(&l.kind).filter(|k| *k != f.kind && k.pressed() == f.kind.pressed());
             out.setting.rows.push(Row { function: id, deck, input: None, output: None, kind, comment: Some(l.comment.clone()).filter(|c| !c.is_empty()) });
             let i = out.setting.rows.len() - 1;
-            out.setting.assign(i, code, known);
+            out.setting.assign(i, code);
+            if factory.is_none() && !ours && known.contains(&code) {
+                // The file has all there is on this button.
+                out.setting.moved.entry(code).or_default();
+            }
             if let Some((_, o)) = l.output.iter().find(|o| o.0 == deck).or(l.output.first()) {
                 if f.light != Light::None {
                     out.setting.rows[i].output = Some(*o);
                 }
             }
+        }
+    }
+    // The factory function is not on its button any more.
+    for (code, names) in &now {
+        if known.contains(code) && was.get(code).map_or(factory.is_some(), |w| w.is_disjoint(names)) {
+            out.setting.moved.entry(*code).or_default();
         }
     }
     // Taken off the controller: only when the file is a whole table, not a few lines.
@@ -156,7 +172,7 @@ pub fn read(text: &str, factory: Option<&str>, known: &BTreeSet<u16>) -> Result<
 
 /// The setting as a file of the same layout, with the functions the user put on the controller.
 pub fn write(device: &str, s: &MidiSetting) -> String {
-    let mut out = format!("@file,1,{device}\r\n#name,function,type,input,deck1,deck2,deck3,deck4,output,deck1,deck2,deck3,deck4,option,comment\r\n");
+    let mut out = format!("@file,1,{device}\r\n#name,function,type,input,deck1,deck2,deck3,deck4,output,deck1,deck2,deck3,deck4,option,comment\r\n{OURS}\r\n");
     let hex = |c: Option<u16>| c.map(|c| format!("{c:04X}")).unwrap_or_default();
     for r in &s.rows {
         let Some(f) = learn::function(&r.function) else { continue };

@@ -35,7 +35,7 @@ impl Rig {
     fn put(&mut self, function: &str, deck: u8, code: u16) {
         self.user.rows.push(Row { function: function.into(), deck, ..Default::default() });
         let i = self.user.rows.len() - 1;
-        self.user.assign(i, code, &self.known);
+        self.user.assign(i, code);
         self.s.set_user(self.user.clone());
         self.s.tick();
         self.s.take_sent();
@@ -88,6 +88,17 @@ fn stems_on_the_pads_of_a_ddj_rb() {
     r.s.tick();
     r.s.take_sent();
     r.surface.take_app_actions();
+    // SLICER still has its button: STEMS, added after it, is what shows.
+    r.send(0x9020, 127);
+    let modes = r.surface.take_app_actions();
+    assert!(matches!(modes[..], [AppAction::PadMode { mode: 3, .. }, AppAction::PadMode { mode: 10, .. }]), "{modes:?}");
+    r.send(0x9020, 0);
+    for c in [0x9020, 0x9720] {
+        r.user.moved.insert(c, Moved::default());
+    }
+    r.s.set_user(r.user.clone());
+    r.s.tick();
+    r.s.take_sent();
     assert_eq!(r.send(0x9020, 127), [[0x90, 0x20, 0x7F]]);
     assert!(r.send(0x9020, 0).is_empty());
     let g = || "[Channel1]".to_string();
@@ -113,7 +124,7 @@ fn stems_on_the_pads_of_a_ddj_rb() {
 #[test]
 fn a_mappings_control_moves() {
     let mut r = rig(Some("Pioneer DDJ-RB"));
-    r.user.shift(0x900B, 0x9001, &r.known);
+    r.user.shift(0x900B, 0x9001);
     r.s.set_user(r.user.clone());
     r.send(0x900B, 127);
     assert_eq!(r.get("[Channel1]", "play"), 0.0);
@@ -122,7 +133,7 @@ fn a_mappings_control_moves() {
     r.send(0x9001, 0);
     assert_eq!(r.user.from_mapping(0x900B), Some(0x9001));
     // A fader goes with its fine half.
-    r.user.shift(0xB013, 0xB010, &r.known);
+    r.user.shift(0xB013, 0xB010);
     r.s.set_user(r.user.clone());
     r.send(0xB013, 0);
     r.send(0xB033, 0);
@@ -130,11 +141,38 @@ fn a_mappings_control_moves() {
     r.send(0xB010, 0);
     r.send(0xB030, 0);
     assert_eq!(r.get("[Channel1]", "volume"), 0.0);
-    // Another function on that button: one code has one function.
+    // Another function on that button: both work, until the first is taken off it.
     r.put("Slip", 1, 0x9001);
-    assert_eq!(r.user.moved[&0x900B].input, None);
     r.send(0x9001, 127);
-    assert_eq!((r.get("[Channel1]", "play"), r.get("[Channel1]", "slip_enabled")), (1.0, 1.0));
+    assert_eq!((r.get("[Channel1]", "play"), r.get("[Channel1]", "slip_enabled")), (0.0, 1.0));
+    r.send(0x9001, 0);
+    r.user.moved.insert(0x900B, Moved::default());
+    r.s.set_user(r.user.clone());
+    r.send(0x9001, 127);
+    assert_eq!((r.get("[Channel1]", "play"), r.get("[Channel1]", "slip_enabled")), (0.0, 0.0));
+}
+
+/// A pad given a second function keeps the mapping's one: a press does both, and the light is the
+/// added function's.
+#[test]
+fn a_pad_does_both_of_its_functions() {
+    let mut r = rig(Some("Pioneer DDJ-RB"));
+    r.put("ActivePartVocal", 1, 0x9700);
+    let seq = |r: &Rig| r.reg.find("[Channel1]", "hotcue_1_activate").unwrap().seq();
+    let was = seq(&r);
+    r.surface.take_app_actions();
+    r.send(0x9700, 127);
+    assert_ne!(seq(&r), was);
+    assert!(matches!(r.surface.take_app_actions()[..], [AppAction::Pad { kind: PadKind::Stem, down: true, .. }]));
+    r.send(0x9700, 0);
+    assert_eq!(r.user.from_mapping(0x9700), None);
+    // Its MIDI IN cleared: the added function alone.
+    r.user.moved.insert(0x9700, Moved::default());
+    r.s.set_user(r.user.clone());
+    let was = seq(&r);
+    r.surface.take_app_actions();
+    r.send(0x9700, 127);
+    assert_eq!((seq(&r), r.surface.take_app_actions().len()), (was, 1));
 }
 
 /// Knobs, faders in two halves, encoders and buttons without any mapping.
@@ -197,8 +235,14 @@ fn a_file_from_rekordbox() {
     let rows: Vec<_> = got.setting.rows.iter().map(|r| (r.function.as_str(), r.deck, r.input, r.output)).collect();
     assert_eq!(rows, [("ActivePartVocal", 1, Some(0x9720), Some(0x9720)), ("ActivePartVocal", 2, Some(0x9820), Some(0x9820))]);
     assert_eq!(got.unknown, ["NoSuchThing"]);
-    assert_eq!(got.setting.to_mapping(0x904E), None, "Slip was taken off");
-    assert_eq!(got.setting.to_mapping(0x900B), Some(0x900B), "PLAY is as it was");
+    assert_eq!(got.setting.to_mapping(0x904E), [0; 0], "Slip was taken off");
+    assert_eq!(got.setting.to_mapping(0x900B), [0x900B], "PLAY is as it was");
+    assert_eq!(got.setting.to_mapping(0x9720), [0; 0], "the slicer pad has another function");
+    // A function added to a button that keeps its own: both, as in rekordbox.
+    let both = format!("{FACTORY}Quantize,Quantize,Button,900B,0,1,,,,,,,,,\r\n");
+    let got = rbcsv::read(&both, Some(FACTORY), &known).unwrap();
+    assert_eq!(got.setting.rows.iter().map(|r| r.input).collect::<Vec<_>>(), [Some(0x900B), Some(0x910B)]);
+    assert!(got.setting.moved.is_empty());
     // Without the factory file: every function known, by its own name.
     let all = rbcsv::read(FACTORY, None, &known).unwrap();
     let names: BTreeSet<_> = all.setting.rows.iter().map(|r| r.function.as_str()).collect();
@@ -214,7 +258,7 @@ fn a_file_of_our_own_comes_back_the_same() {
     r.user.rows[0].comment = Some("mine, all mine".into());
     r.user.rows.push(Row { function: "PAD3+Shift".into(), deck: 2, kind: Some(Kind::Button), comment: Some("x".into()), ..Default::default() });
     r.user.rows[1].comment = Some("y".into());
-    r.user.shift(0x900B, 0x9001, &r.known);
+    r.user.shift(0x900B, 0x9001);
     r.user.moved.insert(0x900C, Moved { input: None, deleted: true });
     let text = rbcsv::write("DDJ-RB", &r.user);
     let back = rbcsv::read(&text, Some(FACTORY), &r.known).unwrap().setting;
