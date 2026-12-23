@@ -686,7 +686,7 @@ impl App {
         let status = stems::status();
         card(ui, "Stemd", |ui| {
             note(ui, "Tracks are separated by Stemd, a separate free program. rekordcraft runs it in the background, for this computer only.");
-            note(ui, "Stemd downloads its models itself. Their authors allow research (speed) or non-commercial use (sound quality) only.");
+            note(ui, "Stemd downloads its models itself. They have licences of their own, named with each model.");
             let text = match (&status, &program) {
                 (Status::Running { preset, own: false }, _) => format!("Using the Stemd that is open ({preset}); the analysis process is chosen there"),
                 (Status::Running { preset, .. }, _) => format!("Running ({preset})"),
@@ -723,9 +723,11 @@ impl App {
             radio(ui, &mut s.four, true, "4 Stems(VOCAL, INST, BASS, DRUMS)");
         });
         card(ui, "STEMS Analysis Process", |ui| {
-            radio(ui, &mut s.quality, true, "Prioritize sound quality");
-            note(ui, "Slower; downloads another model (251 MB) once.");
-            radio(ui, &mut s.quality, false, "Prioritize speed");
+            for (m, name) in stems::Model::ALL.into_iter().zip(["Prioritize speed (Fast)", "Balanced", "Prioritize sound quality (Quality)"]) {
+                radio(ui, &mut s.model, m, name);
+                let there = if m.there() { "downloaded".into() } else { format!("{} MB to download", m.size() / 1_000_000) };
+                note(ui, &format!("{} The model is {}; {there}.", m.about(), m.licence()));
+            }
         });
         card(ui, "ACTIVE STEM Setting", |ui| {
             radio(ui, &mut s.solo, false, "MUTE");

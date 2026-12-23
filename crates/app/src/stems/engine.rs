@@ -1,11 +1,12 @@
 //! Getting Stemd for STEMS, as rekordbox gets its STEMS Engine: switching the function on
-//! without it asks to download it; No switches the function off again.
+//! without it asks to download it; No switches the function off again. Choosing a model Stemd does
+//! not have yet asks too, and No goes back to the one before.
 //!
 //! One known Stemd release is downloaded from its GitHub page, checked against the checksum
 //! below and unpacked into rekordcraft's own data folder; nothing is installed in the system.
 //! Its first start then downloads the separation model.
 
-use super::{ensure, find, lock, status, Config, Status, HOME_PAGE};
+use super::{ensure, find, lock, status, Config, Model, Status, HOME_PAGE};
 use crate::update::{command, download, run, sha256_file};
 use crate::StemsSettings;
 use eframe::egui;
@@ -13,7 +14,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 
+const DOWNLOADING: &str = "Downloading STEMS Engine";
+
 /// A download: its address, size and SHA-256.
+#[derive(Clone, Copy)]
 struct Package {
     url: &'static str,
     size: u64,
@@ -37,9 +41,29 @@ const PACKAGE: Option<Package> = if cfg!(all(target_os = "macos", target_arch = 
     None
 };
 
-/// What Stemd downloads for a model at its first start, in bytes.
-fn model_size(config: &Config) -> u64 {
-    if config.quality { 251_000_000 } else { 168_000_000 }
+/// What has to be downloaded.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+struct Missing {
+    program: bool,
+    model: Option<Model>,
+}
+
+impl Missing {
+    fn of(config: &Config) -> Missing {
+        // An open Stemd is used as it is.
+        if super::health(super::USER_PORT, super::LOADING).is_some() {
+            return Missing::default();
+        }
+        Missing { program: find(config).is_none(), model: (!config.model.there()).then_some(config.model) }
+    }
+
+    fn any(self) -> bool {
+        self != Missing::default()
+    }
+
+    fn bytes(self) -> u64 {
+        PACKAGE.filter(|_| self.program).map_or(0, |p| p.size) + self.model.map_or(0, Model::size)
+    }
 }
 
 /// Where rekordcraft keeps the Stemd it downloaded.
@@ -55,9 +79,9 @@ pub(super) fn own_program() -> PathBuf {
 #[derive(Clone, PartialEq, Debug)]
 enum State {
     Hidden,
-    Ask,
-    /// What is being done, and how much of all bytes is there.
-    Working(&'static str, u64),
+    Ask(Missing),
+    /// What is being done, how many bytes are there, and of how many.
+    Working(&'static str, u64, u64),
     Failed(String),
     Done,
 }
@@ -66,76 +90,111 @@ enum State {
 pub struct Setup {
     state: Arc<Mutex<State>>,
     cancel: Arc<AtomicBool>,
-    /// The program setting last looked at while STEMS was on; `None` while it is off.
-    seen: Option<Option<PathBuf>>,
+    /// What was last looked for while STEMS was on; `None` while it is off.
+    seen: Option<Config>,
+    /// The last model that was there, to go back to.
+    before: Option<Model>,
 }
 
 impl Default for Setup {
     fn default() -> Self {
-        Setup { state: Arc::new(Mutex::new(State::Hidden)), cancel: Default::default(), seen: None }
+        Setup { state: Arc::new(Mutex::new(State::Hidden)), cancel: Default::default(), seen: None, before: None }
     }
 }
 
 impl Setup {
-    /// Look for Stemd when STEMS is switched on (or another program is chosen); without one,
-    /// ask. `there`: whether it is found.
-    fn look(&mut self, s: &StemsSettings, there: impl Fn() -> bool) {
+    /// Whether the decks may use Stemd: nothing is downloaded before the user agreed.
+    pub fn ready(&self, s: &StemsSettings) -> bool {
+        s.enabled && self.seen.as_ref() == Some(&s.config()) && *lock(&self.state) == State::Hidden
+    }
+
+    /// Look for Stemd and the model when STEMS is switched on or one of them is changed, and
+    /// ask when something is missing.
+    fn look(&mut self, s: &StemsSettings, missing: impl Fn(&Config) -> Missing) {
         if !s.enabled {
-            self.seen = None;
+            (self.seen, self.before) = (None, None);
             return;
         }
-        if self.seen.as_ref() != Some(&s.program) {
-            self.seen = Some(s.program.clone());
-            if !there() {
-                *lock(&self.state) = State::Ask;
-            }
+        let config = s.config();
+        if self.seen.as_ref() == Some(&config) {
+            return;
+        }
+        let m = missing(&config);
+        self.seen = Some(config);
+        // A download for the settings before is of no use now.
+        self.cancel.store(true, Relaxed);
+        self.state = Arc::new(Mutex::new(if m.any() { State::Ask(m) } else { State::Hidden }));
+        if !m.any() {
+            self.before = Some(s.model);
         }
     }
 
-    /// The window, while there is something to ask or show. `true` once Stemd is ready.
-    pub fn show(&mut self, ctx: &egui::Context, s: &mut StemsSettings) -> bool {
-        let config = s.config();
-        self.look(s, || find(&config).is_some() || super::health(super::USER_PORT).is_some());
+    /// No: back to the model before, or STEMS off.
+    fn refuse(&mut self, s: &mut StemsSettings) {
+        self.cancel.store(true, Relaxed);
+        self.state = Arc::new(Mutex::new(State::Hidden));
+        self.seen = None;
+        match self.before {
+            Some(m) if m != s.model => s.model = m,
+            _ => s.enabled = false,
+        }
+    }
+
+    /// The window, while there is something to ask or show.
+    pub fn show(&mut self, ctx: &egui::Context, s: &mut StemsSettings) {
+        self.look(s, Missing::of);
         let state = lock(&self.state).clone();
-        let total = PACKAGE.map_or(0, |p| p.size) + model_size(&config);
         let (mut yes, mut no) = (false, false);
         let mut open = true;
         match &state {
-            State::Hidden => return false,
+            State::Hidden => return,
             State::Done => {
                 *lock(&self.state) = State::Hidden;
-                return true;
+                self.before = Some(s.model);
+                return;
             }
             _ => {}
         }
         egui::Window::new("STEMS Engine").open(&mut open).collapsible(false).resizable(false).default_width(420.0).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
             let small = |ui: &mut egui::Ui, t: &str| ui.label(egui::RichText::new(t).small());
             match &state {
-                State::Ask if PACKAGE.is_none() => {
+                State::Ask(m) if m.program && PACKAGE.is_none() => {
                     ui.label("There is no STEMS Engine for this computer.");
                     ui.add_space(4.0);
                     small(ui, "rekordcraft separates tracks with Stemd, which needs a Mac with Apple silicon, or Windows.");
                     ui.add_space(8.0);
                     no = ui.button("Close").clicked();
                 }
-                State::Ask => {
-                    ui.label(format!("No data for STEMS Engine.\nDo you want to download it?   (File size: {} MB)", total / 1_000_000));
+                State::Ask(m) => {
+                    let what = if m.program { "No data for STEMS Engine." } else { "The STEMS Engine does not have this model yet." };
+                    ui.label(format!("{what}\nDo you want to download it?   (File size: {} MB)", m.bytes() / 1_000_000));
                     ui.add_space(4.0);
-                    small(ui, "The engine is Stemd, a separate free program. It downloads its separation model itself; the model's authors allow research (speed) or non-commercial use (sound quality) only.");
-                    if ui.link(egui::RichText::new(HOME_PAGE).small()).clicked() {
-                        crate::platform::open(HOME_PAGE);
+                    if m.program {
+                        small(ui, "The engine is Stemd, a separate free program:");
+                        if ui.link(egui::RichText::new(HOME_PAGE).small()).clicked() {
+                            crate::platform::open(HOME_PAGE);
+                        }
                     }
+                    let back = self.before.filter(|b| *b != s.model);
+                    if back.is_none() {
+                        // The first time: which model. Another choice is looked for anew.
+                        small(ui, "Its model (this can be changed later in Preferences > Extensions > STEMS):");
+                        for x in Model::ALL {
+                            ui.radio_value(&mut s.model, x, format!("{x:?}, {} MB", x.size() / 1_000_000));
+                        }
+                    }
+                    small(ui, &format!("{} The model is {}.", s.model.about(), s.model.licence()));
                     ui.add_space(4.0);
-                    small(ui, "*Selecting [No] changes the STEMS function to disabled.");
+                    small(ui, &back.map_or("*Selecting [No] changes the STEMS function to disabled.".into(), |b| format!("*Selecting [No] keeps the {b:?} model.")));
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         yes = ui.button("Yes").clicked();
                         no = ui.button("No").clicked();
                     });
                 }
-                State::Working(what, got) => {
+                State::Working(what, got, total) => {
                     ui.label(*what);
-                    let got = (*got).min(total);
+                    let (got, total) = ((*got).min(*total), (*total).max(1));
                     ui.add(egui::ProgressBar::new(got as f32 / total as f32).text(format!("{} / {} MB", got / 1_000_000, total / 1_000_000)));
                     ui.add_space(8.0);
                     no = ui.button("Cancel").clicked();
@@ -154,28 +213,25 @@ impl Setup {
         });
         if yes {
             // The downloaded one is used, not a program chosen by hand that is not there.
-            if find(&config).is_none() {
+            if find(&s.config()).is_none() {
                 s.program = None;
-                self.seen = Some(None);
             }
+            self.seen = Some(s.config());
             self.start(s.config(), ctx.clone());
         } else if no || !open {
-            self.cancel.store(true, Relaxed);
-            *lock(&self.state) = State::Hidden;
-            s.enabled = false;
-            self.seen = None;
+            self.refuse(s);
         }
-        false
     }
 
     fn start(&mut self, config: Config, ctx: egui::Context) {
         // Each attempt has its own state, so a cancelled one can say nothing any more.
-        self.state = Arc::new(Mutex::new(State::Working("Downloading STEMS Engine", 0)));
+        self.state = Arc::new(Mutex::new(State::Working(DOWNLOADING, 0, 0)));
         self.cancel = Arc::new(AtomicBool::new(false));
         let (state, cancel) = (self.state.clone(), self.cancel.clone());
         std::thread::spawn(move || {
+            let total = Missing::of(&config).bytes();
             let say = |what: &'static str, got: u64| {
-                *lock(&state) = State::Working(what, got);
+                *lock(&state) = State::Working(what, got, total);
                 ctx.request_repaint();
             };
             let done = get(&config, &folder(), &say, &|| !cancel.load(Relaxed));
@@ -209,20 +265,19 @@ fn get(config: &Config, folder: &Path, say: &(dyn Fn(&'static str, u64) + Sync),
         install(&p, folder, say, wanted)?;
         before = p.size;
     }
-    const MODEL: &str = "Downloading STEMS Engine";
-    say(MODEL, before);
+    say(DOWNLOADING, before);
     let ready = AtomicBool::new(false);
     std::thread::scope(|scope| {
         // Its messages give the model's per cent.
         scope.spawn(|| {
             while !ready.load(Relaxed) {
                 if let Status::Downloading(p) = status() {
-                    say(MODEL, before + model_size(config) * u64::from(p) / 100);
+                    say(DOWNLOADING, before + config.model.size() * u64::from(p) / 100);
                 }
                 std::thread::sleep(std::time::Duration::from_millis(200));
             }
         });
-        let r = attempts(4, wanted, || ensure(config, wanted));
+        let r = attempts(4, wanted, || ensure(config, true, wanted));
         ready.store(true, Relaxed);
         r.map(|_| ())
     })
@@ -240,7 +295,7 @@ fn install(p: &Package, folder: &Path, say: &(dyn Fn(&'static str, u64) + Sync),
     let done = (|| {
         let file = staging.join("download");
         download(p.url, &file, |got| {
-            say("Downloading STEMS Engine", got.min(p.size));
+            say(DOWNLOADING, got.min(p.size));
             wanted()
         })?;
         if sha256_file(&file).map_err(|e| e.to_string())? != p.sha256 {
@@ -298,28 +353,48 @@ mod tests {
     use super::*;
 
     #[test]
-    fn switching_stems_on_without_stemd_asks_once() {
+    fn a_missing_program_or_model_is_asked_for_before_the_decks_use_it() {
         let mut s = StemsSettings::default();
         let mut setup = Setup::default();
-        let is = |x: &Setup, want: State| assert_eq!(*lock(&x.state), want);
-        setup.look(&s, || false);
-        is(&setup, State::Hidden);
+        let asks = |x: &Setup| matches!(*lock(&x.state), State::Ask(_));
+        let none = |c: &Config| Missing { program: true, model: Some(c.model) };
+        // Fast is there, no other model.
+        let fast = |c: &Config| Missing { program: false, model: Some(c.model).filter(|m| *m != Model::Fast) };
+        setup.look(&s, none);
+        assert!(!asks(&setup) && !setup.ready(&s), "off");
         s.enabled = true;
-        setup.look(&s, || true);
-        is(&setup, State::Hidden);
-        // Another program that is not there; answered, it is not asked again.
-        s.program = Some("/nowhere".into());
-        setup.look(&s, || false);
-        is(&setup, State::Ask);
-        *lock(&setup.state) = State::Hidden;
-        setup.look(&s, || false);
-        is(&setup, State::Hidden);
-        // Off and on again asks again.
-        s.enabled = false;
-        setup.look(&s, || false);
+        assert!(!setup.ready(&s), "not looked for yet");
+        setup.look(&s, none);
+        assert!(asks(&setup) && !setup.ready(&s));
+        // No: off again, and asked the next time.
+        setup.refuse(&mut s);
+        assert!(!s.enabled && !asks(&setup));
+        setup.look(&s, none);
         s.enabled = true;
-        setup.look(&s, || false);
-        is(&setup, State::Ask);
+        setup.look(&s, none);
+        assert!(asks(&setup));
+        setup.refuse(&mut s);
+        setup.look(&s, none);
+
+        s.enabled = true;
+        setup.look(&s, fast);
+        assert!(setup.ready(&s));
+        s.model = Model::Balanced;
+        assert!(!setup.ready(&s), "not before it was looked for");
+        setup.look(&s, fast);
+        assert_eq!(*lock(&setup.state), State::Ask(Missing { program: false, model: Some(Model::Balanced) }));
+        // No: the model before, STEMS stays on.
+        setup.refuse(&mut s);
+        setup.look(&s, fast);
+        assert!(s.enabled && s.model == Model::Fast && setup.ready(&s));
+    }
+
+    #[test]
+    fn the_size_counts_what_is_missing() {
+        let model = Some(Model::Quality);
+        assert_eq!(Missing { program: false, model }.bytes(), 250_585_752);
+        assert_eq!(Missing { program: true, model }.bytes(), 250_585_752 + PACKAGE.map_or(0, |p| p.size));
+        assert!(!Missing::default().any());
     }
 
     #[test]
@@ -354,9 +429,10 @@ mod tests {
     fn live_install() {
         let config = Config::default();
         assert!(super::super::find(&config).is_none(), "run with an empty HOME");
-        let last = Mutex::new(("", 0));
-        get(&config, &folder(), &|w, n| *lock(&last) = (w, n), &|| true).unwrap();
-        println!("{:?} {:?} {:?}", lock(&last), find(&config), status());
+        let steps = Mutex::new(Vec::new());
+        get(&config, &folder(), &|_, n| lock(&steps).push(n / 1_000_000), &|| true).unwrap();
+        lock(&steps).dedup();
+        println!("{:?} {:?} {:?}", lock(&steps), find(&config), status());
         assert_eq!(find(&config), Some(own_program()));
         super::super::shutdown();
     }

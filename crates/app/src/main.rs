@@ -571,8 +571,8 @@ pub struct StemsSettings {
     pub enabled: bool,
     /// STEMS mode: four parts (VOCAL, INST, BASS, DRUMS) or three (the bass with INST).
     pub four: bool,
-    /// STEMS Analysis Process: sound quality before speed.
-    pub quality: bool,
+    /// STEMS Analysis Process: which of Stemd's models separates.
+    pub model: stems::Model,
     /// ACTIVE STEM Setting: SOLO (all parts or one) instead of MUTE.
     pub solo: bool,
     /// Reset the MUTE/SOLO state while loading.
@@ -583,13 +583,13 @@ pub struct StemsSettings {
 
 impl Default for StemsSettings {
     fn default() -> Self {
-        StemsSettings { enabled: false, four: true, quality: false, solo: false, reset: true, program: None }
+        StemsSettings { enabled: false, four: true, model: Default::default(), solo: false, reset: true, program: None }
     }
 }
 
 impl StemsSettings {
     pub fn config(&self) -> stems::Config {
-        stems::Config { path: self.program.clone(), quality: self.quality }
+        stems::Config { path: self.program.clone(), model: self.model }
     }
 }
 

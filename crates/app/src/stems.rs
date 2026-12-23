@@ -28,14 +28,69 @@ const MODEL_RATE: u32 = 44_100;
 const USER_PORT: u16 = 8420;
 /// The longest track separated, in minutes: 12 bytes a frame are kept here, more in Stemd.
 const MAX_MINUTES: u32 = 15;
+/// How long a running Stemd may take to answer, and one that may still be loading.
+const BUSY: Duration = Duration::from_secs(3);
+const LOADING: Duration = Duration::from_millis(300);
+
+/// Stemd's separation models, by its own names for them. The user chooses.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug, serde::Serialize, serde::Deserialize)]
+pub enum Model {
+    #[default]
+    Fast,
+    Balanced,
+    Quality,
+}
+
+impl Model {
+    pub const ALL: [Model; 3] = [Model::Fast, Model::Balanced, Model::Quality];
+
+    /// The name Stemd takes, also its file's.
+    fn file(self) -> &'static str {
+        match self {
+            Model::Fast => "htdemucs",
+            Model::Balanced => "htdemucs_ft",
+            Model::Quality => "stemd_roformer",
+        }
+    }
+
+    /// The download, in bytes.
+    pub fn size(self) -> u64 {
+        match self {
+            Model::Fast => 168_005_865,
+            Model::Balanced => 672_024_519,
+            Model::Quality => 250_585_752,
+        }
+    }
+
+    pub fn licence(self) -> &'static str {
+        match self {
+            Model::Fast | Model::Balanced => "for scientific purposes only",
+            Model::Quality => "for non-commercial use only (CC BY-NC-SA)",
+        }
+    }
+
+    /// By Stemd's own measurements.
+    pub fn about(self) -> &'static str {
+        match self {
+            Model::Fast => "The quickest: a 6-minute track in about 20 s on an M1 Pro.",
+            Model::Balanced => "A little cleaner: a 6-minute track in about 50 s on an M1 Pro.",
+            Model::Quality => "The cleanest vocals, drums and instruments: a 6-minute track in about 110 s on an M1 Pro.",
+        }
+    }
+
+    /// Whether Stemd has it already.
+    pub fn there(self) -> bool {
+        let dir = dirs::data_local_dir().map(|d| d.join(if cfg!(windows) { r"stemd\data\models" } else { "stemd/models" }));
+        dir.is_some_and(|d| d.join(format!("{}.safetensors", self.file())).is_file())
+    }
+}
 
 /// How Stemd is to be found and run.
 #[derive(Clone, PartialEq, Default, Debug)]
 pub struct Config {
     /// The program chosen by hand; `None` looks in the usual places.
     pub path: Option<PathBuf>,
-    /// Stemd's best model instead of its fastest.
-    pub quality: bool,
+    pub model: Model,
 }
 
 /// What the Preferences page shows.
@@ -137,8 +192,10 @@ fn download_percent(line: &str) -> Option<u8> {
     before.rsplit(|c: char| !c.is_ascii_digit()).next()?.parse().ok().filter(|p| *p <= 100)
 }
 
-fn health(port: u16) -> Option<Value> {
-    let (code, body) = request(port, "GET", "/v2/health", Body::Empty).ok()?;
+/// Whether a Stemd answers. One that is still loading its model takes the connection and says
+/// nothing, so the wait is short.
+fn health(port: u16, wait: Duration) -> Option<Value> {
+    let (code, body) = request_within(port, "GET", "/v2/health", Body::Empty, wait).ok()?;
     let v: Value = serde_json::from_slice(&body).ok()?;
     (code == 200 && v["model_id"].is_string()).then_some(v)
 }
@@ -148,20 +205,24 @@ fn running(v: &Value, own: bool) {
     *lock(&STATUS) = Status::Running { preset, own };
 }
 
-/// The port of a Stemd that answers, started if need be. `wanted` ends the wait.
-fn ensure(config: &Config, wanted: &dyn Fn() -> bool) -> Result<u16, String> {
+/// The port of a Stemd that answers, started if need be. `wanted` ends the wait; `download`:
+/// the user agreed to download a missing model.
+fn ensure(config: &Config, download: bool, wanted: &dyn Fn() -> bool) -> Result<u16, String> {
     let mut server = lock(&SERVER);
     if let Some(s) = server.as_ref().filter(|s| !s.own || s.config == *config) {
-        if let Some(v) = health(s.port) {
+        if let Some(v) = health(s.port, BUSY) {
             running(&v, s.own);
             return Ok(s.port);
         }
     }
     *server = None;
-    if let Some(v) = health(USER_PORT) {
+    if let Some(v) = health(USER_PORT, BUSY) {
         running(&v, false);
         *server = Some(Server { port: USER_PORT, own: false, config: config.clone() });
         return Ok(USER_PORT);
+    }
+    if !download && !config.model.there() {
+        return Err("Stemd's model is not downloaded".into());
     }
     let port = start(config, wanted).inspect_err(|e| {
         shutdown();
@@ -179,7 +240,7 @@ fn start(config: &Config, wanted: &dyn Fn() -> bool) -> Result<u16, String> {
     let mut args: Vec<String> = ["--headless", "--no-mdns", "--max-sessions", "8"].map(String::from).to_vec();
     args.extend(["--bind".into(), format!("127.0.0.1:{port}")]);
     args.extend(["--max-track-minutes".into(), MAX_MINUTES.to_string()]);
-    args.extend(["--demucs-model".into(), if config.quality { "stemd_roformer" } else { "htdemucs" }.into()]);
+    args.extend(["--demucs-model".into(), config.model.file().into()]);
     // Its own cache: the user's Stemd may be opened beside this one.
     if let Some(d) = dirs::cache_dir() {
         args.extend(["--cache-dir".into(), d.join("rekordcraft").join("stems").to_string_lossy().into_owned()]);
@@ -203,7 +264,7 @@ fn start(config: &Config, wanted: &dyn Fn() -> bool) -> Result<u16, String> {
     drop(tx);
     let (mut last, mut heard) = (String::new(), Instant::now());
     loop {
-        if let Some(v) = health(port) {
+        if let Some(v) = health(port, LOADING) {
             running(&v, true);
             return Ok(port);
         }
@@ -243,8 +304,12 @@ enum Body<'a> {
 
 /// One request. HTTP/1.0: the answer ends with the connection, so there are no chunks to undo.
 fn request(port: u16, method: &str, path: &str, body: Body) -> std::io::Result<(u16, Vec<u8>)> {
+    request_within(port, method, path, body, Duration::from_secs(60))
+}
+
+fn request_within(port: u16, method: &str, path: &str, body: Body, wait: Duration) -> std::io::Result<(u16, Vec<u8>)> {
     let mut s = TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], port)), Duration::from_millis(500))?;
-    s.set_read_timeout(Some(Duration::from_secs(60)))?;
+    s.set_read_timeout(Some(wait))?;
     s.set_write_timeout(Some(Duration::from_secs(60)))?;
     let (len, kind) = match &body {
         Body::Empty => (0, ""),
@@ -316,7 +381,7 @@ impl Track {
                 if samples.len() / 2 > (MAX_MINUTES * 60 * rate) as usize {
                     return Err(format!("Tracks longer than {MAX_MINUTES} minutes are not separated"));
                 }
-                let port = ensure(&config, &|| Arc::strong_count(&stems) > 1)?;
+                let port = ensure(&config, false, &|| Arc::strong_count(&stems) > 1)?;
                 separate(port, samples, rate, &stems, &|| ctx.request_repaint())
             };
             if let Err(e) = run() {
@@ -519,6 +584,15 @@ mod tests {
     }
 
     #[test]
+    fn a_stemd_still_loading_does_not_hold_up_the_check() {
+        // Takes connections and never answers.
+        let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+        let t = Instant::now();
+        assert!(health(silent.local_addr().unwrap().port(), LOADING).is_none());
+        assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+    }
+
+    #[test]
     fn resampling_keeps_a_tone_and_its_place() {
         let tone = |rate: f64, n: usize| -> Vec<f32> { (0..n).flat_map(|i| { let v = (i as f64 / rate * 1_000.0 * std::f64::consts::TAU).sin() as f32; [v, -v] }).collect() };
         for (a, b) in [(48_000.0, 44_100.0), (44_100.0, 48_000.0), (96_000.0, 44_100.0), (44_100.0, 96_000.0)] {
@@ -604,7 +678,7 @@ mod tests {
     #[test]
     #[ignore = "needs Stemd"]
     fn live() {
-        let config = Config { path: Some(std::env::var_os("STEMD").unwrap().into()), quality: false };
+        let config = Config { path: Some(std::env::var_os("STEMD").unwrap().into()), model: Model::Fast };
         let raw = std::fs::read(std::env::var_os("STEMD_TRACK").unwrap()).unwrap();
         let pcm: Vec<f32> = raw.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
         for (rate, four) in [(MODEL_RATE, true), (48_000, false)] {

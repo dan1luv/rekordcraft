@@ -51,7 +51,7 @@ impl App {
     /// STEMS: have deck `i`'s track separated, while the function is on.
     pub(super) fn stems_tick(&mut self, i: usize) {
         let s = &self.prefs.settings.stems;
-        let track = self.perf.decks[i].player.wave.as_ref().filter(|_| s.enabled && self.perf.decks[i].player.is_ready()).map(|w| (w.samples.clone(), w.rate));
+        let track = self.perf.decks[i].player.wave.as_ref().filter(|_| self.stems_setup.ready(s) && self.perf.decks[i].player.is_ready()).map(|w| (w.samples.clone(), w.rate));
         let Some((samples, rate)) = track else {
             if self.perf.decks[i].stems.take().is_some() {
                 self.perf.decks[i].player.set_stems(None);
@@ -72,15 +72,9 @@ impl App {
         }
     }
 
-    /// The question and the progress of getting the STEMS Engine; then the decks try again.
+    /// The question and the progress of getting the STEMS Engine.
     pub(crate) fn stems_window(&mut self, ctx: &egui::Context) {
-        if self.stems_setup.show(ctx, &mut self.prefs.settings.stems) {
-            for d in &mut self.perf.decks {
-                if d.stems.as_ref().is_some_and(|t| t.error().is_some()) {
-                    d.stems = None;
-                }
-            }
-        }
+        self.stems_setup.show(ctx, &mut self.prefs.settings.stems);
     }
 
     /// The buttons: at the inner end of the left-hand decks' row, mirrored on the right.
@@ -102,7 +96,7 @@ impl App {
         let x0 = if left { row.right() - (5.4 + wide) * u } else { row.left() + 36.5 * u };
         p.text(Pos2::new(x0 - LABEL * u, y), egui::Align2::CENTER_CENTER, if solo { "SOLO" } else { "MUTE" }, font.clone(), LABEL_COLOR);
         // How far the separation is, on the label's outer side.
-        let note = if !loaded {
+        let note = if !loaded || d.stems.is_none() {
             String::new()
         } else if let Some(why) = &error {
             // The whole of it is in the buttons' hint.
@@ -118,7 +112,7 @@ impl App {
         };
         let (at, align) = if left { (x0 - (LABEL + 16.0) * u, egui::Align2::RIGHT_CENTER) } else { (x0 + (wide + 6.0) * u, egui::Align2::LEFT_CENTER) };
         p.text(Pos2::new(at, y), align, note, font.clone(), LABEL_COLOR);
-        if loaded && error.is_none() && done < 1.0 {
+        if loaded && d.stems.is_some() && error.is_none() && done < 1.0 {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
         }
         let c = d.c();
