@@ -84,7 +84,9 @@ impl App {
         let mut actions: Vec<DevAction> = Vec::new();
         // Library ids of the device's tracks (by their source file), to load and drag them.
         let lib_ids: std::collections::HashMap<PathBuf, u32> = self.lib.tracks.iter().map(|t| (t.path.clone(), t.id)).collect();
-        let cols: Vec<Col> = self.prefs.columns.clone();
+        // All Tracks has no order of its own, so no "#", as in rekordbox.
+        let numbered = self.device_cache(&root).node != DevNode::All;
+        let cols: Vec<Col> = self.prefs.columns.iter().copied().filter(|c| numbered || *c != Col::Index).collect();
         let (mut bar, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 26.0), Sense::hover());
         let search_width = (bar.width() * 0.25).clamp(110.0, 212.0);
         let mut field = ui.new_child(egui::UiBuilder::new().id_salt(("usb-search", &root))
