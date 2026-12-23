@@ -177,9 +177,9 @@ One Shot.
 
 ## 6. PERFORMANCE: прочие панели
 
-- **[нет] STEMS** (стр. 207–209): ACTIVE STEM (MUTE / SOLO), STEM ISO, STEM FX,
-  кнопка STEM под фейдером, ряд «MUTE DRUMS VOCAL INST» под обзором трека.
-  Нужно разделение на стемы.
+- **[частично] STEMS** (стр. 207–209): есть ACTIVE STEM (MUTE / SOLO, 3 или 4 части) под
+  обзором трека, разделяет отдельная программа Stemd. Нет STEM ISO, STEM FX, кнопки STEM
+  под фейдером, режима пэдов и волны только звучащих частей (STEM Waveform Display).
 - **[нет] GROOVE CIRCUIT** (стр. 138, 210–215).
 - **[нет] Микрофон** (стр. 169–171): MIC ON, LOW MID HI, эффект, TALK OVER,
   FEEDBACK REDUCER. Строка микрофона на стр. 122.
@@ -399,7 +399,8 @@ Controller (MIDI/HID), Keyboard (только просмотр), Advanced.
   - Browse: Display speed, Drop-down menu по удержанию, Library Protection, Edit Library;
   - Playback time setting (1–60 с);
   - Others: Export Loop As Wav (частота), стриминги.
-- **Extensions:** STEMS, GROOVE CIRCUIT, Video, Lighting.
+- **Extensions:** STEMS есть, кроме «ACTIVE STEM/STEM ISO/STEM FX Layout» и «STEM Waveform
+  Display»; нет GROOVE CIRCUIT, Video, Lighting.
 
 ## 10. Меню (стр. 245–250)
 

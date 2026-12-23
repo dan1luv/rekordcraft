@@ -6,7 +6,7 @@ use eframe::egui::{self, Color32, RichText, Sense};
 
 use crate::{audio, sidebar::Section, App};
 
-const CATS: [&str; 7] = ["View", "Audio", "Analysis", "DJ System", "Controller", "Keyboard", "Advanced"];
+const CATS: [&str; 8] = ["View", "Audio", "Analysis", "DJ System", "Controller", "Keyboard", "Advanced", "Extensions"];
 
 fn tabs_of(cat: usize) -> &'static [&'static str] {
     match cat {
@@ -16,7 +16,8 @@ fn tabs_of(cat: usize) -> &'static [&'static str] {
         3 => &["General", "Category", "Sort", "Column", "My Settings", "Device", "Other"],
         4 => &["MIDI / HID"],
         5 => &[],
-        _ => &["Database", "Browse", "Recordings", "Other"],
+        6 => &["Database", "Browse", "Recordings", "Other"],
+        _ => &["STEMS"],
     }
 }
 
@@ -199,7 +200,9 @@ impl App {
         ctx.show_viewport_immediate(id, builder, |ctx, _class| {
             let assigning_key = egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::BLACK)).show(ctx, |ui| {
                 let h = ui.available_height();
-                self.prefs_body(ui, h)
+                let assigning_key = self.prefs_body(ui, h);
+                self.stems_window(&ui.ctx().clone());
+                assigning_key
             }).inner;
             if preferences_close_requested(ctx, assigning_key) {
                 open = false;
@@ -311,7 +314,8 @@ impl App {
             (3, t) => self.page_dj_system(ui, t),
             (4, _) => self.page_controllers(ui),
             (5, _) => self.page_keyboard(ui),
-            (_, t) => self.page_advanced(ui, t),
+            (6, t) => self.page_advanced(ui, t),
+            _ => self.page_stems(ui),
         }
     }
 
@@ -662,6 +666,77 @@ impl App {
             }
             toggle(ui, &mut s.comment, "Add a comment to CUE");
         });
+    }
+
+    /// Extensions › STEMS, as rekordbox's page, with Stemd in the place of its own model.
+    fn page_stems(&mut self, ui: &mut egui::Ui) {
+        use crate::stems::{self, Status};
+        let s = &mut self.prefs.settings.stems;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let was = s.enabled;
+            toggle(ui, &mut s.enabled, "Enable the STEMS Function");
+            if was && !s.enabled {
+                // Its models take a gigabyte of memory.
+                std::thread::spawn(stems::shutdown);
+            }
+        });
+        ui.add_space(4.0);
+        let program = stems::find(&s.config());
+        let status = stems::status();
+        card(ui, "Stemd", |ui| {
+            note(ui, "Tracks are separated by Stemd, a separate free program. rekordcraft runs it in the background, for this computer only.");
+            note(ui, "Stemd downloads its models itself. They have licences of their own, named with each model.");
+            let text = match (&status, &program) {
+                (Status::Running { preset, own: false }, _) => format!("Using the Stemd that is open ({preset}); the analysis process is chosen there"),
+                (Status::Running { preset, .. }, _) => format!("Running ({preset})"),
+                (Status::Downloading(p), _) => format!("Downloading the model: {p}%"),
+                (Status::Starting, _) => "Starting…".into(),
+                (_, None) => "Not installed".into(),
+                (Status::Failed(e), _) => e.clone(),
+                (Status::Idle, Some(_)) => "Installed".into(),
+            };
+            ui.horizontal(|ui| {
+                ui.add_space(30.0);
+                ui.label(RichText::new(text).size(13.0).strong().color(Color32::WHITE));
+            });
+            ui.horizontal(|ui| {
+                ui.add_space(30.0);
+                if ui.button("About Stemd…").on_hover_text(stems::HOME_PAGE).clicked() {
+                    crate::platform::open(stems::HOME_PAGE);
+                }
+                if ui.button("Choose the program…").clicked() {
+                    if let Some(p) = rfd::FileDialog::new().pick_file() {
+                        s.program = Some(p);
+                    }
+                }
+                if s.program.is_some() && ui.button("Use the usual place").clicked() {
+                    s.program = None;
+                }
+            });
+            if let Some(p) = &s.program {
+                note(ui, &p.display().to_string());
+            }
+        });
+        card(ui, "STEMS mode", |ui| {
+            radio(ui, &mut s.four, false, "3 Stems(VOCAL, INST, DRUMS)");
+            radio(ui, &mut s.four, true, "4 Stems(VOCAL, INST, BASS, DRUMS)");
+        });
+        card(ui, "STEMS Analysis Process", |ui| {
+            for (m, name) in stems::Model::ALL.into_iter().zip(["Prioritize speed (Fast)", "Balanced", "Prioritize sound quality (Quality)"]) {
+                radio(ui, &mut s.model, m, name);
+                let there = if m.there() { "downloaded".into() } else { format!("{} MB to download", m.size() / 1_000_000) };
+                note(ui, &format!("{} The model is {}; {there}.", m.about(), m.licence()));
+            }
+        });
+        card(ui, "ACTIVE STEM Setting", |ui| {
+            radio(ui, &mut s.solo, false, "MUTE");
+            radio(ui, &mut s.solo, true, "SOLO");
+            toggle(ui, &mut s.reset, "Reset the MUTE/SOLO state while loading");
+        });
+        if matches!(status, Status::Starting | Status::Downloading(_)) {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+        }
     }
 
     fn page_dj_system(&mut self, ui: &mut egui::Ui, tab: usize) {
@@ -1024,6 +1099,7 @@ impl App {
                 s.auto_import_history = false;
             }
             (5, _) => s.export_keys = Default::default(),
+            (7, _) => s.stems = crate::StemsSettings { enabled: s.stems.enabled, program: s.stems.program.take(), ..d.stems },
             (6, 2) => s.recordings_folder = None,
             (6, _) => {
                 s.color_names = d.color_names;
@@ -1072,6 +1148,16 @@ fn draw_cat_icon(p: &egui::Painter, c: egui::Pos2, k: usize, col: Color32) {
         5 => {
             p.rect_stroke(egui::Rect::from_center_size(c, egui::vec2(12.0, 12.0)), 2.0, st, egui::StrokeKind::Inside);
             p.text(c, egui::Align2::CENTER_CENTER, "A", egui::FontId::proportional(9.0), col);
+        }
+        // Extensions: two gears.
+        7 => {
+            for (o, r) in [(egui::vec2(-3.0, 2.5), 3.0), (egui::vec2(4.0, -3.0), 2.2)] {
+                p.circle_stroke(c + o, r, st);
+                for k in 0..6 {
+                    let d = egui::Vec2::angled(k as f32 * std::f32::consts::TAU / 6.0);
+                    p.line_segment([c + o + d * r, c + o + d * (r + 1.8)], st);
+                }
+            }
         }
         // Advanced: three lines.
         _ => {
