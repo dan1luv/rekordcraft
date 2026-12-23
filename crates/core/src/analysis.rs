@@ -328,8 +328,16 @@ impl Analysis {
     }
 
     /// Bar and beat at `time_ms`, counted from the first downbeat as bar 1 (`(1, 1)` there).
+    /// Before the first beat the grid is carried on backwards at its tempo.
     pub fn bar_beat_at(&self, time_ms: f64) -> Option<(i64, u16)> {
         let i = self.beats.partition_point(|b| f64::from(b.time_ms) <= time_ms + 0.5);
+        if i == 0 {
+            let first = self.beats.first().filter(|b| b.tempo > 0)?;
+            let first_down = self.beats.iter().position(|b| b.number == 1)? as i64;
+            let before = ((f64::from(first.time_ms) - time_ms - 0.5) * f64::from(first.tempo) / 6_000_000.0).ceil() as i64;
+            let from_down = -before - first_down;
+            return Some((from_down.div_euclid(4) + 1, from_down.rem_euclid(4) as u16 + 1));
+        }
         let b = self.beats.get(i.checked_sub(1)?)?;
         let first_down = self.beats.iter().position(|b| b.number == 1)? as i64;
         let idx = i as i64 - 1;
