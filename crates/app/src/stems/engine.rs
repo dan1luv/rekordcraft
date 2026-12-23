@@ -188,6 +188,19 @@ impl Setup {
     }
 }
 
+/// Try up to `n` times while it is wanted: Stemd stops when the connection breaks during its
+/// download, and starts the model over.
+fn attempts<T>(n: usize, wanted: &dyn Fn() -> bool, f: impl Fn() -> Result<T, String>) -> Result<T, String> {
+    let mut r = f();
+    for _ in 1..n {
+        if r.is_ok() || !wanted() {
+            break;
+        }
+        r = f();
+    }
+    r
+}
+
 /// Download Stemd into `folder` if there is none, and have it download its model.
 fn get(config: &Config, folder: &Path, say: &(dyn Fn(&'static str, u64) + Sync), wanted: &(dyn Fn() -> bool + Sync)) -> Result<(), String> {
     let mut before = 0;
@@ -209,7 +222,7 @@ fn get(config: &Config, folder: &Path, say: &(dyn Fn(&'static str, u64) + Sync),
                 std::thread::sleep(std::time::Duration::from_millis(200));
             }
         });
-        let r = ensure(config, wanted);
+        let r = attempts(4, wanted, || ensure(config, wanted));
         ready.store(true, Relaxed);
         r.map(|_| ())
     })
@@ -317,6 +330,22 @@ mod tests {
         std::fs::create_dir_all(dir.path().join(".stemd-1/out")).unwrap();
         assert!(install(&p, &folder, &|_, _| (), &|| true).is_err());
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_broken_connection_is_tried_again() {
+        let left = std::cell::Cell::new(3);
+        let f = || {
+            left.set(left.get() - 1);
+            if left.get() == 0 { Ok(()) } else { Err("broken".to_string()) }
+        };
+        assert_eq!(attempts(4, &|| true, f), Ok(()));
+        left.set(9);
+        assert!(attempts(4, &|| true, f).is_err());
+        assert_eq!(left.get(), 5);
+        left.set(9);
+        assert!(attempts(4, &|| false, f).is_err());
+        assert_eq!(left.get(), 8, "not again once cancelled");
     }
 
     /// The real download, about 220 MB, into this HOME's data folder.

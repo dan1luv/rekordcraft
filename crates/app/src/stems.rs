@@ -213,7 +213,8 @@ fn start(config: &Config, wanted: &dyn Fn() -> bool) -> Result<u16, String> {
                 if let Some(p) = download_percent(&l) {
                     *lock(&STATUS) = Status::Downloading(p);
                 }
-                if !l.is_empty() {
+                // The error itself, not the causes listed after it.
+                if !l.is_empty() && !last.starts_with("Error:") {
                     last = l;
                 }
             }
