@@ -531,7 +531,7 @@ impl App {
         let sources: Vec<PathBuf> =
             p.tracks.iter().filter_map(|path| dev.manifest.tracks.iter().find(|t| &t.device_path == path)).map(|t| t.source.clone()).collect();
         let ids: Vec<u32> = sources.iter().filter_map(|s| self.lib.track_by_path(s)).collect();
-        let id = self.lib.create_node(&format!("{} ({})", p.name, device_name(root)), 0, false);
+        let id = self.lib.new_node(&format!("{} ({})", p.name, device_name(root)), 0, false);
         if let Some(pl) = self.lib.playlist_mut(id) {
             pl.track_ids = ids.clone();
         }

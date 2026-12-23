@@ -492,9 +492,19 @@ impl Library {
         self.next_playlist_id
     }
 
-    /// Create an intelligent playlist under `parent` (0 = root).
+    /// Create a playlist or folder on top of its siblings, where rekordbox puts one the user makes.
+    pub fn new_node(&mut self, name: &str, parent: u32, is_folder: bool) -> u32 {
+        let first = self.playlists.iter().position(|p| p.parent == parent);
+        let id = self.create_node(name, parent, is_folder);
+        if let Some(first) = first {
+            self.playlists[first..].rotate_right(1);
+        }
+        id
+    }
+
+    /// Create an intelligent playlist under `parent` (0 = root), on top as well.
     pub fn create_smart(&mut self, name: &str, parent: u32, rules: crate::smart::Rules) -> u32 {
-        let id = self.create_node(name, parent, false);
+        let id = self.new_node(name, parent, false);
         if let Some(p) = self.playlist_mut(id) {
             p.smart = Some(rules);
         }

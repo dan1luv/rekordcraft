@@ -1329,7 +1329,7 @@ impl App {
         let added = self.lib.import_paths(&new);
         let ids: Vec<u32> = paths.iter().filter_map(|p| self.lib.track_by_path(p)).collect();
         let name = file.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Imported".into());
-        let pid = self.lib.create_playlist(&name);
+        let pid = self.lib.new_node(&name, 0, false);
         if let Some(p) = self.lib.playlist_mut(pid) {
             p.track_ids = ids.clone();
         }

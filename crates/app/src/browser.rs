@@ -1977,7 +1977,7 @@ impl App {
                     View::Playlist(p) => self.lib.playlists.iter().find(|x| x.id == p).map(|x| x.parent).unwrap_or(0),
                     _ => 0,
                 };
-                let id = self.lib.create_node("New Playlist", parent, false);
+                let id = self.lib.new_node("New Playlist", parent, false);
                 if let Some(p) = self.lib.playlist_mut(id) {
                     p.track_ids = sel;
                 }

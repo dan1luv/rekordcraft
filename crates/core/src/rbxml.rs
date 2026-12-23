@@ -414,11 +414,21 @@ impl Library {
             self.delete_node(g);
         }
         // Where rekordbox's order changed, its children take rekordbox's order (the tree shows
-        // children in list order); rekordcraft's own ones there follow them.
+        // children in list order). Of rekordcraft's own ones there, those standing above all that
+        // both already had (just made here) stay on top, the others follow.
         for parent in adopt {
             let slots: Vec<usize> = self.playlists.iter().enumerate().filter(|(_, p)| p.parent == parent).map(|(i, _)| i).collect();
             let mut kids: Vec<crate::library::Playlist> = slots.iter().map(|i| self.playlists[*i].clone()).collect();
-            kids.sort_by_key(|p| p.rekordbox_id.as_ref().and_then(|rb| theirs.playlists.get(rb)).map_or(usize::MAX, |n| n.index));
+            let shared = |p: &crate::library::Playlist| p.rekordbox_id.as_ref().is_some_and(|rb| base.as_ref().is_some_and(|b| b.playlists.contains_key(rb)));
+            let on_top: HashSet<u32> = match kids.iter().position(shared) {
+                Some(n) => kids[..n].iter().filter(|p| p.rekordbox_id.is_none()).map(|p| p.id).collect(),
+                None => HashSet::new(),
+            };
+            kids.sort_by_key(|p| match p.rekordbox_id.as_ref().and_then(|rb| theirs.playlists.get(rb)) {
+                Some(n) => (1, n.index),
+                None if on_top.contains(&p.id) => (0, 0),
+                None => (2, 0),
+            });
             for (slot, p) in slots.into_iter().zip(kids) {
                 self.playlists[slot] = p;
             }
@@ -1017,6 +1027,22 @@ mod tests {
         assert_eq!(top.iter().map(|t| t.0.as_str()).collect::<Vec<_>>(), ["Last", "First renamed", "Made here"]);
         assert!(lib.playlists.iter().all(|p| p.id != folder_id), "gone from rekordbox, gone here");
         assert!(lib.playlists.iter().any(|p| p.id == mine), "rekordcraft's own playlist stays");
+    }
+
+    #[test]
+    fn a_new_playlist_stays_on_top_when_rekordbox_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut lib = Library::open(dir.path()).unwrap();
+        let node = |id: &str| RbNode { id: id.into(), name: id.into(), ..Default::default() };
+        let read = |ids: &[&str]| RbCollection { playlists: ids.iter().map(|i| node(i)).collect(), ..Default::default() };
+        lib.create_node("Older", 0, false);
+        lib.sync_rekordbox(&read(&["a", "b"]));
+        lib.new_node("Newest", 0, false);
+        let names = |lib: &Library| lib.children(0).iter().map(|p| p.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&lib), ["Newest", "a", "b", "Older"]);
+        // Not written to rekordbox yet when a playlist is made there.
+        lib.sync_rekordbox(&read(&["c", "b", "a"]));
+        assert_eq!(names(&lib), ["Newest", "c", "b", "a", "Older"]);
     }
 
     #[test]
