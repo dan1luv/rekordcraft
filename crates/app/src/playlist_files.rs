@@ -62,29 +62,32 @@ impl App {
         match format {
             Format::Txt => utf16(&self.table(&tracks)),
             Format::M3u8 => {
-                let mut out = String::from("#EXTM3U\n");
+                let mut out = String::from("#EXTM3U\r\n");
                 for t in tracks {
-                    out.push_str(&format!("#EXTINF:{},{} - {}\n{}\n", t.duration_s.round() as u32, t.artist, t.display_title(), t.path.display()));
+                    out.push_str(&format!("#EXTINF:{},{} - {}\r\n{}\r\n", t.duration_s as u32, t.artist, t.display_title(), t.path.display()));
                 }
                 out.into_bytes()
             }
         }
     }
 
-    /// The list's columns, the track's place first, separated by tabs.
+    /// The list's columns, the track's place first, separated by tabs; written as rekordbox
+    /// writes its own (compared with a file of rekordbox 7 in Russian). It has no Preview column,
+    /// and an artwork's cell is empty.
     fn table(&self, tracks: &[&Track]) -> String {
-        let cols: Vec<Col> = std::iter::once(Col::Index).chain(self.prefs.columns.iter().copied().filter(|c| *c != Col::Index)).collect();
-        let row = |cells: Vec<String>| cells.iter().map(|c| c.replace(['\t', '\r', '\n'], " ")).collect::<Vec<_>>().join("\t") + "\r\n";
-        let mut out = row(cols.iter().map(|c| c.menu_name().to_owned()).collect());
+        let cols: Vec<Col> = std::iter::once(Col::Index).chain(self.prefs.columns.iter().copied().filter(|c| !matches!(c, Col::Index | Col::Preview))).collect();
+        let row = |cells: Vec<String>| cells.iter().map(|c| c.replace(['\t', '\r', '\n'], " ")).collect::<Vec<_>>().join("\t") + "\n";
+        let mut out = row(cols.iter().map(|c| header(*c).to_owned()).collect());
         for (i, t) in tracks.iter().enumerate() {
             out += &row(cols
                 .iter()
                 .map(|c| match c {
                     Col::Index => (i + 1).to_string(),
                     Col::Rating => format!("{:<5}", "*".repeat(usize::from(t.rating.min(5)))),
-                    // With a point, whatever the list shows: the file is for other programs.
-                    Col::Bpm if t.bpm > 0.0 => format!("{:.2}", t.bpm),
-                    Col::Bpm => String::new(),
+                    Col::Bpm if t.bpm <= 0.0 => String::new(),
+                    Col::DateAdded => t.date_added.clone(),
+                    // The k is a Latin one there too.
+                    Col::Bitrate if t.bitrate > 0 => format!("{} kбит/с", t.bitrate),
                     c => c.text(t, self),
                 })
                 .collect());
@@ -115,6 +118,17 @@ impl App {
             p.track_ids = ids;
         }
         self.save();
+    }
+}
+
+/// A column's name in the text file: in full, where the list shortens it.
+fn header(c: Col) -> &'static str {
+    match c {
+        Col::Artwork => "Обложка",
+        Col::Color => "Цвет",
+        Col::Comment => "Комментарии",
+        Col::MyTag => "Свой тег",
+        c => c.menu_name(),
     }
 }
 
@@ -218,8 +232,8 @@ mod tests {
         let _guard = crate::audio::ENGINE_TEST.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
         let mut app = app(dir.path());
-        app.prefs.columns = vec![Col::Artwork, Col::Title, Col::Index, Col::Bpm, Col::Rating, Col::Time];
-        let a = app.lib.add_track(Track { path: "/m/a.mp3".into(), title: "One\ttab".into(), bpm: 126.0, rating: 3, duration_s: 331.0, ..Default::default() });
+        app.prefs.columns = vec![Col::Preview, Col::Artwork, Col::Title, Col::Index, Col::Comment, Col::Bpm, Col::Rating, Col::Time, Col::DateAdded, Col::Bitrate];
+        let a = app.lib.add_track(Track { path: "/m/a.mp3".into(), title: "One\ttab".into(), bpm: 126.0, rating: 3, duration_s: 331.9, artist: "Someone".into(), date_added: "2026-09-04".into(), bitrate: 320, ..Default::default() });
         let b = app.lib.add_track(Track { path: "/m/b.mp3".into(), title: "Два".into(), ..Default::default() });
         let pid = app.lib.create_playlist("List");
         app.lib.playlist_mut(pid).unwrap().track_ids = vec![b, a];
@@ -227,12 +241,14 @@ mod tests {
         assert_eq!(bytes[..2], [0xff, 0xfe]);
         let units: Vec<u16> = bytes[2..].as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
         let text = String::from_utf16(&units).unwrap();
-        let lines: Vec<&str> = text.split("\r\n").collect();
-        assert_eq!(lines[0].split('\t').count(), 6);
-        assert!(lines[0].starts_with("#\t"));
-        assert_eq!(lines[1], "1\t\tДва\t\t     \t00:00");
-        assert_eq!(lines[2], "2\t\tOne tab\t126.00\t***  \t05:31");
+        let lines: Vec<&str> = text.split('\n').collect();
+        assert_eq!(lines[0], "#\tОбложка\tНазвание дорожки\tКомментарии\tBPM\tРейтинг\tРазмер\tДата добавления\tБитрейт");
+        assert_eq!(lines[1], "1\t\tДва\t\t\t     \t00:00\t\t");
+        assert_eq!(lines[2], "2\t\tOne tab\t\t126,00\t***  \t05:31\t2026-09-04\t320 kбит/с");
         assert_eq!(lines[3..], [""]);
+
+        let m3u8 = String::from_utf8(app.playlist_file(pid, Format::M3u8)).unwrap();
+        assert_eq!(m3u8, "#EXTM3U\r\n#EXTINF:0, - Два\r\n/m/b.mp3\r\n#EXTINF:331,Someone - One\ttab\r\n/m/a.mp3\r\n");
     }
 
     #[test]

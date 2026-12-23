@@ -241,7 +241,8 @@ One Shot.
   Нет: CUE Analysis Playlist (личные привычки, `cue_personal_trend.json`).
 - **[часть] Playlist** (стр. 40, 45, 249–250): экспорт в .txt и .m3u8, импорт .pls, Sort Items, плейлист из
   папки Explorer (`app/src/playlist_files.rs`). .txt — UTF-16 с BOM, колонки списка через табуляцию, рейтинг
-  звёздочками; с файлом самого rekordbox побайтно не сверено.
+  звёздочками, строки через LF, без колонки «Просмотр»; .m3u8 — UTF-8 без BOM, CRLF, секунды без
+  округления вверх. Оба побайтно сверены с файлами rekordbox 7 (русский язык, 56 треков).
   - **[нет]** обложка плейлиста (Add Artwork).
 - **[нет] Collaborative Playlist:** нужен облачный аккаунт, не делаем.
 - **[нет] SYNC MANAGER** (iTunes и синхронизация с устройством), Mobile, Cloud — не делаем.
