@@ -113,6 +113,22 @@ impl Stems {
         self.at(f) && self.at(f - MARGIN) && self.at(f + MARGIN)
     }
 
+    /// The track's frame `i`, `mix`, with only the parts that are `on` in it; whole where the
+    /// parts are not there. For drawing, not for the audio thread.
+    pub fn sounding(&self, i: usize, mix: [f32; 2], on: [bool; 4]) -> [f32; 2] {
+        let (Some(p), Some(g)) = (self.pieces.get(i / PIECE).and_then(|p| p.get()), self.scale.get()) else { return mix };
+        let o = (i % PIECE) * 2;
+        let mut out = if on[DRUMS] { mix } else { [0.0; 2] };
+        for (part, on_k) in p.iter().zip(on) {
+            if on_k != on[DRUMS] {
+                let g = if on_k { *g } else { -*g };
+                out[0] += g * f32::from(part[o]);
+                out[1] += g * f32::from(part[o + 1]);
+            }
+        }
+        out
+    }
+
     /// A stored part at a fractional position, interpolated as the track itself is.
     fn read(&self, part: usize, pos: f64) -> (f32, f32) {
         let i = pos as isize;
@@ -141,6 +157,9 @@ pub(crate) struct StemMix {
     /// Gains now, eased towards `want`.
     now: [f32; 4],
     want: [f32; 4],
+    /// STEM FX: the share of each part that goes through the effects, eased likewise.
+    fx: [f32; 4],
+    fx_want: [f32; 4],
     /// How much of the gains applies: 0 where the parts are not there (the track plays whole).
     there: f32,
     ease: f32,
@@ -148,52 +167,67 @@ pub(crate) struct StemMix {
 
 impl Default for StemMix {
     fn default() -> Self {
-        StemMix { stems: None, now: [1.0; 4], want: [1.0; 4], there: 0.0, ease: 1.0 }
+        StemMix { stems: None, now: [1.0; 4], want: [1.0; 4], fx: [1.0; 4], fx_want: [1.0; 4], there: 0.0, ease: 1.0 }
     }
 }
 
 impl StemMix {
-    /// Before a buffer: the gains the controls ask for.
-    pub fn begin(&mut self, mut want: [f32; 4], out_rate: u32) {
+    /// Before a buffer: the gains the controls ask for, and the parts the effects are for.
+    pub fn begin(&mut self, mut want: [f32; 4], mut fx: [bool; 4], out_rate: u32) {
         // Without the bass apart it goes with the instruments.
         if self.stems.as_ref().is_some_and(|s| s.parts < 3) {
             want[BASS] = want[INST];
+            fx[BASS] = fx[INST];
         }
         self.want = want;
+        self.fx_want = fx.map(|on| on as u8 as f32);
         self.ease = 1.0 - (-1.0 / (out_rate as f32 * 0.005)).exp();
         if self.stems.is_none() {
             self.now = want;
+            self.fx = self.fx_want;
             self.there = 0.0;
         }
     }
 
-    /// The track's frame `mix`, read at `pos`, with the parts at their gains.
+    /// Whether some of the track goes past the effects.
+    pub fn split(&self) -> bool {
+        self.stems.is_some() && (self.fx != [1.0; 4] || self.fx_want != [1.0; 4])
+    }
+
+    /// The track's frame `mix`, read at `pos`, with the parts at their gains: what goes through
+    /// the effects, and what goes past them. Where the parts are not there all of it goes
+    /// through.
     #[inline]
-    pub fn apply(&mut self, mix: (f32, f32), pos: f64) -> (f32, f32) {
-        let Some(s) = self.stems.as_deref() else { return mix };
-        if self.now == [1.0; 4] && self.want == [1.0; 4] {
+    pub fn apply(&mut self, mix: (f32, f32), pos: f64) -> [(f32, f32); 2] {
+        const NONE: (f32, f32) = (0.0, 0.0);
+        let Some(s) = self.stems.as_deref() else { return [mix, NONE] };
+        let split = self.fx != [1.0; 4] || self.fx_want != [1.0; 4];
+        if self.now == [1.0; 4] && self.want == [1.0; 4] && !split {
             // Every part on: the track itself. The parts may take effect at once.
             self.there = s.near(pos) as u8 as f32;
-            return mix;
+            return [mix, NONE];
         }
         self.there += (s.near(pos) as u8 as f32 - self.there) * self.ease;
-        for (g, w) in self.now.iter_mut().zip(self.want) {
+        for (g, w) in self.now.iter_mut().zip(self.want).chain(self.fx.iter_mut().zip(self.fx_want)) {
             *g += (w - *g) * self.ease;
             if (*g - w).abs() < 1e-4 {
                 *g = w;
             }
         }
         if self.there < 1e-4 {
-            return mix;
+            return [mix, NONE];
         }
-        let g = self.now.map(|g| 1.0 + (g - 1.0) * self.there);
-        let mut out = (mix.0 * g[DRUMS], mix.1 * g[DRUMS]);
-        for (k, g_k) in g.iter().enumerate().take(s.parts) {
-            let d = g_k - g[DRUMS];
-            if d != 0.0 {
+        let through: [f32; 4] = std::array::from_fn(|k| 1.0 + (self.now[k] * self.fx[k] - 1.0) * self.there);
+        let past: [f32; 4] = std::array::from_fn(|k| self.now[k] * (1.0 - self.fx[k]) * self.there);
+        let mut out = [through, past].map(|g| (mix.0 * g[DRUMS], mix.1 * g[DRUMS]));
+        for k in 0..s.parts {
+            let d = [through[k] - through[DRUMS], past[k] - past[DRUMS]];
+            if d != [0.0; 2] {
                 let (l, r) = s.read(k, pos);
-                out.0 += d * l;
-                out.1 += d * r;
+                for (o, d) in out.iter_mut().zip(d) {
+                    o.0 += d * l;
+                    o.1 += d * r;
+                }
             }
         }
         out

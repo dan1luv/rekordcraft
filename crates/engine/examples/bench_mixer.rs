@@ -1,13 +1,16 @@
 //! Worst case for the mixer: every channel playing with its EQ and filter engaged and PFL on.
 //! Prints the time to render one 256-frame buffer against its real-time budget.
-//! With `keylock` as an argument, the four decks also play with keylock on.
+//! With `keylock` as an argument, the four decks also play with keylock on; with `stems`, their
+//! effects are for some of the parts only (STEM FX).
 
 use rekordcraft_engine::deck::DeckCmd;
+use rekordcraft_engine::stems::Stems;
 use rekordcraft_engine::{Channel, Engine, NUM_DECKS, NUM_SAMPLERS};
 use std::sync::Arc;
 
 fn main() {
     let keylock = std::env::args().any(|a| a == "keylock");
+    let split = std::env::args().any(|a| a == "stems");
     let (e, mut core) = Engine::offline();
     e.set_routing(0, Some(1));
     let rate = 44_100u32;
@@ -20,6 +23,14 @@ fn main() {
     chans.extend((1..=NUM_SAMPLERS as u8).map(Channel::Sampler));
     for ch in &chans {
         e.send(*ch, DeckCmd::Load { samples: tone.clone(), rate });
+        if split && matches!(ch, Channel::Deck(_)) {
+            let st = Stems::new(tone.len() / 2, true);
+            st.set_scale(1.0);
+            for k in 0..st.pieces() {
+                st.set(k, vec![vec![0; st.range(k).len() * 2]; 3]);
+            }
+            e.send(*ch, DeckCmd::Stems(Some(Arc::new(st))));
+        }
     }
     let mut out = vec![0.0f32; 256 * 4];
     core.process(&mut out, 4, 48_000);
@@ -34,6 +45,10 @@ fn main() {
         if keylock && matches!(ch, Channel::Deck(_)) {
             e.set(&d.keylock, 1.0);
         }
+    }
+    if split {
+        e.set(&e.master.stem_fx[0], 0.0);
+        e.set(&e.master.stem_fx[3], 0.0);
     }
     let n = 2000;
     let t0 = std::time::Instant::now();

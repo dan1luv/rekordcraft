@@ -729,6 +729,9 @@ impl App {
                 note(ui, &format!("{} The model is {}; {there}.", m.about(), m.licence()));
             }
         });
+        card(ui, "STEM Waveform Display", |ui| {
+            toggle(ui, &mut s.waveform, "Show only the Stems that sound in the enlarged waveform");
+        });
         card(ui, "ACTIVE STEM Setting", |ui| {
             radio(ui, &mut s.solo, false, "MUTE");
             radio(ui, &mut s.solo, true, "SOLO");

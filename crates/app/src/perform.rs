@@ -113,6 +113,8 @@ pub struct PerfDeck {
     grid: GridState,
     /// STEMS: the loaded track's parts, as far as they are separated.
     stems: Option<Arc<crate::stems::Track>>,
+    /// STEM Waveform Display: the waveform of the parts that sound, while some are muted.
+    sounding: Option<stems::Sounding>,
 }
 
 /// What GRID EDIT keeps per deck: "grid from here", TAP times, undo / redo and the metronome.
@@ -128,7 +130,7 @@ pub(crate) struct GridState {
 
 impl PerfDeck {
     fn new(n: u8) -> Self {
-        PerfDeck { player: Player::deck(n), track: None, cue_point: 0.0, visible_s: 8.0, scrub: None, jog_vel: 0.0, coast: None, clone_from: None, played_s: 0.0, recorded: false, pad_scroll: 0.0, pad_mode: PadMode::HotCue, ctl_slices: 0, padfx_bank: 1, slicer: Slicer::default(), censor: Censor::default(), key_cue: None, key_scroll: 0.0, key_edit: false, pad_page: [4, 1, 1], mem_top: 0, mem_edit: None, bpm_edit: None, bpm_notice: None, key_sync: false, manual_loop: false, grid_tab: false, grid: GridState::default(), stems: None }
+        PerfDeck { player: Player::deck(n), track: None, cue_point: 0.0, visible_s: 8.0, scrub: None, jog_vel: 0.0, coast: None, clone_from: None, played_s: 0.0, recorded: false, pad_scroll: 0.0, pad_mode: PadMode::HotCue, ctl_slices: 0, padfx_bank: 1, slicer: Slicer::default(), censor: Censor::default(), key_cue: None, key_scroll: 0.0, key_edit: false, pad_page: [4, 1, 1], mem_top: 0, mem_edit: None, bpm_edit: None, bpm_notice: None, key_sync: false, manual_loop: false, grid_tab: false, grid: GridState::default(), stems: None, sounding: None }
     }
 
     fn reset_for_track(&mut self, id: u32) {
@@ -920,6 +922,8 @@ impl App {
     pub fn perf_panel(&mut self, ui: &mut egui::Ui) {
         self.perf_tick(ui);
         self.key_sync();
+        self.stem_fx_force();
+        let stem_on = self.prefs.settings.stems.enabled;
         let four = self.perf_four();
         let st = &self.prefs.settings;
         let four_order = wave_order(self.perf_vertical(), st.wave_order_custom, st.wave_order_h, st.wave_order_v);
@@ -936,13 +940,19 @@ impl App {
 
         let fx = Rect::from_min_size(rect.min, Vec2::new(w, fx_h));
         if fx_h > 0.0 {
-            ui.push_id("perf-fx", |ui| fx_rows(ui, fx, u));
+            ui.push_id("perf-fx", |ui| fx_rows(ui, fx, u, stem_on));
         }
         let cfx = Rect::from_min_size(Pos2::new(rect.left(), fx.bottom()), Vec2::new(w, cfx_h));
         if cfx_h > 0.0 {
             let ctl_locked = !self.ctl.manager.as_ref().is_some_and(|m| m.any_open());
             let cfx_prefs = &mut self.prefs.perf_cfx;
-            ui.push_id("perf-cfx", |ui| cfx_bar(ui, cfx, u, cfx_prefs, ctl_locked));
+            ui.push_id("perf-cfx", |ui| cfx_bar(ui, cfx, u, cfx_prefs, ctl_locked, stem_on));
+        }
+
+        if stem_on && fx_h + cfx_h > 0.0 {
+            // STEM FX, over the right end of both rows.
+            let r = Rect::from_min_max(rect.min, Pos2::new(rect.right(), cfx.bottom()));
+            ui.push_id("perf-stem-fx", |ui| self.stem_fx_panel(ui, r, u, fx_h > 0.0));
         }
 
         // Enlarged waveforms, one lane per deck, with the zoom tools on the left.
@@ -1135,6 +1145,11 @@ impl App {
         let looping = d.player.loop_marks();
         let cue_point = id.map(|_| d.cue_point);
         let wave = d.player.wave.clone().filter(|_| d.player.track_id == id);
+        // STEMS: the parts that sound.
+        let (drawn, wave) = match d.sounding.as_mut().filter(|_| wave.is_some()) {
+            Some(s) => (a.as_ref().map(|a| s.over(a)), Some(s.wave.clone())),
+            None => (a.clone(), wave),
+        };
         // The zoom is in real time, as rekordbox's: faster, more of the track fits and the
         // beats come closer.
         let speed = d.c().rate_ratio.get();
@@ -1143,7 +1158,7 @@ impl App {
         let input = waveform::detail(
             &mut c,
             area.size(),
-            a.as_deref(),
+            drawn.as_deref(),
             pos,
             d.visible_s * speed,
             &cues,
@@ -1258,7 +1273,11 @@ impl App {
             let lane = Rect::from_min_max(at(x0, y0), at(x1, y1));
             let looping = d.player.loop_marks();
             let cue_point = id.map(|_| d.cue_point);
-            let input = waveform::vertical(ui, lane, ui.scope_id().with(("vlane", n)), a.as_deref(), pos, d.visible_s * k * speed, &cues, cue_point, looping, color);
+            let drawn = match d.sounding.as_mut() {
+                Some(s) => a.as_ref().map(|a| s.over(a)),
+                None => a.clone(),
+            };
+            let input = waveform::vertical(ui, lane, ui.scope_id().with(("vlane", n)), drawn.as_deref(), pos, d.visible_s * k * speed, &cues, cue_point, looping, color);
             if let Some(text) = a.as_deref().filter(|_| d.player.is_ready()).and_then(|a| waveform::count_text(count, a, &cues, pos)) {
                 ui.painter().text(at((x0 + x1) / 2.0, count_y), egui::Align2::CENTER_CENTER, text, theme::bold(7.0 * s), Color32::from_rgb(0x2a, 0x7d, 0xff));
             }
@@ -1955,19 +1974,21 @@ impl App {
                     (label, playing, theme::ACCENT)
                 }
                 PadMode::Stems => {
-                    // The parts on their pads; the second four are STEM FX's.
+                    // The parts on their pads; the second four choose the parts for the effects.
                     let (part, name, color) = stems::PARTS[k % 4];
                     let s = &self.prefs.settings.stems;
-                    let on = s.enabled && (s.four || part != rekordcraft_engine::stems::BASS) && k < 4;
-                    let lit = on && !c.stem_mute[part].get_bool();
+                    let on = s.enabled && (s.four || part != rekordcraft_engine::stems::BASS);
+                    let lit = on && if k < 4 { !c.stem_mute[part].get_bool() } else { stems::fx_on(part) };
                     // On the press, as rekordbox's.
                     if on && resp.hovered() && ui.input(|inp| inp.pointer.primary_pressed()) {
-                        self.stem_click(i, part);
+                        if k < 4 {
+                            self.stem_click(i, part);
+                        } else {
+                            stems::fx_click(part);
+                        }
                     }
                     if !s.enabled {
                         resp.clone().on_hover_text("Turn on Preferences > Extensions > STEMS > Enable the STEMS Function");
-                    } else if k >= 4 {
-                        resp.clone().on_hover_text("STEM FX is not ready yet");
                     }
                     let name = if k < 4 { name.to_string() } else { format!("FX {name}") };
                     break 'pad (name, lit, if on { color } else { color.gamma_multiply(0.5) });
@@ -3828,7 +3849,7 @@ const MEM_PER_COL: usize = 5;
 /// rekordbox's FX1 and FX2 units, on the engine's effect units 1 and 2: channel assign, three
 /// effects each with its level knob (the slot's meta) and beat value, then the release FX and
 /// AUTO / TAP. A click on an effect's name turns it on; its arrow picks the effect.
-fn fx_rows(ui: &mut egui::Ui, r: Rect, u: f32) {
+fn fx_rows(ui: &mut egui::Ui, r: Rect, u: f32, stem: bool) {
     let p = ui.painter().clone();
     p.rect_filled(r, 0.0, DECK_BG);
     p.line_segment([r.left_bottom(), r.right_bottom()], Stroke::new(1.0, Color32::BLACK));
@@ -3837,16 +3858,19 @@ fn fx_rows(ui: &mut egui::Ui, r: Rect, u: f32) {
     let y2 = 29.0;
     let small = theme::bold(7.0 * u);
     let fx = &e().fx;
-    for (n, ox, name) in [(0usize, 0.0, "FX1"), (1, 692.0, "FX2")] {
+    // STEM FX takes the right end: both units are narrower then and stand to the right
+    // (measured on rekordbox 7).
+    let at = |wide: f32, narrow: f32| if stem { narrow } else { wide };
+    for (n, ox, name) in [(0usize, at(0.0, 86.6), "FX1"), (1, 692.0, "FX2")] {
         let unit = &fx.units[n];
-        if ox > 0.0 {
+        if n > 0 {
             p.line_segment([g.p(ox - 2.0, 0.0), g.p(ox - 2.0, 40.0)], Stroke::new(1.0, Color32::BLACK));
         }
         p.text(g.p(ox + 8.0, y1), egui::Align2::LEFT_CENTER, name, theme::bold(8.5 * u), Color32::from_gray(0x80));
         // Channel assign: 1 2 S over 3 4 M. As in rekordbox 7, decks and the sampler add up
         // (1, 2 and S lit together); M, the whole mix, goes alone.
         for (k, (label, route)) in [("1", 0usize), ("2", 1), ("S", SAMPLER_ROUTE), ("3", 2), ("4", 3), ("M", 4)].into_iter().enumerate() {
-            let x = ox + 72.0 + 19.0 * (k % 3) as f32;
+            let x = ox + at(72.0, 59.5) + 19.0 * (k % 3) as f32;
             let y = if k < 3 { y1 + 1.5 } else { y2 - 1.5 };
             let b = g.r(x, y - 8.0, x + 18.0, y + 8.0);
             let resp = ui.interact(b, ui.scope_id().with(("fx-assign", n, k)), Sense::click());
@@ -3872,15 +3896,15 @@ fn fx_rows(ui: &mut egui::Ui, r: Rect, u: f32) {
             p.text(b.center(), egui::Align2::CENTER_CENTER, label, small.clone(), col);
         }
         // Multi / single FX mode, as rekordbox's: the mode in use filled blue, the other framed.
-        let m = g.r(ox + 144.0, y1 - 7.0, ox + 166.0, y1 + 7.0);
+        let m = g.r(ox + at(144.0, 123.0), y1 - 7.0, ox + at(166.0, 145.0), y1 + 7.0);
         mode_box(&p, m, "•••", true, u);
         ui.interact(m, ui.scope_id().with(("fx-multi", n)), Sense::hover()).on_hover_text("Multi mode: three effects");
-        let one = g.r(ox + 144.0, y2 - 7.0, ox + 166.0, y2 + 7.0);
+        let one = g.r(ox + at(144.0, 123.0), y2 - 7.0, ox + at(166.0, 145.0), y2 + 7.0);
         mode_box(&p, one, "•", false, u);
         ui.interact(one, ui.scope_id().with(("fx-single", n)), Sense::hover()).on_hover_text("Single mode is not ready yet");
         // Three effects: name (on / off) with its menu; level knob, ‹ beat ›.
         for (k, sc) in unit.slots.iter().enumerate() {
-            let x = ox + 176.0 + 103.0 * k as f32;
+            let x = ox + at(176.0, 153.8) + at(103.0, 101.8) * k as f32;
             let loaded = rekordcraft_engine::fx::effect(sc.loaded_effect.get());
             let on = sc.enabled.get_bool();
             let name_r = g.r(x, y1 - 7.0, x + 92.0, y1 + 7.0);
@@ -3955,9 +3979,9 @@ fn fx_rows(ui: &mut egui::Ui, r: Rect, u: f32) {
             p.text(g.p(x + 61.0, y2), egui::Align2::CENTER_CENTER, text, small.clone(), col);
         }
         // Release FX, AUTO and TAP.
-        let bx = ox + 492.0;
+        let bx = ox + at(492.0, 470.5);
         // rekordbox's thin lines either side of it.
-        for lx in [bx - 6.0, ox + 582.0] {
+        for lx in [bx - 6.0, ox + 582.0].into_iter().filter(|_| !stem) {
             p.line_segment([g.p(lx, 2.0), g.p(lx, 38.0)], Stroke::new(1.0, Color32::from_gray(0x0a)));
         }
         // As rekordbox: a black field framed in grey (the effect; a click fires it), its ⌄
@@ -4001,7 +4025,7 @@ fn fx_rows(ui: &mut egui::Ui, r: Rect, u: f32) {
         // mode, the tempo of the taps on TAP). Lit is the mode in use.
         let tap_bpm = &fx.units[n].tap_bpm;
         let tapping = tap_bpm.get() > 0.0;
-        let auto = g.r(ox + 588.0, y1 - 7.0, ox + 685.0, y1 + 7.0);
+        let auto = g.r(ox + at(588.0, 563.5), y1 - 7.0, ox + at(685.0, 595.5), y1 + 7.0);
         if ui.interact(auto, ui.scope_id().with(("fx-auto", n)), Sense::click()).on_hover_text("BPM auto mode: beat values follow the tempo of the assigned deck").clicked() {
             e().set(tap_bpm, 0.0);
         }
@@ -4016,7 +4040,7 @@ fn fx_rows(ui: &mut egui::Ui, r: Rect, u: f32) {
             p.text(r.center(), egui::Align2::CENTER_CENTER, t, small.clone(), Color32::WHITE);
         };
         mode_btn(ui.painter(), auto, "AUTO", !tapping);
-        let tap = g.r(ox + 588.0, y2 - 7.0, ox + 685.0, y2 + 7.0);
+        let tap = g.r(ox + at(588.0, 563.5), y2 - 7.0, ox + at(685.0, 595.5), y2 + 7.0);
         let tresp = ui.interact(tap, ui.scope_id().with(("fx-tap", n)), Sense::click());
         if tresp.clicked() {
             // The mean of the last taps' intervals; a pause of 2 s starts again.
@@ -4128,15 +4152,17 @@ impl Default for CfxPrefs {
 /// the DEFAULT / USER banks, the effect (USER: chosen from the list), PARAM and a knob per
 /// channel (S, 3, 1, 2, 4, M); in multi mode PARAM, then per channel its effect and knob.
 /// Without a DJ controller the master's CFX is off (dimmed), as in rekordbox.
-fn cfx_bar(ui: &mut egui::Ui, r: Rect, u: f32, cfg: &mut CfxPrefs, locked: bool) {
+fn cfx_bar(ui: &mut egui::Ui, r: Rect, u: f32, cfg: &mut CfxPrefs, locked: bool, stem: bool) {
     use rekordcraft_engine::cfx;
     let p = ui.painter();
     p.rect_filled(r, 0.0, DECK_BG);
     p.line_segment([r.left_bottom(), r.right_bottom()], Stroke::new(1.0, Color32::BLACK));
     let cy = r.center().y;
     let x = |v: f32| r.left() + v * u;
+    // With STEM FX at the right end the row starts further right (measured on rekordbox 7).
+    let at = |wide: f32, narrow: f32| if stem { narrow } else { wide };
     let row = |x0: f32, x1: f32| Rect::from_min_max(Pos2::new(x(x0), r.top() + 3.0 * u), Pos2::new(x(x1), r.bottom() - 3.0 * u));
-    p.text(Pos2::new(x(8.0), cy), egui::Align2::LEFT_CENTER, "CFX", theme::bold(8.5 * u), Color32::from_gray(0x80));
+    p.text(Pos2::new(x(at(8.0, 95.0)), cy), egui::Align2::LEFT_CENTER, "CFX", theme::bold(8.5 * u), Color32::from_gray(0x80));
     let cc = &e().cfx;
     // PARAM starts from the saved value; after that the engine's (knob, MIDI) is saved.
     let loaded = ui.scope_id().with("cfx-param-loaded");
@@ -4158,12 +4184,12 @@ fn cfx_bar(ui: &mut egui::Ui, r: Rect, u: f32, cfg: &mut CfxPrefs, locked: bool)
     if locked && (master.knob.get() - 0.5).abs() > 1e-9 {
         e().controls.reset(&master.knob);
     }
-    let more = row(76.0, 95.0);
+    let more = row(at(76.0, 153.0), at(95.0, 170.5));
     mode_box(ui.painter(), more, "•••", cfg.multi, u);
     if ui.interact(more, ui.scope_id().with("cfx-more"), Sense::click()).on_hover_text("Multi CFX mode: an effect for each channel").clicked() {
         cfg.multi = true;
     }
-    let mode = row(100.0, 117.0);
+    let mode = row(at(100.0, 171.5), at(117.0, 189.0));
     mode_box(ui.painter(), mode, "•", !cfg.multi, u);
     if ui.interact(mode, ui.scope_id().with("cfx-mode"), Sense::click()).on_hover_text("Single CFX mode: one effect on every channel").clicked() {
         cfg.multi = false;
@@ -4228,10 +4254,11 @@ fn cfx_bar(ui: &mut egui::Ui, r: Rect, u: f32, cfg: &mut CfxPrefs, locked: bool)
     };
     if cfg.multi {
         // Measured on rekordbox: PARAM, then a channel every 151 units from S at 251.
-        label("PARAM", 189.0, false);
-        param_knob(ui, 212.0);
+        let dx = at(0.0, 86.6);
+        label("PARAM", 189.0 + dx, false);
+        param_knob(ui, 212.0 + dx);
         for (k, (n, name)) in order.iter().enumerate() {
-            let l = 251.0 + 151.0 * k as f32;
+            let l = 251.0 + dx + 151.0 * k as f32;
             let dim = *n == cfx::MASTER && locked;
             label(name, l, dim);
             let mut pick = cfg.multi_fx[*n];
@@ -4241,8 +4268,8 @@ fn cfx_bar(ui: &mut egui::Ui, r: Rect, u: f32, cfg: &mut CfxPrefs, locked: bool)
         }
         return;
     }
-    let def = row(164.0, 237.0);
-    let user = row(238.0, 310.0);
+    let def = row(at(164.0, 229.7), at(237.0, 293.5));
+    let user = row(at(238.0, 294.3), at(310.0, 357.3));
     for (b, t, lit, tip) in [(def, "DEFAULT", !cfg.user, "CFX bank: DEFAULT (the filter without a DJ controller)"), (user, "USER", cfg.user, "CFX bank: USER (choose from nine effects)")] {
         let resp = ui.interact(b, ui.scope_id().with(("cfx-bank", t)), Sense::click()).on_hover_text(tip);
         if lit {
@@ -4259,19 +4286,19 @@ fn cfx_bar(ui: &mut egui::Ui, r: Rect, u: f32, cfg: &mut CfxPrefs, locked: bool)
     let all: Vec<usize> = (0..cfx::CHANNELS).filter(|&n| n != cfx::MASTER || !locked).collect();
     if cfg.user {
         let mut pick = cfg.user_fx;
-        effect(ui, row(350.0, 412.0), Some(row(413.0, 430.0)), &all, &mut pick, "cfx-single", false);
+        effect(ui, row(at(350.0, 391.0), at(412.0, 452.0)), Some(row(at(413.0, 453.0), at(430.0, 470.0))), &all, &mut pick, "cfx-single", false);
         cfg.user_fx = pick;
     } else {
         let mut pick = cfx::FILTER;
-        effect(ui, row(350.0, 412.0), None, &all, &mut pick, "cfx-single", false);
+        effect(ui, row(at(350.0, 391.0), at(412.0, 452.0)), None, &all, &mut pick, "cfx-single", false);
     }
-    label("PARAM", 500.0, false);
-    param_knob(ui, 534.0);
+    label("PARAM", at(500.0, 536.5), false);
+    param_knob(ui, at(534.0, 570.5));
     // rekordbox's positions: S, 3, 1, 2, 4, M.
-    for ((n, name), at) in order.iter().zip([591.0, 674.0, 761.0, 847.0, 934.0, 1024.0]) {
+    for ((n, name), cx) in order.iter().zip(if stem { [630.0, 714.5, 799.8, 883.0, 968.0, 1052.6] } else { [591.0, 674.0, 761.0, 847.0, 934.0, 1024.0] }) {
         let dim = *n == cfx::MASTER && locked;
-        label(name, at, dim);
-        chan_knob(ui, *n, at + 21.0, dim);
+        label(name, cx, dim);
+        chan_knob(ui, *n, cx + if stem { 24.0 } else { 21.0 }, dim);
     }
 }
 
