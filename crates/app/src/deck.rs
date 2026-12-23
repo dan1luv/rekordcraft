@@ -235,11 +235,12 @@ pub(crate) const HISTORY_AFTER_S: f64 = 60.0;
 /// Seconds after which the track list shows a track as played.
 pub(crate) const PLAYED_AFTER_S: f64 = 5.0;
 
+/// A deck's time, `mm:ss.t`. rekordbox cuts the tenths off, it does not round them: 74 ms
+/// shows as 00:00.0, and 28.989 s as 28.9.
 fn fmt_clock(s: f64) -> String {
-    let s = s.max(0.0);
-    let m = (s / 60.0).floor();
-    let rest = s - m * 60.0;
-    format!("{:02}:{:04.1}", m as u32, rest)
+    // The small share keeps a whole tenth that is stored a hair low, such as 0.29999…, in place.
+    let t = (s.max(0.0) * 10.0 + 1e-6) as u64;
+    format!("{:02}:{:02}.{}", t / 600, t / 10 % 60, t % 10)
 }
 
 impl App {
@@ -2367,4 +2368,16 @@ fn parity_export_load_starts_on_first_grid_beat_with_controller_auto_cue_off() {
 #[test]
 fn parity_default_auto_loop_is_four_beats() {
     assert_eq!(Deck::default().loop_beats, 4.0);
+}
+
+#[test]
+fn deck_clock_cuts_tenths_as_rekordbox() {
+    // Read off rekordbox 7: positions 74, 103 and 371 ms, and what is left of a 329.063 s track.
+    assert_eq!(fmt_clock(0.074), "00:00.0");
+    assert_eq!(fmt_clock(0.103), "00:00.1");
+    assert_eq!(fmt_clock(0.371), "00:00.3");
+    assert_eq!(fmt_clock(329.063 - 0.074), "05:28.9");
+    assert_eq!(fmt_clock(59.97), "00:59.9");
+    assert_eq!(fmt_clock(0.1 + 0.2), "00:00.3");
+    assert_eq!(fmt_clock(60.0), "01:00.0");
 }
