@@ -385,6 +385,7 @@ impl App {
             };
             ui.columns(2, |c| {
                 section(&mut c[0], Section::Related, "Related Tracks");
+                section(&mut c[0], Section::Suggestion, "Track Suggestion");
                 section(&mut c[0], Section::Explorer, "Explorer");
                 #[cfg(target_os = "macos")]
                 section(&mut c[0], Section::AppleMusic, "Apple Music");

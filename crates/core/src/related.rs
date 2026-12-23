@@ -172,21 +172,21 @@ pub struct Around<'a> {
     pub semitones: i32,
 }
 
-type Camelot = (i32, char);
+pub(crate) type Camelot = (i32, char);
 
-fn camelot(key: &str) -> Option<Camelot> {
+pub(crate) fn camelot(key: &str) -> Option<Camelot> {
     let c = crate::key::camelot(key);
     let l = c.chars().last().filter(|l| matches!(l, 'A' | 'B'))?;
     Some((c[..c.len() - 1].parse().ok()?, l))
 }
 
 /// A semitone up is seven steps on the Camelot wheel.
-fn shifted((n, l): Camelot, semitones: i32) -> Camelot {
+pub(crate) fn shifted((n, l): Camelot, semitones: i32) -> Camelot {
     ((n - 1 + 7 * semitones).rem_euclid(12) + 1, l)
 }
 
 /// How far apart two keys are: the narrowest [`KeyMatch`] that holds them.
-fn key_distance(a: Camelot, b: Camelot) -> Option<KeyMatch> {
+pub(crate) fn key_distance(a: Camelot, b: Camelot) -> Option<KeyMatch> {
     let neighbour = matches!((a.0 - b.0).rem_euclid(12), 1 | 11);
     match (a.0 == b.0, neighbour, a.1 == b.1) {
         (true, _, true) => Some(KeyMatch::Same),
@@ -198,7 +198,7 @@ fn key_distance(a: Camelot, b: Camelot) -> Option<KeyMatch> {
 }
 
 /// The tempo difference in per cent, half and double tempo counted when `double`.
-fn bpm_distance(base: f32, bpm: f32, double: bool) -> Option<f32> {
+pub(crate) fn bpm_distance(base: f32, bpm: f32, double: bool) -> Option<f32> {
     if !(base > 0.0 && bpm > 0.0) {
         return None;
     }
@@ -211,7 +211,7 @@ fn in_range<T: PartialOrd>(near: Near, v: T, min: T, max: T) -> bool {
     (v >= lo && v <= hi) == (near != Near::Outside)
 }
 
-fn same(a: &str, b: &str) -> bool {
+pub(crate) fn same(a: &str, b: &str) -> bool {
     !a.is_empty() && a == b
 }
 

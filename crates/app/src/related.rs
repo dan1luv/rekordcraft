@@ -1,11 +1,18 @@
 //! Related Tracks' condition lists: the one shown, taking rekordbox's over, and the window that
-//! edits a list's conditions, laid out as rekordbox's.
+//! edits a list's conditions, laid out as rekordbox's. Also Track Suggestion's modes.
 
 use eframe::egui::{self, Color32, RichText, Sense};
 use rekordcraft_core::related::{take_over, Criteria, KeyMatch, Near, RelatedList, FORMATS};
 
-use crate::browser::stars;
+use rekordcraft_core::suggestion::Mode;
+
+use crate::browser::{stars, Side};
+use crate::sidebar::tree_row_ex;
 use crate::{theme, App};
+
+/// rekordbox's modes that compare analysis data kept on its server.
+const RADARS: [&str; 2] = ["Collection Radar", "Streaming Radar"];
+const RADAR_NOTE: &str = "Not available: rekordbox compares the tracks on its own server for this.";
 
 const ROW_H: f32 = 32.0;
 /// Where the controls and the second column start.
@@ -51,6 +58,42 @@ impl App {
         if let Some(i) = place.or_else(|| self.prefs.related_lists.iter().position(|l| l.id == list.id)) {
             self.prefs.related_lists[i] = list;
             self.save_prefs();
+        }
+    }
+
+    fn show_suggestion(&mut self, mode: Mode) {
+        self.prefs.suggestion = mode;
+        self.save_prefs();
+    }
+
+    /// The modes in the panel's title menu.
+    pub(crate) fn suggestion_menu(&mut self, ui: &mut egui::Ui) {
+        for name in RADARS {
+            ui.add_enabled(false, egui::Button::selectable(false, name)).on_disabled_hover_text(RADAR_NOTE);
+        }
+        for mode in Mode::ALL {
+            if ui.selectable_label(self.prefs.suggestion == mode, mode.name()).clicked() {
+                self.show_suggestion(mode);
+            }
+        }
+    }
+
+    /// The tree's Track Suggestion section: a click shows the mode in the panel.
+    pub(crate) fn suggestion_section(&mut self, ui: &mut egui::Ui) {
+        ui.add_enabled_ui(false, |ui| {
+            for name in RADARS {
+                tree_row_ex(ui, 0, None, name, None, false, Sense::click()).on_disabled_hover_text(RADAR_NOTE);
+            }
+        });
+        let side = Some(Side::Sampler);
+        for mode in Mode::ALL {
+            let on = self.prefs.side == side && self.prefs.suggestion == mode;
+            if tree_row_ex(ui, 0, None, mode.name(), None, on, Sense::click()).clicked() {
+                self.show_suggestion(mode);
+                if self.prefs.side != side {
+                    self.toggle_side(side);
+                }
+            }
         }
     }
 
@@ -316,4 +359,43 @@ fn the_panels_title_opens_the_menu_and_a_click_picks_a_list() {
     let (texts, current) = click("Same artist");
     assert_eq!(current, 2);
     assert!(texts.iter().any(|t| t.0 == "Same artist"));
+}
+
+#[test]
+fn track_suggestions_menu_and_tree_pick_a_mode_but_not_a_radar() {
+    let mut app = App::test_app();
+    let dir = tempfile::tempdir().unwrap();
+    app.lib = rekordcraft_core::library::Library::open(dir.path()).unwrap();
+    app.prefs.side = Some(Side::Sampler);
+    let ctx = egui::Context::default();
+    theme::apply(&ctx);
+    let frame = |app: &mut App, tree: bool, events| {
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(438.0, 400.0))), events, ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| if tree { app.suggestion_section(ui) } else { app.related_panel(ui) });
+        out.textures_delta.clear();
+        out.shapes.iter().filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) => Some((t.galley.text().to_string(), t.visual_bounding_rect().center())),
+            _ => None,
+        }).collect::<Vec<_>>()
+    };
+    let click = |app: &mut App, tree: bool, name: &str| {
+        let texts = frame(app, tree, vec![]);
+        let pos = texts.iter().rfind(|t| t.0 == name).unwrap_or_else(|| panic!("no {name} in {texts:?}")).1;
+        let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        for events in [vec![egui::Event::PointerMoved(pos)], vec![button(true)], vec![button(false)], vec![]] {
+            frame(app, tree, events);
+        }
+    };
+    click(&mut app, false, "Mood");
+    click(&mut app, false, "Collection Radar");
+    assert_eq!(app.prefs.suggestion, Mode::Mood);
+    // Any click closes a menu, on a greyed-out item too.
+    click(&mut app, false, "Mood");
+    click(&mut app, false, "Era");
+    assert_eq!(app.prefs.suggestion, Mode::Era);
+    app.prefs.side = None;
+    click(&mut app, true, "Streaming Radar");
+    assert_eq!((app.prefs.side, app.prefs.suggestion), (None, Mode::Era));
+    click(&mut app, true, "Association");
+    assert_eq!((app.prefs.side, app.prefs.suggestion), (Some(Side::Sampler), Mode::Association));
 }

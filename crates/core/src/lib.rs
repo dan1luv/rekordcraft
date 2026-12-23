@@ -21,6 +21,7 @@ pub mod rbsync;
 pub mod rbxml;
 pub mod related;
 pub mod smart;
+pub mod suggestion;
 pub mod tags;
 pub mod tidy;
 pub mod wave_creator;
