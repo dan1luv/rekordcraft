@@ -33,32 +33,6 @@ enum DevAction {
 }
 
 impl App {
-    /// The drive's contents, read once and kept until an export or removal changes them.
-    pub(crate) fn device_cache(&mut self, root: &Path) -> &mut DeviceCache {
-        if !self.devices_cache.contains_key(root) {
-            // Read again: the waveforms and covers may have changed too.
-            self.device_thumbs.forget(root);
-        }
-        self.devices_cache.entry(root.to_path_buf()).or_insert_with(|| {
-            let manifest = rekordcraft_core::export::device_library(root);
-            let pdb = root.join("PIONEER/rekordbox/export.pdb");
-            let ours = !manifest.settings_only && (root.join("PIONEER/rekordcraft.json").exists() || root.join(rekordcraft_core::export::OLD_MANIFEST).exists());
-            DeviceCache {
-                root: root.to_path_buf(),
-                manifest,
-                space: crate::platform::disk_space(root),
-                has_db: pdb.exists() && !ours,
-                settings_editor: None,
-                node: DevNode::All,
-                search: String::new(),
-                sort: None,
-                cursor: None,
-                scroll: None,
-                history: rekordcraft_core::export::device_history(root),
-            }
-        })
-    }
-
     /// Manifest indices of the tracks under a node of the drive's tree.
     pub(crate) fn device_rows(dev: &DeviceCache, node: DevNode) -> Vec<usize> {
         let m = &dev.manifest;
@@ -99,6 +73,10 @@ impl App {
         let busy = self.jobs.busy();
         if self.device_cache(&root).node == DevNode::Settings {
             self.device_settings(ui, &root, busy);
+            return;
+        }
+        if self.device_cache(&root).reading.is_some() {
+            crate::drives::reading_note(ui);
             return;
         }
         let mut eject = false;
@@ -537,9 +515,8 @@ impl App {
         match rekordcraft_core::export::eject_device(root) {
             Ok(()) => {
                 self.status = format!("Ejected {name}. It is safe to unplug the drive.");
-                self.devices_cache.remove(root);
-                self.last_device_scan = 0.0;
-                self.rescan_devices();
+                let left = self.devices.iter().filter(|d| *d != root).cloned().collect();
+                self.set_devices(left);
             }
             Err(e) => self.status = format!("Could not eject {name}: {e:#}"),
         }
@@ -612,6 +589,8 @@ mod tests {
     #[test]
     fn usb_order_index_descending_reverses_node_order() {
         let mut dev = DeviceCache {
+            reading: None,
+            arrived: false,
             settings_editor: None,
             root: PathBuf::new(),
             manifest: Default::default(),
@@ -645,6 +624,8 @@ mod tests {
 #[test]
 fn parity_usb_symbols_sort_before_digits() {
         let mut dev = DeviceCache {
+            reading: None,
+            arrived: false,
             settings_editor: None,
             root: PathBuf::new(),
             manifest: Default::default(),

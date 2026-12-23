@@ -1170,6 +1170,7 @@ impl App {
                 let bk: Vec<(String, usize)> = dev.manifest.hot_cue_banks.iter().map(|b| (b.name.clone(), b.entries.len())).collect();
                 (dev.manifest.tracks.len(), pl, hi, bk, dev.space)
             };
+            let reading = self.devices_cache.get(&d).is_some_and(|c| c.reading.is_some());
             let node = self.devices_cache.get(&d).map(|c| c.node).unwrap_or_default();
             let here = self.view == View::Device(d.clone());
             let open_key = dev_open_id(&d);
@@ -1231,6 +1232,10 @@ impl App {
                 }
             });
             if !open {
+                continue;
+            }
+            if reading {
+                empty_note(ui, crate::drives::READING);
                 continue;
             }
 

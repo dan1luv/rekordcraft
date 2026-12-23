@@ -59,6 +59,8 @@ struct DeviceNumber {
 #[link(name = "kernel32")]
 extern "system" {
     fn GetDriveTypeW(root: *const u16) -> u32;
+    fn GetErrorMode() -> u32;
+    fn SetErrorMode(mode: u32) -> u32;
     fn CreateFileW(name: *const u16, access: u32, share: u32, security: *mut c_void, disposition: u32, flags: u32, template: Handle) -> Handle;
     fn DeviceIoControl(device: Handle, code: u32, input: *const c_void, input_size: u32, output: *mut c_void, output_size: u32, returned: *mut u32, overlapped: *mut c_void) -> i32;
     fn CloseHandle(handle: Handle) -> i32;
@@ -125,6 +127,13 @@ fn volume_path(root: &Path) -> Option<Vec<u16>> {
     let s = root.to_string_lossy();
     let letter = s.chars().next().filter(char::is_ascii_alphabetic)?;
     (s.get(1..2) == Some(":")).then(|| wide(&format!("\\\\.\\{letter}:")))
+}
+
+/// Have calls on a drive without a disk (an empty card reader) fail at once. By default Windows
+/// stops the thread and asks for a disk in a dialog.
+pub fn no_disk_dialogs() {
+    const FAIL_CRITICAL_ERRORS: u32 = 0x1;
+    unsafe { SetErrorMode(GetErrorMode() | FAIL_CRITICAL_ERRORS) };
 }
 
 /// Whether a drive letter's root is an external drive: a removable drive (USB stick, SD

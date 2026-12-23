@@ -86,6 +86,10 @@ impl App {
         let template = st.device_template.clone();
         let source = st.jog_image_source.clone();
         let cache = self.device_cache(root);
+        if cache.reading.is_some() {
+            crate::drives::reading_note(ui);
+            return;
+        }
         let space = cache.space;
         let known = cache.manifest.settings.is_some();
         let state = cache.settings_editor.get_or_insert_with(|| {
