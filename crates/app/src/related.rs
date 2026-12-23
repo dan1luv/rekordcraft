@@ -282,3 +282,38 @@ fn the_conditions_window_changes_the_list_only_on_ok() {
     let _ = frame(&mut list, vec![egui::Event::PointerMoved(ok)]);
     assert_eq!(frame(&mut list, click(ok)).0, Some(true));
 }
+
+#[test]
+fn the_panels_title_opens_the_menu_and_a_click_picks_a_list() {
+    let mut app = App::test_app();
+    let dir = tempfile::tempdir().unwrap();
+    app.lib = rekordcraft_core::library::Library::open(dir.path()).unwrap();
+    app.related_read(rekordcraft_core::related::default_lists().into_iter().zip(["2", "3", "4"]).map(|(l, id)| RelatedList { id: id.into(), ..l }).collect());
+    assert_eq!(app.related_index(), 0, "the first list is shown at first");
+    app.prefs.side = Some(crate::browser::Side::Related);
+    let ctx = egui::Context::default();
+    theme::apply(&ctx);
+    let mut frame = |events| {
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(438.0, 400.0))), events, ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| app.related_panel(ui));
+        out.textures_delta.clear();
+        let texts: Vec<_> = out.shapes.iter().filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) => Some((t.galley.text().to_string(), t.visual_bounding_rect().center())),
+            _ => None,
+        }).collect();
+        (texts, app.related_index())
+    };
+    let at = |texts: &[(String, egui::Pos2)], name: &str| texts.iter().find(|t| t.0 == name).unwrap_or_else(|| panic!("no {name}")).1;
+    let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    let mut click = |name: &str| {
+        let pos = at(&frame(vec![]).0, name);
+        frame(vec![egui::Event::PointerMoved(pos)]);
+        frame(vec![button(pos, true)]);
+        frame(vec![button(pos, false)]);
+        frame(vec![])
+    };
+    click("BPM + KEY");
+    let (texts, current) = click("Same artist");
+    assert_eq!(current, 2);
+    assert!(texts.iter().any(|t| t.0 == "Same artist"));
+}
