@@ -4,8 +4,10 @@
 /// The Mixxx release the bundled mappings come from.
 pub const MIXXX_VERSION: &str = include_str!("../../../assets/controllers/MIXXX_VERSION").trim_ascii();
 
+pub mod learn;
 pub mod manager;
 pub mod mapping;
+pub mod rbcsv;
 pub mod script;
 pub mod session;
 pub mod soft;
@@ -27,6 +29,9 @@ pub(crate) fn stem_iso(reg: &Registry, c: &Control) -> Option<Arc<Control>> {
     reg.find(deck, "stem_iso").filter(|on| on.get_bool())?;
     reg.find(deck, part)
 }
+
+#[cfg(test)]
+mod learn_tests;
 
 #[cfg(test)]
 mod tests {

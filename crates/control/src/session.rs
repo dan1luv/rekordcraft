@@ -3,6 +3,7 @@
 //! handling follows Mixxx's `MidiController` and the control behaviours' `setValueFromMidi`
 //! (GPL-2.0-or-later).
 
+use crate::learn::{self, Act, Kind, Light, MidiSetting};
 use crate::mapping::{midi_key, opt, Mapping, SettingValue};
 use crate::script::{Level, LogLine, Script};
 use crate::soft::{self, SoftTakeover};
@@ -22,8 +23,33 @@ struct OutState {
     last: i32,
 }
 
+/// A function of the user's MIDI setting, ready to run.
+struct Assigned {
+    input: u16,
+    kind: Kind,
+    act: Act,
+    control: Arc<Control>,
+}
+
+/// Its light.
+struct Lamp {
+    code: u16,
+    control: Arc<Control>,
+    /// On at this value, else at any but 0.
+    at: Option<f64>,
+    lit: Option<bool>,
+}
+
 pub struct Session {
     pub mapping: Mapping,
+    /// The user's MIDI setting, over the mapping.
+    user: MidiSetting,
+    assigned: Vec<Assigned>,
+    lamps: Vec<Lamp>,
+    /// A controller tells its pad modes when it is opened, which is no press.
+    opened: std::time::Instant,
+    /// The half of a 14-bit turn waiting for the other: its code and value.
+    half: Option<(u16, u8)>,
     reg: Arc<Registry>,
     surface: Option<Arc<Surface>>,
     script: Option<Script>,
@@ -84,6 +110,11 @@ impl Session {
             sent: Vec::new(),
             features: Vec::new(),
             last_report: Vec::new(),
+            user: MidiSetting::default(),
+            assigned: Vec::new(),
+            lamps: Vec::new(),
+            half: None,
+            opened: std::time::Instant::now(),
             mapping,
         };
         let outs: Vec<(usize, Option<OutState>)> = (0..s.mapping.outputs.len())
@@ -100,6 +131,118 @@ impl Session {
 
     pub fn scripts_running(&self) -> bool {
         self.script.is_some()
+    }
+
+    /// Take the user's MIDI setting, now and whenever it changes.
+    pub fn set_user(&mut self, user: MidiSetting) {
+        let mut assigned = Vec::new();
+        let mut lamps = Vec::new();
+        // The lights left behind go out.
+        let old: Vec<u16> = self.lamps.iter().filter(|l| l.lit == Some(true)).map(|l| l.code).collect();
+        for r in &user.rows {
+            let Some(f) = learn::function(&r.function) else { continue };
+            let at = |s: &str| s.replace('#', &r.deck.max(1).to_string());
+            let Some(control) = self.known(&at(&f.group), &f.item) else { continue };
+            let kind = r.kind.unwrap_or(f.kind);
+            if let Some(input) = r.input {
+                assigned.push(Assigned { input, kind, act: f.act, control });
+            }
+            let lamp = match &f.light {
+                Light::None => None,
+                Light::On(g, i) => Some((g, i, None)),
+                Light::Is(g, i, v) => Some((g, i, Some(*v))),
+            };
+            if let (Some((g, i, value)), Some(code)) = (lamp, r.output) {
+                if let Some(control) = self.known(&at(g), i) {
+                    lamps.push(Lamp { code, control, at: value, lit: None });
+                }
+            }
+        }
+        (self.user, self.assigned, self.lamps, self.half) = (user, assigned, lamps, None);
+        for code in old {
+            if !self.lamps.iter().any(|l| l.code == code) {
+                self.light(code, false);
+            }
+        }
+    }
+
+    fn light(&mut self, code: u16, on: bool) {
+        self.sent.push(vec![(code >> 8) as u8, code as u8, if on { 0x7F } else { 0 }]);
+    }
+
+    /// A press sent back to the controller while it is assigned to a pad mode, so that its pads
+    /// switch as they will then.
+    pub fn echo(&mut self, code: u16) {
+        self.light(code, true);
+    }
+
+    /// Run a message the user's setting has a function for.
+    fn receive_assigned(&mut self, code: u16, value: u8) -> bool {
+        let coarse = code.wrapping_sub(0x20);
+        let is_fine = code >> 12 == 0xB && (0x20..0x40).contains(&(code & 0xFF));
+        let hit = |a: &Assigned| a.input == code || (is_fine && a.kind == Kind::KnobFine && a.input == coarse);
+        let hits: Vec<usize> = (0..self.assigned.len()).filter(|&i| hit(&self.assigned[i])).collect();
+        if hits.is_empty() {
+            return false;
+        }
+        // Both halves of a 14-bit turn, in either order.
+        let other = self.half.take();
+        for i in hits {
+            let a = &self.assigned[i];
+            let (kind, act) = (a.kind, a.act);
+            let c = crate::stem_iso(&self.reg, &a.control).unwrap_or_else(|| a.control.clone());
+            match kind {
+                Kind::Button | Kind::Pad => match act {
+                    Act::Value(v) if value > 0 => self.write(&c, v),
+                    Act::Mode(v) if value > 0 && self.opened.elapsed().as_millis() >= 1000 => {
+                        self.write(&c, v);
+                        self.light(code, true);
+                    }
+                    Act::Value(_) | Act::Mode(_) => {}
+                    Act::Plain | Act::Inverted => self.set_from_midi(&c, 0x90, f64::from(value)),
+                },
+                Kind::Rotary => {
+                    let turn = f64::from(value) - if value >= 64 { 128.0 } else { 0.0 };
+                    match c.behavior {
+                        Behavior::Encoder => self.write(&c, turn),
+                        b => self.write(&c, b.param_to_value((b.value_to_param(c.get()) + turn / 127.0).clamp(0.0, 1.0))),
+                    }
+                }
+                Kind::Knob | Kind::KnobFine => {
+                    let mut v = f64::from(value);
+                    if kind == Kind::KnobFine {
+                        let fine = code != a.input;
+                        let pair = if fine { coarse } else { code + 0x20 };
+                        let Some((_, o)) = other.filter(|o| o.0 == pair) else {
+                            self.half = Some((code, value));
+                            continue;
+                        };
+                        let (hi, lo) = if fine { (o, value) } else { (value, o) };
+                        v = (f64::from(u16::from(hi) << 7 | u16::from(lo)) / 128.0).min(127.0);
+                    }
+                    let p = c.behavior.midi_to_param(v);
+                    self.write(&c, c.behavior.param_to_value(if act == Act::Inverted { 1.0 - p } else { p }));
+                }
+            }
+        }
+        true
+    }
+
+    fn update_lamps(&mut self) {
+        let mut change = Vec::new();
+        for l in &mut self.lamps {
+            let v = l.control.get();
+            let on = l.at.map_or(v != 0.0, |at| v == at);
+            if l.lit != Some(on) {
+                l.lit = Some(on);
+                change.push((l.code, on));
+            }
+        }
+        for (code, on) in change {
+            // Several functions may share a light: any of them keeps it on.
+            let on = on || self.lamps.iter().any(|l| l.code == code && l.lit == Some(true));
+            self.light(code, on);
+        }
     }
 
     fn control(&mut self, group: &str, item: &str) -> Option<Arc<Control>> {
@@ -131,7 +274,7 @@ impl Session {
         } else {
             let control = data.get(1).copied().unwrap_or(0);
             let value = data.get(2).copied().unwrap_or(0);
-            self.receive_short(status, control, value);
+            self.receive_routed(status, control, value);
         }
         self.collect();
     }
@@ -155,6 +298,24 @@ impl Session {
             if let Some(s) = &self.script {
                 s.incoming(data);
             }
+        }
+    }
+
+    /// The user's functions first; what they leave goes to the mapping, under its own codes.
+    fn receive_routed(&mut self, status: u8, control: u8, value: u8) {
+        if self.user.is_empty() || !matches!(status & 0xF0, 0x80 | 0x90 | 0xB0) {
+            return self.receive_short(status, control, value);
+        }
+        // Note off is a note on with 0.
+        let off = status & 0xF0 == 0x80;
+        let code = learn::code(if off { status | 0x10 } else { status }, control);
+        if self.receive_assigned(code, if off { 0 } else { value }) {
+            return;
+        }
+        match self.user.to_mapping(code) {
+            Some(c) if c == code => self.receive_short(status, control, value),
+            Some(c) => self.receive_short((c >> 8) as u8 & if off { 0xEF } else { 0xFF }, c as u8, value),
+            None => {}
         }
     }
 
@@ -289,6 +450,7 @@ impl Session {
         }
         self.update_outputs(false);
         self.collect();
+        self.update_lamps();
     }
 
     fn update_outputs(&mut self, all: bool) {
@@ -305,14 +467,14 @@ impl Session {
             if i32::from(byte) == o.last || byte == 0xFF {
                 continue;
             }
-            self.sent.push(vec![m.status, m.midino, byte]);
             o.last = i32::from(byte);
+            self.sent.extend(redirect(&self.user, vec![m.status, m.midino, byte]));
         }
     }
 
     fn collect(&mut self) {
         if let Some(s) = &self.script {
-            self.sent.extend(s.take_sent());
+            self.sent.extend(s.take_sent().into_iter().filter_map(|m| redirect(&self.user, m)));
             self.features.extend(s.take_features());
             self.log.extend(s.take_log());
         }
@@ -344,6 +506,18 @@ impl Session {
         self.collect();
         r
     }
+}
+
+/// A message the mapping sends, to where the user's MIDI setting has its control now.
+fn redirect(user: &MidiSetting, mut m: Vec<u8>) -> Option<Vec<u8>> {
+    if user.is_empty() || m.len() != 3 || !matches!(m[0] & 0xF0, 0x80 | 0x90 | 0xB0) {
+        return Some(m);
+    }
+    let off = m[0] & 0xF0 == 0x80;
+    let to = user.from_mapping(learn::code(if off { m[0] | 0x10 } else { m[0] }, m[1]))?;
+    m[0] = (to >> 8) as u8 & if off { 0xEF } else { 0xFF };
+    m[1] = to as u8;
+    Some(m)
 }
 
 /// Mixxx's `MidiController::computeValue`: what an input option makes of a MIDI value, given

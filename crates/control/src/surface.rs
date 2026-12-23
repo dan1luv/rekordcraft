@@ -27,6 +27,12 @@ pub enum PadKind {
     /// Load and play a sequence.
     SeqCall,
     SeqStop,
+    /// What the pad does in the pad mode on screen, or with SHIFT.
+    Screen,
+    ScreenShift,
+    /// ACTIVE STEM and STEM FX of a part: pads 0–3 are vocal, instruments, bass, drums.
+    Stem,
+    StemFx,
 }
 
 /// What a controller asked of the app.
@@ -142,6 +148,19 @@ impl Surface {
             s.app_control(reg, g, "CloneFromDeck", Behavior::Plain, AppKind::Clone);
             if g.starts_with("[Channel") {
                 s.app_control(reg, g, "rekordcraft_pad_mode", Behavior::Plain, AppKind::PadMode);
+                // What the app shows, for the lights.
+                reg.add(g, "rekordcraft_pad_mode_shown", Behavior::Plain, 0.0, false);
+                for k in 0..8 {
+                    s.app_control(reg, g, &format!("rekordcraft_pad_{}", k + 1), PUSH, AppKind::Pad(PadKind::Screen, k));
+                    s.app_control(reg, g, &format!("rekordcraft_pad_{}_shift", k + 1), PUSH, AppKind::Pad(PadKind::ScreenShift, k));
+                    reg.add(g, &format!("rekordcraft_pad_{}_lit", k + 1), Behavior::Plain, 0.0, false);
+                }
+                for k in 0..4 {
+                    for (item, kind) in [("active_part", PadKind::Stem), ("fx_part", PadKind::StemFx)] {
+                        s.app_control(reg, g, &format!("rekordcraft_{item}_{}", k + 1), PUSH, AppKind::Pad(kind, k));
+                        reg.add(g, &format!("rekordcraft_{item}_{}_lit", k + 1), Behavior::Plain, 0.0, false);
+                    }
+                }
                 for k in 0..8 {
                     for (item, kind) in [("pad_fx_1", PadKind::Fx(1)), ("pad_fx_2", PadKind::Fx(2)), ("slicer", PadKind::Slicer), ("seq_call", PadKind::SeqCall), ("seq_stop", PadKind::SeqStop)] {
                         s.app_control(reg, g, &format!("rekordcraft_{item}_pad_{}", k + 1), PUSH, AppKind::Pad(kind, k));

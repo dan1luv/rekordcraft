@@ -19,6 +19,7 @@ mod preferences;
 mod related;
 mod jobs;
 mod menubar;
+mod midi_setting;
 mod perform;
 mod platform;
 mod sidebar;
@@ -1961,12 +1962,18 @@ impl App {
                     ui.painter().line_segment([c + egui::vec2(0.0, -1.2), c + egui::vec2(0.0, 4.2)], egui::Stroke::new(2.0, egui::Color32::BLACK));
                 }
                 if self.performance() {
-                    // rekordbox's MIDI and PAD (controller learn and the pad editor), dim.
+                    // rekordbox's MIDI (dim while no controller is connected) and PAD (the pad
+                    // editor), dim.
                     ui.add_space(14.0);
-                    for (label, tip) in [("MIDI", "MIDI learn is not ready yet: Preferences › Controller has the mappings"), ("PAD", "The pad editor is not ready yet")] {
-                        ui.label(egui::RichText::new(label).font(theme::bold(10.5)).color(egui::Color32::from_gray(0x40))).on_hover_text(tip);
-                        ui.add_space(8.0);
+                    let on = self.ctl.devices.iter().any(|d| d.kind == rekordcraft_control::manager::Kind::Midi);
+                    let text = egui::RichText::new("MIDI").font(theme::bold(10.5)).color(if on { theme::TEXT } else { egui::Color32::from_gray(0x40) });
+                    let resp = ui.add(egui::Label::new(text).sense(egui::Sense::click()));
+                    if resp.on_hover_text(if on { "MIDI setting" } else { "MIDI setting: no MIDI controller is connected" }).clicked() && on {
+                        self.open_midi_setting();
                     }
+                    ui.add_space(8.0);
+                    ui.label(egui::RichText::new("PAD").font(theme::bold(10.5)).color(egui::Color32::from_gray(0x40))).on_hover_text("The pad editor is not ready yet");
+                    ui.add_space(8.0);
                 }
             });
         });
@@ -2472,6 +2479,7 @@ impl eframe::App for App {
         self.confirm_dialog(&ctx);
         self.preferences_window(&ctx);
         self.related_window(&ctx);
+        self.midi_window(&ctx);
         if !self.prefs_open {
             let before = self.prefs.settings.stems.clone();
             self.stems_window(&ctx);
