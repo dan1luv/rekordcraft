@@ -611,7 +611,7 @@ impl App {
         }
     }
 
-    /// The cue list of a player: ten memory cues or eight hot cue slots, then MEMORY / HOT CUE /
+    /// The cue list of a player: ten memory cues or the hot cue slots, then MEMORY / HOT CUE /
     /// INFO tabs.
     pub(super) fn cue_list(&mut self, ui: &mut egui::Ui, side: egui::Rect, list_y: f32, tabs_y: f32, v: &View, st: &CueListStyle) {
         let row_h = st.row_h;
@@ -623,59 +623,76 @@ impl App {
         match self.deck.side_tab {
             SideTab::Memory | SideTab::HotCue => {
                 let hot = self.deck.side_tab == SideTab::HotCue;
-                for (i, cue) in cue_side_rows(&v.cues, hot).into_iter().enumerate() {
-                    let row = egui::Rect::from_min_size(egui::pos2(x0, list_y + i as f32 * row_h), Vec2::new(x1 - x0, row_h - 2.0));
-                    // Dark rows with a lighter seam between them.
-                    ui.painter().rect_filled(row.expand2(Vec2::new(0.0, 1.0)), 0.0, Color32::from_gray(0x16));
-                    ui.painter().rect_filled(row, 0.0, Color32::from_gray(0x0f));
-                    let xr = egui::Rect::from_center_size(egui::pos2(row.right() - 9.0, row.center().y), Vec2::splat(12.0));
-                    let Some(c) = cue else {
+                let rows = cue_side_rows(&v.cues, hot);
+                let height = rows.len() as f32 * row_h;
+                let scrolls = rows.len() > 10;
+                let draw = |ui: &mut egui::Ui, top: f32, right: f32| {
+                    for (i, cue) in rows.into_iter().enumerate() {
+                        let row = egui::Rect::from_min_size(egui::pos2(x0, top + i as f32 * row_h), Vec2::new(right - x0, row_h - 2.0));
+                        // Dark rows with a lighter seam between them.
+                        ui.painter().rect_filled(row.expand2(Vec2::new(0.0, 1.0)), 0.0, Color32::from_gray(0x16));
+                        ui.painter().rect_filled(row, 0.0, Color32::from_gray(0x0f));
+                        let xr = egui::Rect::from_center_size(egui::pos2(row.right() - 9.0, row.center().y), Vec2::splat(12.0));
+                        let Some(c) = cue else {
+                            if hot {
+                                let label = egui::pos2(row.left() + 15.0, row.center().y);
+                                ui.painter().text(label, egui::Align2::CENTER_CENTER, hot_cue_letter(i as u32 + 1), egui::FontId::proportional(9.0), Color32::from_gray(0x50));
+                            } else {
+                                draw_icon(ui.painter(), xr, Icon::SmallCross, Color32::from_gray(0x40));
+                            }
+                            continue;
+                        };
+                        let resp = ui.interact(row, ui.scope_id().with(("two-cue", i)), egui::Sense::click());
+                        if resp.hovered() {
+                            ui.painter().rect_filled(row, 0.0, Color32::from_gray(0x2a));
+                        }
+                        let mut x = row.left() + 13.0;
                         if hot {
-                            let label = egui::pos2(row.left() + 15.0, row.center().y);
-                            ui.painter().text(label, egui::Align2::CENTER_CENTER, hot_cue_letter(i as u32 + 1), egui::FontId::proportional(9.0), Color32::from_gray(0x50));
-                        } else {
-                            draw_icon(ui.painter(), xr, Icon::SmallCross, Color32::from_gray(0x40));
+                            let r = egui::Rect::from_center_size(egui::pos2(x + 2.0, row.center().y), Vec2::new(11.0, 11.0));
+                            ui.painter().rect_filled(r, 1.0, hot_cue_color(c.hot_cue));
+                            ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, hot_cue_letter(c.hot_cue), egui::FontId::proportional(9.0), Color32::BLACK);
+                            x += 12.0;
                         }
-                        continue;
-                    };
-                    let resp = ui.interact(row, ui.scope_id().with(("two-cue", i)), egui::Sense::click());
-                    if resp.hovered() {
-                        ui.painter().rect_filled(row, 0.0, Color32::from_gray(0x2a));
-                    }
-                    let mut x = row.left() + 13.0;
-                    if hot {
-                        let r = egui::Rect::from_center_size(egui::pos2(x + 2.0, row.center().y), Vec2::new(11.0, 11.0));
-                        ui.painter().rect_filled(r, 1.0, hot_cue_color(c.hot_cue));
-                        ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, hot_cue_letter(c.hot_cue), egui::FontId::proportional(9.0), Color32::BLACK);
-                        x += 12.0;
-                    }
-                    let f = egui::FontId::proportional(st.font);
-                    let tr = ui.painter().text(egui::pos2(x, row.center().y), egui::Align2::LEFT_CENTER, fmt_cue_time(c.time_ms), f.clone(), Color32::WHITE);
-                    let mut name_x = x + 56.0;
-                    // A loop: rekordbox's loop icon, orange, red for the active loop; a click on
-                    // it sets or clears that.
-                    let mut icon_clicked = false;
-                    if c.loop_end_ms.is_some() {
-                        let ir = egui::Rect::from_center_size(egui::pos2(tr.right() + 9.0, row.center().y), Vec2::new(14.0, row_h - 2.0));
-                        let iresp = ui.interact(ir, ui.scope_id().with(("two-cue-active", i)), egui::Sense::click()).on_hover_text("Set Active Loop");
-                        crate::perform::loop_icon(ui.painter(), ir.center(), 5.0, if c.active_loop { crate::perform::RED } else { crate::perform::LOOP });
-                        icon_clicked = iresp.clicked();
-                        name_x = name_x.max(ir.right() + 4.0);
-                    }
-                    let name = if c.loop_end_ms.is_some() && c.comment.is_empty() { "Loop".to_string() } else { c.comment.clone() };
-                    ui.painter().text(egui::pos2(name_x, row.center().y), egui::Align2::LEFT_CENTER, name, f, Color32::WHITE);
-                    let xresp = ui.interact(xr, ui.scope_id().with(("two-cue-del", i)), egui::Sense::click());
-                    draw_icon(ui.painter(), xr, Icon::SmallCross, if xresp.hovered() { Color32::WHITE } else { Color32::from_gray(0xc0) });
-                    if icon_clicked {
-                        active = Some(c.clone());
-                    } else if xresp.clicked() {
-                        delete = Some(c.clone());
-                    } else if resp.clicked() {
-                        self.trigger_cue(c);
-                        if !hot {
-                            self.deck.cue_point = f64::from(c.time_ms) / 1000.0;
+                        let f = egui::FontId::proportional(st.font);
+                        let tr = ui.painter().text(egui::pos2(x, row.center().y), egui::Align2::LEFT_CENTER, fmt_cue_time(c.time_ms), f.clone(), Color32::WHITE);
+                        let mut name_x = x + 56.0;
+                        // A loop: rekordbox's loop icon, orange, red for the active loop; a click on
+                        // it sets or clears that.
+                        let mut icon_clicked = false;
+                        if c.loop_end_ms.is_some() {
+                            let ir = egui::Rect::from_center_size(egui::pos2(tr.right() + 9.0, row.center().y), Vec2::new(14.0, row_h - 2.0));
+                            let iresp = ui.interact(ir, ui.scope_id().with(("two-cue-active", i)), egui::Sense::click()).on_hover_text("Set Active Loop");
+                            crate::perform::loop_icon(ui.painter(), ir.center(), 5.0, if c.active_loop { crate::perform::RED } else { crate::perform::LOOP });
+                            icon_clicked = iresp.clicked();
+                            name_x = name_x.max(ir.right() + 4.0);
+                        }
+                        let name = if c.loop_end_ms.is_some() && c.comment.is_empty() { "Loop".to_string() } else { c.comment.clone() };
+                        ui.painter().text(egui::pos2(name_x, row.center().y), egui::Align2::LEFT_CENTER, name, f, Color32::WHITE);
+                        let xresp = ui.interact(xr, ui.scope_id().with(("two-cue-del", i)), egui::Sense::click());
+                        draw_icon(ui.painter(), xr, Icon::SmallCross, if xresp.hovered() { Color32::WHITE } else { Color32::from_gray(0xc0) });
+                        if icon_clicked {
+                            active = Some(c.clone());
+                        } else if xresp.clicked() {
+                            delete = Some(c.clone());
+                        } else if resp.clicked() {
+                            self.trigger_cue(c);
+                            if !hot {
+                                self.deck.cue_point = f64::from(c.time_ms) / 1000.0;
+                            }
                         }
                     }
+                };
+                if scrolls {
+                    let area = egui::Rect::from_min_max(egui::pos2(x0, list_y), egui::pos2(x1, (tabs_y - st.tab_h / 2.0 - 2.0).max(list_y)));
+                    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area).layout(egui::Layout::top_down(egui::Align::Min)));
+                    child.set_clip_rect(area.intersect(ui.clip_rect()));
+                    egui::ScrollArea::vertical().id_salt("deck-hot-cues").max_height(area.height()).auto_shrink([false, false]).show(&mut child, |ui| {
+                        let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), egui::Sense::hover());
+                        // Clear of the scroll bar.
+                        draw(ui, r.top(), x1 - 10.0);
+                    });
+                } else {
+                    draw(ui, list_y, x1);
                 }
             }
             SideTab::Info => {
@@ -892,9 +909,12 @@ fn deck_info_lines(t: &rekordcraft_core::library::Track, key: String, tags: Stri
     ]
 }
 
+/// The rows of the cue list: hot cue slots A–H, up to P when the track has cues there
+/// (Performance sets sixteen), or the first ten memory cues.
 fn cue_side_rows(cues: &[Cue], hot: bool) -> Vec<Option<&Cue>> {
     if hot {
-        (1..=8).map(|slot| cues.iter().find(|c| c.hot_cue == slot)).collect()
+        let slots = if cues.iter().any(|c| c.hot_cue > 8) { 16 } else { 8 };
+        (1..=slots).map(|slot| cues.iter().find(|c| c.hot_cue == slot)).collect()
     } else {
         let mut list: Vec<_> = cues.iter().filter(|c| c.hot_cue == 0).take(10).map(Some).collect();
         list.resize(10, None);
@@ -951,11 +971,36 @@ mod cue_side_tests {
     use super::*;
 
     #[test]
+    fn hot_cue_p_can_be_scrolled_to() {
+        let _guard = crate::audio::ENGINE_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let mut app = App::test_app();
+        app.deck.side_tab = SideTab::HotCue;
+        let v = View { track: None, analysis: None, cues: vec![Cue::point(1, 100), Cue::point(16, 900)], pos: 0.0, dur: 10.0, looping: None, loop_marks: None, playing: false, loaded: true };
+        let side = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(240.0, 255.0));
+        let st = CueListStyle { row_h: 22.0, tab_h: 18.0, font: 11.0, margin: 9.0, tab_fill: Color32::BLACK };
+        let ctx = egui::Context::default();
+        let mut p_shown = |events| {
+            let input = egui::RawInput { screen_rect: Some(side), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| app.cue_list(ui, side, 5.0, 238.0, &v, &st));
+            out.textures_delta.clear();
+            out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "P" && s.clip_rect.contains(t.pos)))
+        };
+        assert!(!p_shown(vec![]));
+        let wheel = egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, -400.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Default::default() };
+        p_shown(vec![egui::Event::PointerMoved(egui::pos2(100.0, 100.0))]);
+        p_shown(vec![wheel]);
+        assert!((0..60).any(|_| p_shown(vec![])), "slot P is reached by scrolling");
+    }
+
+    #[test]
     fn hot_cue_side_rows_preserve_letter_slots_and_memory_order() {
         let cues = [Cue::point(8, 800), Cue::point(0, 100), Cue::point(3, 300), Cue::point(0, 200)];
         let hot = cue_side_rows(&cues, true);
         assert_eq!(hot, vec![None, None, Some(&cues[2]), None, None, None, None, Some(&cues[0])]);
         assert_eq!(cue_side_rows(&[], true), vec![None; 8]);
+        let far = [Cue::point(1, 100), Cue::point(16, 900)];
+        let hot = cue_side_rows(&far, true);
+        assert_eq!((hot.len(), hot[0], hot[15]), (16, Some(&far[0]), Some(&far[1])), "cues I–P set in Performance");
         let memory = cue_side_rows(&cues, false);
         assert_eq!(memory.len(), 10);
         assert_eq!(&memory[..2], &[Some(&cues[1]), Some(&cues[3])]);

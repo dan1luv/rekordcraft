@@ -1790,7 +1790,7 @@ impl App {
                 cpu_graph(ui, audio::cpu_load());
                 ui.add_space(10.0);
                 if !self.performance() && self.prefs.export_show_rec {
-                    let width = if self.ctl.manager.as_ref().is_some_and(|m| m.any_open()) { 320.0 } else { 220.0 };
+                    let width = if self.shows_record_source() { 320.0 } else { 220.0 };
                     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 20.0), egui::Sense::hover());
                     self.recording_controls(ui, rect, 1.0);
                 } else {
@@ -2468,6 +2468,14 @@ mod tests {
         let shown = frame(&mut app, vec![button(false)]);
         assert!(text_center(&shown, "00:00:00").is_some());
         assert!(text_center(&shown, "03:00:00").is_some());
+        // Without a controller the source shows only when it is not the whole mix.
+        assert!(text_center(&shown, "Master Out").is_none());
+        app.prefs.settings.record_source = 1;
+        assert!(text_center(&frame(&mut app, vec![]), "Deck 1").is_some(), "a recording of one deck must say so");
+        app.prefs.settings.record_source = 5;
+        assert!(text_center(&frame(&mut app, vec![]), "Sampler").is_none(), "no sampler in EXPORT: the master is recorded");
+        app.prefs.settings.record_source = 0;
+        frame(&mut app, vec![]);
         frame(&mut app, vec![button(true)]);
         let hidden = frame(&mut app, vec![button(false)]);
         assert!(text_center(&hidden, "00:00:00").is_none());

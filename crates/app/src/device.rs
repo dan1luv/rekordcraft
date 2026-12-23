@@ -452,8 +452,7 @@ impl App {
         Some(self.lib.add_drive_track(t, a))
     }
 
-    /// Original row positions and manifest indices in the order the list shows them.
-    // Symbols such as a leading star precede digits in the device title list.
+    /// Symbols such as a leading star precede digits in the device title list.
     fn device_order(col: Col, a: &rekordcraft_core::library::Track, b: &rekordcraft_core::library::Track) -> std::cmp::Ordering {
         if col == Col::Title {
             let group = |t: &rekordcraft_core::library::Track| t.display_title().chars().next().is_some_and(char::is_alphanumeric);
@@ -462,6 +461,7 @@ impl App {
         col.compare(a, b)
     }
 
+    /// Original row positions and manifest indices in the order the list shows them.
     fn sorted(dev: &DeviceCache, rows: Vec<usize>) -> Vec<(usize, usize)> {
         let mut rows: Vec<_> = rows.into_iter().enumerate().collect();
         if let Some((col, asc)) = dev.sort {

@@ -1120,7 +1120,7 @@ impl App {
 
     fn recordings_section(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         let dir = self.prefs.settings.recordings_dir();
-        let recordings = recording_files(&dir);
+        let recordings = recordings_cached(ui.ctx(), &dir);
         let folder_view = View::Folder(dir.clone());
         if tree_row_ex(ui, 0, None, "Recordings", Some(recordings.len()), self.view == folder_view, Sense::click()).clicked() {
             actions.push(Action::Select(folder_view));
@@ -1128,16 +1128,16 @@ impl App {
         if recordings.is_empty() {
             empty_note(ui, "No recordings yet");
         }
-        for path in recordings {
+        for path in recordings.iter() {
             let name = path.file_name().unwrap_or_default().to_string_lossy();
             let r = tree_row(ui, 1, None, &name, false);
             if r.double_clicked() {
-                crate::platform::open(&path);
+                crate::platform::open(path);
             }
             r.context_menu(|ui| {
                 theme::rb_menu_style(ui);
                 if ui.button("Open").clicked() {
-                    crate::platform::open(&path);
+                    crate::platform::open(path);
                     ui.close();
                 }
                 if ui.button("Import to Collection").clicked() {
@@ -1146,7 +1146,7 @@ impl App {
                     ui.close();
                 }
                 if ui.button(format!("Show in {}", crate::platform::FILE_MANAGER)).clicked() {
-                    crate::platform::reveal(&path);
+                    crate::platform::reveal(path);
                     ui.close();
                 }
             });
@@ -1637,6 +1637,21 @@ impl App {
     }
 }
 
+/// The recordings in `dir`, read again at most every two seconds, not on every frame.
+fn recordings_cached(ctx: &egui::Context, dir: &std::path::Path) -> std::sync::Arc<Vec<PathBuf>> {
+    const KEEP: std::time::Duration = std::time::Duration::from_secs(2);
+    let id = egui::Id::unique(("recordings", dir));
+    let kept = ctx.data(|d| d.get_temp::<(std::time::Instant, std::sync::Arc<Vec<PathBuf>>)>(id));
+    if let Some((read, files)) = kept.filter(|(read, _)| read.elapsed() < KEEP) {
+        ctx.request_repaint_after(KEEP.saturating_sub(read.elapsed()));
+        return files;
+    }
+    let files = std::sync::Arc::new(recording_files(dir));
+    ctx.data_mut(|d| d.insert_temp(id, (std::time::Instant::now(), files.clone())));
+    ctx.request_repaint_after(KEEP);
+    files
+}
+
 fn recording_files(dir: &std::path::Path) -> Vec<PathBuf> {
     let mut files: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().filter_map(Result::ok)
         .map(|entry| entry.path())
@@ -1662,6 +1677,10 @@ mod tests {
         std::fs::create_dir(dir.path().join("folder.wav")).unwrap();
         assert_eq!(recording_files(dir.path()), vec![dir.path().join("a.WAV"), dir.path().join("b.wav")]);
         assert!(recording_files(&dir.path().join("missing")).is_empty());
+        let ctx = egui::Context::default();
+        let first = recordings_cached(&ctx, dir.path());
+        assert_eq!(first.len(), 2);
+        assert!(std::sync::Arc::ptr_eq(&first, &recordings_cached(&ctx, dir.path())), "not read again on the next frame");
     }
 
     #[test]

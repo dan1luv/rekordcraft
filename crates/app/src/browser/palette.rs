@@ -48,9 +48,18 @@ impl App {
                     self.save_prefs();
                 }
             }
-            if src == 1 && ui.interact(title, ui.scope_id().with("palette-title"), Sense::click()).clicked() {
-                self.prefs.palette_open = !self.prefs.palette_open;
-                self.save_prefs();
+            let resp = ui.interact(title, ui.scope_id().with("palette-title"), Sense::click());
+            if src == 1 {
+                if resp.clicked() {
+                    self.prefs.palette_open = !self.prefs.palette_open;
+                    self.save_prefs();
+                }
+            } else {
+                // One click leaves the list alone, as in rekordbox.
+                if resp.double_clicked() {
+                    self.set_view(View::TagList);
+                }
+                resp.on_hover_text("Double-click: show the Tag List in the track list");
             }
             let hover = egui::DragAndDrop::has_payload_of_type::<DragTracks>(ui.ctx()) && ui.rect_contains_pointer(bar);
             if hover {
@@ -497,4 +506,10 @@ fn audit_tag_title_keeps_collection() {
         ctx.run_ui(input, |ui| app.palette_area(ui)).textures_delta.clear();
     }
     assert!(matches!(app.view, View::Collection));
+    // A second click right after opens the Tag List.
+    for pressed in [true, false] {
+        let button = egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        ctx.run_ui(egui::RawInput { events: vec![button], ..Default::default() }, |ui| app.palette_area(ui)).textures_delta.clear();
+    }
+    assert!(matches!(app.view, View::TagList));
 }

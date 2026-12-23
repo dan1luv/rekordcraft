@@ -30,7 +30,7 @@ pub fn hot_cue_color(_n: u32) -> Color32 {
 }
 
 pub fn hot_cue_letter(n: u32) -> char {
-    (b'A' + (n.clamp(1, 8) - 1) as u8) as char
+    (b'A' + (n.clamp(1, 16) - 1) as u8) as char
 }
 
 fn color_of(word: u16) -> (Color32, f32) {

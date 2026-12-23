@@ -818,10 +818,23 @@ impl App {
             .collect()
     }
 
+    /// What a recording takes now: the chosen source, or the master when this mode lacks it.
+    fn record_source(&self) -> (u8, String) {
+        let selected = self.prefs.settings.record_source;
+        let mut sources = self.record_sources();
+        let k = sources.iter().position(|(n, _)| *n == selected).unwrap_or(0);
+        sources.swap_remove(k)
+    }
+
+    /// The Rec panel names its source with a controller connected, as rekordbox, and whenever
+    /// it is not the master: a recording of one deck must not pass for one of the mix.
+    pub(crate) fn shows_record_source(&self) -> bool {
+        self.ctl.manager.as_ref().is_some_and(|m| m.any_open()) || self.record_source().0 != 0
+    }
+
     pub fn toggle_recording(&mut self) {
+        let (source, source_name) = self.record_source();
         if self.perf.recorder.is_none() {
-            let selected = self.prefs.settings.record_source;
-            let source = if self.record_sources().iter().any(|(n, _)| *n == selected) { selected } else { 0 };
             e().set_record_source(source);
         }
         match self.perf.recorder.take() {
@@ -831,7 +844,7 @@ impl App {
             },
             None => match audio::Recorder::start(&self.prefs.settings.recordings_dir()) {
                 Ok(r) => {
-                    self.status = format!("Recording to {}", r.path.display());
+                    self.status = format!("Recording {source_name} to {}", r.path.display());
                     self.perf.recorder = Some(r);
                 }
                 Err(err) => self.status = format!("Could not record: {err}"),
@@ -3124,13 +3137,13 @@ impl App {
         let kr = 7.5 * u;
         let rx = r.right();
         // rekordbox shows Master Out only with a controller connected
-        // (MasterLevelComp::showMasterOut).
+        // (MasterLevelComp::showMasterOut); here also when another source is chosen.
         // Its menu is the Recording source: the master or one channel.
-        if self.ctl.manager.as_ref().is_some_and(|m| m.any_open()) {
+        if self.shows_record_source() {
             let mo = Rect::from_min_max(Pos2::new(rx - 320.0 * u, cy - 9.0 * u), Pos2::new(rx - 226.0 * u, cy + 9.0 * u));
             let resp = ui.interact(mo, ui.scope_id().with("master-out"), Sense::click()).on_hover_text("Recording source: select a channel to be recorded");
             let names = self.record_sources();
-            let cur = names.iter().find(|(n, _)| *n == self.prefs.settings.record_source).map_or("Master Out".to_string(), |(_, s)| s.clone());
+            let (source, cur) = self.record_source();
             let p = ui.painter();
             if resp.hovered() {
                 p.rect_filled(mo, 2.0, Color32::from_gray(0x2a));
@@ -3141,7 +3154,7 @@ impl App {
             egui::Popup::menu(&resp).show(|ui| {
                 theme::rb_menu_style(ui);
                 for (n, name) in &names {
-                    if theme::menu_tick(ui, *n == self.prefs.settings.record_source, self.perf.recorder.is_none(), name) {
+                    if theme::menu_tick(ui, *n == source, self.perf.recorder.is_none(), name) {
                         pick = Some(*n);
                         ui.close();
                     }
@@ -3149,6 +3162,7 @@ impl App {
             });
             if let Some(n) = pick {
                 self.prefs.settings.record_source = n;
+                self.save_prefs();
                 e().set_record_source(n);
             }
         }
