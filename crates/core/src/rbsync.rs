@@ -1225,6 +1225,46 @@ mod tests {
     }
 
     #[test]
+    fn a_playlists_picture_follows_rekordbox_until_changed_here() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = fixture(dir.path());
+        let picture = |shade: u8| {
+            let mut b = Vec::new();
+            image::RgbImage::from_pixel(300, 200, image::Rgb([shade; 3])).write_to(&mut std::io::Cursor::new(&mut b), image::ImageFormat::Png).unwrap();
+            b
+        };
+        for (n, shade) in [("a", 0), ("b", 200)] {
+            std::fs::create_dir_all(dir.path().join("PIONEER/Artwork").join(n)).unwrap();
+            std::fs::write(dir.path().join("PIONEER/Artwork").join(n).join("artwork.jpg"), picture(shade)).unwrap();
+        }
+        let set = |path: Option<&str>| c.execute("update djmdPlaylist set ImagePath = ?1 where ID = 'p1'", [path]).unwrap();
+        let mut lib = Library::open(&dir.path().join("lib")).unwrap();
+        set(Some("/PIONEER/Artwork/a/artwork.jpg"));
+        lib.sync_rekordbox(&read(&c, dir.path()));
+        let id = lib.playlists.iter().find(|p| p.name == "First").unwrap().id;
+        let shade = |lib: &Library| image::open(lib.playlist_artwork_path(id)).ok().map(|i| i.to_rgb8().get_pixel(9, 9)[0]);
+        assert_eq!(shade(&lib), Some(0));
+        assert!(lib.rekordbox_changes().is_none());
+
+        lib.set_playlist_artwork(id, Some(&picture(100))).unwrap();
+        lib.sync_rekordbox(&read(&c, dir.path()));
+        assert!(shade(&lib).unwrap().abs_diff(100) < 3, "the one chosen here stays");
+        set(Some("/PIONEER/Artwork/gone/artwork.jpg"));
+        lib.sync_rekordbox(&read(&c, dir.path()));
+        assert!(shade(&lib).unwrap().abs_diff(100) < 3, "a missing file changes nothing");
+        set(Some("/PIONEER/Artwork/b/artwork.jpg"));
+        lib.sync_rekordbox(&read(&c, dir.path()));
+        assert!(shade(&lib).unwrap().abs_diff(200) < 3, "changed in rekordbox");
+        set(None);
+        lib.sync_rekordbox(&read(&c, dir.path()));
+        assert_eq!(shade(&lib), None, "deleted in rekordbox");
+
+        lib.set_playlist_artwork(id, Some(&picture(100))).unwrap();
+        lib.delete_node(id);
+        assert!(!lib.playlist_artwork_path(id).exists());
+    }
+
+    #[test]
     fn cues_and_grids_go_to_rekordbox() {
         use crate::anlz::Cue;
         let dir = tempfile::tempdir().unwrap();

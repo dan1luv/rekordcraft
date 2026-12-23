@@ -145,6 +145,10 @@ pub struct Playlist {
     /// id): [`Library::sync_rekordbox`] keeps it as rekordbox has it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rekordbox_id: Option<String>,
+    /// The picture rekordbox has on it (`djmdPlaylist.ImagePath`), as last taken from there:
+    /// a picture chosen here stays until rekordbox's changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rekordbox_artwork: Option<String>,
 }
 
 impl Playlist {
@@ -488,6 +492,7 @@ impl Library {
             is_folder,
             smart: None,
             rekordbox_id: None,
+            rekordbox_artwork: None,
         });
         self.next_playlist_id
     }
@@ -562,6 +567,9 @@ impl Library {
             i += 1;
         }
         self.playlists.retain(|p| !doomed.contains(&p.id));
+        for id in &doomed {
+            let _ = std::fs::remove_file(self.playlist_artwork_path(*id));
+        }
         if self.rekordbox_import_folder_id.is_some_and(|id| doomed.contains(&id)) {
             self.rekordbox_import_folder_id = None;
         }
@@ -612,6 +620,26 @@ impl Library {
 
     pub fn artwork_path(&self, id: u32) -> PathBuf {
         self.root.join("artwork").join(format!("{id}.jpg"))
+    }
+
+    /// A playlist's picture; there is one when the file is there.
+    pub fn playlist_artwork_path(&self, id: u32) -> PathBuf {
+        self.root.join("artwork").join(format!("playlist-{id}.jpg"))
+    }
+
+    /// Give a playlist a picture (a JPEG or PNG file's bytes), or take it off.
+    pub fn set_playlist_artwork(&self, id: u32, picture: Option<&[u8]>) -> Result<()> {
+        let dest = self.playlist_artwork_path(id);
+        let Some(bytes) = picture else {
+            return match std::fs::remove_file(&dest) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+                _ => Ok(()),
+            };
+        };
+        let jpeg = crate::artwork::thumbnail_jpeg(bytes, 240)?;
+        std::fs::create_dir_all(self.root.join("artwork"))?;
+        crate::durable::write(&dest, &jpeg)?;
+        Ok(())
     }
 
     /// Extract the embedded cover of a track into the artwork cache (240×240 JPEG).
