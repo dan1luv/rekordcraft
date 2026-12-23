@@ -218,7 +218,11 @@ fn get(config: &Config, folder: &Path, say: &(dyn Fn(&'static str, u64) + Sync),
 fn install(p: &Package, folder: &Path, say: &(dyn Fn(&'static str, u64) + Sync), wanted: &(dyn Fn() -> bool + Sync)) -> Result<(), String> {
     // Unpacked beside its place, so that only a whole one ever stands there.
     let staging = folder.with_file_name(format!(".stemd-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&staging);
+    // Left behind when rekordcraft was killed during an earlier download.
+    let left = folder.parent().and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten();
+    for e in left.filter(|e| e.file_name().to_string_lossy().starts_with(".stemd-")) {
+        let _ = std::fs::remove_dir_all(e.path());
+    }
     std::fs::create_dir_all(&staging).map_err(|e| format!("{}: {e}", staging.display()))?;
     let done = (|| {
         let file = staging.join("download");
@@ -310,6 +314,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let folder = dir.path().join("stemd");
         let p = Package { url: "http://127.0.0.1:9/none", size: 1, sha256: "" };
+        std::fs::create_dir_all(dir.path().join(".stemd-1/out")).unwrap();
         assert!(install(&p, &folder, &|_, _| (), &|| true).is_err());
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }
