@@ -1311,7 +1311,9 @@ impl App {
             return;
         }
         if let Ok(b) = serde_json::to_vec_pretty(&self.prefs) {
-            let _ = std::fs::write(Library::default_root().join("ui.json"), b);
+            // Tests save beside their own library, never to the settings of whoever runs them.
+            let root = if cfg!(test) { self.lib.root().to_path_buf() } else { Library::default_root() };
+            let _ = std::fs::write(root.join("ui.json"), b);
         }
     }
 
@@ -2569,4 +2571,13 @@ fn parity_phrase_display_matches_export_preferences() {
     assert!(prefs.settings.phrase_overview, "preserve a later local edit");
     prefs.sync_phrase_display(r#"<SETTINGS><VALUE name="showPhrase" val="1"/><VALUE name="showPhraseFull" val="0"/></SETTINGS>"#);
     assert!(prefs.settings.phrase_enlarged && prefs.settings.phrase_overview);
+}
+
+#[test]
+fn tests_do_not_write_to_the_users_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = App::test_app();
+    app.lib = Library::open(dir.path()).unwrap();
+    app.save_prefs();
+    assert!(dir.path().join("ui.json").is_file(), "saved beside the test's library");
 }
