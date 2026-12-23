@@ -12,7 +12,7 @@ fn tabs_of(cat: usize) -> &'static [&'static str] {
     match cat {
         0 => &["Display Type", "Layout", "Color"],
         1 => &["Configuration", "Input/Output"],
-        2 => &["Track Analysis"],
+        2 => &["Track Analysis", "CUE Analysis"],
         3 => &["General", "Category", "Sort", "Column", "My Settings", "Device", "Other"],
         4 => &["MIDI / HID"],
         5 => &[],
@@ -155,6 +155,27 @@ pub(crate) fn dropdown(ui: &mut egui::Ui, id: &str, selected: &str, add: impl Fn
     });
 }
 
+/// A small grey line under a setting.
+fn note(ui: &mut egui::Ui, text: &str) {
+    ui.horizontal(|ui| {
+        ui.add_space(52.0);
+        ui.add(egui::Label::new(RichText::new(text).size(11.5).color(Color32::from_gray(0x90))).wrap());
+    });
+}
+
+/// A number chosen from a list, its name in front.
+fn number(ui: &mut egui::Ui, id: &str, name: &str, value: &mut u8, choices: impl IntoIterator<Item = u8>) {
+    ui.horizontal(|ui| {
+        ui.add_space(52.0);
+        ui.label(RichText::new(name).size(13.0).color(Color32::from_gray(0xa0)));
+        egui::ComboBox::from_id_salt(id).width(90.0).selected_text(value.to_string()).show_ui(ui, |ui| {
+            for n in choices {
+                ui.selectable_value(value, n, n.to_string());
+            }
+        });
+    });
+}
+
 const BPM_RANGES: [(u16, u16); 7] = [(58, 115), (68, 135), (70, 180), (78, 155), (88, 175), (98, 195), (108, 215)];
 const BUFFERS: [u32; 7] = [0, 64, 128, 256, 512, 1024, 2048];
 
@@ -285,6 +306,7 @@ impl App {
             (0, _) => self.page_color(ui),
             (1, 1) => self.page_routing(ui),
             (1, _) => self.page_audio(ui),
+            (2, 1) => self.page_cue_analysis(ui),
             (2, _) => self.page_analysis(ui),
             (3, t) => self.page_dj_system(ui, t),
             (4, _) => self.page_controllers(ui),
@@ -594,6 +616,51 @@ impl App {
             ui.separator();
             sub(ui, "Auto Analysis");
             toggle(ui, &mut s.auto_analyze, "Analyze tracks when they are added");
+        });
+    }
+
+    fn page_cue_analysis(&mut self, ui: &mut egui::Ui) {
+        use rekordcraft_core::intelligent_cue::{MAX_HOT, MAX_MEMORY};
+        let s = &mut self.prefs.settings.intelligent_cue;
+        card(ui, "Intelligent Cue Creation", |ui| {
+            toggle(ui, &mut s.enabled, "Set CUE during analysis");
+            radio(ui, &mut s.auto, true, "Auto");
+            note(ui, "Cues on the starts of the track's phrases, the most important ones first.");
+            radio(ui, &mut s.auto, false, "Manual");
+            note(ui, "Cues on 1.1Bars and at equal distances from it.");
+            ui.separator();
+            sub(ui, "CUE Type");
+            radio(ui, &mut s.hot, true, "HOT CUE");
+            number(ui, "cue-hot-limit", "upper limit", &mut s.max_hot, 1..=MAX_HOT);
+            radio(ui, &mut s.hot, false, "MEMORY CUE");
+            number(ui, "cue-memory-limit", "upper limit", &mut s.max_memory, 1..=MAX_MEMORY);
+            ui.separator();
+            sub(ui, "CUE Setting");
+            ui.add_enabled_ui(!s.auto, |ui| {
+                check(ui, &mut s.first_bar, "Set to 1.1Bars");
+                check(ui, &mut s.repeat, "Repeat CUE settings per setting value of bars from 1.1Bars");
+                number(ui, "cue-bars", "Bars Setting", &mut s.bars, [4, 8, 16, 32, 64]);
+            });
+            let ask = egui::Id::unique("cue-overwrite-question");
+            if toggle(ui, &mut s.keep, "Prohibit overwriting CUEs") && !s.keep {
+                // As rekordbox: asked before cues may be lost.
+                s.keep = true;
+                ui.data_mut(|d| d.insert_temp(ask, true));
+            }
+            if ui.data(|d| d.get_temp(ask)) == Some(true) {
+                note(ui, "CUEs that have already been set may be overwritten and deleted during analysis. Change the setting?");
+                ui.horizontal(|ui| {
+                    ui.add_space(66.0);
+                    let change = ui.button("Change").clicked();
+                    if change {
+                        s.keep = false;
+                    }
+                    if change || ui.button("Cancel").clicked() {
+                        ui.data_mut(|d| d.remove::<bool>(ask));
+                    }
+                });
+            }
+            toggle(ui, &mut s.comment, "Add a comment to CUE");
         });
     }
 
@@ -919,6 +986,7 @@ impl App {
                 s.click_sound = 0;
                 s.click_level = 1;
             }
+            (2, 1) => s.intelligent_cue = d.intelligent_cue,
             (2, _) => {
                 s.bpm_lo = d.bpm_lo;
                 s.bpm_hi = d.bpm_hi;
@@ -1100,4 +1168,74 @@ mod tests {
 #[test]
 fn parity_audio_routing_has_an_input_record_tab() {
     assert_eq!(tabs_of(1), ["Configuration", "Input/Output"]);
+}
+
+#[test]
+fn cue_analysis_is_a_tab_of_analysis_and_resets() {
+    assert_eq!(tabs_of(2), ["Track Analysis", "CUE Analysis"]);
+    let _guard = crate::audio::ENGINE_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    let mut app = App::test_app();
+    (app.prefs_cat, app.prefs_tab) = (2, 1);
+    app.prefs.settings.auto_analyze = false;
+    app.prefs.settings.intelligent_cue.enabled = true;
+    app.reset_page();
+    assert_eq!(app.prefs.settings.intelligent_cue, Default::default());
+    assert!(!app.prefs.settings.auto_analyze, "the other tab keeps its settings");
+}
+
+#[test]
+fn analysed_tracks_get_cues_only_when_asked() {
+    use rekordcraft_core::analysis::Analysis;
+    let _guard = crate::audio::ENGINE_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    let mut app = App::test_app();
+    let id = app.lib.add_track(rekordcraft_core::library::Track { path: "/music/cue.mp3".into(), ..Default::default() });
+    let mut a = Analysis { duration_s: 60.0, bpm: 120.0, ..Default::default() };
+    a.regrid(500.0, 120.0);
+    app.set_intelligent_cues(id, &a);
+    assert!(app.lib.track(id).unwrap().cues.is_empty(), "off by default");
+    app.prefs.settings.intelligent_cue.enabled = true;
+    app.set_intelligent_cues(id, &a);
+    let cues = &app.lib.track(id).unwrap().cues;
+    assert_eq!((cues.len(), cues[0].time_ms, cues[0].comment.as_str()), (1, 500, "1.1Bars"));
+}
+
+#[test]
+fn overwriting_cues_is_asked_about_first() {
+    let _guard = crate::audio::ENGINE_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    let mut app = App::test_app();
+    let ctx = egui::Context::default();
+    // Clicks a label of the page; the page is drawn before, during and after the click.
+    let click = |app: &mut App, label: &str| {
+        let mut events = vec![];
+        for step in 0..4 {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640., 900.))),
+                events: std::mem::take(&mut events),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| app.page_cue_analysis(ui));
+            output.textures_delta.clear();
+            let Some(pos) = output.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == label => Some(t.pos + egui::vec2(4., 5.)),
+                _ => None,
+            }) else {
+                continue;
+            };
+            let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            match step {
+                0 => events.extend([egui::Event::PointerMoved(pos), button(true)]),
+                1 => events.push(button(false)),
+                _ => {}
+            }
+        }
+    };
+    click(&mut app, "Prohibit overwriting CUEs");
+    assert!(app.prefs.settings.intelligent_cue.keep, "asked first");
+    click(&mut app, "Cancel");
+    assert!(app.prefs.settings.intelligent_cue.keep);
+    click(&mut app, "Prohibit overwriting CUEs");
+    click(&mut app, "Change");
+    assert!(!app.prefs.settings.intelligent_cue.keep);
+    click(&mut app, "Prohibit overwriting CUEs");
+    assert!(app.prefs.settings.intelligent_cue.keep, "back on without a question");
 }

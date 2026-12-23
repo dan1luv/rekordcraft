@@ -330,7 +330,7 @@ pub fn pssi_payload(p: &Phrases) -> Vec<u8> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// Variant flags as rekordbox writes them (seen in its own analysis: Intro 2 has k1 clear,
