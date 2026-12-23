@@ -64,6 +64,7 @@ pub(crate) enum Action {
     AmAddFiles(String, Vec<u32>),
     /// Import a Music playlist or folder into the collection, and export it to a drive.
     AmImport(String, Option<PathBuf>),
+    AmAnalyze(String),
     /// Music tracks into the collection, then to a playlist or a drive.
     AmTo(Vec<String>, crate::applemusic::AmTarget),
 }
@@ -1430,6 +1431,7 @@ impl App {
             Action::AmEdit(e) => self.am_edit(e),
             Action::AmAddFiles(p, ids) => self.am_add_files(&p, &ids),
             Action::AmImport(p, d) => self.am_import(&p, d),
+            Action::AmAnalyze(p) => self.am_analyze(&p),
             Action::AmTo(pids, target) => self.am_to_collection(&pids, target),
             Action::ExportTo(d, tracks, playlist) => {
                 let req = rekordcraft_core::export::ExportRequest { track_ids: tracks, playlist_ids: playlist.into_iter().collect(), ..Default::default() };

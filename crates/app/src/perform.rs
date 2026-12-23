@@ -650,6 +650,21 @@ impl App {
         }
     }
 
+    /// A track dropped on deck `n`'s enlarged waveform lane loads into that deck.
+    fn perf_lane_drop(&mut self, ui: &mut egui::Ui, lane: Rect, n: u8) {
+        let over = ui.input(|i| i.pointer.hover_pos().is_some_and(|p| lane.contains(p)));
+        if !over || !crate::dragging_loadable(ui.ctx()) {
+            return;
+        }
+        ui.painter().rect_stroke(lane.shrink(1.0), 0.0, Stroke::new(2.0, theme::ACCENT), egui::StrokeKind::Inside);
+        if ui.input(|i| i.pointer.any_released()) {
+            if let Some(id) = self.take_loadable(ui.ctx()) {
+                self.perf.focus = n;
+                self.perf_load(n, id);
+            }
+        }
+    }
+
     /// Track ids on the Performance decks (kept in the waveform cache).
     pub fn perf_tracks(&self) -> Vec<u32> {
         self.perf.decks.iter().filter_map(|d| d.track).collect()
@@ -911,6 +926,7 @@ impl App {
             for (k, n) in order.iter().enumerate() {
                 let r = Rect::from_min_max(Pos2::new(waves.left(), waves.top() + lane_h * k as f32), Pos2::new(waves.right(), waves.top() + lane_h * (k + 1) as f32 - 1.0));
                 ui.push_id(("perf-wave", *n), |ui| self.perf_wave(ui, r, *n));
+                self.perf_lane_drop(ui, r, *n);
             }
             self.wave_tools(ui, tools, u);
         }
@@ -1193,6 +1209,7 @@ impl App {
             if !order.contains(&n) {
                 continue;
             }
+            self.perf_lane_drop(ui, Rect::from_min_max(at(x0, y0), at(x1, y1)), n);
             let i = usize::from(n - 1);
             let id = self.perf.decks[i].track;
             let a = id.and_then(|id| self.analysis_for(id));
