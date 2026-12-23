@@ -5,10 +5,13 @@
 //! Export mode keeps its own players: switching modes unloads the other mode's decks and
 //! loads this mode's tracks again.
 
+mod groove;
 mod mpl;
 mod padfx;
 mod sampler;
 mod stems;
+
+pub use groove::{capture_dir, GroovePrefs};
 
 use rekordcraft_control::surface::PadKind;
 use rekordcraft_engine::fx::SAMPLER_ROUTE;
@@ -174,6 +177,7 @@ pub struct Perf {
     /// MIX POINT LINK's points and state.
     pub mpl: mpl::Mpl,
     pub sampler: sampler::Sampler,
+    groove: groove::Groove,
     /// A controller has been connected since rekordcraft started: PAD Mode's Auto then shows
     /// the PAD Display, and keeps it when the controller goes, as rekordbox does.
     pub ctl_seen: bool,
@@ -189,7 +193,7 @@ impl Default for Perf {
             .unwrap_or_else(|_| DEFAULT_KEYS.to_string());
         #[cfg(test)]
         let text = DEFAULT_KEYS.to_string();
-        Perf { decks: (1..=4).map(PerfDeck::new).collect(), focus: 1, keys: parse_keys(&text), held: Vec::new(), recorder: None, mpl: mpl::Mpl::default(), sampler: sampler::Sampler::default(), ctl_seen: false }
+        Perf { decks: (1..=4).map(PerfDeck::new).collect(), focus: 1, keys: parse_keys(&text), held: Vec::new(), recorder: None, mpl: mpl::Mpl::default(), sampler: sampler::Sampler::default(), groove: groove::Groove::default(), ctl_seen: false }
     }
 }
 
@@ -370,6 +374,7 @@ impl App {
             }
             Mode::Export => {
                 release_fx_tick(&self.ctx, true);
+                self.drum_fx_off();
                 self.perf.sampler.stop_all();
                 for d in &mut self.perf.decks {
                     d.player.unload();
@@ -783,6 +788,7 @@ impl App {
                 }
             }
         }
+        self.groove_tick(ui.ctx());
         // Instant doubles that are loaded take their source's place, now, so they play in step.
         for i in 0..4 {
             let Some(src) = self.perf.decks[i].clone_from else { continue };
@@ -969,7 +975,7 @@ impl App {
                 ui.push_id(("perf-wave", *n), |ui| self.perf_wave(ui, r, *n));
                 self.perf_lane_drop(ui, r, *n);
             }
-            self.wave_tools(ui, tools, u);
+            self.wave_tools(ui, tools, u, order);
         }
 
         // Decks and the mixer: 1 | mixer | 2, with 3 under 1 and 4 under 2.
@@ -987,14 +993,18 @@ impl App {
             let x = if n % 2 == 1 { rect.left() } else { mixer.right() };
             let y = top + if n >= 3 { deck_h } else { 0.0 };
             let r = Rect::from_min_size(Pos2::new(x, y), Vec2::new(deck_w, deck_h));
+            let (r, groove) = r.split_top_bottom_at_y(r.bottom() - sz.groove_h);
             ui.push_id(("perf-deck", n), |ui| self.perf_deck(ui, r, n, sz.stem_h));
+            if sz.groove_h > 0.0 {
+                ui.push_id(("perf-groove", n), |ui| self.groove_panel(ui, groove, usize::from(n - 1)));
+            }
         }
         let show_mixer = mixer_w > 0.0 && !(self.perf_vertical() && self.prefs.perf_hide_mixer) && !self.perf_browse();
         if show_mixer {
             let locked = !self.ctl.manager.as_ref().is_some_and(|m| m.any_open());
             let vertical = self.perf_vertical();
             let rows = if four { 2.0 } else { 1.0 };
-            let stem = self.prefs.settings.stems.enabled.then_some(StemStrip { four: self.prefs.settings.stems.four, extra: sz.stem_h * rows });
+            let stem = self.prefs.settings.stems.enabled.then_some(StemStrip { four: self.prefs.settings.stems.four, extra: (sz.stem_h + sz.groove_h) * rows });
             ui.push_id("perf-mixer", |ui| if vertical { perf_vmixer(ui, mixer, four, locked, stem) } else { perf_mixer(ui, mixer, four, locked, stem) });
         }
         let bottom = Rect::from_min_size(Pos2::new(rect.left(), mixer.bottom()), Vec2::new(w, bottom_h));
@@ -1006,6 +1016,7 @@ impl App {
         if bottom_h > 0.0 {
             ui.push_id("perf-bottom", |ui| self.bottom_bar(ui, bottom, show_mixer.then_some(mixer), rec, u));
         }
+        self.preset_window(ui.ctx());
         for d in &self.perf.decks {
             if d.player.is_playing() || d.player.is_loading() {
                 ui.ctx().request_repaint();
@@ -1041,9 +1052,11 @@ impl App {
                 deck_h: if four { 74.0 } else { 71.5 } * u,
                 vwave_h: 0.0,
                 stem_h: 0.0,
+                groove_h: 0.0,
             };
         }
         let stem_h = if self.prefs.settings.stems.enabled { stems::ROW * u } else { 0.0 };
+        let groove_h = if self.groove_on() && !self.prefs.perf_hide_groove { groove::HEIGHT * u } else { 0.0 };
         if self.perf_vertical() {
             // rekordbox 7's Vertical layouts, measured at 1383 units across: no waveform band;
             // between the decks a column 193.5 units wide, the waveforms at its top and the
@@ -1057,9 +1070,10 @@ impl App {
                 sampler_h: if self.prefs.perf_show_sampler { sampler::HEIGHT * u } else { 0.0 },
                 mixer_w: col_w,
                 deck_w: (w - col_w) / 2.0,
-                deck_h: if four { 160.0 } else { 231.0 } * u + stem_h,
+                deck_h: if four { 160.0 } else { 231.0 } * u + stem_h + groove_h,
                 vwave_h: if four { 140.0 } else { 116.0 } * u,
                 stem_h,
+                groove_h,
             };
         }
         // Four decks: measured on rekordbox 7 in 4Deck Horizontal (its mixer 148 units across).
@@ -1078,25 +1092,28 @@ impl App {
             sampler_h: if self.prefs.perf_show_sampler { sampler::HEIGHT * u } else { 0.0 },
             mixer_w,
             deck_w,
-            deck_h: deck_h + stem_h,
+            deck_h: deck_h + stem_h + groove_h,
             vwave_h: 0.0,
             stem_h,
+            groove_h,
         }
     }
 
-    /// Zoom in, reset and zoom out for all enlarged waveforms.
-    fn wave_tools(&mut self, ui: &mut egui::Ui, r: Rect, u: f32) {
+    /// Zoom in, reset and zoom out for all enlarged waveforms; the arrows lead to DRUM CAPTURE.
+    fn wave_tools(&mut self, ui: &mut egui::Ui, r: Rect, u: f32, order: &[u8]) {
+        let pages = self.groove_on();
         let cx = r.center().x;
         // rekordbox's ^ and v at the ends and < by RST.
         for (y, up) in [(8.0, true), (r.height() / u - 8.0, false)] {
             let c = Pos2::new(cx, r.top() + y * u);
-            let resp = ui.interact(Rect::from_center_size(c, Vec2::splat(14.0 * u)), ui.scope_id().with(("wave-arrow", up)), Sense::hover());
+            let resp = ui.interact(Rect::from_center_size(c, Vec2::splat(14.0 * u)), ui.scope_id().with(("wave-arrow", up)), if pages { Sense::click() } else { Sense::hover() });
             let col = if resp.hovered() { Color32::WHITE } else { DIM_TEXT };
             let h = 3.0 * u;
             let d = if up { -1.0 } else { 1.0 };
             ui.painter().line_segment([c + Vec2::new(-h, -d * h * 0.5), c + Vec2::new(0.0, d * h * 0.5)], Stroke::new(1.2, col));
             ui.painter().line_segment([c + Vec2::new(0.0, d * h * 0.5), c + Vec2::new(h, -d * h * 0.5)], Stroke::new(1.2, col));
-            resp.on_hover_text("Not ready yet");
+            self.perf.groove.page ^= resp.clicked();
+            resp.on_hover_text(if pages { "Zoom / DRUM CAPTURE" } else { "Not ready yet" });
         }
         {
             let c = Pos2::new(r.right() - 3.0 * u, r.top() + 52.0 * u);
@@ -1105,6 +1122,12 @@ impl App {
             ui.painter().rect_filled(b, 1.0, Color32::from_gray(0x2a));
             chevron(ui.painter(), c, 2.5 * u, false, if resp.hovered() { Color32::WHITE } else { DIM_TEXT });
             resp.on_hover_text("Not ready yet");
+        }
+        if pages && self.perf.groove.page {
+            let lane = r.height() / order.len() as f32;
+            let decks: Vec<_> = order.iter().enumerate().map(|(k, n)| (*n, Pos2::new(cx, r.top() + lane * (k as f32 + 0.5)))).collect();
+            self.capture_tools(ui, &decks, Pos2::new(cx - 2.0 * u, r.center().y), u);
+            return;
         }
         let items: [(f32, &str, f32); 3] = [(30.0, "+", 0.5), (52.0, "RST", 0.0), (75.0, "-", 2.0)];
         for (y, label, factor) in items {
@@ -1140,6 +1163,7 @@ impl App {
         let cues = id.and_then(|id| self.lib.track(id)).map(|t| t.cues.clone()).unwrap_or_default();
         let color = self.prefs.wave_color();
         let count = self.prefs.beat_count;
+        let capture = self.capture_range(i);
         let d = &mut self.perf.decks[i];
         let pos = d.player.scrub_target().unwrap_or_else(|| d.player.position_s());
         let looping = d.player.loop_marks();
@@ -1174,6 +1198,9 @@ impl App {
             let px_per_s = area.width() / (d.visible_s * speed);
             let x_of = |t: f64| area.left() + area.width() * 0.5 + ((t - pos) as f32) * px_per_s;
             let p = ui.painter().with_clip_rect(area);
+            if let Some((t0, t1)) = capture {
+                groove::capture_band(&p, Rect::from_min_max(Pos2::new(x_of(t0), area.top() + 2.0), Pos2::new(x_of(t1), area.bottom() - 2.0)));
+            }
             if let Some(secs) = id.and_then(|t| self.prefs.perf_censors.get(&t)) {
                 for (s0, s1) in secs {
                     let r = Rect::from_min_max(Pos2::new(x_of(*s0), area.top()), Pos2::new(x_of(*s1), area.bottom()));
@@ -1266,6 +1293,7 @@ impl App {
             let id = self.perf.decks[i].track;
             let a = id.and_then(|id| self.analysis_for(id));
             let cues = id.and_then(|id| self.lib.track(id)).map(|t| t.cues.clone()).unwrap_or_default();
+            let capture = self.capture_range(i);
             let d = &mut self.perf.decks[i];
             let pos = d.player.scrub_target().unwrap_or_else(|| d.player.position_s());
             let speed = d.c().rate_ratio.get();
@@ -1278,6 +1306,10 @@ impl App {
                 None => a.clone(),
             };
             let input = waveform::vertical(ui, lane, ui.scope_id().with(("vlane", n)), drawn.as_deref(), pos, d.visible_s * k * speed, &cues, cue_point, looping, color);
+            if let Some((t0, t1)) = capture {
+                let y_of = |t: f64| lane.center().y + (t - pos) as f32 * lane.height() / (d.visible_s * k * speed);
+                groove::capture_band(&ui.painter().with_clip_rect(lane), Rect::from_min_max(Pos2::new(lane.left() + 1.0, y_of(t0)), Pos2::new(lane.right() - 1.0, y_of(t1))));
+            }
             if let Some(text) = a.as_deref().filter(|_| d.player.is_ready()).and_then(|a| waveform::count_text(count, a, &cues, pos)) {
                 ui.painter().text(at((x0 + x1) / 2.0, count_y), egui::Align2::CENTER_CENTER, text, theme::bold(7.0 * s), Color32::from_rgb(0x2a, 0x7d, 0xff));
             }
@@ -1309,7 +1341,16 @@ impl App {
         let py = r.top() + (y0 + y1) / 2.0 * s;
         ui.painter().line_segment([Pos2::new(r.left(), py), Pos2::new(r.right(), py)], Stroke::new(1.0, Color32::from_gray(0x9a)));
         // The tools.
+        let pages = self.groove_on();
+        let capturing = pages && self.perf.groove.page;
+        if capturing {
+            let decks: Vec<_> = lanes.iter().map(|(n, x0, x1)| (*n, at(if four { (x0 + x1) / 2.0 } else if *n == 1 { 70.0 } else { 125.0 }, 7.0))).collect();
+            self.capture_tools(ui, &decks, at(97.6, 7.0), s);
+        }
         for (x, label, factor) in [(72.5, "+", 0.5f32), (97.6, "RST", 0.0), (122.8, "-", 2.0)] {
+            if capturing {
+                break;
+            }
             let c = at(x, 7.0);
             let resp = ui.interact(Rect::from_center_size(c, Vec2::splat(14.0 * s)), ui.scope_id().with(("vzoom", label)), Sense::click());
             let col = if resp.hovered() { Color32::WHITE } else { theme::TEXT };
@@ -1339,14 +1380,15 @@ impl App {
         }
         {
             let b = Rect::from_center_size(at(97.6, 18.0), Vec2::new(14.0 * s, 7.0 * s));
-            let resp = ui.interact(b, ui.scope_id().with("vup"), Sense::hover());
+            let resp = ui.interact(b, ui.scope_id().with("vup"), if pages { Sense::click() } else { Sense::hover() });
             ui.painter().rect_filled(b, 1.0, Color32::from_gray(0x33));
             let c = b.center();
             let h = 2.2 * s;
             let col = if resp.hovered() { Color32::WHITE } else { theme::TEXT };
             ui.painter().line_segment([c + Vec2::new(-h, h * 0.5), c + Vec2::new(0.0, -h * 0.5)], Stroke::new(1.2, col));
             ui.painter().line_segment([c + Vec2::new(0.0, -h * 0.5), c + Vec2::new(h, h * 0.5)], Stroke::new(1.2, col));
-            resp.on_hover_text("Not ready yet");
+            self.perf.groove.page ^= resp.clicked();
+            resp.on_hover_text(if pages { "Zoom / DRUM CAPTURE" } else { "Not ready yet" });
         }
         let _ = u;
     }
@@ -3469,6 +3511,8 @@ struct PerfSizes {
     vwave_h: f32,
     /// The STEMS buttons' row, part of `deck_h`; 0 with STEMS off.
     stem_h: f32,
+    /// GROOVE CIRCUIT's panel under each deck, part of `deck_h`; 0 when it does not show.
+    groove_h: f32,
 }
 
 impl App {
@@ -3479,13 +3523,15 @@ impl App {
         let pr = &self.prefs;
         // Browse has none of these panels: rekordbox greys the icons out.
         let off = self.perf_browse();
-        for (k, tip, on) in [
+        let groove = self.groove_on().then_some((5, "Show/Hide GROOVE CIRCUIT panel", !pr.perf_hide_groove));
+        let icons = [
             (0, "Show/Hide FX panel", !pr.perf_hide_fx),
             (1, "Show/Hide MIX POINT LINK panel", pr.perf_show_mpl),
             (2, "Show/Hide Sampler panel", pr.perf_show_sampler),
             (3, "Show/Hide Mixer panel", !pr.perf_hide_mixer),
             (4, "Show/Hide Rec panel", !pr.perf_hide_rec),
-        ] {
+        ];
+        for (k, tip, on) in icons.into_iter().chain(groove) {
             // rekordbox's 20-point icons: blue when the panel shows, dark grey when not.
             let (resp, p) = ui.allocate_painter(Vec2::new(20.0, 20.0), if off { Sense::hover() } else { Sense::click() });
             let r = resp.rect;
@@ -3523,6 +3569,14 @@ impl App {
                         p.rect_filled(Rect::from_center_size(Pos2::new(x, r.top() + y), Vec2::new(3.6, 2.2)), 0.3, w);
                     }
                 }
+                5 => {
+                    // A drum with its sticks.
+                    let st = Stroke::new(1.3, w);
+                    p.add(egui::Shape::ellipse_stroke(c + Vec2::new(0.0, -0.5), Vec2::new(5.5, 2.0), st));
+                    p.add(egui::Shape::line([(-5.5, -0.5), (-5.5, 4.0), (-2.5, 5.6), (2.5, 5.6), (5.5, 4.0), (5.5, -0.5)].map(|(x, y)| c + Vec2::new(x, y)).to_vec(), st));
+                    p.line_segment([c + Vec2::new(-6.0, -6.5), c + Vec2::new(-1.0, -1.0)], st);
+                    p.line_segment([c + Vec2::new(6.0, -6.5), c + Vec2::new(1.0, -1.0)], st);
+                }
                 _ => {
                     p.circle_stroke(c, 6.3, Stroke::new(1.6, w));
                     p.circle_filled(c, 3.8, w);
@@ -3536,6 +3590,7 @@ impl App {
                     1 => p.perf_show_mpl ^= true,
                     2 => p.perf_show_sampler ^= true,
                     4 => p.perf_hide_rec ^= true,
+                    5 => p.perf_hide_groove ^= true,
                     _ => {}
                 }
                 self.save_prefs();

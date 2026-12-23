@@ -1491,3 +1491,211 @@ fn stem_fx_switches_without_a_click() {
         assert!(worst < plain * 1.15, "keylock {keylock}: {worst} against {plain}");
     }
 }
+
+/// Clicks at the start of every beat of `beats` at `bpm`, the first of them the loudest.
+fn click_loop(beats: usize, bpm: f64, rate: u32) -> Vec<f32> {
+    let beat = 60.0 / bpm * f64::from(rate);
+    let mut v = vec![0.0; (beat * beats as f64).round() as usize * 2];
+    for b in 0..beats {
+        let at = (b as f64 * beat).round() as usize;
+        for i in 0..200 {
+            let x = (1.0 - i as f32 / 200.0) * if b == 0 { 0.8 } else { 0.4 } * if i % 20 < 10 { 1.0 } else { -1.0 };
+            v[(at + i) * 2] = x;
+            v[(at + i) * 2 + 1] = x;
+        }
+    }
+    v
+}
+
+/// Frames in a beat at 120 BPM.
+const BEAT: usize = RATE as usize / 2;
+
+/// The loudest places of the sounds louder than `level`, in frames, and how loud they are.
+fn onsets(x: &[f32], level: f32) -> Vec<(usize, f32)> {
+    let mut v: Vec<(usize, usize, f32)> = Vec::new();
+    for (i, f) in x.chunks_exact(2).enumerate() {
+        let a = f[0].abs();
+        if a > level {
+            match v.last_mut() {
+                Some((from, at, p)) if i - *from < 9_000 => {
+                    if a > *p {
+                        (*at, *p) = (i, a);
+                    }
+                }
+                _ => v.push((i, i, a)),
+            }
+        }
+    }
+    v.into_iter().map(|(_, at, p)| (at, p)).collect()
+}
+
+#[test]
+fn a_drum_loop_is_fitted_to_the_track() {
+    // 123 BPM at 48 kHz to a track of 128 BPM at 44.1 kHz.
+    let frames = (4.0 * 60.0 / 128.0 * f64::from(RATE)).round() as usize;
+    let out = swap::fit(&click_loop(4, 123.0, 48_000), 48_000, frames, RATE);
+    assert_eq!(out.len(), frames * 2);
+    // Twice round, to see the first beat whole.
+    let twice: Vec<f32> = out.iter().chain(&out).copied().collect();
+    let on: Vec<usize> = onsets(&twice, 0.12).iter().map(|o| o.0).collect();
+    let beat = frames as f64 / 4.0;
+    for k in 1..7 {
+        let want = k as f64 * beat;
+        assert!(on.iter().any(|o| (*o as f64 - want).abs() < 0.006 * f64::from(RATE)), "beat {k} at {want}, heard at {on:?}");
+    }
+    // The same tempo and rate: the same sound.
+    let same = click_loop(4, 128.0, RATE);
+    let fit = swap::fit(&same, RATE, same.len() / 2, RATE);
+    assert!(same.iter().zip(&fit).all(|(a, b)| (a - b).abs() < 1e-4));
+}
+
+/// A deck at 120 BPM with parts (the drums a tone), and a loop of `beats` in slots 1 and 2.
+fn swap_setup(beats: usize) -> (Engine, Core) {
+    let (e, mut core, st, parts) = stem_setup(12.0, true);
+    (0..st.pieces()).for_each(|k| fill(&st, &parts, k));
+    let ch = Channel::Deck(1);
+    let c = e.deck(ch);
+    e.set(&c.file_bpm, 120.0);
+    let beat = f64::from(RATE) / 2.0;
+    e.send(ch, DeckCmd::Beats(Arc::new((0..24).map(|i| (f64::from(i) * beat, i % 4 == 0)).collect())));
+    for k in 0..2 {
+        e.send(ch, DeckCmd::Swap(k, Some(swap::Loop { samples: Arc::new(click_loop(beats, 120.0, RATE)), beats: beats as u32 })));
+    }
+    // Only the loops are to be heard.
+    for k in [stems::VOCAL, stems::INST, stems::BASS] {
+        e.set(&c.stem_mute[k], 1.0);
+    }
+    run_blocks(&mut core, 4_410);
+    (e, core)
+}
+
+/// As a sound card asks for it.
+fn run_blocks(core: &mut Core, frames: usize) -> Vec<f32> {
+    (0..frames.div_ceil(245)).flat_map(|_| run(core, 245)).collect()
+}
+
+/// The onsets' places in the beat (0..1, the nearest beat at 0) when `v` starts at frame `from`
+/// of the track.
+fn off_beat(v: &[f32], from: usize) -> Vec<f64> {
+    onsets(v, 0.3).iter().map(|(i, _)| { let b = (from + i) as f64 / BEAT as f64; b - b.round() }).collect()
+}
+
+#[test]
+fn a_drum_loop_takes_the_drums_place_on_the_beat() {
+    let (e, mut core) = swap_setup(4);
+    let c = e.deck(Channel::Deck(1));
+    assert!(level(&run_blocks(&mut core, 4_410), 3_000.0) > 0.05, "the drums sound at first");
+    let from = (c.playposition.get() * c.track_samples.get() / 2.0).round() as usize;
+    e.set(&c.swap[0][0], 1.0);
+    let v = run_blocks(&mut core, BEAT * 6);
+    let on = onsets(&v, 0.3);
+    // Only the drums (the drums) until the next beat; the loop starts there, from its loud first beat.
+    let first = on.iter().position(|(i, _)| (from + i) >= BEAT - 500).unwrap();
+    let hits = &on[first..];
+    assert!(hits.len() >= 5, "{hits:?}");
+    assert!(hits[0].1 > hits[1].1 * 1.5 && hits[4].1 > hits[3].1 * 1.5, "{hits:?}");
+    assert!(off_beat(&v, from)[first..].iter().all(|o| o.abs() < 0.02));
+    assert!(c.stem_mute[stems::DRUMS].get_bool() && c.swap[0][2].get() >= 0.0);
+    assert!(level(&run_blocks(&mut core, 4_410), 3_000.0) < 0.02, "no drums of the track");
+    // Another slot in SINGLE: the first one gives way.
+    e.set(&c.swap[1][0], 1.0);
+    run_blocks(&mut core, BEAT);
+    assert!(!c.swap[0][0].get_bool() && c.swap[1][0].get_bool());
+    // Stopped: the drums are back.
+    e.set(&c.swap[1][0], 0.0);
+    run_blocks(&mut core, 2_205);
+    assert!(!c.stem_mute[stems::DRUMS].get_bool());
+    assert!(level(&run_blocks(&mut core, 4_410), 3_000.0) > 0.05);
+    // The drums turned on by hand take over.
+    e.set(&c.swap[0][0], 1.0);
+    run_blocks(&mut core, BEAT);
+    e.set(&c.stem_mute[stems::DRUMS], 0.0);
+    run_blocks(&mut core, 2_205);
+    assert!(!c.swap[0][0].get_bool() && !c.stem_mute[stems::DRUMS].get_bool());
+    // PLAY / PAUSE stops the loop as well, and it does not start on a deck that stands.
+    e.set(&c.swap[0][0], 1.0);
+    run_blocks(&mut core, BEAT);
+    assert!(c.stem_mute[stems::DRUMS].get_bool());
+    e.set(&c.play, 0.0);
+    run_blocks(&mut core, 490);
+    assert!(!c.swap[0][0].get_bool() && !c.stem_mute[stems::DRUMS].get_bool());
+    e.set(&c.swap[0][0], 1.0);
+    run_blocks(&mut core, 490);
+    assert!(!c.swap[0][0].get_bool());
+}
+
+#[test]
+fn drum_loops_play_along_in_multi() {
+    let (e, mut core) = swap_setup(4);
+    let c = e.deck(Channel::Deck(1));
+    e.set(&c.swap_multi, 1.0);
+    e.set(&c.swap[0][0], 1.0);
+    e.set(&c.swap[1][0], 1.0);
+    run_blocks(&mut core, BEAT);
+    assert!(c.swap[0][0].get_bool() && c.swap[1][0].get_bool());
+    assert!(!c.stem_mute[stems::DRUMS].get_bool());
+    let two = peak(&run_blocks(&mut core, BEAT));
+    e.set(&c.swap[1][1], 0.0);
+    run_blocks(&mut core, 2_205);
+    assert!(peak(&run_blocks(&mut core, BEAT)) < two * 0.8, "one of them is turned down");
+    // Back to SINGLE: they stop.
+    e.set(&c.swap_multi, 0.0);
+    run_blocks(&mut core, 2_205);
+    assert!(!c.swap[0][0].get_bool() && !c.swap[1][0].get_bool());
+}
+
+#[test]
+fn a_drum_loop_keeps_to_the_beat() {
+    for keylock in [0.0, 1.0] {
+        let (e, mut core) = swap_setup(3);
+        let c = e.deck(Channel::Deck(1));
+        e.set(&c.stem_mute[stems::DRUMS], 1.0);
+        e.set(&c.keylock, keylock);
+        e.set(&c.rate_ratio, 1.1);
+        e.set(&c.swap[0][0], 1.0);
+        run_blocks(&mut core, 30_000);
+        // A one-beat loop: the three beats of the drum loop go on over it.
+        e.set(&c.beatloops[6][1], 1.0);
+        let v = run_blocks(&mut core, BEAT * 4);
+        let hits = onsets(&v, 0.1);
+        let gaps: Vec<f64> = hits.windows(2).map(|w| (w[1].0 - w[0].0) as f64 / (BEAT as f64 / 1.1)).collect();
+        assert!(gaps.len() >= 3 && gaps.iter().all(|g| (g - 1.0).abs() < 0.03), "keylock {keylock}: {gaps:?}");
+        assert!(hits.windows(3).any(|w| w[1].1 > w[0].1 * 1.3 && w[1].1 > w[2].1 * 1.3), "keylock {keylock}: {hits:?}");
+        // A jump off the beat: the hits are where they were in it before.
+        e.set(&c.beatloops[6][0], 1.0);
+        let place = |core: &mut Core| {
+            let from = (c.playposition.get() * c.track_samples.get() / 2.0).round();
+            let (at, _) = *onsets(&run_blocks(core, BEAT * 2), 0.1).last().unwrap();
+            (from + at as f64 * 1.1) / BEAT as f64
+        };
+        let before = place(&mut core);
+        e.send(Channel::Deck(1), DeckCmd::Seek(BEAT as f64 * 12.3));
+        run_blocks(&mut core, 4_410);
+        let moved = place(&mut core) - before;
+        assert!((moved - moved.round()).abs() < 0.03, "keylock {keylock}: moved by {moved} beats");
+        // Played backwards there is no beat to keep to.
+        e.set(&c.reverse, 1.0);
+        run_blocks(&mut core, 490);
+        assert!(!c.swap[0][0].get_bool());
+    }
+}
+
+/// The loop goes where the drums go: through the effects by STEM FX's DRUMS, and past them in
+/// MULTI while DRUM RELEASE FX is for the track's own drums.
+#[test]
+fn stem_fx_is_for_the_drum_loop_too() {
+    for (drums, multi, drum_fx, dulled) in [(1.0, 0.0, 1.0, true), (0.0, 0.0, 0.0, false), (1.0, 1.0, 0.0, true), (1.0, 1.0, 1.0, false)] {
+        let (e, mut core) = swap_setup(4);
+        let c = e.deck(Channel::Deck(1));
+        // CFX's low pass, closed; the vocal past it, so that there are two ways.
+        e.set(&e.cfx.channels[0].knob, -1.0);
+        e.set(&e.master.stem_fx[stems::VOCAL], 0.0);
+        e.set(&e.master.stem_fx[stems::DRUMS], drums);
+        e.set(&c.swap_multi, multi);
+        e.set(&c.drum_fx, drum_fx);
+        e.set(&c.swap[0][0], 1.0);
+        run_blocks(&mut core, BEAT * 2);
+        let out = peak(&run_blocks(&mut core, BEAT * 2));
+        assert!(if dulled { out < 0.15 } else { out > 0.3 }, "drums {drums}, multi {multi}, release {drum_fx}: {out}");
+    }
+}

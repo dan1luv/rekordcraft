@@ -532,6 +532,11 @@ impl Player {
         self.send(DeckCmd::Stems(stems));
     }
 
+    /// A drum loop for a DRUM SWAP slot, or none.
+    pub fn set_swap(&self, slot: usize, audio: Option<rekordcraft_engine::swap::Loop>) {
+        self.send(DeckCmd::Swap(slot, audio));
+    }
+
     /// Set the playback speed (1 = original tempo; the pitch follows).
     pub fn set_speed(&self, speed: f64) {
         set_if_changed(self.e(), &self.c().rate_ratio, speed.clamp(0.25, 4.0));
@@ -654,6 +659,20 @@ impl Drop for Recorder {
             let _ = t.join();
         }
     }
+}
+
+/// Write stereo samples to a new WAV file in `dir`; a name that is taken gets a number.
+pub fn write_wav(dir: &std::path::Path, name: &str, rate: u32, samples: &[f32]) -> Result<PathBuf, String> {
+    use std::io::Write;
+    let fail = |e: std::io::Error| format!("{}: {e}", dir.display());
+    std::fs::create_dir_all(dir).map_err(fail)?;
+    let mut data = wav_header(rate, (samples.len() * 3) as u32).to_vec();
+    for x in samples {
+        data.extend_from_slice(&((x.clamp(-1.0, 1.0) * 8_388_607.0).round() as i32).to_le_bytes()[..3]);
+    }
+    let (path, mut file) = create_recording(dir, name).map_err(fail)?;
+    file.write_all(&data).map_err(fail)?;
+    Ok(path)
 }
 
 /// A 24-bit stereo PCM WAV header for `data` bytes of samples.
