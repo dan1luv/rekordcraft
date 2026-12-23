@@ -85,7 +85,10 @@ pub enum Light {
 /// Something that can be put on a controller. In `group` and the light's, `#` is the deck.
 #[derive(Clone, Debug)]
 pub struct Function {
+    /// The name in rekordbox's MIDI setting files.
     pub id: String,
+    /// The name in the window.
+    pub label: String,
     pub tab: Tab,
     /// The ADD menu's submenu; empty: the menu itself.
     pub menu: &'static str,
@@ -295,20 +298,61 @@ pub fn function(id: &str) -> Option<&'static Function> {
     FUNCTIONS.iter().find(|f| f.id == id)
 }
 
-/// All that can be assigned, in the ADD menu's order. The names are those rekordbox gives them
-/// in its MIDI files, where it has the function.
+/// All that can be assigned, in the ADD menu's order. The tabs, groups and names are those of
+/// rekordbox's window and files, for the functions rekordcraft has.
 pub static FUNCTIONS: LazyLock<Vec<Function>> = LazyLock::new(functions);
 
 const DECK: &str = "[Channel#]";
 
-struct List(Vec<Function>);
+#[derive(Default)]
+struct List {
+    tab: Option<Tab>,
+    menu: &'static str,
+    all: Vec<Function>,
+}
 
 impl List {
-    #[allow(clippy::too_many_arguments)]
-    fn add(&mut self, tab: Tab, menu: &'static str, id: &str, kind: Kind, group: &str, item: &str, light: Light, comment: &str) -> &mut Function {
-        let deck = group.contains('#');
-        self.0.push(Function { id: id.into(), tab, menu, deck, kind, group: group.into(), item: item.into(), act: Act::Plain, light, comment: comment.into() });
-        self.0.last_mut().unwrap()
+    fn at(&mut self, tab: Tab, menu: &'static str) {
+        (self.tab, self.menu) = (Some(tab), menu);
+    }
+
+    fn add(&mut self, id: &str, label: &str, kind: Kind, (group, item): (&str, &str), light: Light, comment: &str) -> &mut Function {
+        let f = Function {
+            id: id.into(),
+            label: label.into(),
+            tab: self.tab.expect("set first"),
+            menu: self.menu,
+            deck: group.contains('#'),
+            kind,
+            group: group.into(),
+            item: item.into(),
+            act: Act::Plain,
+            light,
+            comment: comment.into(),
+        };
+        self.all.push(f);
+        self.all.last_mut().unwrap()
+    }
+
+    /// A deck's button, lit by `lit` ("": no light).
+    fn button(&mut self, id: &str, label: &str, item: &str, lit: &str, comment: &str) -> &mut Function {
+        let light = if lit.is_empty() { Light::None } else { on(DECK, lit) };
+        self.add(id, label, Kind::Button, (DECK, item), light, comment)
+    }
+
+    /// A pad mode by its number (`AppAction::PadMode`).
+    fn mode(&mut self, id: &str, mode: f64, name: &str) {
+        let light = Light::Is(DECK.into(), "rekordcraft_pad_mode_shown".into(), mode);
+        self.add(id, &format!("{id}Mode").replace("PadFx", "PadFX"), Kind::Button, (DECK, "rekordcraft_pad_mode"), light, &format!("{name} Mode On/Off")).act = Act::Mode(mode);
+    }
+
+    fn pad(&mut self, id: String, label: String, item: String, lit: Option<String>, comment: String) {
+        let light = lit.map_or(Light::None, |l| on(DECK, &l));
+        self.add(&id, &label, Kind::Pad, (DECK, &item), light, &comment);
+    }
+
+    fn knob(&mut self, id: &str, label: &str, at: (&str, &str), comment: &str) -> &mut Function {
+        self.add(id, label, Kind::KnobFine, at, Light::None, comment)
     }
 }
 
@@ -317,135 +361,231 @@ fn on(group: &str, item: &str) -> Light {
 }
 
 fn functions() -> Vec<Function> {
-    use Kind::{Button, KnobFine, Pad, Rotary};
-    let mut l = List(Vec::new());
-    // DECK.
+    let mut l = List::default();
+    deck_functions(&mut l);
+    pad_functions(&mut l);
+    fx_functions(&mut l);
+    sampler_functions(&mut l);
+    mixer_functions(&mut l);
+    l.at(Tab::Browse, "");
+    let library = |item| ("[Library]", item);
+    l.add("Browse", "Browse", Kind::Rotary, library("MoveVertical"), Light::None, "Browse(Track/Folder Select)");
+    l.add("BrowseUp", "Browse Up", Kind::Button, library("MoveUp"), Light::None, "Row up");
+    l.add("BrowseDown", "Browse Down", Kind::Button, library("MoveDown"), Light::None, "Row down");
+    l.add("Forward", "BrowseForward", Kind::Button, library("MoveFocusForward"), Light::None, "Between the tree and the list; a folder opens or closes");
+    l.button("Load", "Load", "LoadSelectedTrack", "", "Load to Deck");
+    for (id, column) in [("SortBPM", 15.0), ("SortTRACK", 2.0), ("SortARTIST", 1.0), ("SortKEY", 20.0)] {
+        l.add(id, id, Kind::Button, library("sort_column_toggle"), Light::None, &id.replace("Sort", "Sort by ")).act = Act::Value(column);
+    }
+    l.at(Tab::Other, "");
+    // rekordcraft's own: rekordbox's window has no recording.
+    l.add("Recording", "Rec", Kind::Button, ("[Recording]", "toggle_recording"), Light::None, "REC On/Off");
+    l.all
+}
+
+fn deck_functions(l: &mut List) {
+    l.at(Tab::Deck, "");
     for (id, item, lit, about) in [
         ("PlayPause", "play", "play", "Play/Pause"),
         ("Cue", "cue_default", "cue_indicator", "Cue"),
         ("JumpToTrackStart", "start", "", "Jump to track start"),
-        ("Sync", "sync_enabled", "sync_enabled", "BEAT SYNC On/Off"),
-        ("Master", "sync_leader", "sync_leader", "MASTER"),
-        ("MasterTempo", "keylock", "keylock", "MASTER TEMPO On/Off"),
         ("Slip", "slip_enabled", "slip_enabled", "SLIP On/Off"),
         ("Quantize", "quantize", "quantize", "QUANTIZE On/Off"),
         ("Reverse", "reverse", "reverse", "Reverse while held"),
         ("SlipReverse", "reverseroll", "reverseroll", "SLIP REVERSE while held"),
-        ("LoopIn", "loop_in", "loop_enabled", "Loop in/Loop in adjust"),
-        ("LoopOut", "loop_out", "loop_enabled", "Loop out/Loop out adjust"),
-        ("ReloopExit", "reloop_toggle", "loop_enabled", "Reloop/Exit"),
-        ("4BeatLoop", "beatloop_4_toggle", "beatloop_4_enabled", "4 beat loop"),
-        ("LoopHalf", "loop_halve", "", "Loop 1/2X"),
-        ("LoopDouble", "loop_double", "", "Loop 2X"),
-        ("SemitoneUp", "pitch_up", "", "Key up a semitone"),
-        ("SemitoneDown", "pitch_down", "", "Key down a semitone"),
-        ("KeyReset", "reset_key", "", "KEY RESET"),
     ] {
-        let light = if lit.is_empty() { Light::None } else { on(DECK, lit) };
-        let f = l.add(Tab::Deck, "", id, Button, DECK, item, light, about);
-        if id == "Master" {
-            f.act = Act::Value(1.0);
-        }
+        l.button(id, id, item, lit, about);
     }
+    l.button("SearchFwd", "Search Forward", "fwd", "", "Forward while held");
+    l.button("SearchRev", "Search Reverse", "back", "", "Back while held");
+    l.at(Tab::Deck, "Tempo");
+    l.button("MasterTempo", "MasterTempo", "keylock", "keylock", "MASTER TEMPO On/Off");
     // The fader's far end is the faster one.
-    l.add(Tab::Deck, "", "TempoSlider", KnobFine, DECK, "rate", Light::None, "Tempo Control").act = Act::Inverted;
-    for (id, k, about) in [
-        ("ActivePartVocal", 1, "ACTIVE STEM VOCAL"),
-        ("ActivePartInst", 2, "ACTIVE STEM INST"),
-        ("ActivePartBass", 3, "ACTIVE STEM BASS"),
-        ("ActivePartDrums", 4, "ACTIVE STEM DRUMS"),
+    l.knob("TempoSlider", "Tempo", (DECK, "rate"), "Tempo Control").act = Act::Inverted;
+    l.button("Sync", "Sync", "sync_enabled", "sync_enabled", "Sync On/Off");
+    l.button("Master", "Master", "sync_leader", "sync_leader", "Master On/Off").act = Act::Value(1.0);
+    l.button("PitchBendUp", "PitchBend Up", "rate_temp_up", "", "Faster while held");
+    l.button("PitchBendDown", "PitchBend Down", "rate_temp_down", "", "Slower while held");
+    l.at(Tab::Deck, "Loop");
+    for (id, label, item, lit, about) in [
+        ("4BeatLoop", "4BeatLoop", "beatloop_4_toggle", "beatloop_4_enabled", "4 beat loop"),
+        ("LoopHalf", "Loop Half", "loop_halve", "", "Loop 1/2X"),
+        ("LoopDouble", "Loop Double", "loop_double", "", "Loop 2X"),
+        ("LoopIn", "Loop In", "loop_in", "loop_enabled", "Loop in/Loop in adjust"),
+        ("LoopOut", "Loop Out", "loop_out", "loop_enabled", "Loop out/Loop out adjust"),
+        ("ReloopExit", "ReloopExit", "reloop_toggle", "loop_enabled", "Reloop/Exit"),
     ] {
-        l.add(Tab::Deck, "STEMS", id, Button, DECK, &format!("rekordcraft_active_part_{k}"), on(DECK, &format!("rekordcraft_active_part_{k}_lit")), about);
+        l.button(id, label, item, lit, about);
     }
-    // PAD.
-    for (id, mode, about) in [
-        ("HotCue", 1.0, "HOT CUE mode"),
-        ("PadFx1", 2.0, "PAD FX1 mode"),
-        ("PadFx2", 12.0, "PAD FX2 mode"),
-        ("Slicer", 3.0, "SLICER mode"),
-        ("BeatJump", 4.0, "BEAT JUMP mode"),
-        ("BeatLoop", 5.0, "BEAT LOOP mode"),
-        ("Keyboard", 6.0, "KEYBOARD mode"),
-        ("KeyShift", 7.0, "KEY SHIFT mode"),
-        ("SequenceCall", 8.0, "SEQUENCE CALL mode"),
-        ("ActiveCensor", 9.0, "ACTIVE CENSOR mode"),
-        ("Stems", 10.0, "STEMS mode"),
+    for (size, name) in beat_loops() {
+        l.button(&format!("BeatLoop{}", name.replace('/', "_")), &format!("AutoBeatLoop {name}"), &format!("beatloop_{size}_toggle"), &format!("beatloop_{size}_enabled"), &format!("{name} beat loop"));
+    }
+    l.at(Tab::Deck, "KeyShift");
+    l.button("SemitoneUp", "Semitone Up", "pitch_up", "", "Key up a semitone");
+    l.button("SemitoneDown", "Semitone Down", "pitch_down", "", "Key down a semitone");
+    l.button("KeyReset", "KeyReset", "reset_key", "", "KEY RESET");
+    l.at(Tab::Deck, "STEMS");
+    l.button("DrumSwapMulti", "DRUM SWAP MULTI Mode", "drum_swap_multi", "drum_swap_multi", "DRUM SWAP MULTI/SINGLE");
+    l.knob("DrumSwapGain", "DRUM SWAP Gain", (DECK, "drum_swap_gain"), "DRUM SWAP gain");
+    for n in 1..=4 {
+        let item = format!("drum_swap_{n}_play");
+        l.button(&format!("DrumSwap{n}"), &format!("DRUM SWAP Slot {n} Play/Stop"), &item, &item, &format!("DRUM SWAP slot {n}"));
+    }
+}
+
+/// The beat loops, 1/64 to 512: the size in the controls' names, and on the pads.
+fn beat_loops() -> impl Iterator<Item = (String, String)> {
+    rekordcraft_engine::BEAT_SIZES.iter().map(|&s| (s.to_string(), if s < 1.0 { format!("1/{}", 1.0 / s) } else { s.to_string() }))
+}
+
+fn pad_functions(l: &mut List) {
+    l.at(Tab::Pad, "HotCue");
+    l.mode("HotCue", 1.0, "HOT CUE");
+    for (suffix, name, item, about) in [("", "", "activate", "HOT CUE"), ("+Shift", " Delete", "clear", "Delete HOT CUE")] {
+        for k in 1..=16 {
+            l.pad(format!("PAD{k}_HotCue{suffix}"), format!("HotCue{k}{name}"), format!("hotcue_{k}_{item}"), Some(format!("hotcue_{k}_enabled")), format!("{about} {}", (b'A' + k - 1) as char));
+        }
+    }
+    l.at(Tab::Pad, "MemoryCue");
+    for (id, label, k, about) in [
+        ("Parameter1Right_HotCue", "MemoryCueCall Next", 1, "Memory Cue Call(>>)"),
+        ("Parameter1Left_HotCue", "MemoryCueCall Back", 2, "Memory Cue Call(<<)"),
+        ("Memory", "MemoryCue Set", 3, "Memory Cue Set"),
+        ("Delete", "MemoryCue Delete", 4, "Memory Cue Delete"),
     ] {
-        l.add(Tab::Pad, "Pad mode", id, Button, DECK, "rekordcraft_pad_mode", Light::Is(DECK.into(), "rekordcraft_pad_mode_shown".into(), mode), about).act = Act::Mode(mode);
+        l.button(id, label, &format!("rekordcraft_memory_{k}"), "", about);
     }
-    type PadRow = (&'static str, &'static str, fn(usize) -> String, fn(usize) -> Light, &'static str);
-    let pads: [PadRow; 9] = [
-        ("Pads of the mode on screen", "", |k| format!("rekordcraft_pad_{k}"), |k| on(DECK, &format!("rekordcraft_pad_{k}_lit")), "as in the pad mode on screen"),
-        ("Pads of the mode on screen", "+Shift", |k| format!("rekordcraft_pad_{k}_shift"), |k| on(DECK, &format!("rekordcraft_pad_{k}_lit")), "with SHIFT, as in the pad mode on screen"),
-        ("HOT CUE", "_HotCue", |k| format!("hotcue_{k}_activate"), |k| on(DECK, &format!("hotcue_{k}_enabled")), "HOT CUE"),
-        ("HOT CUE", "_HotCue+Shift", |k| format!("hotcue_{k}_clear"), |k| on(DECK, &format!("hotcue_{k}_enabled")), "Delete HOT CUE"),
-        ("PAD FX", "_PadFx1", |k| format!("rekordcraft_pad_fx_1_pad_{k}"), |_| Light::None, "PAD FX1 (momentary)"),
-        ("PAD FX", "_PadFx2", |k| format!("rekordcraft_pad_fx_2_pad_{k}"), |_| Light::None, "PAD FX2 (momentary)"),
-        ("SLICER", "_Slicer", |k| format!("rekordcraft_slicer_pad_{k}"), |_| Light::None, "SLICER (while the deck shows SLICER)"),
-        ("SEQUENCE CALL", "_SequenceCall", |k| format!("rekordcraft_seq_call_pad_{k}"), |_| Light::None, "SEQUENCE CALL"),
-        ("SEQUENCE CALL", "_SequenceCall+Shift", |k| format!("rekordcraft_seq_stop_pad_{k}"), |_| Light::None, "SEQUENCE CALL stop"),
-    ];
-    for (menu, suffix, item, light, about) in pads {
+    l.at(Tab::Pad, "PadFX");
+    for (bank, mode) in [(1, 2.0), (2, 12.0)] {
+        l.mode(&format!("PadFx{bank}"), mode, &format!("PAD FX{bank}"));
         for k in 1..=8 {
-            l.add(Tab::Pad, menu, &format!("PAD{k}{suffix}"), Pad, DECK, &item(k), light(k), &format!("Pad {k}: {about}"));
+            l.pad(format!("PAD{k}_PadFx{bank}"), format!("PadFX{bank} Pad{k}"), format!("rekordcraft_pad_fx_{bank}_pad_{k}"), None, format!("PAD FX{bank}, while held"));
         }
     }
-    for (n, size) in ["1", "2", "4", "8"].iter().enumerate() {
-        for (side, dir) in [(1, "backward"), (2, "forward")] {
-            let k = 2 * n + side;
-            l.add(Tab::Pad, "BEAT JUMP", &format!("PAD{k}_BeatJump"), Pad, DECK, &format!("beatjump_{size}_{dir}"), Light::None, &format!("BEAT JUMP {size}, {dir}"));
+    l.at(Tab::Pad, "Slicer");
+    l.mode("Slicer", 3.0, "SLICER");
+    for k in 1..=8 {
+        l.pad(format!("PAD{k}_Slicer"), format!("Slicer Pad{k}"), format!("rekordcraft_slicer_pad_{k}"), None, "SLICER, while the deck shows SLICER".into());
+    }
+    l.at(Tab::Pad, "BeatJump");
+    l.mode("BeatJump", 4.0, "BEAT JUMP");
+    for k in 1..=16 {
+        let (size, side) = (1 << ((k - 1) / 2), if k % 2 == 1 { "backward" } else { "forward" });
+        l.pad(format!("PAD{k}_BeatJump"), format!("BeatJump Pad{k}"), format!("beatjump_{size}_{side}"), None, format!("BEAT JUMP {size}, {side}"));
+    }
+    page(l, "BeatJump", 4);
+    l.at(Tab::Pad, "BeatLoop");
+    l.mode("BeatLoop", 5.0, "BEAT LOOP");
+    for (k, (size, name)) in beat_loops().enumerate() {
+        let k = k + 1;
+        l.pad(format!("PAD{k}_BeatLoop"), format!("BeatLoop Pad{k}"), format!("beatloop_{size}_toggle"), Some(format!("beatloop_{size}_enabled")), format!("BEAT LOOP {name}"));
+    }
+    l.at(Tab::Pad, "ActiveCensor");
+    l.mode("ActiveCensor", 9.0, "ACTIVE CENSOR");
+    for (k, name) in ["FX1", "FX2", "FX3", "FX4", "In", "Out", "Clear", "On/Off"].into_iter().enumerate() {
+        mode_pad(l, "ActiveCensor", format!("ActiveCensor {name}"), 9, k + 1);
+    }
+    for (name, mode, number, about) in [("KeyShift", 7.0, 7, "KEY SHIFT"), ("Keyboard", 6.0, 6, "KEYBOARD")] {
+        l.at(Tab::Pad, name);
+        l.mode(name, mode, about);
+        for k in 1..=8 {
+            mode_pad(l, name, format!("{name} Pad{k}"), number, k);
+        }
+        page(l, name, number);
+    }
+    l.at(Tab::Pad, "STEMS");
+    l.mode("Stems", 10.0, "STEMS");
+    let parts = [("Inst", 2), ("Bass", 3), ("Vocal", 1), ("Drums", 4)];
+    for (part, k) in parts {
+        let item = format!("rekordcraft_active_part_{k}");
+        l.pad(format!("ActivePart{part}"), format!("ActiveStem {part}"), item.clone(), Some(format!("{item}_lit")), format!("ACTIVE STEM {}", part.to_uppercase()));
+    }
+    for (part, k) in parts {
+        let item = format!("rekordcraft_fx_part_{k}");
+        l.add(&format!("FXPartSelect{part}On"), &format!("ActiveStem FX {part}"), Kind::Pad, ("[Channel1]", &item), on("[Channel1]", &format!("{item}_lit")), &format!("STEM FX {}", part.to_uppercase()));
+    }
+    // rekordcraft's own.
+    l.at(Tab::Pad, "Pads of the mode on screen");
+    for (suffix, name, item) in [("", "", ""), ("+Shift", " Shift", "_shift")] {
+        for k in 1..=8 {
+            l.pad(format!("PAD{k}{suffix}"), format!("Screen Pad{k}{name}"), format!("rekordcraft_pad_{k}{item}"), Some(format!("rekordcraft_pad_{k}_lit")), format!("Pad {k}{}: as in the pad mode on screen", name.to_uppercase()));
         }
     }
-    // FX.
+}
+
+/// Pad `k` as it works in pad mode `mode`, whichever is on screen.
+fn mode_pad(l: &mut List, id: &str, label: String, mode: u8, k: usize) {
+    let item = format!("rekordcraft_mode_{mode}_pad_{k}");
+    l.pad(format!("PAD{k}_{id}"), label, item.clone(), Some(format!("{item}_lit")), String::new());
+}
+
+/// The pads' page in a mode.
+fn page(l: &mut List, name: &str, mode: u8) {
+    for (id, side, item) in [("Right", "Right", "next"), ("Left", "Left", "back")] {
+        l.pad(format!("Parameter1{id}_{name}"), format!("{name} Page {side}"), format!("rekordcraft_mode_{mode}_page_{item}"), None, String::new());
+    }
+}
+
+fn fx_functions(l: &mut List) {
     for u in 1..=2 {
-        let menu = if u == 1 { "FX1" } else { "FX2" };
+        l.at(Tab::Fx, if u == 1 { "FX1" } else { "FX2" });
         for n in 1..=3 {
-            let g = format!("[EffectRack1_EffectUnit{u}_Effect{n}]");
-            l.add(Tab::Fx, menu, &format!("FX{u}-{n}On"), Button, &g, "enabled", on(&g, "enabled"), &format!("FX{u}-{n} effect On/Off"));
-            l.add(Tab::Fx, menu, &format!("FX{u}-{n}Select"), Button, &g, "next_effect", Light::None, &format!("FX{u}-{n} next effect"));
-            l.add(Tab::Fx, menu, &format!("FX{u}-{n}"), KnobFine, &g, "meta", Light::None, &format!("FX{u}-{n} effect depth"));
+            let g = &format!("[EffectRack1_EffectUnit{u}_Effect{n}]");
+            let id = format!("FX{u}-{n}");
+            l.knob(&id, &format!("{id} LevelDepth"), (g, "meta"), &format!("{id} level/depth"));
+            l.add(&format!("{id}On"), &format!("{id} On"), Kind::Button, (g, "enabled"), on(g, "enabled"), &format!("{id} effect On/Off"));
+            l.add(&format!("{id}Select"), &format!("{id} Select Next"), Kind::Button, (g, "next_effect"), Light::None, &format!("{id} next effect"));
+            l.add(&format!("{id}SelectBack"), &format!("{id} Select Back"), Kind::Button, (g, "prev_effect"), Light::None, &format!("{id} previous effect"));
         }
-        let g = format!("[EffectRack1_EffectUnit{u}]");
+        let g = &format!("[EffectRack1_EffectUnit{u}]");
         for ch in 1..=4 {
-            let item = format!("group_[Channel{ch}]_enable");
-            l.add(Tab::Fx, menu, &format!("FX{u}Assign.CH{ch}"), Button, &g, &item, on(&g, &item), &format!("FX{u} on channel {ch}"));
+            let item = &format!("group_[Channel{ch}]_enable");
+            l.add(&format!("FX{u}Assign{ch}"), &format!("FX{u} AssignDeck{ch}"), Kind::Button, (g, item), on(g, item), &format!("FX{u} on deck {ch}"));
         }
     }
-    l.add(Tab::Fx, "", "CFXParameter", KnobFine, "[QuickEffectRack1_[Channel#]]", "super1", Light::None, "Sound Color FX");
-    for (id, k, about) in [("FXPartSelectVocal", 1, "STEM FX VOCAL"), ("FXPartSelectInst", 2, "STEM FX INST"), ("FXPartSelectBass", 3, "STEM FX BASS"), ("FXPartSelectDrums", 4, "STEM FX DRUMS")] {
-        l.add(Tab::Fx, "STEM FX", id, Button, "[Channel1]", &format!("rekordcraft_fx_part_{k}"), on("[Channel1]", &format!("rekordcraft_fx_part_{k}_lit")), about);
+    l.at(Tab::Fx, "CFX");
+    for ch in 1..=4 {
+        l.knob(&format!("CFXParameterCH{ch}"), &format!("CFX ParameterCH{ch}"), (&format!("[QuickEffectRack1_[Channel{ch}]]"), "super1"), "Sound Color FX");
     }
-    // SAMPLER.
-    for n in 1..=16 {
-        let g = format!("[Sampler{n}]");
-        l.add(Tab::Sampler, "Play", &format!("Sampler{n}.Start"), Pad, &g, "start_play", on(&g, "play"), &format!("Sample slot {n} play"));
-        l.add(Tab::Sampler, "Stop", &format!("Sampler{n}.Stop"), Pad, &g, "stop", on(&g, "play"), &format!("Sample slot {n} stop"));
+}
+
+fn sampler_functions(l: &mut List) {
+    l.at(Tab::Sampler, "Sampler");
+    for (suffix, name, item) in [("", "Play", "start_play"), ("+Shift", "Stop", "stop")] {
+        for k in 1..=16 {
+            let g = &format!("[Sampler{k}]");
+            l.add(&format!("PAD{k}_Sampler{suffix}"), &format!("Sampler{k} {name}"), Kind::Pad, (g, item), on(g, "play"), &format!("Sample slot {k}"));
+        }
     }
-    // MIXER.
-    l.add(Tab::Mixer, "", "ChannelFader", KnobFine, DECK, "volume", Light::None, "Channel fader");
-    l.add(Tab::Mixer, "", "CrossFader", KnobFine, "[Master]", "crossfader", Light::None, "Crossfader");
-    l.add(Tab::Mixer, "", "Gain", KnobFine, DECK, "pregain", Light::None, "TRIM");
-    for (id, p, about) in [("EQHigh", 3, "EQ HIGH"), ("EQMid", 2, "EQ MID"), ("EQLow", 1, "EQ LOW")] {
-        l.add(Tab::Mixer, "", id, KnobFine, "[EqualizerRack1_[Channel#]_Effect1]", &format!("parameter{p}"), Light::None, about);
+    l.at(Tab::Sampler, "Sequence");
+    l.mode("SequenceCall", 8.0, "SEQUENCE CALL");
+    for (suffix, name, item) in [("", "Play", "call"), ("+Shift", "Stop", "stop")] {
+        for k in 1..=8 {
+            l.pad(format!("PAD{k}_SequenceCall{suffix}"), format!("SequenceCall{k} {name}"), format!("rekordcraft_seq_{item}_pad_{k}"), None, String::new());
+        }
     }
-    l.add(Tab::Mixer, "", "HeadphoneCue", Button, DECK, "pfl", on(DECK, "pfl"), "Headphone CUE");
-    l.add(Tab::Mixer, "", "HeadphoneMixing", KnobFine, "[Master]", "headMix", Light::None, "Headphone MIX");
-    l.add(Tab::Mixer, "", "HeadphoneLevel", KnobFine, "[Master]", "headGain", Light::None, "Headphone level");
-    l.add(Tab::Mixer, "", "MasterLevel", KnobFine, "[Master]", "gain", Light::None, "Master level");
-    l.add(Tab::Mixer, "STEM ISO", "PartIsolator", Button, DECK, "stem_iso", on(DECK, "stem_iso"), "STEM ISO On/Off");
-    for (id, item, about) in [("PartIsolatorVocal", "stem_iso_vocal", "STEM ISO VOCAL"), ("PartIsolatorInst", "stem_iso_inst", "STEM ISO INST"), ("PartIsolatorDrums", "stem_iso_drums", "STEM ISO DRUMS")] {
-        l.add(Tab::Mixer, "STEM ISO", id, KnobFine, DECK, item, Light::None, about);
+}
+
+fn mixer_functions(l: &mut List) {
+    l.at(Tab::Mixer, "");
+    let eq = "[EqualizerRack1_[Channel#]_Effect1]";
+    l.knob("Gain", "Gain", (DECK, "pregain"), "TRIM");
+    l.knob("EQHigh", "EQ High", (eq, "parameter3"), "EQ HIGH");
+    l.knob("EQMid", "EQ Mid", (eq, "parameter2"), "EQ MID");
+    l.knob("EQLow", "EQ Low", (eq, "parameter1"), "EQ LOW");
+    l.button("HeadphoneCue", "HeadphoneCue", "pfl", "pfl", "Headphone CUE On/Off");
+    l.knob("ChannelFader", "ChannelFader", (DECK, "volume"), "Channel fader");
+    l.knob("HeadphonesMix", "HeadphonesMix", ("[Master]", "headMix"), "Headphones MIX");
+    l.knob("HeadphonesVolume", "HeadphonesVolume", ("[Master]", "headGain"), "Headphones LEVEL");
+    l.knob("CrossFader", "CrossFader", ("[Master]", "crossfader"), "Crossfader");
+    for (id, label, v) in [("A", "CrossfaderAssignA", 0.0), ("B", "CrossfaderAssignB", 2.0), ("Thru", "CrossfaderAssignThru", 1.0)] {
+        let light = Light::Is(DECK.into(), "orientation".into(), v);
+        l.add(&format!("CrossfaderAssign.{id}"), label, Kind::Button, (DECK, "orientation"), light, &format!("Crossfader assign {}", id.to_uppercase())).act = Act::Value(v);
     }
-    // BROWSE.
-    l.add(Tab::Browse, "", "Browse", Rotary, "[Library]", "MoveVertical", Light::None, "Track/Folder select");
-    l.add(Tab::Browse, "", "TrackPrev", Button, "[Library]", "MoveUp", Light::None, "Row up");
-    l.add(Tab::Browse, "", "TrackNext", Button, "[Library]", "MoveDown", Light::None, "Row down");
-    l.add(Tab::Browse, "", "Forward", Button, "[Library]", "MoveFocusForward", Light::None, "Between the tree and the list; a folder opens or closes");
-    l.add(Tab::Browse, "", "Load", Button, DECK, "LoadSelectedTrack", Light::None, "Load to deck");
-    for (id, col, about) in [("SortBPM", 15.0, "Sort by BPM"), ("SortARTIST", 1.0, "Sort by ARTIST")] {
-        l.add(Tab::Browse, "", id, Button, "[Library]", "sort_column_toggle", Light::None, about).act = Act::Value(col);
-    }
-    // OTHER.
-    l.add(Tab::Other, "", "Recording", Button, "[Recording]", "toggle_recording", Light::None, "REC On/Off");
-    l.0
+    l.knob("MasterLevel", "MasterLevel", ("[Master]", "gain"), "Master level");
+    l.at(Tab::Mixer, "STEMS");
+    l.button("PartIsolator", "StemISO Mode", "stem_iso", "stem_iso", "STEM ISO On/Off");
+    l.knob("PartIsolatorInst", "StemISO Inst/Bass", (DECK, "stem_iso_inst"), "STEM ISO INST/BASS");
+    l.knob("PartIsolatorVocal", "StemISO Vocal", (DECK, "stem_iso_vocal"), "STEM ISO VOCAL");
+    l.knob("PartIsolatorDrums", "StemISO Drums", (DECK, "stem_iso_drums"), "STEM ISO DRUMS");
 }

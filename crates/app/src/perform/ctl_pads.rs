@@ -2,7 +2,7 @@
 //! the lights of assigned pads and buttons show.
 
 use super::*;
-use rekordcraft_control::surface::PadKind;
+use rekordcraft_control::surface::{PadKind, MODE_PADS};
 use rekordcraft_engine::control::Control;
 use std::sync::Arc;
 
@@ -21,6 +21,8 @@ struct Lights {
     pads: [Arc<Control>; 8],
     parts: [Arc<Control>; 4],
     fx: [Arc<Control>; 4],
+    /// The pads of `MODE_PADS`.
+    modes: Vec<(PadMode, Vec<Arc<Control>>)>,
 }
 
 impl Lights {
@@ -33,14 +35,15 @@ impl Lights {
             mode,
             pads: all(&|k| format!("rekordcraft_pad_{k}_lit"), 8)?.try_into().ok()?,
             parts: all(&|k| format!("rekordcraft_active_part_{k}_lit"), 4)?.try_into().ok()?,
+            modes: MODE_PADS.iter().map(|&m| Some((mode_numbered(m)?.0, all(&|k| format!("rekordcraft_mode_{m}_pad_{k}_lit"), 8)?))).collect::<Option<_>>()?,
             fx: all(&|k| format!("rekordcraft_fx_part_{k}_lit"), 4)?.try_into().ok()?,
         })
     }
 }
 
 impl App {
-    /// Pad `k` (0–7) of deck `i` pressed or let go, in the pad mode on screen.
-    pub(super) fn screen_pad(&mut self, i: usize, k: usize, shift: bool, down: bool) {
+    /// Pad `k` (0–7) of deck `i` pressed or let go, as it works in pad mode `mode`.
+    pub(super) fn mode_pad(&mut self, i: usize, mode: PadMode, k: usize, shift: bool, down: bool) {
         // Let go first: the mode may have changed while it was held.
         if let Some(r) = self.perf.decks[i].ctl_held[k].take() {
             let d = &self.perf.decks[i];
@@ -55,7 +58,7 @@ impl App {
             return;
         }
         let d = &self.perf.decks[i];
-        let (mode, loaded) = (d.pad_mode, d.player.is_ready());
+        let loaded = d.player.is_ready();
         let c = d.player.controls();
         let at = d.pad_scroll.floor() as usize * 4 + k;
         let mut hold = Release::Nothing;
@@ -131,6 +134,44 @@ impl App {
         self.perf.decks[i].ctl_held[k] = Some(hold);
     }
 
+    /// The next or the page before of deck `i`'s pads in BEAT JUMP, KEYBOARD or KEY SHIFT.
+    pub(super) fn pad_page(&mut self, i: usize, mode: PadMode, next: bool) {
+        let (at, last) = match mode {
+            PadMode::BeatJump => (0, PAD_JUMPS.len() - 4),
+            PadMode::KeyShift => (1, KEY_SHIFT_CTL.len() - 1),
+            PadMode::Keyboard => (2, KEYBOARD_CTL.len() - 1),
+            _ => return,
+        };
+        let p = &mut self.perf.decks[i].pad_page[at];
+        *p = if next { (*p + 1).min(last) } else { p.saturating_sub(1) };
+    }
+
+    /// Memory cues of deck `i`: call the next (0) or the one before (1), set one (2), delete the
+    /// called one (3).
+    pub(super) fn memory_pad(&mut self, i: usize, k: u8) {
+        if !self.perf.decks[i].player.is_ready() {
+            return;
+        }
+        let ms = |s: f64| (s * 1000.0).round() as i64;
+        let now = ms(self.perf.decks[i].player.position_s());
+        match k {
+            0 | 1 => {
+                let cues = self.memory_cues(i);
+                let at = |c: &&Cue| i64::from(c.time_ms);
+                // Just past a cue, "back" is the one before it.
+                let cue = if k == 0 { cues.iter().find(|c| at(c) > now + 1) } else { cues.iter().rev().find(|c| at(c) < now - 1) };
+                if let Some(cue) = cue.cloned() {
+                    self.call_memory_cue(i, &cue);
+                }
+            }
+            2 => self.set_memory_cue(i),
+            _ => {
+                let called = ms(self.perf.decks[i].cue_point);
+                self.edit_memory_cue(i, |c| c.retain(|c| c.hot_cue != 0 || (i64::from(c.time_ms) - called).abs() > 1));
+            }
+        }
+    }
+
     /// STEMS: the parts of deck `i` on the first four pads, the parts the effects are for on the
     /// second.
     pub(super) fn stem_pad(&self, i: usize, k: usize) {
@@ -152,12 +193,12 @@ impl App {
         s.enabled && (s.four || part != rekordcraft_engine::stems::BASS) && if k < 4 { !self.perf.decks[i].c().stem_mute[part].get_bool() } else { stems::fx_on(part) }
     }
 
-    /// Whether pad `k` is lit in the mode on screen.
-    fn screen_pad_lit(&self, i: usize, k: usize) -> bool {
+    /// Whether pad `k` is lit in pad mode `mode`.
+    fn pad_lit(&self, i: usize, mode: PadMode, k: usize) -> bool {
         let d = &self.perf.decks[i];
         let c = d.c();
         let at = d.pad_scroll.floor() as usize * 4 + k;
-        match d.pad_mode {
+        match mode {
             PadMode::HotCue => c.p.hotcues.get(at).is_some_and(|h| h.enabled.get() > 0.0),
             PadMode::BeatLoop => PAD_LOOPS.get(at).and_then(|&s| beat_size(s)).is_some_and(|j| c.beatloops[j][2].get_bool()),
             PadMode::KeyShift => match KEY_SHIFT_CTL[d.pad_page[1].min(KEY_SHIFT_CTL.len() - 1)][k] {
@@ -196,7 +237,12 @@ impl App {
             };
             show(&l.mode, self.pad_mode_number(i).into());
             for (k, c) in l.pads.iter().enumerate() {
-                show(c, self.screen_pad_lit(i, k) as u8 as f64);
+                show(c, self.pad_lit(i, self.perf.decks[i].pad_mode, k) as u8 as f64);
+            }
+            for (mode, pads) in &l.modes {
+                for (k, c) in pads.iter().enumerate() {
+                    show(c, self.pad_lit(i, *mode, k) as u8 as f64);
+                }
             }
             for k in 0..4 {
                 show(&l.parts[k], self.part_lit(i, k) as u8 as f64);
@@ -204,6 +250,16 @@ impl App {
             }
         }
     }
+}
+
+/// The pad mode with a number of `AppAction::PadMode`, and its PAD FX bank.
+pub(super) fn mode_numbered(n: u8) -> Option<(PadMode, Option<u8>)> {
+    let (at, bank) = match n {
+        2 => (2, Some(1)),
+        12 => (2, Some(2)),
+        m => (m, None),
+    };
+    PAD_MENU.get(usize::from(at).wrapping_sub(1)).map(|m| (m.1, bank))
 }
 
 fn beat_size(size: f64) -> Option<usize> {

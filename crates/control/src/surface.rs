@@ -17,6 +17,9 @@ const PUSH: Behavior = Behavior::BUTTON;
 const TOGGLE: Behavior = Behavior::TOGGLE;
 const POWER: Behavior = Behavior::Button { mode: ButtonMode::PowerWindow, states: 2 };
 
+/// The pad modes (KEYBOARD, KEY SHIFT, ACTIVE CENSOR) whose pads have controls of their own.
+pub const MODE_PADS: [u8; 3] = [6, 7, 9];
+
 /// What a controller's pad does, in the pad modes that are the app's.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PadKind {
@@ -33,6 +36,12 @@ pub enum PadKind {
     /// ACTIVE STEM and STEM FX of a part: pads 0–3 are vocal, instruments, bass, drums.
     Stem,
     StemFx,
+    /// What the pad does in pad mode `n` (as `AppAction::PadMode`), whichever is on screen.
+    Mode(u8),
+    /// Pad mode `n`'s pages: pad 0 the next, 1 the one before.
+    Page(u8),
+    /// Memory cues: pad 0 calls the next, 1 the one before, 2 sets one, 3 deletes the called one.
+    Memory,
 }
 
 /// What a controller asked of the app.
@@ -148,17 +157,25 @@ impl Surface {
             s.app_control(reg, g, "CloneFromDeck", Behavior::Plain, AppKind::Clone);
             if g.starts_with("[Channel") {
                 s.app_control(reg, g, "rekordcraft_pad_mode", Behavior::Plain, AppKind::PadMode);
-                // What the app shows, for the lights.
-                reg.add(g, "rekordcraft_pad_mode_shown", Behavior::Plain, 0.0, false);
+                register_lights(reg, g);
                 for k in 0..8 {
                     s.app_control(reg, g, &format!("rekordcraft_pad_{}", k + 1), PUSH, AppKind::Pad(PadKind::Screen, k));
                     s.app_control(reg, g, &format!("rekordcraft_pad_{}_shift", k + 1), PUSH, AppKind::Pad(PadKind::ScreenShift, k));
-                    reg.add(g, &format!("rekordcraft_pad_{}_lit", k + 1), Behavior::Plain, 0.0, false);
+                }
+                for mode in MODE_PADS {
+                    for k in 0..8 {
+                        s.app_control(reg, g, &format!("rekordcraft_mode_{mode}_pad_{}", k + 1), PUSH, AppKind::Pad(PadKind::Mode(mode), k));
+                    }
+                }
+                for mode in [4, 6, 7] {
+                    for (k, item) in ["next", "back"].into_iter().enumerate() {
+                        s.app_control(reg, g, &format!("rekordcraft_mode_{mode}_page_{item}"), PUSH, AppKind::Pad(PadKind::Page(mode), k as u8));
+                    }
                 }
                 for k in 0..4 {
+                    s.app_control(reg, g, &format!("rekordcraft_memory_{}", k + 1), PUSH, AppKind::Pad(PadKind::Memory, k));
                     for (item, kind) in [("active_part", PadKind::Stem), ("fx_part", PadKind::StemFx)] {
                         s.app_control(reg, g, &format!("rekordcraft_{item}_{}", k + 1), PUSH, AppKind::Pad(kind, k));
-                        reg.add(g, &format!("rekordcraft_{item}_{}_lit", k + 1), Behavior::Plain, 0.0, false);
                     }
                 }
                 for k in 0..8 {
@@ -364,6 +381,22 @@ impl Surface {
     /// The app's work, oldest first (UI thread).
     pub fn take_app_actions(&self) -> Vec<AppAction> {
         std::mem::take(&mut *self.app_queue.lock().unwrap())
+    }
+}
+
+/// What the app shows on deck `g`'s pads, for the controllers' lights.
+pub fn register_lights(reg: &Registry, g: &str) {
+    let lit = |item: &str| drop(reg.add(g, item, Behavior::Plain, 0.0, false));
+    lit("rekordcraft_pad_mode_shown");
+    for k in 1..=8 {
+        lit(&format!("rekordcraft_pad_{k}_lit"));
+        for mode in MODE_PADS {
+            lit(&format!("rekordcraft_mode_{mode}_pad_{k}_lit"));
+        }
+    }
+    for k in 1..=4 {
+        lit(&format!("rekordcraft_active_part_{k}_lit"));
+        lit(&format!("rekordcraft_fx_part_{k}_lit"));
     }
 }
 

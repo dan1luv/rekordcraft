@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 
 const SELECTED: Color32 = Color32::from_rgb(0x36, 0x25, 0x86);
 const BOX: Color32 = Color32::from_gray(0x1e);
+const HEAD: Color32 = Color32::from_rgb(0x1f, 0x1c, 0x2c);
+const LINE: Color32 = Color32::from_gray(0x50);
 const ROW_H: f32 = 22.0;
 /// Function, Deck, MIDI IN, Type, MIDI OUT, Comment.
 const COLUMNS: [(&str, f32); 6] = [("Function", 230.0), ("Deck", 70.0), ("MIDI IN", 74.0), ("Type", 178.0), ("MIDI OUT", 74.0), ("Comment", 300.0)];
@@ -119,7 +121,7 @@ fn cells(s: &MidiSetting, own: &[Own], line: Line) -> [String; 6] {
             let f = learn::function(&r.function);
             let kind = r.kind.or(f.map(|f| f.kind)).map_or("", Kind::name);
             let comment = r.comment.clone().or(f.map(|f| f.comment.clone())).unwrap_or_default();
-            [r.function.clone(), deck(r.deck), hex(r.input), kind.into(), hex(r.output), comment]
+            [f.map_or(&r.function, |f| &f.label).clone(), deck(r.deck), hex(r.input), kind.into(), hex(r.output), comment]
         }
         Line::Own(c) => {
             let Some(o) = own.iter().find(|o| o.code == c) else { return Default::default() };
@@ -293,10 +295,11 @@ impl App {
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 1.0;
+            ui.spacing_mut().item_spacing.y = 0.0;
             for (k, (_, name)) in Tab::ALL.iter().enumerate() {
                 let on = self.ctl.midi.tab == k;
-                let text = RichText::new(*name).size(11.5).color(if on { Color32::WHITE } else { Color32::from_gray(0xb0) });
-                if ui.add(egui::Button::new(text).fill(if on { Color32::from_gray(0x58) } else { Color32::from_gray(0x2c) }).corner_radius(0.0).min_size(egui::vec2(74.0, 24.0))).clicked() {
+                let text = RichText::new(*name).size(11.5).color(if on { Color32::WHITE } else { Color32::from_gray(0xd8) });
+                if ui.add(egui::Button::new(text).fill(if on { Color32::from_gray(0x3a) } else { Color32::from_gray(0x5e) }).corner_radius(0.0).min_size(egui::vec2(74.0, 24.0))).clicked() {
                     let w = &mut self.ctl.midi;
                     w.tab = k;
                     (w.selected, w.learn, w.edit) = (None, false, None);
@@ -314,7 +317,7 @@ impl App {
                 (w.learn, w.last) = (!learn, None);
             }
             ui.add_enabled_ui(!learn, |ui| {
-                let add = egui::Button::new(RichText::new("ADD").size(12.0).color(Color32::WHITE)).fill(BOX).min_size(egui::vec2(92.0, 22.0));
+                let add = egui::Button::new(RichText::new("ADD").size(12.0).color(Color32::WHITE)).fill(BOX).min_size(egui::vec2(112.0, 24.0));
                 egui::containers::menu::MenuButton::from_button(add).ui(ui, |ui| add_menu(ui, tab, &mut act)).0.on_hover_text("Add a function of this tab");
                 if button(ui, "DUPLICATE", false, matches!(sel, Some(Line::User(_))), "Add the same function once more, for the next deck").clicked() {
                     act = Some(Do::Duplicate);
@@ -362,7 +365,11 @@ impl App {
             })
         };
         let (head, _) = ui.allocate_exact_size(egui::vec2(area.width() - 2.0, 20.0), Sense::hover());
+        ui.painter().rect_filled(head, 0.0, HEAD);
         for (k, c) in rects(head).into_iter().enumerate() {
+            if k > 0 {
+                ui.painter().vline(c.left() - 5.0, head.shrink(3.0).y_range(), egui::Stroke::new(1.0, LINE));
+            }
             let resp = ui.interact(c, ui.scope_id().with(("midi-head", k)), Sense::click());
             let mark = match sort {
                 Some((at, up)) if at == k => if up { "  ▲" } else { "  ▼" },
@@ -390,6 +397,7 @@ impl App {
                 let selected = self.ctl.midi.selected == Some(line);
                 let fill = if selected { SELECTED } else if n % 2 == 1 { Color32::from_gray(0x12) } else { Color32::BLACK };
                 ui.painter().rect_filled(r, 0.0, fill);
+                ui.painter().vline(rects(r)[1].left() - 5.0, r.y_range(), egui::Stroke::new(1.0, LINE));
                 let text = cells(s, own, line);
                 let at = rects(r);
                 let user = match line {
@@ -429,7 +437,7 @@ impl App {
                                 continue;
                             }
                             let col = if user.is_none() && !selected { Color32::from_gray(0xb4) } else { Color32::WHITE };
-                            let size = if k == 0 { 13.0 } else { 12.0 };
+                            let size = if k == 0 { 14.0 } else { 12.0 };
                             ui.painter().with_clip_rect(c.intersect(ui.clip_rect())).text(c.left_center(), egui::Align2::LEFT_CENTER, &text[k], egui::FontId::proportional(size), col);
                         }
                     }
@@ -621,7 +629,7 @@ impl App {
 
 fn button(ui: &mut egui::Ui, text: &str, on: bool, enabled: bool, tip: &str) -> egui::Response {
     let col = if on { Color32::BLACK } else if enabled { Color32::WHITE } else { Color32::from_gray(0x60) };
-    let b = egui::Button::new(RichText::new(text).size(12.0).color(col)).fill(if on { theme::ACCENT } else { BOX }).min_size(egui::vec2(92.0, 22.0));
+    let b = egui::Button::new(RichText::new(text).size(12.0).color(col)).fill(if on { theme::ACCENT } else { BOX }).min_size(egui::vec2(112.0, 24.0));
     ui.add_enabled(enabled, b).on_hover_text(tip)
 }
 
@@ -630,7 +638,13 @@ fn combo(ui: &mut egui::Ui, r: egui::Rect, id: impl std::hash::Hash + std::fmt::
     ui.spacing_mut().interact_size.y = r.height();
     ui.spacing_mut().button_padding.y = 0.0;
     ui.spacing_mut().combo_width = 0.0;
-    egui::ComboBox::from_id_salt(id).width(r.width() - 4.0).selected_text(RichText::new(text).size(12.0)).show_ui(&mut ui, add);
+    egui::ComboBox::from_id_salt(id).width(r.width() - 4.0).selected_text(RichText::new(text).size(12.0))
+        .icon(|ui: &egui::Ui, r: egui::Rect, _: &egui::style::WidgetVisuals, _: bool| {
+            let (c, h) = (r.center(), 4.0);
+            let points = vec![c + egui::vec2(-h, -h * 0.5), c + egui::vec2(0.0, h * 0.5), c + egui::vec2(h, -h * 0.5)];
+            ui.painter().add(egui::Shape::line(points, egui::Stroke::new(1.6, Color32::from_gray(0xe0))));
+        })
+        .show_ui(&mut ui, add);
 }
 
 /// ADD's menu: the tab's functions, the pads also eight at a time for both decks.
@@ -644,12 +658,13 @@ fn add_menu(ui: &mut egui::Ui, tab: Tab, act: &mut Option<Do>) {
         }
     }
     let item = |ui: &mut egui::Ui, f: &'static Function, act: &mut Option<Do>| {
-        if ui.button(&f.id).on_hover_text(&f.comment).clicked() {
+        if ui.button(&f.label).on_hover_text(&f.comment).clicked() {
             *act = Some(Do::Add(vec![(&f.id, deck(f))]));
             ui.close();
         }
     };
     ui.set_min_width(180.0);
+    theme::rb_menu_style(ui);
     egui::ScrollArea::vertical().max_height(480.0).show(ui, |ui| {
         for m in menus {
             let here: Vec<_> = of_tab.iter().copied().filter(|f| f.menu == m).collect();
@@ -659,18 +674,35 @@ fn add_menu(ui: &mut egui::Ui, tab: Tab, act: &mut Option<Do>) {
             }
             ui.menu_button(m, |ui| {
                 egui::ScrollArea::vertical().max_height(480.0).show(ui, |ui| {
-                    for eight in here.chunks(8).filter(|c| c.len() == 8 && c.iter().all(|f| f.kind == Kind::Pad && f.deck)) {
-                        let name = eight[0].id.replacen('1', "1–8", 1);
+                    for (name, eight) in eights(&here) {
                         if ui.button(RichText::new(format!("{name}, decks 1 and 2")).strong()).clicked() {
                             *act = Some(Do::Add((1..=2).flat_map(|d| eight.iter().map(move |f| (f.id.as_str(), d))).collect()));
                             ui.close();
                         }
                     }
-                    here.into_iter().for_each(|f| item(ui, f, act));
+                    here.iter().for_each(|f| item(ui, f, act));
                 });
             });
         }
     });
+}
+
+/// The runs of eight pads among a menu's functions, with their names: "HotCue1–8 Delete".
+fn eights<'a>(menu: &'a [&'static Function]) -> Vec<(String, &'a [&'static Function])> {
+    let number = |f: &Function| f.id.strip_prefix("PAD")?.split(|c: char| !c.is_ascii_digit()).next()?.parse::<usize>().ok();
+    menu.windows(8)
+        .filter(|w| w.iter().all(|f| f.deck && f.kind == Kind::Pad))
+        .filter_map(|w| {
+            let n = number(w[0]).filter(|n| n % 8 == 1)?;
+            w.iter().enumerate().all(|(k, f)| number(f) == Some(n + k)).then_some(())?;
+            let label = &w[0].label;
+            let name = match label.rfind(&n.to_string()) {
+                Some(at) => format!("{}{n}–{}{}", &label[..at], n + 7, &label[at + n.to_string().len()..]),
+                None => format!("{label}…{}", w[7].label),
+            };
+            Some((name, w))
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -680,6 +712,24 @@ mod tests {
 
     fn row(f: &str, deck: u8) -> Row {
         Row { function: f.into(), deck, ..Default::default() }
+    }
+
+    /// ADD on the PAD tab: rekordbox's groups in its order, STEMS as there, then our own.
+    #[test]
+    fn the_pad_menu_is_rekordboxs() {
+        let pad: Vec<&'static Function> = learn::FUNCTIONS.iter().filter(|f| f.tab == Tab::Pad).collect();
+        let mut menus: Vec<&str> = pad.iter().map(|f| f.menu).collect();
+        menus.dedup();
+        assert_eq!(menus, ["HotCue", "MemoryCue", "PadFX", "Slicer", "BeatJump", "BeatLoop", "ActiveCensor", "KeyShift", "Keyboard", "STEMS", "Pads of the mode on screen"]);
+        let of = |m: &str| pad.iter().copied().filter(|f| f.menu == m).collect::<Vec<_>>();
+        let stems: Vec<_> = of("STEMS").iter().map(|f| f.label.as_str()).collect();
+        let part = |fx: &str| ["Inst", "Bass", "Vocal", "Drums"].map(|p| format!("ActiveStem {fx}{p}"));
+        assert_eq!(stems, [vec!["StemsMode".to_string()], part("").to_vec(), part("FX ").to_vec()].concat());
+        let runs = |m: &str| eights(&of(m)).into_iter().map(|e| e.0).collect::<Vec<_>>();
+        assert_eq!(runs("HotCue"), ["HotCue1–8", "HotCue9–16", "HotCue1–8 Delete", "HotCue9–16 Delete"]);
+        assert_eq!(runs("PadFX"), ["PadFX1 Pad1–8", "PadFX2 Pad1–8"]);
+        assert_eq!(runs("Pads of the mode on screen"), ["Screen Pad1–8", "Screen Pad1–8 Shift"]);
+        assert!(runs("STEMS").is_empty());
     }
 
     /// Eight pads in a row: LEARN goes on by itself and stops at the last; a button held or
@@ -718,10 +768,7 @@ mod tests {
         let mut app = App::test_app();
         let c = app.perf.decks[0].player.controls();
         // As the controllers register them; a second `Surface` would take another test's presses.
-        let lights = (1..=8).map(|k| format!("rekordcraft_pad_{k}_lit")).chain((1..=4).flat_map(|k| [format!("rekordcraft_active_part_{k}_lit"), format!("rekordcraft_fx_part_{k}_lit")]));
-        for item in lights.chain(["rekordcraft_pad_mode_shown".into()]) {
-            crate::audio::engine().controls.add("[Channel1]", &item, rekordcraft_engine::control::Behavior::Plain, 0.0, false);
-        }
+        rekordcraft_control::surface::register_lights(&crate::audio::engine().controls, "[Channel1]");
         let pad = |app: &mut App, kind, pad, down| app.controller_action(AppAction::Pad { group: "[Channel1]".into(), kind, pad, down });
         app.prefs.settings.stems.enabled = true;
         app.controller_action(AppAction::PadMode { group: "[Channel1]".into(), mode: 10 });
@@ -744,6 +791,20 @@ mod tests {
         app.controller_action(AppAction::PadMode { group: "[Channel1]".into(), mode: 10 });
         pad(&mut app, PadKind::Screen, 2, false);
         assert_eq!(c.p.hotcues[2].activate.get(), 0.0);
+        // A pad of one mode works while another is on screen; pages stop at the ends.
+        app.controller_action(AppAction::PadMode { group: "[Channel1]".into(), mode: 1 });
+        for on in [0.0, 1.0] {
+            pad(&mut app, PadKind::Mode(10), 4, true);
+            app.controller_lights();
+            assert_eq!(crate::audio::engine().controls.find("[Channel1]", "rekordcraft_fx_part_1_lit").unwrap().get(), on);
+        }
+        for _ in 0..9 {
+            pad(&mut app, PadKind::Page(7), 0, true);
+        }
+        for _ in 0..2 {
+            pad(&mut app, PadKind::Page(7), 1, true);
+        }
+        assert_eq!(app.pad_pages(0)[1], 2);
     }
 
     #[test]

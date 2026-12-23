@@ -3625,13 +3625,8 @@ impl App {
     /// the place of the GRID EDIT panel. `mode` is as in `AppAction::PadMode`.
     pub fn controller_pad_mode(&mut self, n: u8, mode: u8) {
         let Some(d) = self.perf.decks.get_mut(usize::from(n).wrapping_sub(1)) else { return };
-        let (at, bank) = match mode {
-            2 => (2, Some(1)),
-            12 => (2, Some(2)),
-            m => (m, None),
-        };
-        let Some((_, m)) = PAD_MENU.get(usize::from(at).wrapping_sub(1)) else { return };
-        d.pad_mode = *m;
+        let Some((m, bank)) = ctl_pads::mode_numbered(mode) else { return };
+        d.pad_mode = m;
         d.padfx_bank = bank.unwrap_or(d.padfx_bank);
         d.grid_tab = false;
     }
@@ -3644,8 +3639,18 @@ impl App {
         }
         match kind {
             PadKind::Fx(bank) => padfx::set(i, self.perf.decks[i].c(), padfx::pad(bank, pad.into()), down),
-            PadKind::Screen => self.screen_pad(i, pad.into(), false, down),
-            PadKind::ScreenShift => self.screen_pad(i, pad.into(), true, down),
+            PadKind::Screen | PadKind::ScreenShift => self.mode_pad(i, self.perf.decks[i].pad_mode, pad.into(), kind == PadKind::ScreenShift, down),
+            PadKind::Mode(n) => {
+                if let Some((mode, _)) = ctl_pads::mode_numbered(n) {
+                    self.mode_pad(i, mode, pad.into(), false, down);
+                }
+            }
+            PadKind::Page(n) if down => {
+                if let Some((mode, _)) = ctl_pads::mode_numbered(n) {
+                    self.pad_page(i, mode, pad == 0);
+                }
+            }
+            PadKind::Memory if down => self.memory_pad(i, pad),
             PadKind::Stem if down && pad < 4 => self.stem_pad(i, pad.into()),
             PadKind::StemFx if down && pad < 4 => self.stem_pad(i, usize::from(pad) + 4),
             PadKind::SeqCall if down => self.seq_call(pad),
@@ -3738,6 +3743,11 @@ impl App {
             self.load_pattern(k);
             e().set(&q.play, 1.0);
         }
+    }
+
+    #[cfg(test)]
+    pub fn pad_pages(&self, i: usize) -> [usize; 3] {
+        self.perf.decks[i].pad_page
     }
 
     /// Deck `i`'s pad mode and PAD FX bank.

@@ -60,24 +60,20 @@ pub fn device(text: &str) -> Option<&str> {
     l.strip_prefix("@file,")?.split(',').nth(1).map(str::trim)
 }
 
-/// rekordcraft's function for rekordbox's name, and the deck when the name says it.
-fn function(name: &str) -> Option<(String, Option<u8>)> {
+/// rekordcraft's function for rekordbox's name.
+fn function(name: &str) -> Option<String> {
     if learn::function(name).is_some() {
-        return Some((name.into(), None));
-    }
-    if let Some(ch) = name.strip_prefix("CFXParameterCH").and_then(|n| n.parse().ok()) {
-        return Some(("CFXParameter".into(), Some(ch)));
+        return Some(name.into());
     }
     let (pad, what) = name.split_once('_')?;
     let (what, shift) = what.strip_suffix("+Shift").map_or((what, false), |w| (w, true));
     let id = match what {
         // The pads under a mode button do what its mode says.
         w if w.starts_with("PadMode") => format!("{pad}{}", if shift { "+Shift" } else { "" }),
-        "Sampler" => format!("Sampler{}.{}", pad.strip_prefix("PAD")?, if shift { "Stop" } else { "Start" }),
         "PadFx1" | "PadFx2" | "BeatJump" if shift => format!("{pad}_{what}"),
         _ => return None,
     };
-    learn::function(&id).map(|_| (id, None))
+    learn::function(&id).map(|_| id)
 }
 
 fn kind(name: &str) -> Option<Kind> {
@@ -115,7 +111,7 @@ pub fn read(text: &str, factory: Option<&str>, known: &BTreeSet<u16>) -> Result<
             if was.get(&code) == Some(&l.name) {
                 continue;
             }
-            let Some((id, d)) = function(&l.name) else {
+            let Some(id) = function(&l.name) else {
                 // Without rekordbox's own file there is no telling whether it was changed: the
                 // mapping keeps it.
                 if factory.is_some() && !l.name.is_empty() {
@@ -129,7 +125,7 @@ pub fn read(text: &str, factory: Option<&str>, known: &BTreeSet<u16>) -> Result<
                 continue;
             };
             let f = learn::function(&id).expect("found above");
-            let deck = if f.deck { d.unwrap_or(deck).max(1) } else { 0 };
+            let deck = if f.deck { deck.max(1) } else { 0 };
             let kind = kind(&l.kind).filter(|k| *k != f.kind && k.pressed() == f.kind.pressed());
             out.setting.rows.push(Row { function: id, deck, input: None, output: None, kind, comment: Some(l.comment.clone()).filter(|c| !c.is_empty()) });
             let i = out.setting.rows.len() - 1;
