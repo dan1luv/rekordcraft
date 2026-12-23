@@ -414,6 +414,8 @@ pub struct Settings {
     /// Track Analysis Setting › Phrase: detect phrases and export them (`PSSI`).
     pub analyze_phrase: bool,
     pub auto_analyze: bool,
+    /// CUE Analysis: cues set when a track is analysed.
+    pub intelligent_cue: rekordcraft_core::intelligent_cue::Settings,
     /// View › Layout › Phrases: the phrase strip on the enlarged (detail) and full (overview) waveforms.
     pub phrase_enlarged: bool,
     pub phrase_overview: bool,
@@ -513,6 +515,7 @@ impl Default for Settings {
             analyze_key: true,
             analyze_phrase: true,
             auto_analyze: true,
+            intelligent_cue: Default::default(),
             phrase_enlarged: true,
             phrase_overview: true,
             selected_center: false,
@@ -1529,6 +1532,18 @@ impl App {
         }
     }
 
+    /// Preferences › Analysis › CUE Analysis: the cues of a track that was just analysed. A
+    /// drive's own track keeps the drive's cues.
+    fn set_intelligent_cues(&mut self, id: u32, a: &Analysis) {
+        let s = &self.prefs.settings.intelligent_cue;
+        if !s.enabled || Library::is_drive_track(id) {
+            return;
+        }
+        if let Some(t) = self.lib.track_mut(id) {
+            rekordcraft_core::intelligent_cue::set(a, &mut t.cues, s);
+        }
+    }
+
     /// Export to a given drive (a drop on it in the Devices tree).
     fn export_to(&mut self, device: PathBuf, req: ExportRequest) {
         self.target_device = Some(device);
@@ -1586,6 +1601,7 @@ impl App {
                             t.key = k;
                         }
                     }
+                    self.set_intelligent_cues(id, &a);
                     self.thumbs.update(id, &a);
                     self.cache_waveform(id, Arc::new(a));
                     dirty = true;

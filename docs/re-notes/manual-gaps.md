@@ -234,8 +234,11 @@ One Shot.
   заголовке панели и раздел в дереве (`core/src/suggestion.rs`, там же веса и точность). Нет:
   Collection Radar и Streaming Radar (данные анализа на сервере rekordbox), большого списка с
   колонкой [Rank], выбора любой папки или плейлиста как источника, дек 1–4.
-- **[нет] INTELLIGENT CUE CREATION** (стр. 41–44): CUE Analysis Auto / Manual,
-  «Set to 1.1 Bars», повтор через N тактов, запрет перезаписи, комментарии к cue.
+- **[часть] INTELLIGENT CUE CREATION** (стр. 41–44): CUE Analysis Auto / Manual, «Set to
+  1.1 Bars», повтор через N тактов, запрет перезаписи, комментарии к cue
+  (`core/src/intelligent_cue.rs`). Auto ставит метки по нашим фразам: у rekordbox для этого своя
+  нейросеть (`detect_cue_model`), места будут отличаться. Список значений Bars Setting не сверен.
+  Нет: CUE Analysis Playlist (личные привычки, `cue_personal_trend.json`).
 - **[нет] Playlist:**
   - экспорт в .txt (есть только m3u8);
   - импорт .pls;
@@ -352,7 +355,7 @@ Controller (MIDI/HID), Keyboard (только просмотр), Advanced.
   - Vocal;
   - Write the value to the ID3 tag (ключ);
   - Analysis Process (Performance / Power saving);
-  - вся вкладка CUE Analysis.
+  - вкладка CUE Analysis — **[есть]**.
 - **Controller > Deck:**
   - Eject/Load Lock;
   - Needle Lock;

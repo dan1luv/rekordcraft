@@ -9,6 +9,7 @@ pub mod anlz;
 pub mod artwork;
 pub mod device_settings;
 pub mod export;
+pub mod intelligent_cue;
 pub mod key;
 pub mod library;
 pub mod masterdb;
