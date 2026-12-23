@@ -281,7 +281,7 @@ pub(crate) fn read_conn(c: &rusqlite::Connection, share: &Path) -> Result<(RbCol
         let mut rows = st.query([])?;
         while let Some(r) = rows.next()? {
             let image: String = r.get(5)?;
-            let artwork = (!image.is_empty()).then(|| (image.clone(), share.join(image.trim_start_matches('/'))));
+            let artwork = (!image.is_empty()).then(|| share.join(image.trim_start_matches('/')));
             nodes.push((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, artwork));
         }
     }
@@ -315,8 +315,8 @@ pub(crate) fn read_conn(c: &rusqlite::Connection, share: &Path) -> Result<(RbCol
     Ok((RbCollection { tracks, playlists, my_tags }, notes))
 }
 
-/// A `djmdPlaylist` row: id, parent, place, kind, name, picture (its path, its file).
-type NodeRow = (String, String, i64, i64, String, Option<(String, PathBuf)>);
+/// A `djmdPlaylist` row: id, parent, place, kind, name, picture.
+type NodeRow = (String, String, i64, i64, String, Option<PathBuf>);
 
 /// The beat grid of a track's analysis file (`AnalysisDataPath` is under `share`).
 fn grid(share: &Path, rel: &str) -> Vec<crate::analysis::GridSection> {

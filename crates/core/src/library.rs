@@ -145,10 +145,13 @@ pub struct Playlist {
     /// id): [`Library::sync_rekordbox`] keeps it as rekordbox has it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rekordbox_id: Option<String>,
-    /// The picture rekordbox has on it (`djmdPlaylist.ImagePath`), as last taken from there:
-    /// a picture chosen here stays until rekordbox's changes.
+    /// The picture rekordbox has on it, as the two last agreed: its file's MD5 (its path stays
+    /// the same when the picture is changed). One chosen here stays until rekordbox's changes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rekordbox_artwork: Option<String>,
+    /// The picture was chosen here and rekordbox does not have it yet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub artwork_edited: bool,
 }
 
 impl Playlist {
@@ -493,6 +496,7 @@ impl Library {
             smart: None,
             rekordbox_id: None,
             rekordbox_artwork: None,
+            artwork_edited: false,
         });
         self.next_playlist_id
     }
@@ -628,7 +632,15 @@ impl Library {
     }
 
     /// Give a playlist a picture (a JPEG or PNG file's bytes), or take it off.
-    pub fn set_playlist_artwork(&self, id: u32, picture: Option<&[u8]>) -> Result<()> {
+    pub fn set_playlist_artwork(&mut self, id: u32, picture: Option<&[u8]>) -> Result<()> {
+        self.store_playlist_artwork(id, picture)?;
+        if let Some(p) = self.playlist_mut(id) {
+            p.artwork_edited = picture.is_some();
+        }
+        Ok(())
+    }
+
+    pub(crate) fn store_playlist_artwork(&self, id: u32, picture: Option<&[u8]>) -> Result<()> {
         let dest = self.playlist_artwork_path(id);
         let Some(bytes) = picture else {
             return match std::fs::remove_file(&dest) {
@@ -636,7 +648,7 @@ impl Library {
                 _ => Ok(()),
             };
         };
-        let jpeg = crate::artwork::thumbnail_jpeg(bytes, 240)?;
+        let jpeg = crate::artwork::whole_jpeg(bytes, 800)?;
         std::fs::create_dir_all(self.root.join("artwork"))?;
         crate::durable::write(&dest, &jpeg)?;
         Ok(())

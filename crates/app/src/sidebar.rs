@@ -1500,7 +1500,7 @@ impl App {
     fn artwork_menu(&mut self, ui: &mut egui::Ui, id: u32, actions: &mut Vec<Action>) {
         let picture = self.playlist_artwork_texture(ui.ctx(), id);
         if let Some(t) = &picture {
-            ui.add(egui::Image::new(t).fit_to_exact_size(egui::vec2(120.0, 120.0)));
+            ui.add(egui::Image::new(t).max_size(egui::vec2(120.0, 120.0)));
         }
         if ui.button(if picture.is_some() { "Change Artwork…" } else { "Add Artwork…" }).clicked() {
             actions.push(Action::PickArtwork(id));
@@ -1516,6 +1516,7 @@ impl App {
     fn set_artwork(&mut self, id: u32, file: Option<&std::path::Path>) {
         let set = file.map(std::fs::read).transpose().map_err(Into::into).and_then(|b| self.lib.set_playlist_artwork(id, b.as_deref()));
         self.playlist_artwork.remove(&id);
+        self.save();
         if let Err(e) = set {
             self.status = format!("Can't change the artwork: {e:#}");
         }

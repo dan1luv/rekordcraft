@@ -418,7 +418,7 @@ fn export_into(
             name: p.name.clone(),
             tracks,
             from_rekordbox: false,
-            artwork: export_picture(device_root, &lib.playlist_artwork_path(*pid)),
+            artwork: export_playlist_artwork(lib, device_root, *pid),
         });
     }
 
@@ -762,20 +762,29 @@ fn fnv(bytes: &[u8]) -> u32 {
 
 /// Copy a track's cover to the device.
 fn export_artwork(lib: &Library, root: &Path, track: &Track) -> Option<String> {
-    track.has_artwork.then(|| export_picture(root, &lib.artwork_path(track.id))).flatten()
+    if !track.has_artwork {
+        return None;
+    }
+    let big = std::fs::read(lib.artwork_path(track.id)).ok()?;
+    export_picture(root, &big, crate::artwork::thumbnail_jpeg)
 }
 
-/// Copy a cover (240 px) to the device: `a{hash}.jpg` (80 px) and `a{hash}_m.jpg` (240 px).
-fn export_picture(root: &Path, cover: &Path) -> Option<String> {
-    let big = std::fs::read(cover).ok()?;
-    let name = format!("a{:08x}", fnv(&big));
+/// Copy a playlist's picture to the device, whole on a black square.
+fn export_playlist_artwork(lib: &Library, root: &Path, id: u32) -> Option<String> {
+    let picture = std::fs::read(lib.playlist_artwork_path(id)).ok()?;
+    export_picture(root, &crate::artwork::boxed_jpeg(&picture, 240).ok()?, crate::artwork::boxed_jpeg)
+}
+
+/// Write a picture (240 px) to the device: `a{hash}.jpg` (80 px) and `a{hash}_m.jpg` (240 px).
+fn export_picture(root: &Path, big: &[u8], smaller: fn(&[u8], u32) -> Result<Vec<u8>>) -> Option<String> {
+    let name = format!("a{:08x}", fnv(big));
     let rel = format!("PIONEER/Artwork/00001/{name}.jpg");
     let dir = root.join("PIONEER/Artwork/00001");
     std::fs::create_dir_all(&dir).ok()?;
     if !root.join(&rel).exists() {
-        let small = crate::artwork::thumbnail_jpeg(&big, 80).ok()?;
+        let small = smaller(big, 80).ok()?;
         std::fs::write(root.join(&rel), small).ok()?;
-        std::fs::write(dir.join(format!("{name}_m.jpg")), &big).ok()?;
+        std::fs::write(dir.join(format!("{name}_m.jpg")), big).ok()?;
     }
     Some(format!("/{rel}"))
 }

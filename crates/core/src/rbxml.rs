@@ -72,8 +72,8 @@ pub struct RbNode {
     /// Track references: `TrackID`s, or locations when the playlist is keyed by location.
     pub keys: Vec<String>,
     pub by_location: bool,
-    /// The playlist's picture (`master.db` only): `ImagePath`, and the file it stands for.
-    pub artwork: Option<(String, PathBuf)>,
+    /// The playlist's picture (`master.db` only).
+    pub artwork: Option<PathBuf>,
 }
 
 #[derive(Debug, Default)]
@@ -587,16 +587,17 @@ impl Library {
     /// The playlist's picture, when it is another one in rekordbox than the last time. One
     /// that cannot be read is tried again on the next sync.
     fn take_rb_artwork(&mut self, id: u32, n: &RbNode) {
-        let theirs = n.artwork.as_ref().map(|a| &a.0);
-        if self.playlists.iter().any(|p| p.id == id && p.rekordbox_artwork.as_ref() == theirs) {
+        let bytes = match n.artwork.as_ref().map(std::fs::read) {
+            Some(Err(_)) => return,
+            read => read.and_then(Result::ok),
+        };
+        let theirs = bytes.as_deref().map(crate::artwork::md5_hex);
+        if self.playlists.iter().any(|p| p.id == id && p.rekordbox_artwork == theirs) || self.store_playlist_artwork(id, bytes.as_deref()).is_err() {
             return;
         }
-        let taken = match &n.artwork {
-            Some((_, file)) => std::fs::read(file).is_ok_and(|b| self.set_playlist_artwork(id, Some(&b)).is_ok()),
-            None => self.set_playlist_artwork(id, None).is_ok(),
-        };
-        if let Some(p) = self.playlist_mut(id).filter(|_| taken) {
-            p.rekordbox_artwork = theirs.cloned();
+        if let Some(p) = self.playlist_mut(id) {
+            p.rekordbox_artwork = theirs;
+            p.artwork_edited = false;
         }
     }
 
