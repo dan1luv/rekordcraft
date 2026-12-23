@@ -15,6 +15,7 @@ mod diag;
 mod drives;
 mod filters;
 mod preferences;
+mod related;
 mod jobs;
 mod menubar;
 mod perform;
@@ -30,6 +31,7 @@ mod waveform;
 use eframe::egui;
 use rekordcraft_core::analysis::Analysis;
 use rekordcraft_core::export::{DeviceManifest, ExportRequest};
+use rekordcraft_core::related::RelatedList;
 use rekordcraft_core::library::{Library, Track};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
@@ -215,6 +217,10 @@ pub struct Prefs {
     pub tree_collapsed: bool,
     #[serde(default)]
     pub related_panel: bool,
+    /// Related Tracks: the condition lists, the one shown, and rekordbox's own as last read.
+    pub related_lists: Vec<RelatedList>,
+    pub related_current: usize,
+    pub related_rekordbox: Vec<RelatedList>,
     /// The panel docked at the right of the track list, as rekordbox's right-hand strip opens
     /// one at a time: My Tag, Related Tracks or Information.
     #[serde(default)]
@@ -656,6 +662,9 @@ impl Default for Prefs {
             zoom_link: false,
             show_deck: true,
             show_palette: true,
+            related_lists: rekordcraft_core::related::default_lists(),
+            related_current: 0,
+            related_rekordbox: Vec::new(),
             tree_collapsed: false,
             related_panel: false,
             side: None,
@@ -965,6 +974,10 @@ pub struct App {
     sidebar_w: f32,
     /// The Preferences window: open, its category and tab, and its search field.
     prefs_open: bool,
+    /// The Related Tracks conditions being edited, with the list's place in the prefs.
+    related_edit: Option<(usize, RelatedList)>,
+    /// rekordbox's condition lists were asked for in this session.
+    related_asked: bool,
     /// Tracks played this session (Preferences › View › Highlight played tracks).
     played: std::collections::HashSet<u32>,
     /// Row of the track list to scroll to on the next frame (keyboard selection).
@@ -1155,6 +1168,8 @@ impl App {
             sub_rect: None,
             sidebar_w: 305.0,
             prefs_open: false,
+            related_edit: None,
+            related_asked: false,
             played: Default::default(),
             list_scroll: None,
             list_scroll_top: false,
@@ -1385,6 +1400,9 @@ impl App {
         };
         // A base from before cues and grids were synced: read rekordbox again first.
         if !now && !self.lib.rekordbox_base_stale() && self.lib.rekordbox_synced.as_deref() == Some(rekordcraft_core::masterdb::signature(&loc).as_str()) {
+            if !std::mem::replace(&mut self.related_asked, true) {
+                self.jobs.related_read(loc.clone());
+            }
             // rekordbox's side is as last read: write what was changed here, if anything.
             self.write_rekordbox(loc);
             return;
@@ -1393,6 +1411,8 @@ impl App {
             return;
         }
         self.rekordbox_reading = true;
+        self.related_asked = true;
+        self.jobs.related_read(loc.clone());
         self.jobs.rekordbox_read(loc);
     }
 
@@ -1610,6 +1630,8 @@ impl App {
                         self.cache_waveform(id, Arc::new(a));
                     }
                 }
+                Msg::RelatedRead(Ok(lists)) => self.related_read(lists),
+                Msg::RelatedRead(Err(e)) => self.status = format!("Could not read rekordbox's Related Tracks lists: {e}"),
                 Msg::RekordboxRead(r) => self.rekordbox_read(r),
                 Msg::RekordboxWritten(r) => self.rekordbox_written(r),
                 Msg::ThreeBand(_, Err(e)) => self.status = format!("3-band waveform failed: {e}"),
@@ -2352,6 +2374,7 @@ impl eframe::App for App {
         self.track_editor(&ctx);
         self.confirm_dialog(&ctx);
         self.preferences_window(&ctx);
+        self.related_window(&ctx);
         match self.updater.window(&ctx, &self.prefs.settings.skipped_update) {
             Some(update::Action::Skip(v)) => {
                 self.prefs.settings.skipped_update = v;

@@ -11,34 +11,6 @@ use serde::{Deserialize, Serialize};
 use crate::controllers::TreeItem;
 use crate::{theme, App, Category, Confirm, DevNode, DragNode, DragTracks, View};
 
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) enum RelatedRule {
-    #[default]
-    BpmKey,
-    RecentGenre,
-    Artist,
-}
-
-impl RelatedRule {
-    const ALL: [Self; 3] = [Self::BpmKey, Self::RecentGenre, Self::Artist];
-
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::BpmKey => "BPM + KEY",
-            Self::RecentGenre => "Same genre (last 30 days)",
-            Self::Artist => "Same artist",
-        }
-    }
-
-    pub(crate) fn current(ctx: &egui::Context) -> Self {
-        ctx.data(|d| d.get_temp(egui::Id::unique("related_rule"))).unwrap_or_default()
-    }
-
-    fn select(self, ctx: &egui::Context) {
-        ctx.data_mut(|d| d.insert_temp(egui::Id::unique("related_rule"), self));
-    }
-}
-
 struct Node {
     id: u32,
     depth: usize,
@@ -612,11 +584,12 @@ impl App {
                     Section::AppleMusic => self.apple_music_section(ui, &mut actions),
                     Section::Related => {
                         let side = Some(crate::browser::Side::Related);
-                        let current = RelatedRule::current(ui.ctx());
-                        for rule in RelatedRule::ALL {
-                            let on = self.prefs.side == side && current == rule;
-                            if tree_row_ex(ui, 0, None, rule.label(), None, on, Sense::click()).clicked() {
-                                rule.select(ui.ctx());
+                        let current = self.related_index();
+                        let names: Vec<String> = self.prefs.related_lists.iter().map(|l| l.name.clone()).collect();
+                        for (i, name) in names.iter().enumerate() {
+                            let on = self.prefs.side == side && current == i;
+                            if tree_row_ex(ui, 0, None, name, None, on, Sense::click()).clicked() {
+                                self.show_related_list(i);
                                 if self.prefs.side != side {
                                     self.toggle_side(side);
                                 }
