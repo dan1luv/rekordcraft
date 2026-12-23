@@ -4596,6 +4596,1306 @@
                     <script-binding />
                 </options>
             </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>PioneerDDJSB2.padModeButton</key>
+                <description>Pad mode Deck 1, Button: SAMPLER</description>
+                <status>0x90</status>
+                <midino>0x22</midino>
+                <options>
+                    <script-binding />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>PioneerDDJSB2.padModeButton</key>
+                <description>Pad mode Deck 2, Button: SAMPLER</description>
+                <status>0x91</status>
+                <midino>0x22</midino>
+                <options>
+                    <script-binding />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>rekordcraft_pad_fx_1_pad_1</key>
+                <description>PAD FX1, Button: PAD1 (Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x10</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>rekordcraft_pad_fx_1_pad_2</key>
+                <description>PAD FX1, Button: PAD2 (Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x11</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>rekordcraft_pad_fx_1_pad_3</key>
+                <description>PAD FX1, Button: PAD3 (Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x12</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>rekordcraft_pad_fx_1_pad_4</key>
+                <description>PAD FX1, Button: PAD4 (Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x13</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>rekordcraft_pad_fx_1_pad_5</key>
+                <description>PAD FX1, Button: PAD5 (Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x14</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>rekordcraft_pad_fx_1_pad_6</key>
+                <description>PAD FX1, Button: PAD6 (Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x15</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>rekordcraft_pad_fx_1_pad_7</key>
+                <description>PAD FX1, Button: PAD7 (Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x16</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>rekordcraft_pad_fx_1_pad_8</key>
+                <description>PAD FX1, Button: PAD8 (Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x17</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>rekordcraft_pad_fx_1_pad_1</key>
+                <description>PAD FX1, Button: PAD1 (Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x10</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>rekordcraft_pad_fx_1_pad_2</key>
+                <description>PAD FX1, Button: PAD2 (Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x11</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>rekordcraft_pad_fx_1_pad_3</key>
+                <description>PAD FX1, Button: PAD3 (Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x12</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>rekordcraft_pad_fx_1_pad_4</key>
+                <description>PAD FX1, Button: PAD4 (Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x13</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>rekordcraft_pad_fx_1_pad_5</key>
+                <description>PAD FX1, Button: PAD5 (Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x14</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>rekordcraft_pad_fx_1_pad_6</key>
+                <description>PAD FX1, Button: PAD6 (Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x15</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>rekordcraft_pad_fx_1_pad_7</key>
+                <description>PAD FX1, Button: PAD7 (Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x16</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>rekordcraft_pad_fx_1_pad_8</key>
+                <description>PAD FX1, Button: PAD8 (Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x17</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>rekordcraft_pad_fx_1_pad_1</key>
+                <description>PAD FX1, SHIFT, Button: PAD1 (Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x18</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>rekordcraft_pad_fx_1_pad_2</key>
+                <description>PAD FX1, SHIFT, Button: PAD2 (Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x19</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>rekordcraft_pad_fx_1_pad_3</key>
+                <description>PAD FX1, SHIFT, Button: PAD3 (Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x1A</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>rekordcraft_pad_fx_1_pad_4</key>
+                <description>PAD FX1, SHIFT, Button: PAD4 (Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x1B</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>rekordcraft_pad_fx_1_pad_5</key>
+                <description>PAD FX1, SHIFT, Button: PAD5 (Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x1C</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>rekordcraft_pad_fx_1_pad_6</key>
+                <description>PAD FX1, SHIFT, Button: PAD6 (Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x1D</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>rekordcraft_pad_fx_1_pad_7</key>
+                <description>PAD FX1, SHIFT, Button: PAD7 (Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x1E</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>rekordcraft_pad_fx_1_pad_8</key>
+                <description>PAD FX1, SHIFT, Button: PAD8 (Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x1F</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>rekordcraft_pad_fx_1_pad_1</key>
+                <description>PAD FX1, SHIFT, Button: PAD1 (Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x18</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>rekordcraft_pad_fx_1_pad_2</key>
+                <description>PAD FX1, SHIFT, Button: PAD2 (Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x19</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>rekordcraft_pad_fx_1_pad_3</key>
+                <description>PAD FX1, SHIFT, Button: PAD3 (Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x1A</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>rekordcraft_pad_fx_1_pad_4</key>
+                <description>PAD FX1, SHIFT, Button: PAD4 (Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x1B</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>rekordcraft_pad_fx_1_pad_5</key>
+                <description>PAD FX1, SHIFT, Button: PAD5 (Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x1C</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>rekordcraft_pad_fx_1_pad_6</key>
+                <description>PAD FX1, SHIFT, Button: PAD6 (Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x1D</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>rekordcraft_pad_fx_1_pad_7</key>
+                <description>PAD FX1, SHIFT, Button: PAD7 (Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x1E</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>rekordcraft_pad_fx_1_pad_8</key>
+                <description>PAD FX1, SHIFT, Button: PAD8 (Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x1F</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>rekordcraft_pad_fx_2_pad_1</key>
+                <description>PAD FX2, Button: PAD1 (Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x50</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>rekordcraft_pad_fx_2_pad_2</key>
+                <description>PAD FX2, Button: PAD2 (Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x51</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>rekordcraft_pad_fx_2_pad_3</key>
+                <description>PAD FX2, Button: PAD3 (Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x52</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>rekordcraft_pad_fx_2_pad_4</key>
+                <description>PAD FX2, Button: PAD4 (Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x53</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>rekordcraft_pad_fx_2_pad_5</key>
+                <description>PAD FX2, Button: PAD5 (Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x54</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>rekordcraft_pad_fx_2_pad_6</key>
+                <description>PAD FX2, Button: PAD6 (Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x55</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>rekordcraft_pad_fx_2_pad_7</key>
+                <description>PAD FX2, Button: PAD7 (Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x56</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>rekordcraft_pad_fx_2_pad_8</key>
+                <description>PAD FX2, Button: PAD8 (Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x57</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>rekordcraft_pad_fx_2_pad_1</key>
+                <description>PAD FX2, Button: PAD1 (Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x50</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>rekordcraft_pad_fx_2_pad_2</key>
+                <description>PAD FX2, Button: PAD2 (Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x51</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>rekordcraft_pad_fx_2_pad_3</key>
+                <description>PAD FX2, Button: PAD3 (Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x52</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>rekordcraft_pad_fx_2_pad_4</key>
+                <description>PAD FX2, Button: PAD4 (Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x53</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>rekordcraft_pad_fx_2_pad_5</key>
+                <description>PAD FX2, Button: PAD5 (Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x54</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>rekordcraft_pad_fx_2_pad_6</key>
+                <description>PAD FX2, Button: PAD6 (Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x55</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>rekordcraft_pad_fx_2_pad_7</key>
+                <description>PAD FX2, Button: PAD7 (Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x56</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>rekordcraft_pad_fx_2_pad_8</key>
+                <description>PAD FX2, Button: PAD8 (Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x57</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>rekordcraft_pad_fx_2_pad_1</key>
+                <description>PAD FX2, SHIFT, Button: PAD1 (Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x58</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>rekordcraft_pad_fx_2_pad_2</key>
+                <description>PAD FX2, SHIFT, Button: PAD2 (Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x59</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>rekordcraft_pad_fx_2_pad_3</key>
+                <description>PAD FX2, SHIFT, Button: PAD3 (Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x5A</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>rekordcraft_pad_fx_2_pad_4</key>
+                <description>PAD FX2, SHIFT, Button: PAD4 (Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x5B</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>rekordcraft_pad_fx_2_pad_5</key>
+                <description>PAD FX2, SHIFT, Button: PAD5 (Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x5C</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>rekordcraft_pad_fx_2_pad_6</key>
+                <description>PAD FX2, SHIFT, Button: PAD6 (Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x5D</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>rekordcraft_pad_fx_2_pad_7</key>
+                <description>PAD FX2, SHIFT, Button: PAD7 (Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x5E</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>rekordcraft_pad_fx_2_pad_8</key>
+                <description>PAD FX2, SHIFT, Button: PAD8 (Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x5F</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>rekordcraft_pad_fx_2_pad_1</key>
+                <description>PAD FX2, SHIFT, Button: PAD1 (Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x58</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>rekordcraft_pad_fx_2_pad_2</key>
+                <description>PAD FX2, SHIFT, Button: PAD2 (Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x59</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>rekordcraft_pad_fx_2_pad_3</key>
+                <description>PAD FX2, SHIFT, Button: PAD3 (Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x5A</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>rekordcraft_pad_fx_2_pad_4</key>
+                <description>PAD FX2, SHIFT, Button: PAD4 (Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x5B</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>rekordcraft_pad_fx_2_pad_5</key>
+                <description>PAD FX2, SHIFT, Button: PAD5 (Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x5C</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>rekordcraft_pad_fx_2_pad_6</key>
+                <description>PAD FX2, SHIFT, Button: PAD6 (Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x5D</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>rekordcraft_pad_fx_2_pad_7</key>
+                <description>PAD FX2, SHIFT, Button: PAD7 (Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x5E</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>rekordcraft_pad_fx_2_pad_8</key>
+                <description>PAD FX2, SHIFT, Button: PAD8 (Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x5F</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>rekordcraft_slicer_pad_1</key>
+                <description>SLICER, Button: PAD1 (Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x20</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>rekordcraft_slicer_pad_2</key>
+                <description>SLICER, Button: PAD2 (Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x21</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>rekordcraft_slicer_pad_3</key>
+                <description>SLICER, Button: PAD3 (Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x22</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>rekordcraft_slicer_pad_4</key>
+                <description>SLICER, Button: PAD4 (Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x23</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>rekordcraft_slicer_pad_5</key>
+                <description>SLICER, Button: PAD5 (Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x24</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>rekordcraft_slicer_pad_6</key>
+                <description>SLICER, Button: PAD6 (Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x25</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>rekordcraft_slicer_pad_7</key>
+                <description>SLICER, Button: PAD7 (Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x26</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>rekordcraft_slicer_pad_8</key>
+                <description>SLICER, Button: PAD8 (Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x27</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>rekordcraft_slicer_pad_1</key>
+                <description>SLICER, Button: PAD1 (Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x20</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>rekordcraft_slicer_pad_2</key>
+                <description>SLICER, Button: PAD2 (Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x21</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>rekordcraft_slicer_pad_3</key>
+                <description>SLICER, Button: PAD3 (Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x22</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>rekordcraft_slicer_pad_4</key>
+                <description>SLICER, Button: PAD4 (Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x23</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>rekordcraft_slicer_pad_5</key>
+                <description>SLICER, Button: PAD5 (Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x24</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>rekordcraft_slicer_pad_6</key>
+                <description>SLICER, Button: PAD6 (Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x25</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>rekordcraft_slicer_pad_7</key>
+                <description>SLICER, Button: PAD7 (Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x26</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>rekordcraft_slicer_pad_8</key>
+                <description>SLICER, Button: PAD8 (Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x27</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>rekordcraft_slicer_pad_1</key>
+                <description>SLICER LOOP, Button: PAD1 (Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x60</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>rekordcraft_slicer_pad_2</key>
+                <description>SLICER LOOP, Button: PAD2 (Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x61</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>rekordcraft_slicer_pad_3</key>
+                <description>SLICER LOOP, Button: PAD3 (Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x62</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>rekordcraft_slicer_pad_4</key>
+                <description>SLICER LOOP, Button: PAD4 (Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x63</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>rekordcraft_slicer_pad_5</key>
+                <description>SLICER LOOP, Button: PAD5 (Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x64</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>rekordcraft_slicer_pad_6</key>
+                <description>SLICER LOOP, Button: PAD6 (Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x65</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>rekordcraft_slicer_pad_7</key>
+                <description>SLICER LOOP, Button: PAD7 (Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x66</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>rekordcraft_slicer_pad_8</key>
+                <description>SLICER LOOP, Button: PAD8 (Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x67</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>rekordcraft_slicer_pad_1</key>
+                <description>SLICER LOOP, Button: PAD1 (Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x60</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>rekordcraft_slicer_pad_2</key>
+                <description>SLICER LOOP, Button: PAD2 (Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x61</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>rekordcraft_slicer_pad_3</key>
+                <description>SLICER LOOP, Button: PAD3 (Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x62</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>rekordcraft_slicer_pad_4</key>
+                <description>SLICER LOOP, Button: PAD4 (Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x63</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>rekordcraft_slicer_pad_5</key>
+                <description>SLICER LOOP, Button: PAD5 (Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x64</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>rekordcraft_slicer_pad_6</key>
+                <description>SLICER LOOP, Button: PAD6 (Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x65</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>rekordcraft_slicer_pad_7</key>
+                <description>SLICER LOOP, Button: PAD7 (Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x66</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>rekordcraft_slicer_pad_8</key>
+                <description>SLICER LOOP, Button: PAD8 (Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x67</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>rekordcraft_seq_call_pad_1</key>
+                <description>SEQUENCE CALL, Button: PAD1 (Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x70</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>rekordcraft_seq_call_pad_2</key>
+                <description>SEQUENCE CALL, Button: PAD2 (Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x71</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>rekordcraft_seq_call_pad_3</key>
+                <description>SEQUENCE CALL, Button: PAD3 (Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x72</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>rekordcraft_seq_call_pad_4</key>
+                <description>SEQUENCE CALL, Button: PAD4 (Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x73</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>rekordcraft_seq_call_pad_5</key>
+                <description>SEQUENCE CALL, Button: PAD5 (Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x74</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>rekordcraft_seq_call_pad_6</key>
+                <description>SEQUENCE CALL, Button: PAD6 (Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x75</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>rekordcraft_seq_call_pad_7</key>
+                <description>SEQUENCE CALL, Button: PAD7 (Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x76</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>rekordcraft_seq_call_pad_8</key>
+                <description>SEQUENCE CALL, Button: PAD8 (Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x77</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>rekordcraft_seq_call_pad_1</key>
+                <description>SEQUENCE CALL, Button: PAD1 (Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x70</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>rekordcraft_seq_call_pad_2</key>
+                <description>SEQUENCE CALL, Button: PAD2 (Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x71</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>rekordcraft_seq_call_pad_3</key>
+                <description>SEQUENCE CALL, Button: PAD3 (Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x72</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>rekordcraft_seq_call_pad_4</key>
+                <description>SEQUENCE CALL, Button: PAD4 (Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x73</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>rekordcraft_seq_call_pad_5</key>
+                <description>SEQUENCE CALL, Button: PAD5 (Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x74</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>rekordcraft_seq_call_pad_6</key>
+                <description>SEQUENCE CALL, Button: PAD6 (Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x75</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>rekordcraft_seq_call_pad_7</key>
+                <description>SEQUENCE CALL, Button: PAD7 (Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x76</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>rekordcraft_seq_call_pad_8</key>
+                <description>SEQUENCE CALL, Button: PAD8 (Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x77</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>rekordcraft_seq_stop_pad_1</key>
+                <description>SEQUENCE CALL, SHIFT: stop, Button: PAD1 (Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x78</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>rekordcraft_seq_stop_pad_2</key>
+                <description>SEQUENCE CALL, SHIFT: stop, Button: PAD2 (Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x79</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>rekordcraft_seq_stop_pad_3</key>
+                <description>SEQUENCE CALL, SHIFT: stop, Button: PAD3 (Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x7A</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>rekordcraft_seq_stop_pad_4</key>
+                <description>SEQUENCE CALL, SHIFT: stop, Button: PAD4 (Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x7B</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>rekordcraft_seq_stop_pad_5</key>
+                <description>SEQUENCE CALL, SHIFT: stop, Button: PAD5 (Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x7C</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>rekordcraft_seq_stop_pad_6</key>
+                <description>SEQUENCE CALL, SHIFT: stop, Button: PAD6 (Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x7D</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>rekordcraft_seq_stop_pad_7</key>
+                <description>SEQUENCE CALL, SHIFT: stop, Button: PAD7 (Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x7E</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>rekordcraft_seq_stop_pad_8</key>
+                <description>SEQUENCE CALL, SHIFT: stop, Button: PAD8 (Deck 1 active)</description>
+                <status>0x97</status>
+                <midino>0x7F</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>rekordcraft_seq_stop_pad_1</key>
+                <description>SEQUENCE CALL, SHIFT: stop, Button: PAD1 (Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x78</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>rekordcraft_seq_stop_pad_2</key>
+                <description>SEQUENCE CALL, SHIFT: stop, Button: PAD2 (Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x79</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>rekordcraft_seq_stop_pad_3</key>
+                <description>SEQUENCE CALL, SHIFT: stop, Button: PAD3 (Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x7A</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>rekordcraft_seq_stop_pad_4</key>
+                <description>SEQUENCE CALL, SHIFT: stop, Button: PAD4 (Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x7B</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>rekordcraft_seq_stop_pad_5</key>
+                <description>SEQUENCE CALL, SHIFT: stop, Button: PAD5 (Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x7C</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>rekordcraft_seq_stop_pad_6</key>
+                <description>SEQUENCE CALL, SHIFT: stop, Button: PAD6 (Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x7D</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>rekordcraft_seq_stop_pad_7</key>
+                <description>SEQUENCE CALL, SHIFT: stop, Button: PAD7 (Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x7E</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>rekordcraft_seq_stop_pad_8</key>
+                <description>SEQUENCE CALL, SHIFT: stop, Button: PAD8 (Deck 2 active)</description>
+                <status>0x98</status>
+                <midino>0x7F</midino>
+                <options>
+                    <normal />
+                </options>
+            </control>
         </controls>
         <outputs />
     </controller>

@@ -291,20 +291,29 @@ mod tests {
             surface.process(&reg);
         };
         // The pad mode buttons take the pads on screen along (deck 2: 0x91); SAMPLER does not.
-        // In the first second the controller reports its state, which is no press.
+        // The controller lights the button and switches its pads only when the press comes back.
+        // In the first second it reports its state, which is no press.
+        s.take_sent();
         press(&mut s, 0x91, 0x1B);
         assert!(surface.take_app_actions().is_empty());
+        assert!(!s.take_sent().contains(&vec![0x91, 0x1B, 0x7F]));
         std::thread::sleep(std::time::Duration::from_millis(1100));
         s.tick();
         for (no, mode) in [(0x1B, 1), (0x1E, 2), (0x20, 3), (0x69, 4), (0x6B, 12), (0x6D, 3), (0x6F, 8)] {
             press(&mut s, 0x91, no);
+            assert_eq!(s.take_sent(), [vec![0x91, no, 0x7F]], "{no:02x}");
             assert_eq!(surface.take_app_actions(), [AppAction::PadMode { group: "[Channel2]".into(), mode }], "{no:02x}");
         }
         press(&mut s, 0x91, 0x22);
+        assert_eq!(s.take_sent(), [vec![0x91, 0x22, 0x7F]]);
         assert!(surface.take_app_actions().is_empty());
-        // A pad in SEQUENCE CALL mode loads nothing.
-        press(&mut s, 0x97, 0x70);
-        assert!(surface.take_app_actions().is_empty());
+        // The pads in the modes that are the app's.
+        use crate::surface::PadKind;
+        for (no, kind) in [(0x12, PadKind::Fx(1)), (0x5A, PadKind::Fx(2)), (0x22, PadKind::Slicer), (0x62, PadKind::Slicer), (0x72, PadKind::SeqCall), (0x7A, PadKind::SeqStop)] {
+            press(&mut s, 0x98, no);
+            let pad = |down| AppAction::Pad { group: "[Channel2]".into(), kind, pad: 2, down };
+            assert_eq!(surface.take_app_actions(), [pad(true), pad(false)], "{no:02x}");
+        }
         // Two LOAD presses: load, then INSTANT DOUBLES from the other deck.
         press(&mut s, 0x96, 0x46);
         press(&mut s, 0x96, 0x46);

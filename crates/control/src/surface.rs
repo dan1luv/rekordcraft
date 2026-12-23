@@ -17,6 +17,18 @@ const PUSH: Behavior = Behavior::BUTTON;
 const TOGGLE: Behavior = Behavior::TOGGLE;
 const POWER: Behavior = Behavior::Button { mode: ButtonMode::PowerWindow, states: 2 };
 
+/// What a controller's pad does, in the pad modes that are the app's.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PadKind {
+    /// PAD FX bank 1 or 2: the effect while held.
+    Fx(u8),
+    /// A slice while held.
+    Slicer,
+    /// Load and play a sequence.
+    SeqCall,
+    SeqStop,
+}
+
 /// What a controller asked of the app.
 #[derive(Clone, Debug, PartialEq)]
 pub enum AppAction {
@@ -46,6 +58,8 @@ pub enum AppAction {
     /// 5 BEAT LOOP, 6 KEYBOARD, 7 KEY SHIFT, 8 SEQ. CALL, 9 ACT. CENSR, 10 STEMS, 11 MEMORY
     /// CUE), 12 is PAD FX 2.
     PadMode { group: String, mode: u8 },
+    /// A pad (0–7) pressed or let go.
+    Pad { group: String, kind: PadKind, pad: u8, down: bool },
     /// Sort the track list by a Mixxx column id (1 artist, 2 title, 15 BPM…); the same column
     /// again flips the order.
     SortColumn(i32),
@@ -89,6 +103,7 @@ enum AppKind {
     Maximize,
     Clone,
     PadMode,
+    Pad(PadKind, u8),
     Sort,
 }
 
@@ -127,6 +142,11 @@ impl Surface {
             s.app_control(reg, g, "CloneFromDeck", Behavior::Plain, AppKind::Clone);
             if g.starts_with("[Channel") {
                 s.app_control(reg, g, "rekordcraft_pad_mode", Behavior::Plain, AppKind::PadMode);
+                for k in 0..8 {
+                    for (item, kind) in [("pad_fx_1", PadKind::Fx(1)), ("pad_fx_2", PadKind::Fx(2)), ("slicer", PadKind::Slicer), ("seq_call", PadKind::SeqCall), ("seq_stop", PadKind::SeqStop)] {
+                        s.app_control(reg, g, &format!("rekordcraft_{item}_pad_{}", k + 1), PUSH, AppKind::Pad(kind, k));
+                    }
+                }
             }
             // Old names of loops and hot cues.
             for size in ["0.03125", "0.0625", "0.125", "0.25", "0.5", "1", "2", "4", "8", "16", "32", "64", "128", "256", "512"] {
@@ -352,6 +372,7 @@ fn app_action(kind: AppKind, group: &str, v: f64) -> Option<AppAction> {
         AppKind::Maximize => AppAction::MaximizeLibrary(pressed),
         AppKind::Clone if steps > 0 => AppAction::Clone { group: group.to_string(), from: steps.min(255) as u8 },
         AppKind::PadMode if (1..=12).contains(&steps) => AppAction::PadMode { group: group.to_string(), mode: steps as u8 },
+        AppKind::Pad(kind, pad) => AppAction::Pad { group: group.to_string(), kind, pad, down: pressed },
         AppKind::Sort if steps != 0 => AppAction::SortColumn(steps),
         _ => return None,
     })

@@ -218,11 +218,17 @@ PioneerDDJSB2.vinylButton = function(channel, control, value, status, group) {
 
 // The pad mode buttons: the pads on screen go to the same mode, as in rekordbox (its table: HOT
 // CUE 1B, PAD FX1 1E, SLICER 20, with SHIFT BEAT JUMP 69, PAD FX2 6B, SLICER LOOP 6D, SEQUENCE
-// CALL 6F). SAMPLER leaves the screen as it is, there too.
+// CALL 6F). SAMPLER (22) leaves the screen as it is, there too.
+// The controller waits for the program: it lights the button and switches its pads only when
+// the press is sent back to it.
 PioneerDDJSB2.screenPadModes = {0x1B: 1, 0x1E: 2, 0x20: 3, 0x69: 4, 0x6B: 12, 0x6D: 3, 0x6F: 8};
 PioneerDDJSB2.padModeButton = function(channel, control, value, status, group) {
+    if (!value || PioneerDDJSB2.startingUp) {
+        return;
+    }
+    midi.sendShortMsg(status, control, 0x7F);
     var mode = PioneerDDJSB2.screenPadModes[control];
-    if (value && mode && !PioneerDDJSB2.startingUp) {
+    if (mode) {
         engine.setValue(PioneerDDJSB2.deckSwitchTable[group], "rekordcraft_pad_mode", mode);
     }
 };
