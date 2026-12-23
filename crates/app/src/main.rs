@@ -302,6 +302,12 @@ pub struct Prefs {
     /// The MIX POINT LINK panel is shown in place of the enlarged waveforms.
     #[serde(default)]
     pub perf_show_mpl: bool,
+    /// The GROOVE CIRCUIT panels are hidden (they show once the function is on).
+    #[serde(default)]
+    pub perf_hide_groove: bool,
+    /// GROOVE CIRCUIT's slots, presets and choices.
+    #[serde(default)]
+    pub perf_groove: perform::GroovePrefs,
     /// SYNC RATE (×1 / ×2 / ×½) is hidden on the decks (Preferences › View › Layout ›
     /// Display SYNC RATE, on at first).
     #[serde(default)]
@@ -579,19 +585,33 @@ pub struct StemsSettings {
     pub reset: bool,
     /// STEM Waveform Display: the enlarged waveform shows the parts that sound.
     pub waveform: bool,
+    /// Enable the GROOVE CIRCUIT Function (it needs STEMS).
+    pub groove: bool,
+    /// DRUM SWAP, Eject/Load Lock: nothing is loaded into a slot that plays.
+    pub swap_lock: bool,
+    /// Display track titles on DRUM SWAP SLOT.
+    pub swap_titles: bool,
+    /// DRUM CAPTURE takes the original track instead of its drums.
+    pub capture_original: bool,
+    /// Where DRUM CAPTURE's files go, when not to the usual place.
+    pub capture_folder: Option<PathBuf>,
     /// The Stemd program, when it is not in the usual place.
     pub program: Option<PathBuf>,
 }
 
 impl Default for StemsSettings {
     fn default() -> Self {
-        StemsSettings { enabled: false, four: true, model: Default::default(), solo: false, reset: true, waveform: true, program: None }
+        StemsSettings { enabled: false, four: true, model: Default::default(), solo: false, reset: true, waveform: true, groove: false, swap_lock: false, swap_titles: true, capture_original: false, capture_folder: None, program: None }
     }
 }
 
 impl StemsSettings {
     pub fn config(&self) -> stems::Config {
         stems::Config { path: self.program.clone(), model: self.model }
+    }
+
+    pub fn capture_dir(&self) -> PathBuf {
+        self.capture_folder.clone().unwrap_or_else(perform::capture_dir)
     }
 }
 
@@ -740,6 +760,8 @@ impl Default for Prefs {
             export_show_rec: false,
             perf_show_sampler: false,
             perf_show_mpl: false,
+            perf_hide_groove: false,
+            perf_groove: Default::default(),
             perf_hide_sync_rate: false,
             perf_pad_display: None,
             perf_cfx: Default::default(),

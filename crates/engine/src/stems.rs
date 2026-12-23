@@ -189,6 +189,11 @@ impl StemMix {
         }
     }
 
+    /// The share of the drums that goes through the effects.
+    pub fn drums_fx(&self) -> f32 {
+        if self.stems.is_some() { self.fx[DRUMS] } else { 1.0 }
+    }
+
     /// Whether some of the track goes past the effects.
     pub fn split(&self) -> bool {
         self.stems.is_some() && (self.fx != [1.0; 4] || self.fx_want != [1.0; 4])

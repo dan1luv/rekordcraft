@@ -5,6 +5,7 @@ use crate::control::{Behavior, ButtonMode, ConfigKey, Control, ControlId, Regist
 use crate::dsp::Isolator;
 use crate::perform::{Notice, PerfControls, PerfState, SyncState};
 use crate::stems::{StemMix, Stems};
+use crate::swap::{Loop, SwapMix, SLOTS};
 use crossbeam_queue::ArrayQueue;
 use signalsmith_stretch::Stretch;
 use std::sync::Arc;
@@ -132,6 +133,15 @@ pub struct DeckControls {
     /// STEM ISO mode: the mixer's HIGH, MID and LOW knobs are the parts' volumes. The volumes
     /// themselves, like the EQ, count either way.
     pub stem_iso_mode: Arc<Control>,
+    /// GROOVE CIRCUIT (decks only), a drum loop per slot, bank A's four and bank B's: play, volume
+    /// and (read only) where it is, 0..1, or -1 while it does not sound. See [`crate::swap`].
+    pub swap: Vec<[Arc<Control>; 3]>,
+    /// DRUM SWAP GAIN, all eight slots'.
+    pub swap_gain: Arc<Control>,
+    /// DRUM SWAP MULTI: loops play along with the track's drums, several at once.
+    pub swap_multi: Arc<Control>,
+    /// DRUM RELEASE FX is on: in MULTI the loops go past the effects.
+    pub drum_fx: Arc<Control>,
     /// How many parts the loaded track has, 0 without (Mixxx's name).
     pub stem_count: Arc<Control>,
     /// Hot cues, sync, scratch, slip: see [`crate::perform`].
@@ -253,6 +263,14 @@ impl DeckControls {
                 Vec::new()
             },
             stem_iso_mode: tog("stem_iso"),
+            swap: if kind == Kind::Deck {
+                (1..=SLOTS).map(|n| [tog(&format!("drum_swap_{n}_play")), ev(&format!("drum_swap_{n}_gain"), SWAP_GAIN, 1.0), r.add(group, &format!("drum_swap_{n}_position"), Behavior::Plain, -1.0, false)]).collect()
+            } else {
+                Vec::new()
+            },
+            swap_gain: ev("drum_swap_gain", SWAP_GAIN, 1.0),
+            swap_multi: tog("drum_swap_multi"),
+            drum_fx: out("drum_fx"),
             stem_count: out("stem_count"),
             p: PerfControls::new(r, group),
         };
@@ -278,6 +296,9 @@ pub struct Scrub {
     gain: f32,
 }
 
+/// DRUM SWAP's volume knobs: the loop's own level in the middle, up to +9 dB (rekordbox's top was not read out).
+const SWAP_GAIN: Behavior = Behavior::AudioTaper { min_db: -20.0, max_db: 9.0, neutral: 0.5 };
+
 /// Commands from the app that are not single control values.
 pub enum DeckCmd {
     Load { samples: Arc<Vec<f32>>, rate: u32 },
@@ -301,6 +322,8 @@ pub enum DeckCmd {
     StretchPast(Stretch),
     /// The loaded track's parts (they may still be filling), or none.
     Stems(Option<Arc<Stems>>),
+    /// A drum loop, made ready for the loaded track, for a DRUM SWAP slot; or none.
+    Swap(usize, Option<Loop>),
 }
 
 /// Longest input the keylock reads for one buffer: 4096 frames at up to 4× speed, plus latency.
@@ -343,6 +366,11 @@ pub struct Deck {
     notices: Arc<ArrayQueue<Notice>>,
     keylock: Keylock,
     stem_mix: StemMix,
+    swap: SwapMix,
+    /// The drums were muted for a loop (SINGLE) and come back after it.
+    swap_cut: bool,
+    /// The loops go past the effects now.
+    swap_past: bool,
     /// The last buffer had sound past the effects.
     past_used: bool,
     past_eq: Isolator,
@@ -411,6 +439,9 @@ impl Deck {
             notices,
             keylock: Keylock { stretch, input: vec![0.0; KEYLOCK_MAX_IN * 2], active: false, lead: 0.0, expect: 0.0, carry: 0.0, key: 0.0, past: None, past_input, past_on: false, past_tail: 0 },
             stem_mix: StemMix::default(),
+            swap: SwapMix::default(),
+            swap_cut: false,
+            swap_past: false,
             past_used: false,
             past_eq: Isolator::new(48_000.0),
         }
@@ -495,6 +526,7 @@ impl Deck {
     pub fn command(&mut self, cmd: DeckCmd, trash: &mut dyn FnMut(Garbage)) {
         match cmd {
             DeckCmd::Load { samples, rate } => {
+                self.clear_swaps(trash);
                 self.set_stems(None, trash);
                 trash(Garbage::Samples(std::mem::replace(&mut self.samples, samples)));
                 self.rate = rate;
@@ -513,6 +545,7 @@ impl Deck {
                 self.c.duration.publish(if loaded { self.frames() as f64 / f64::from(rate) } else { 0.0 });
             }
             DeckCmd::Unload => {
+                self.clear_swaps(trash);
                 self.set_stems(None, trash);
                 trash(Garbage::Samples(std::mem::take(&mut self.samples)));
                 trash(Garbage::Beats(std::mem::take(&mut self.beats)));
@@ -560,6 +593,17 @@ impl Deck {
                 self.keylock.past_on = false;
                 if let Some(old) = self.keylock.past.replace(st) {
                     trash(Garbage::Stretch(old));
+                }
+            }
+            DeckCmd::Swap(k, audio) if k < SLOTS && !self.c.swap.is_empty() => {
+                self.c.swap[k][0].publish(0.0);
+                if let Some(old) = self.swap.set(k, audio) {
+                    trash(Garbage::Samples(old.samples));
+                }
+            }
+            DeckCmd::Swap(_, audio) => {
+                if let Some(a) = audio {
+                    trash(Garbage::Samples(a.samples));
                 }
             }
             DeckCmd::Stretch(st) => {
@@ -720,7 +764,11 @@ impl Deck {
             self.c.play.publish(self.playing as u8 as f64);
             return;
         }
-        if id == c.play.id {
+        if let Some(k) = c.swap.iter().position(|s| s[0].id == id) {
+            self.swap_event(k, on);
+        } else if id == c.swap_multi.id {
+            self.stop_swaps();
+        } else if id == c.play.id {
             if on && !self.loaded() {
                 c.play.publish(0.0);
             } else {
@@ -947,6 +995,7 @@ impl Deck {
     /// Whether `past` holds anything.
     pub fn render(&mut self, out: &mut [f32], past: &mut [f32], out_rate: u32, click: (f32, f32, f32), fx: [bool; 4]) -> bool {
         out.fill(0.0);
+        self.begin_swaps(out.len() / 2, out_rate);
         self.begin_stems(fx, out_rate);
         // The sound left in the stretcher still has to come out.
         let used = self.loaded() && (self.stem_mix.split() || self.keylock.past_on);
@@ -963,6 +1012,127 @@ impl Deck {
         self.past_used
     }
 
+    /// DRUM SWAP before a buffer: loops start and stop, and the track's drums with them.
+    fn begin_swaps(&mut self, frames: usize, out_rate: u32) {
+        if self.c.swap.is_empty() {
+            return;
+        }
+        if !self.playing {
+            // Nothing left to fade in when it plays again.
+            if self.swap.any_active() {
+                self.stop_swaps();
+            }
+            self.swap.silence();
+        }
+        let drums = &self.c.stem_mute[crate::stems::DRUMS];
+        if self.swap_cut && !drums.get_bool() {
+            // Turned on again by hand: they take over from the loop.
+            self.swap_cut = false;
+            self.stop_swaps();
+        }
+        if self.swap.any_active() {
+            let turning = self.c.reverse.get_bool() || self.search < 0.0;
+            // A loop set by hand off the beat (Q off): there is no beat to keep to.
+            let odd = self.loop_beats().is_some_and(|n| (n * 32.0 - (n * 32.0).round()).abs() > 0.05);
+            if turning || (odd && !self.c.quantize.get_bool()) {
+                self.stop_swaps();
+            }
+        }
+        let own = self.c.swap_gain.get() * f64::from(crate::stems::iso_gain(self.c.stem_iso[2].get()));
+        let gains = std::array::from_fn(|k| (own * self.c.swap[k][1].get()) as f32);
+        // During a loop of a part of a beat it runs on by itself.
+        let short = self.loop_beats().is_some_and(|n| (n - n.round()).abs() > 0.01 || n < 0.99);
+        let phase = self.beat_now().filter(|_| !short && self.scrub.is_none()).map(|i| i.rem_euclid(1.0));
+        let step = f64::from(self.rate) / f64::from(out_rate) * self.speed();
+        if let Some(k) = self.swap.begin(gains, phase, frames as f64 * step, self.rate, out_rate) {
+            if !self.c.swap_multi.get_bool() {
+                for j in (0..SLOTS).filter(|j| *j != k) {
+                    if self.swap.position(j) < 0.0 {
+                        continue;
+                    }
+                    self.swap.stop(j);
+                    self.c.swap[j][0].publish(0.0);
+                }
+                let drums = &self.c.stem_mute[crate::stems::DRUMS];
+                if !drums.get_bool() {
+                    drums.publish(1.0);
+                    self.swap_cut = true;
+                }
+            }
+        }
+        if self.swap_cut && !self.swap.any_active() {
+            self.c.stem_mute[crate::stems::DRUMS].publish(0.0);
+            self.swap_cut = false;
+        }
+    }
+
+    /// Every DRUM SWAP loop off, and the track's drums back.
+    fn stop_swaps(&mut self) {
+        if self.playing {
+            (0..self.c.swap.len()).for_each(|k| self.swap.stop(k));
+        } else {
+            self.swap.silence();
+        }
+        for s in &self.c.swap {
+            s[0].publish(0.0);
+        }
+        if std::mem::take(&mut self.swap_cut) {
+            self.c.stem_mute[crate::stems::DRUMS].publish(0.0);
+        }
+    }
+
+    /// Another track (or none): the loops were made ready for the old one.
+    fn clear_swaps(&mut self, trash: &mut dyn FnMut(Garbage)) {
+        self.stop_swaps();
+        self.swap.silence();
+        for old in (0..SLOTS).filter_map(|k| self.swap.set(k, None)) {
+            trash(Garbage::Samples(old.samples));
+        }
+    }
+
+    /// A DRUM SWAP slot's play control.
+    fn swap_event(&mut self, k: usize, on: bool) {
+        if !on {
+            self.swap.stop(k);
+            return;
+        }
+        let phase = self.beat_now().filter(|_| self.playing && !self.c.reverse.get_bool()).map(|i| i.rem_euclid(1.0));
+        if !phase.is_some_and(|p| self.swap.start(k, p)) {
+            self.c.swap[k][0].publish(0.0);
+            return;
+        }
+        self.c.swap[k][0].publish(1.0);
+        if self.c.swap_multi.get_bool() {
+            // A slot plays in one bank at a time.
+            let other = (k + SLOTS / 2) % SLOTS;
+            self.swap.stop(other);
+            self.c.swap[other][0].publish(0.0);
+        } else {
+            // Another one still waiting for the beat gives way.
+            for j in (0..SLOTS).filter(|j| *j != k) {
+                if !self.swap.active(j) || self.swap.position(j) >= 0.0 {
+                    continue;
+                }
+                self.swap.stop(j);
+                self.c.swap[j][0].publish(0.0);
+            }
+        }
+    }
+
+    /// The deck's sound where it is, about to move on by `step` track frames: what goes through
+    /// the effects and what goes past them.
+    #[inline]
+    fn frame(&mut self, samples: &[f32], step: f64) -> [(f32, f32); 2] {
+        let [mut fx, mut past] = self.stem_mix.apply(interp(samples, self.pos), self.pos);
+        let (l, r) = self.swap.next(step);
+        if (l, r) != (0.0, 0.0) {
+            let share = if self.swap_past { 0.0 } else { self.stem_mix.drums_fx() };
+            fx = (fx.0 + l * share, fx.1 + r * share);
+            past = (past.0 + l * (1.0 - share), past.1 + r * (1.0 - share));
+        }
+        [fx, past]
+    }
+
     fn begin_stems(&mut self, fx: [bool; 4], out_rate: u32) {
         let gains = std::array::from_fn(|k| {
             let knob = [0, 1, 1, 2][k];
@@ -973,6 +1143,7 @@ impl Deck {
             }
         });
         self.stem_mix.begin(gains, fx, out_rate);
+        self.swap_past = self.stem_mix.split() && self.c.drum_fx.get_bool() && self.c.swap_multi.get_bool();
     }
 
     fn render_track(&mut self, out: &mut [f32], past: &mut [f32], out_rate: u32, click: (f32, f32, f32)) {
@@ -991,7 +1162,7 @@ impl Deck {
                 self.pos = (self.pos + sc.vel).clamp(0.0, (frames - 3) as f64);
                 let speed = (sc.vel / step).abs() as f32;
                 sc.gain += ((speed * 3.0).min(1.0) - sc.gain) * 0.01;
-                let [(l, r), (pl, pr)] = self.stem_mix.apply(interp(samples, self.pos), self.pos);
+                let [(l, r), (pl, pr)] = self.frame(samples, sc.vel);
                 o[0] = l * sc.gain;
                 o[1] = r * sc.gain;
                 if self.past_used {
@@ -1054,7 +1225,7 @@ impl Deck {
                 self.pos = self.pos.clamp(0.0, (frames - 3) as f64);
                 break;
             }
-            let [(mut l, mut r), (mut pl, mut pr)] = self.stem_mix.apply(interp(samples, self.pos), self.pos);
+            let [(mut l, mut r), (mut pl, mut pr)] = self.frame(samples, step);
             if let Some((at, down)) = clicks.get(next_click) {
                 if *at < self.pos + step {
                     self.click = Some((0.0, if *down { hi } else { lo }, cgain));
@@ -1128,7 +1299,7 @@ impl Deck {
                     }
                     return i;
                 }
-                let [(l, r), (pl, pr)] = deck.stem_mix.apply(interp(&samples, deck.pos), deck.pos);
+                let [(l, r), (pl, pr)] = deck.frame(&samples, step);
                 input[i * 2] = l;
                 input[i * 2 + 1] = r;
                 if !past.is_empty() {
@@ -1293,6 +1464,9 @@ impl Deck {
         c.bpm.publish(file_bpm * c.rate_ratio.get());
         c.visual_bpm.publish(file_bpm * (c.rate_ratio.get() + self.bend).max(0.0));
         let beat = self.beat_index(pos).map(|i| i.rem_euclid(1.0) < 0.2).unwrap_or(false);
+        for (k, s) in c.swap.iter().enumerate() {
+            s[2].publish(self.swap.position(k));
+        }
         c.beat_active.publish((beat && self.loaded()) as u8 as f64);
         c.p.beat_distance.publish(self.beat_index(pos).map(|i| i.rem_euclid(1.0)).unwrap_or(0.0));
         if self.playing {

@@ -94,7 +94,7 @@ BEAT JUMP (FINE…128, окно из четырёх, сдвиг на одно з
   Внизу ◀ ▶ бита («not ready yet» у нас). На волне участки затенены серым, с флажками
   (стр. 203). Затенение сделано.
 - **[нет] SAMPLE SCRATCH** (стр. 206): только с контроллера и горячими клавишами.
-- **[нет] Режимы пэдов, которых нет вовсе:** DRUM-режимы GROOVE CIRCUIT.
+- **[нет] Режимы пэдов, которых нет вовсе:** DRUM-режимы GROOVE CIRCUIT (сама панель есть).
 
 ## 3. PERFORMANCE: большая волна (стр. 142)
 
@@ -180,7 +180,8 @@ One Shot.
   обзором трека, разделяет отдельная программа Stemd. Есть STEM ISO с кнопкой STEM
   под фейдером, режим пэдов STEMS, STEM FX и волна только звучащих частей (STEM
   Waveform Display). Нет настройки порядка частей (Layout).
-- **[нет] GROOVE CIRCUIT** (стр. 138, 210–215).
+- **[часть] GROOVE CIRCUIT** (стр. 138, 210–215): есть DRUM SWAP, DRUM CAPTURE, свои пресеты и
+  DRUM RELEASE FX. Нет заводских пресетов (это файлы rekordbox) и режимов пэдов.
 - **[нет] Микрофон** (стр. 169–171): MIC ON, LOW MID HI, эффект, TALK OVER,
   FEEDBACK REDUCER. Строка микрофона на стр. 122.
 - **[сделано] Наушники и назначение кроссфейдера** сверены с живым rekordbox.
@@ -399,7 +400,7 @@ Controller (MIDI/HID), Keyboard (только просмотр), Advanced.
   - Browse: Display speed, Drop-down menu по удержанию, Library Protection, Edit Library;
   - Playback time setting (1–60 с);
   - Others: Export Loop As Wav (частота), стриминги.
-- **Extensions:** STEMS есть, кроме «ACTIVE STEM/STEM ISO/STEM FX Layout»; нет GROOVE CIRCUIT, Video, Lighting.
+- **Extensions:** STEMS есть, кроме «ACTIVE STEM/STEM ISO/STEM FX Layout»; нет Video, Lighting.
 
 ## 10. Меню (стр. 245–250)
 

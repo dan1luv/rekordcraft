@@ -684,6 +684,11 @@ impl App {
         ui.add_space(4.0);
         let program = stems::find(&s.config());
         let status = stems::status();
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.add_enabled_ui(s.enabled, |ui| toggle(ui, &mut s.groove, "Enable the GROOVE CIRCUIT Function"));
+        });
+        ui.add_space(4.0);
         card(ui, "Stemd", |ui| {
             note(ui, "Tracks are separated by Stemd, a separate free program. rekordcraft runs it in the background, for this computer only.");
             note(ui, "Stemd downloads its models itself. They have licences of their own, named with each model.");
@@ -736,6 +741,29 @@ impl App {
             radio(ui, &mut s.solo, false, "MUTE");
             radio(ui, &mut s.solo, true, "SOLO");
             toggle(ui, &mut s.reset, "Reset the MUTE/SOLO state while loading");
+        });
+        card(ui, "DRUM SWAP", |ui| {
+            sub(ui, "Eject/Load Lock");
+            radio(ui, &mut s.swap_lock, false, "Unlock");
+            radio(ui, &mut s.swap_lock, true, "Lock");
+            toggle(ui, &mut s.swap_titles, "Display track titles on DRUM SWAP SLOT");
+        });
+        card(ui, "DRUM CAPTURE", |ui| {
+            radio(ui, &mut s.capture_original, false, "DRUMS Stem");
+            radio(ui, &mut s.capture_original, true, "Original track");
+            sub(ui, "Location of Files");
+            ui.horizontal(|ui| {
+                ui.add_space(30.0);
+                let folder = s.capture_dir();
+                let path = folder.display().to_string();
+                let w = (ui.available_width() - 90.0).max(0.0);
+                ui.add_sized([w, 22.0], egui::Label::new(RichText::new(&path).monospace().size(11.5)).truncate()).on_hover_text(&path);
+                if ui.button("Browse").clicked() {
+                    if let Some(folder) = rfd::FileDialog::new().set_directory(folder).pick_folder() {
+                        s.capture_folder = Some(folder);
+                    }
+                }
+            });
         });
         if matches!(status, Status::Starting | Status::Downloading(_)) {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
