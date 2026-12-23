@@ -1180,7 +1180,9 @@ impl App {
         // The artwork list: taller rows with a large cover and the short info.
         let tall = self.prefs.artwork_view;
         let row_h = if tall { TALL_ROW_H } else { ROW_H + self.prefs.settings.line_spacing.round() };
-        let cols = if tall { ARTWORK_COLS.to_vec() } else { self.prefs.columns.clone() };
+        let mut cols = if tall { ARTWORK_COLS.to_vec() } else { self.prefs.columns.clone() };
+        let numbered = self.view.numbered();
+        cols.retain(|c| numbered || *c != Col::Index);
         let mut col_menu: Option<ColMenu> = None;
         let fit = self.col_fit.take();
         if fit.is_some() {
@@ -1297,12 +1299,12 @@ impl App {
                         }
                         header_rects.push((*c, resp.rect, resp.id));
                         if !tall {
-                            resp.context_menu(|ui| column_menu(ui, &cols, Some(*c), this.sort.0, &mut col_menu));
+                            resp.context_menu(|ui| column_menu(ui, &cols, Some(*c), numbered, this.sort.0, &mut col_menu));
                         }
                     }
                     let (_, resp) = header.col(header_cell_bg);
                     if !tall {
-                        resp.context_menu(|ui| column_menu(ui, &cols, None, this.sort.0, &mut col_menu));
+                        resp.context_menu(|ui| column_menu(ui, &cols, None, numbered, this.sort.0, &mut col_menu));
                     }
                 })
                 .body(|body| {
@@ -1638,6 +1640,12 @@ impl App {
                 d.remove::<Col>(key);
                 d.insert_temp(dropped_key, now);
             });
+            // Counted among the shown columns; the hidden "#" keeps its place in the order.
+            let target = match rects.get(target) {
+                Some((c, _)) => self.prefs.columns.iter().position(|x| x == c),
+                None => rects.last().and_then(|(c, _)| self.prefs.columns.iter().position(|x| x == c)).map(|i| i + 1),
+            }
+            .unwrap_or(target);
             let cols = &mut self.prefs.columns;
             if let Some(from) = cols.iter().position(|c| *c == col) {
                 let to = if target > from { target - 1 } else { target };
@@ -2627,7 +2635,7 @@ const MENU_ORDER: [Col; 20] = [
 
 /// rekordbox's header menu: Auto-fit this column / all columns, then every column with a tick
 /// on those shown. The title and the column the list is sorted by can't be hidden.
-fn column_menu(ui: &mut egui::Ui, cols: &[Col], here: Option<Col>, sorted: Col, out: &mut Option<ColMenu>) {
+fn column_menu(ui: &mut egui::Ui, cols: &[Col], here: Option<Col>, numbered: bool, sorted: Col, out: &mut Option<ColMenu>) {
     ui.set_min_width(190.0);
     if theme::menu_tick(ui, false, here.is_some_and(Col::fits), "Auto-fit this column") {
         *out = Some(ColMenu::Fit(here));
@@ -2639,6 +2647,9 @@ fn column_menu(ui: &mut egui::Ui, cols: &[Col], here: Option<Col>, sorted: Col, 
     }
     ui.separator();
     for c in MENU_ORDER {
+        if c == Col::Index && !numbered {
+            continue;
+        }
         if theme::menu_tick(ui, cols.contains(&c), c != Col::Title && c != sorted, c.menu_name()) {
             *out = Some(ColMenu::Toggle(c));
             ui.close();
@@ -2941,4 +2952,25 @@ fn audit_escape_clears_focused_search() {
         ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| app.search_box(ui, 240.0)).textures_delta.clear();
     }
     assert!(app.search.is_empty());
+}
+
+#[test]
+fn all_tracks_has_no_number_column() {
+    let mut app = App::test_app();
+    app.prefs.mode = crate::perform::Mode::Export;
+    app.prefs.columns = vec![Col::Index, Col::Title];
+    app.lib.tracks.push(Track { id: 1, title: "one".into(), analyzed: true, ..Default::default() });
+    let list = app.lib.create_node("list", 0, false);
+    app.lib.playlist_mut(list).unwrap().track_ids = vec![1];
+    let ctx = egui::Context::default();
+    theme::apply(&ctx);
+    for (view, shown) in [(View::Collection, false), (View::Playlist(list), true)] {
+        app.set_view(view);
+        let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1500.0, 500.0))), ..Default::default() }, |ui| app.browser(ui));
+        output.textures_delta.clear();
+        let has = |text: &str| output.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == text));
+        assert!(has("one"));
+        assert_eq!(has("#"), shown);
+    }
+    assert_eq!(app.prefs.columns, vec![Col::Index, Col::Title], "the choice for playlists is kept");
 }

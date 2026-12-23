@@ -83,6 +83,14 @@ pub enum View {
     AppleMusic(Option<String>),
 }
 
+impl View {
+    /// Whether the list has an order of its own, so its "#" column means something. rekordbox
+    /// has no such column in All Tracks and the collection's other nodes.
+    pub fn numbered(&self) -> bool {
+        !matches!(self, View::Collection | View::Category(..) | View::Folder(_) | View::Missing | View::Duplicates)
+    }
+}
+
 /// The fixed browsing nodes under Collection, as in rekordbox's tree.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Category {
