@@ -165,6 +165,10 @@ impl Playlist {
 /// the slots of a list onto their hot cue pads A–H.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BankEntry {
+    /// The pad, 1–8 for A–H. Lists saved before slots could stay empty have none (0): there
+    /// the place in the list says it.
+    #[serde(default)]
+    pub slot: u32,
     pub track_id: u32,
     pub time_ms: u32,
     /// Loop end, if the cue is a loop.
@@ -174,12 +178,48 @@ pub struct BankEntry {
     pub comment: String,
 }
 
-/// A Hot Cue Bank List: up to [`BANK_SLOTS`] hot cues from any tracks.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// A Hot Cue Bank List: up to [`BANK_SLOTS`] hot cues from any tracks. Or a folder of them.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct HotCueBank {
     pub id: u32,
     pub name: String,
+    /// In order of their slots, some of which may be empty.
     pub entries: Vec<BankEntry>,
+    /// Parent folder id, 0 = root.
+    #[serde(default)]
+    pub parent: u32,
+    #[serde(default)]
+    pub is_folder: bool,
+}
+
+impl HotCueBank {
+    /// What is in a slot (1–8).
+    pub fn slot(&self, n: u32) -> Option<&BankEntry> {
+        self.entries.iter().find(|e| e.slot == n)
+    }
+
+    /// Put a cue into its slot, in place of what is there.
+    pub fn put(&mut self, e: BankEntry) {
+        self.clear(e.slot);
+        self.entries.push(e);
+        self.entries.sort_by_key(|e| e.slot);
+    }
+
+    pub fn clear(&mut self, n: u32) {
+        self.entries.retain(|e| e.slot != n);
+    }
+
+    /// Two slots change places; either may be empty.
+    pub fn swap(&mut self, a: u32, b: u32) {
+        for e in &mut self.entries {
+            if e.slot == a {
+                e.slot = b;
+            } else if e.slot == b {
+                e.slot = a;
+            }
+        }
+        self.entries.sort_by_key(|e| e.slot);
+    }
 }
 
 /// Slots in a Hot Cue Bank List: one per hot cue pad, A–H.
@@ -333,6 +373,11 @@ impl Library {
                 .map(|p| p.id);
         }
         lib.xml_folder_migrated = true;
+        for b in &mut lib.hot_cue_banks {
+            for (i, e) in b.entries.iter_mut().enumerate().filter(|(_, e)| e.slot == 0) {
+                e.slot = i as u32 + 1;
+            }
+        }
         lib.root = root.to_path_buf();
         if lib.my_tags.is_empty() {
             lib.my_tags = default_my_tags();
@@ -524,9 +569,69 @@ impl Library {
     // ---- Hot Cue Bank Lists -------------------------------------------------------------------
 
     pub fn create_bank(&mut self, name: &str) -> u32 {
+        self.create_bank_node(name, 0, false)
+    }
+
+    /// A new bank list, or a folder for them, under `parent` (0 = root).
+    pub fn create_bank_node(&mut self, name: &str, parent: u32, is_folder: bool) -> u32 {
         let id = self.hot_cue_banks.iter().map(|b| b.id).max().unwrap_or(0) + 1;
-        self.hot_cue_banks.push(HotCueBank { id, name: name.to_string(), entries: Vec::new() });
+        self.hot_cue_banks.push(HotCueBank { id, name: name.to_string(), parent, is_folder, entries: Vec::new() });
         id
+    }
+
+    /// Delete a bank list, or a folder with everything inside it.
+    pub fn delete_bank(&mut self, id: u32) {
+        let mut doomed = vec![id];
+        let mut i = 0;
+        while i < doomed.len() {
+            let folder = doomed[i];
+            doomed.extend(self.hot_cue_banks.iter().filter(|b| b.parent == folder).map(|b| b.id));
+            i += 1;
+        }
+        self.hot_cue_banks.retain(|b| !doomed.contains(&b.id));
+        for id in doomed {
+            let _ = std::fs::remove_file(self.bank_artwork_path(id));
+        }
+    }
+
+    /// Move a bank list or folder into a folder (0 = root), last in it. Not into itself.
+    pub fn move_bank(&mut self, id: u32, parent: u32) -> bool {
+        if id == parent || self.bank_parents(parent).contains(&id) {
+            return false;
+        }
+        let Some(i) = self.hot_cue_banks.iter().position(|b| b.id == id) else { return false };
+        let mut b = self.hot_cue_banks.remove(i);
+        b.parent = parent;
+        self.hot_cue_banks.push(b);
+        true
+    }
+
+    /// The ids of the folders above a bank list or folder, innermost first.
+    fn bank_parents(&self, id: u32) -> Vec<u32> {
+        let up = |id: u32| self.hot_cue_banks.iter().find(|b| b.id == id).map(|b| b.parent).filter(|p| *p != 0);
+        std::iter::successors(up(id), |p| up(*p)).take(self.hot_cue_banks.len()).collect()
+    }
+
+    /// Names of the folders above a bank list, outermost first.
+    pub fn bank_folder_path(&self, id: u32) -> Vec<String> {
+        let name = |id: &u32| self.hot_cue_banks.iter().find(|b| b.id == *id).map(|b| b.name.clone());
+        self.bank_parents(id).iter().rev().filter_map(name).collect()
+    }
+
+    /// The bank lists inside a folder, recursively; `id` itself if it is a list.
+    pub fn banks_under(&self, id: u32) -> Vec<u32> {
+        let lists = self.hot_cue_banks.iter().filter(|b| !b.is_folder);
+        lists.filter(|b| b.id == id || self.bank_parents(b.id).contains(&id)).map(|b| b.id).collect()
+    }
+
+    /// A bank list's picture; there is one when the file is there.
+    pub fn bank_artwork_path(&self, id: u32) -> PathBuf {
+        self.root.join("artwork").join(format!("bank-{id}.jpg"))
+    }
+
+    /// Give a bank list a picture (a JPEG or PNG file's bytes), or take it off.
+    pub fn set_bank_artwork(&self, id: u32, picture: Option<&[u8]>) -> Result<()> {
+        self.store_picture(&self.bank_artwork_path(id), picture)
     }
 
     pub fn bank_mut(&mut self, id: u32) -> Option<&mut HotCueBank> {
@@ -536,9 +641,11 @@ impl Library {
     /// Put hot cues into a bank list, in its first free slots. Returns how many fit.
     pub fn add_to_bank(&mut self, id: u32, entries: Vec<BankEntry>) -> usize {
         let Some(b) = self.bank_mut(id) else { return 0 };
-        let room = BANK_SLOTS.saturating_sub(b.entries.len());
-        let n = entries.len().min(room);
-        b.entries.extend(entries.into_iter().take(n));
+        let free: Vec<u32> = (1..=BANK_SLOTS as u32).filter(|n| b.slot(*n).is_none()).collect();
+        let n = entries.len().min(free.len());
+        for (slot, e) in free.into_iter().zip(entries) {
+            b.put(BankEntry { slot, ..e });
+        }
         n
     }
 
@@ -548,7 +655,7 @@ impl Library {
         let mut cues: Vec<&Cue> = t.cues.iter().filter(|c| c.hot_cue > 0).collect();
         cues.sort_by_key(|c| c.hot_cue);
         cues.into_iter()
-            .map(|c| BankEntry { track_id, time_ms: c.time_ms, loop_end_ms: c.loop_end_ms, comment: c.comment.clone() })
+            .map(|c| BankEntry { slot: 0, track_id, time_ms: c.time_ms, loop_end_ms: c.loop_end_ms, comment: c.comment.clone() })
             .collect()
     }
 
@@ -651,16 +758,19 @@ impl Library {
     }
 
     pub(crate) fn store_playlist_artwork(&self, id: u32, picture: Option<&[u8]>) -> Result<()> {
-        let dest = self.playlist_artwork_path(id);
+        self.store_picture(&self.playlist_artwork_path(id), picture)
+    }
+
+    fn store_picture(&self, dest: &Path, picture: Option<&[u8]>) -> Result<()> {
         let Some(bytes) = picture else {
-            return match std::fs::remove_file(&dest) {
+            return match std::fs::remove_file(dest) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
                 _ => Ok(()),
             };
         };
         let jpeg = crate::artwork::whole_jpeg(bytes, 800)?;
         std::fs::create_dir_all(self.root.join("artwork"))?;
-        crate::durable::write(&dest, &jpeg)?;
+        crate::durable::write(dest, &jpeg)?;
         Ok(())
     }
 
@@ -922,5 +1032,47 @@ mod tests {
         assert_eq!(added.len(), 1);
         assert_eq!(library.tracks.len(), 1);
         assert_eq!(library.tracks[0].id, added[0]);
+    }
+}
+
+#[cfg(test)]
+mod bank_tests {
+    use super::*;
+
+    #[test]
+    fn older_bank_lists_get_their_slots_and_gaps_stay() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = r#"{"hot_cue_banks":[{"id":1,"name":"Drops","entries":[{"track_id":7,"time_ms":10},{"track_id":8,"time_ms":20},{"track_id":7,"time_ms":30}]}]}"#;
+        let mut json: serde_json::Value = serde_json::to_value(Library::default()).unwrap();
+        json["hot_cue_banks"] = serde_json::from_str::<serde_json::Value>(old).unwrap()["hot_cue_banks"].clone();
+        std::fs::write(dir.path().join("library.json"), json.to_string()).unwrap();
+        let mut lib = Library::open(dir.path()).unwrap();
+        let slots = |lib: &Library| lib.hot_cue_banks[0].entries.iter().map(|e| (e.slot, e.time_ms)).collect::<Vec<_>>();
+        assert_eq!(slots(&lib), [(1, 10), (2, 20), (3, 30)]);
+        lib.remove_tracks(&HashSet::from([8]));
+        assert_eq!(slots(&lib), [(1, 10), (3, 30)], "C stays on C");
+        lib.save().unwrap();
+        lib = Library::open(dir.path()).unwrap();
+        assert_eq!(slots(&lib), [(1, 10), (3, 30)]);
+        let cue = |t| BankEntry { slot: 0, track_id: 9, time_ms: t, loop_end_ms: None, comment: String::new() };
+        assert_eq!(lib.add_to_bank(1, (0..9).map(|i| cue(100 + i)).collect()), 6);
+        assert_eq!(slots(&lib)[..4], [(1, 10), (2, 100), (3, 30), (4, 101)], "free slots are filled");
+    }
+
+    #[test]
+    fn bank_folders_move_and_go_with_what_is_in_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut lib = Library::open(dir.path()).unwrap();
+        let outer = lib.create_bank_node("Outer", 0, true);
+        let inner = lib.create_bank_node("Inner", 0, true);
+        let list = lib.create_bank("Drops");
+        assert!(lib.move_bank(inner, outer) && lib.move_bank(list, inner));
+        assert!(!lib.move_bank(outer, inner) && !lib.move_bank(outer, outer), "not into itself");
+        assert_eq!(lib.bank_folder_path(list), ["Outer", "Inner"]);
+        assert_eq!(lib.banks_under(outer), [list]);
+        std::fs::create_dir_all(dir.path().join("artwork")).unwrap();
+        std::fs::write(lib.bank_artwork_path(list), b"x").unwrap();
+        lib.delete_bank(outer);
+        assert!(lib.hot_cue_banks.is_empty() && !lib.bank_artwork_path(list).exists());
     }
 }

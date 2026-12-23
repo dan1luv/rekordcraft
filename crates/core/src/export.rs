@@ -54,19 +54,35 @@ pub struct DevicePlaylist {
 /// A Hot Cue Bank List on a device: each slot is a cue on a track (by device path).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeviceBank {
+    /// Enclosing folders, outermost first.
+    #[serde(default)]
+    pub folder: Vec<String>,
     pub name: String,
     pub entries: Vec<DeviceBankEntry>,
     /// Read from a library rekordbox wrote; Sync never removes it.
     #[serde(default)]
     pub from_rekordbox: bool,
+    /// Its picture on the device, as a track's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artwork: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeviceBankEntry {
+    /// The pad, 1–8 for A–H; 0 in older manifests, where the place in the list says it.
+    #[serde(default)]
+    pub slot: u32,
     pub track: String,
     pub time_ms: u32,
     #[serde(default)]
     pub loop_end_ms: Option<u32>,
+}
+
+impl DeviceBankEntry {
+    /// Its pad (1–8), being the `i`th of its list.
+    fn pad(&self, i: usize) -> u32 {
+        if self.slot == 0 { i as u32 + 1 } else { self.slot }
+    }
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
@@ -365,7 +381,7 @@ fn export_into(
             ids.extend(&p.track_ids);
         }
     }
-    let banks: Vec<&crate::library::HotCueBank> = lib.hot_cue_banks.iter().filter(|b| req.bank_ids.contains(&b.id)).collect();
+    let banks: Vec<&crate::library::HotCueBank> = lib.hot_cue_banks.iter().filter(|b| !b.is_folder && req.bank_ids.contains(&b.id)).collect();
     for b in &banks {
         ids.extend(b.entries.iter().map(|e| e.track_id));
     }
@@ -418,7 +434,7 @@ fn export_into(
             name: p.name.clone(),
             tracks,
             from_rekordbox: false,
-            artwork: export_playlist_artwork(lib, device_root, *pid),
+            artwork: export_list_artwork(device_root, &lib.playlist_artwork_path(*pid)),
         });
     }
 
@@ -428,14 +444,17 @@ fn export_into(
             .iter()
             .filter_map(|e| {
                 let t = lib.track(e.track_id)?;
-                Some(DeviceBankEntry { track: source_to_device.get(&t.path)?.clone(), time_ms: e.time_ms, loop_end_ms: e.loop_end_ms })
+                Some(DeviceBankEntry { slot: e.slot, track: source_to_device.get(&t.path)?.clone(), time_ms: e.time_ms, loop_end_ms: e.loop_end_ms })
             })
             .collect();
-        manifest.hot_cue_banks.retain(|x| x.name != b.name);
+        let folder = lib.bank_folder_path(b.id);
+        manifest.hot_cue_banks.retain(|x| !(x.name == b.name && x.folder == folder));
         manifest.hot_cue_banks.push(DeviceBank {
+            folder,
             name: b.name.clone(),
             entries,
             from_rekordbox: false,
+            artwork: export_list_artwork(device_root, &lib.bank_artwork_path(b.id)),
         });
     }
 
@@ -524,12 +543,15 @@ fn read_device_library(device_root: &Path) -> Result<DeviceManifest> {
     let hot_cue_banks = contents
         .banks
         .iter()
-        .map(|(name, slots)| DeviceBank {
-            name: name.clone(),
-            entries: slots
+        .map(|b| DeviceBank {
+            folder: b.folder.clone(),
+            name: b.name.clone(),
+            entries: b
+                .slots
                 .iter()
-                .filter_map(|(id, in_ms, out_ms)| {
+                .filter_map(|(slot, id, in_ms, out_ms)| {
                     Some(DeviceBankEntry {
+                        slot: *slot,
                         track: path_of(id)?,
                         time_ms: *in_ms,
                         loop_end_ms: *out_ms,
@@ -537,6 +559,7 @@ fn read_device_library(device_root: &Path) -> Result<DeviceManifest> {
                 })
                 .collect(),
             from_rekordbox: true,
+            artwork: None,
         })
         .collect();
     Ok(DeviceManifest { tracks, playlists, hot_cue_banks, ..saved })
@@ -618,10 +641,13 @@ pub fn write_player_settings(device_root: &Path, ps: &PlayerSettings) -> Result<
 fn write_device(device_root: &Path, manifest: &mut DeviceManifest) -> Result<()> {
     if (manifest.settings_only || !has_manifest(device_root)) && device_root.join(PDB).exists() {
         backup_rekordbox_databases(device_root)?;
-        // The playlists' pictures are in no other file of the drive (an older drive has none).
-        if let Ok(pictures) = crate::onelib::playlist_artwork(&device_root.join("PIONEER/rekordbox/exportLibrary.db")) {
+        // The lists' pictures are in no other file of the drive (an older drive has none).
+        if let Ok([pictures, banks]) = crate::onelib::list_artwork(&device_root.join("PIONEER/rekordbox/exportLibrary.db")) {
             for p in manifest.playlists.iter_mut().filter(|p| p.from_rekordbox) {
                 p.artwork = pictures.get(&(p.folder.clone(), p.name.clone())).cloned();
+            }
+            for b in manifest.hot_cue_banks.iter_mut().filter(|b| b.from_rekordbox) {
+                b.artwork = banks.get(&(b.folder.clone(), b.name.clone())).cloned();
             }
         }
     }
@@ -769,9 +795,9 @@ fn export_artwork(lib: &Library, root: &Path, track: &Track) -> Option<String> {
     export_picture(root, &big, crate::artwork::thumbnail_jpeg)
 }
 
-/// Copy a playlist's picture to the device, whole on a black square.
-fn export_playlist_artwork(lib: &Library, root: &Path, id: u32) -> Option<String> {
-    let picture = std::fs::read(lib.playlist_artwork_path(id)).ok()?;
+/// Copy a playlist's or bank list's picture to the device, whole on a black square.
+fn export_list_artwork(root: &Path, picture: &Path) -> Option<String> {
+    let picture = std::fs::read(picture).ok()?;
     export_picture(root, &crate::artwork::boxed_jpeg(&picture, 240).ok()?, crate::artwork::boxed_jpeg)
 }
 
@@ -1193,16 +1219,29 @@ pub fn build_database(manifest: &DeviceManifest, today: &str) -> Database {
 
     // Hot Cue Bank Lists: one point per slot; slots whose track is gone are dropped.
     let mut bank_points = Vec::new();
-    let mut hot_cue_banks = Vec::new();
-    for (i, b) in manifest.hot_cue_banks.iter().enumerate() {
+    let mut hot_cue_banks: Vec<BankNode> = Vec::new();
+    let mut bank_folders: HashMap<&[String], u32> = HashMap::new();
+    for b in &manifest.hot_cue_banks {
+        let mut add = |parent_id: u32, node: BankNode| {
+            let id = hot_cue_banks.len() as u32 + 1;
+            let sort_order = hot_cue_banks.iter().filter(|x| x.parent_id == parent_id).count() as u32;
+            hot_cue_banks.push(BankNode { id, parent_id, sort_order, ..node });
+            id
+        };
+        let mut parent = 0;
+        for depth in 1..=b.folder.len() {
+            let name = b.folder[depth - 1].clone();
+            parent = *bank_folders.entry(&b.folder[..depth]).or_insert_with(|| add(parent, BankNode { is_folder: true, name, ..Default::default() }));
+        }
         let mut entries = Vec::new();
-        for e in &b.entries {
+        for (i, e) in b.entries.iter().enumerate() {
             let Some(track_id) = by_path.get(e.track.as_str()).copied() else { continue };
             let id = bank_points.len() as u32 + 1;
             bank_points.push(BankPoint { id, track_id, in_ms: e.time_ms, out_ms: e.loop_end_ms });
-            entries.push((track_id, id));
+            entries.push((e.pad(i), track_id, id));
         }
-        hot_cue_banks.push(BankNode { id: i as u32 + 1, sort_order: i as u32, name: b.name.clone(), entries });
+        let artwork_id = b.artwork.as_deref().map_or(0, |a| artwork.id(a));
+        add(parent, BankNode { name: b.name.clone(), entries, artwork_id, ..Default::default() });
     }
 
     let history = manifest
@@ -1306,12 +1345,17 @@ pub fn check_device(device_root: &Path, manifest: &DeviceManifest) -> DeviceChec
         }
     }
     for b in &manifest.hot_cue_banks {
-        match dev.banks.iter().find(|d| d.0 == b.name) {
+        match dev.banks.iter().find(|d| d.name == b.name && d.folder == b.folder) {
             None => problem(&mut c, format!("Hot Cue Bank List {}: not in export.pdb", b.name)),
             Some(d) => {
-                let want: Vec<(String, u32, Option<u32>)> =
-                    b.entries.iter().filter(|e| on_db.contains(e.track.as_str())).map(|e| (e.track.clone(), e.time_ms, e.loop_end_ms)).collect();
-                let got: Vec<(String, u32, Option<u32>)> = d.1.iter().map(|(t, i, o)| (path_of(t), *i, *o)).collect();
+                let want: Vec<(u32, String, u32, Option<u32>)> = b
+                    .entries
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, e)| on_db.contains(e.track.as_str()))
+                    .map(|(i, e)| (e.pad(i), e.track.clone(), e.time_ms, e.loop_end_ms))
+                    .collect();
+                let got: Vec<(u32, String, u32, Option<u32>)> = d.slots.iter().map(|(n, t, i, o)| (*n, path_of(t), *i, *o)).collect();
                 if want != got {
                     problem(&mut c, format!("Hot Cue Bank List {}: slots differ from what was exported", b.name));
                 }

@@ -300,8 +300,10 @@ One Shot.
   нажата и возвращается на неё; Smart Cue делает вызванную хот-кью точкой CUE. Работает на
   пэдах PERFORMANCE, в EXPORT и с контроллера (`rekordcraft_gate_cue` / `rekordcraft_smart_cue`
   деки); `hotcue_X_preview` из маппингов Mixxx всегда «гейтит».
-- **[часть] Hot Cue Bank Lists** (стр. 100–102): папки, обложка, сохранение A–H из
-  загруженного трека. **[проверить]**
+- **[есть] Hot Cue Bank Lists** (стр. 100–102): папки, обложка, сохранение A–H из плеера,
+  воспроизведение из списка (`app/src/bank_ui.rs`). Вид взят с рисунка на стр. 100, с живым
+  rekordbox не сверен: списков в нём не было. Нет обмена с `djmdHotCueBanklist` и
+  `djmdSongHotCueBanklist` в `master.db` по той же причине.
 - **[часть] USB:** перенос треков, плейлистов и Hot Cue Bank List на устройство есть.
   Нет:
   - настроек устройства: имя, цвет фона, цвет и тип волны, Category, Sort, Column,

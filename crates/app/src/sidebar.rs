@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::controllers::TreeItem;
 use crate::playlist_files::Format;
+use crate::bank_ui::{BankTree, DragBank};
 use crate::{theme, App, Category, Confirm, DevNode, DragFolder, DragNode, DragTracks, View};
 
 struct Node {
@@ -23,10 +24,17 @@ struct Node {
     open: bool,
 }
 
+/// A list that can have a picture.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum ListId {
+    Playlist(u32),
+    Bank(u32),
+}
+
 pub(crate) enum Action {
-    /// Choose a picture for a playlist.
-    PickArtwork(u32),
-    DeleteArtwork(u32),
+    /// Choose a picture for a playlist or bank list.
+    PickArtwork(ListId),
+    DeleteArtwork(ListId),
     Select(View),
     Toggle(u32),
     NewNode { parent: u32, folder: bool },
@@ -56,11 +64,8 @@ pub(crate) enum Action {
     RemoveDevicePlaylist(PathBuf, Vec<String>, String),
     HistoryToPlaylist(u32),
     DeleteHistory(u32),
-    /// A new hot cue bank list, filled with the hot cues of these tracks.
-    NewBank(Vec<u32>),
-    DeleteBank(u32),
-    /// Hot cues of tracks into a bank list.
-    AddToBank(u32, Vec<u32>),
+    /// Something in the Hot Cue Bank Lists' tree.
+    Bank(BankTree),
     ExportBankTo(PathBuf, u32),
     ExportCollection(PathBuf),
     /// Read a drive back and compare it with what was exported.
@@ -194,9 +199,35 @@ pub(crate) fn dev_folder_id(d: &std::path::Path, path: &[String]) -> egui::Id {
     egui::Id::unique(("dev-folder", d, path))
 }
 
+/// Which lists of a drive a tree of folders shows.
+#[derive(Clone, Copy, PartialEq)]
+enum DevLists {
+    Playlists,
+    Banks,
+}
+
+/// The lists: their folders, name and count.
+type Lists<'a> = (DevLists, &'a [(Vec<String>, String, usize)]);
+
+impl DevLists {
+    fn node(self, i: usize) -> DevNode {
+        match self {
+            DevLists::Playlists => DevNode::Playlist(i),
+            DevLists::Banks => DevNode::Bank(i),
+        }
+    }
+
+    fn folder_id(self, d: &std::path::Path, path: &[String]) -> egui::Id {
+        match self {
+            DevLists::Playlists => dev_folder_id(d, path),
+            DevLists::Banks => dev_folder_id(d, path).with("banks"),
+        }
+    }
+}
+
 /// One level of a drive's playlist folders as rows of the controller's tree: subfolders
 /// first (and inside them when open), then its playlists, as `device_folder` draws them.
-fn device_folder_items(ctx: &egui::Context, k: usize, d: &std::path::Path, playlists: &[(Vec<String>, String, usize)], prefix: &[String], out: &mut Vec<(TreeItem, bool)>) {
+fn device_folder_items(ctx: &egui::Context, k: usize, d: &std::path::Path, (kind, playlists): Lists, prefix: &[String], out: &mut Vec<(TreeItem, bool)>) {
     let mut subs: Vec<&String> = Vec::new();
     for (f, _, _) in playlists {
         if f.len() > prefix.len() && f.starts_with(prefix) && !subs.contains(&&f[prefix.len()]) {
@@ -206,15 +237,15 @@ fn device_folder_items(ctx: &egui::Context, k: usize, d: &std::path::Path, playl
     for sub in subs {
         let mut path = prefix.to_vec();
         path.push(sub.clone());
-        let key = dev_folder_id(d, &path);
+        let key = kind.folder_id(d, &path);
         out.push((TreeItem::DevToggle(k, key), true));
         if ctx.data_mut(|x| *x.get_persisted_mut_or(key, true)) {
-            device_folder_items(ctx, k, d, playlists, &path, out);
+            device_folder_items(ctx, k, d, (kind, playlists), &path, out);
         }
     }
     for (i, (f, _, _)) in playlists.iter().enumerate() {
         if f.as_slice() == prefix {
-            out.push((TreeItem::DevNode(k, DevNode::Playlist(i)), false));
+            out.push((TreeItem::DevNode(k, kind.node(i)), false));
         }
     }
 }
@@ -375,7 +406,7 @@ pub(crate) fn section_open_id(key: &str) -> egui::Id {
     egui::Id::unique(("section-open", key))
 }
 
-fn section_row(ui: &mut egui::Ui, key: &str, label: &str) -> (bool, egui::Response) {
+pub(crate) fn section_row(ui: &mut egui::Ui, key: &str, label: &str) -> (bool, egui::Response) {
     let id = section_open_id(key);
     let open = ui.ctx().data_mut(|d| *d.get_persisted_mut_or(id, true));
     let r = tree_row_ex(ui, 0, Some(open), label, None, false, Sense::click());
@@ -419,7 +450,7 @@ fn drop_export(ui: &egui::Ui, r: &egui::Response, d: &std::path::Path, actions: 
         actions.push(Action::AmImport(n.0.clone(), Some(d.to_path_buf())));
     }
     let music = r.dnd_hover_payload::<DragAmTracks>().is_some() || r.dnd_hover_payload::<DragAmNode>().is_some();
-    if music || r.dnd_hover_payload::<DragTracks>().is_some() || r.dnd_hover_payload::<DragNode>().is_some() {
+    if music || r.dnd_hover_payload::<DragTracks>().is_some() || r.dnd_hover_payload::<DragNode>().is_some() || r.dnd_hover_payload::<DragBank>().is_some() {
         ui.painter().rect_stroke(r.rect, 0.0, egui::Stroke::new(1.0, theme::ACCENT), egui::StrokeKind::Inside);
     }
     if let Some(t) = crate::dropped_on::<DragTracks>(r) {
@@ -427,6 +458,9 @@ fn drop_export(ui: &egui::Ui, r: &egui::Response, d: &std::path::Path, actions: 
     }
     if let Some(n) = crate::dropped_on::<DragNode>(r) {
         actions.push(Action::ExportTo(d.to_path_buf(), vec![], Some(n.0)));
+    }
+    if let Some(b) = crate::dropped_on::<DragBank>(r) {
+        actions.push(Action::ExportBankTo(d.to_path_buf(), b.0));
     }
 }
 
@@ -511,11 +545,12 @@ impl App {
             let playlists: Vec<(Vec<String>, String, usize)> =
                 dev.map(|c| c.manifest.playlists.iter().map(|p| (p.folder.clone(), p.name.clone(), 0)).collect()).unwrap_or_default();
             let history = dev.map_or(0, |c| c.history.len());
-            let banks = dev.map_or(0, |c| c.manifest.hot_cue_banks.len());
+            let banks: Vec<(Vec<String>, String, usize)> =
+                dev.map(|c| c.manifest.hot_cue_banks.iter().map(|b| (b.folder.clone(), b.name.clone(), 0)).collect()).unwrap_or_default();
             out.push((TreeItem::DevNode(k, DevNode::All), false));
             out.push((TreeItem::DevToggle(k, dev_playlists_id(d)), true));
             if open(dev_playlists_id(d), true) {
-                device_folder_items(ctx, k, d, &playlists, &[], out);
+                device_folder_items(ctx, k, d, (DevLists::Playlists, &playlists), &[], out);
             }
             out.push((TreeItem::DevToggle(k, dev_histories_id(d)), true));
             if open(dev_histories_id(d), false) {
@@ -524,7 +559,7 @@ impl App {
             if self.prefs.settings.hot_cue_bank_lists {
                 out.push((TreeItem::DevToggle(k, dev_banks_id(d)), true));
                 if open(dev_banks_id(d), false) {
-                    out.extend((0..banks).map(|i| (TreeItem::DevNode(k, DevNode::Bank(i)), false)));
+                    device_folder_items(ctx, k, d, (DevLists::Banks, &banks), &[], out);
                 }
             }
         }
@@ -984,62 +1019,6 @@ impl App {
         });
     }
 
-    /// Hot Cue Bank Lists, under the playlists: ⊕ makes one; dropping tracks on one adds
-    /// their hot cues.
-    fn banks_section(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
-        ui.add_space(6.0);
-        let (open, header) = section_row(ui, "banks", "Hot Cue Bank Lists");
-        let plus = egui::Rect::from_min_size(egui::pos2(header.rect.right() - 22.0, header.rect.top()), egui::vec2(18.0, header.rect.height()));
-        let mut plus_ui = ui.new_child(egui::UiBuilder::new().max_rect(plus));
-        let b = egui::Button::new(RichText::new("⊕").size(13.0).color(theme::TEXT)).frame(false);
-        if plus_ui.add(b).on_hover_text("New Hot Cue Bank List").clicked() {
-            actions.push(Action::NewBank(vec![]));
-        }
-        if header.dnd_hover_payload::<DragTracks>().is_some() {
-            ui.painter().rect_stroke(header.rect, 0.0, egui::Stroke::new(1.0, theme::ACCENT), egui::StrokeKind::Inside);
-        }
-        if let Some(t) = header.dnd_release_payload::<DragTracks>() {
-            actions.push(Action::NewBank(t.0.clone()));
-        }
-        if !open {
-            return;
-        }
-        let banks: Vec<(u32, String, usize)> = self.lib.hot_cue_banks.iter().map(|b| (b.id, b.name.clone(), b.entries.len())).collect();
-        if banks.is_empty() {
-            empty_note(ui, "Drop tracks on the title to collect their hot cues");
-        }
-        let busy = self.jobs.busy();
-        for (id, name, n) in banks {
-            let r = tree_row_ex(ui, 1, None, &format!("▦ {name}"), Some(n), self.view == View::Bank(id), Sense::click());
-            if r.clicked() {
-                actions.push(Action::Select(View::Bank(id)));
-            }
-            if r.dnd_hover_payload::<DragTracks>().is_some() {
-                ui.painter().rect_stroke(r.rect, 0.0, egui::Stroke::new(1.0, theme::ACCENT), egui::StrokeKind::Inside);
-            }
-            if let Some(t) = r.dnd_release_payload::<DragTracks>() {
-                actions.push(Action::AddToBank(id, t.0.clone()));
-            }
-            r.context_menu(|ui| {
-                theme::rb_menu_style(ui);
-                for d in &self.devices {
-                    let label = format!("Export to {}", crate::device::device_name(d));
-                    if ui.add_enabled(!busy && n > 0, egui::Button::new(label)).clicked() {
-                        actions.push(Action::ExportBankTo(d.clone(), id));
-                        ui.close();
-                    }
-                }
-                if !self.devices.is_empty() {
-                    ui.separator();
-                }
-                if ui.button("Delete").clicked() {
-                    actions.push(Action::DeleteBank(id));
-                    ui.close();
-                }
-            });
-        }
-    }
-
     fn histories_section(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         if self.lib.history.is_empty() {
             empty_note(ui, "Tracks played for a few seconds are kept here by day");
@@ -1181,7 +1160,7 @@ impl App {
                 let dev = self.device_cache(&d);
                 let pl: Vec<(Vec<String>, String, usize)> = dev.manifest.playlists.iter().map(|p| (p.folder.clone(), p.name.clone(), p.tracks.len())).collect();
                 let hi: Vec<(String, usize)> = dev.history.iter().map(|h| (h.0.clone(), h.1.len())).collect();
-                let bk: Vec<(String, usize)> = dev.manifest.hot_cue_banks.iter().map(|b| (b.name.clone(), b.entries.len())).collect();
+                let bk: Vec<(Vec<String>, String, usize)> = dev.manifest.hot_cue_banks.iter().map(|b| (b.folder.clone(), b.name.clone(), b.entries.len())).collect();
                 (dev.manifest.tracks.len(), pl, hi, bk, dev.space)
             };
             let reading = self.devices_cache.get(&d).is_some_and(|c| c.reading.is_some());
@@ -1273,7 +1252,7 @@ impl App {
                     let r = tree_row_ex(ui, 2, None, "(none — drop playlists here)", None, false, Sense::hover());
                     drop_export(ui, &r, &d, actions);
                 }
-                self.device_folder(ui, (k, &d), &playlists, &[], 2, here.then_some(node), actions);
+                self.device_folder(ui, (k, &d), (DevLists::Playlists, &playlists), &[], 2, here.then_some(node), actions);
             }
 
             let hk = dev_histories_id(&d);
@@ -1323,13 +1302,7 @@ impl App {
                 if banks.is_empty() {
                     tree_row_ex(ui, 2, None, "(none exported)", None, false, Sense::hover());
                 }
-                for (i, (bname, n)) in banks.iter().enumerate() {
-                    let r = tree_row_ex(ui, 2, None, &format!("▦ {bname}"), Some(*n), here && node == DevNode::Bank(i), Sense::click());
-                    if r.clicked() {
-                        actions.push(Action::DeviceNode(d.clone(), DevNode::Bank(i)));
-                    }
-                    self.mark_cursor(ui, &r, TreeItem::DevNode(k, DevNode::Bank(i)));
-                }
+                self.device_folder(ui, (k, &d), (DevLists::Banks, &banks), &[], 2, here.then_some(node), actions);
             }
         }
     }
@@ -1340,7 +1313,7 @@ impl App {
         &mut self,
         ui: &mut egui::Ui,
         (k, d): (usize, &std::path::Path),
-        playlists: &[(Vec<String>, String, usize)],
+        (kind, playlists): Lists,
         prefix: &[String],
         depth: usize,
         node: Option<DevNode>,
@@ -1355,7 +1328,7 @@ impl App {
         for sub in subs {
             let mut path = prefix.to_vec();
             path.push(sub.clone());
-            let key = dev_folder_id(d, &path);
+            let key = kind.folder_id(d, &path);
             let open = ui.ctx().data_mut(|x| *x.get_persisted_mut_or(key, true));
             let r = tree_row_ex(ui, depth, Some(open), &format!("📁 {sub}"), None, false, Sense::click());
             if r.clicked() {
@@ -1363,18 +1336,21 @@ impl App {
             }
             self.mark_cursor(ui, &r, TreeItem::DevToggle(k, key));
             if open {
-                self.device_folder(ui, (k, d), playlists, &path, depth + 1, node, actions);
+                self.device_folder(ui, (k, d), (kind, playlists), &path, depth + 1, node, actions);
             }
         }
         for (i, (f, name, n)) in playlists.iter().enumerate() {
             if f.as_slice() != prefix {
                 continue;
             }
-            let r = tree_row_ex(ui, depth, None, &format!("☰ {name}"), Some(*n), node == Some(DevNode::Playlist(i)), Sense::click());
+            let r = tree_row_ex(ui, depth, None, &format!("{} {name}", if kind == DevLists::Banks { "▦" } else { "☰" }), Some(*n), node == Some(kind.node(i)), Sense::click());
             if r.clicked() {
-                actions.push(Action::DeviceNode(d.to_path_buf(), DevNode::Playlist(i)));
+                actions.push(Action::DeviceNode(d.to_path_buf(), kind.node(i)));
             }
-            self.mark_cursor(ui, &r, TreeItem::DevNode(k, DevNode::Playlist(i)));
+            self.mark_cursor(ui, &r, TreeItem::DevNode(k, kind.node(i)));
+            if kind == DevLists::Banks {
+                continue;
+            }
             r.context_menu(|ui| {
                 theme::rb_menu_style(ui);
                 if ui.button("Import to Playlists").clicked() {
@@ -1502,7 +1478,7 @@ impl App {
                     ui.separator();
                 }
                 if !node.is_folder {
-                    self.artwork_menu(ui, node.id, actions);
+                    self.artwork_menu(ui, ListId::Playlist(node.id), actions);
                 }
                 if ui.button("Rename").clicked() {
                     actions.push(Action::StartRename(node.id));
@@ -1536,8 +1512,8 @@ impl App {
     }
 
     /// The playlist's picture in its menu, as in rekordbox, and the commands for it.
-    fn artwork_menu(&mut self, ui: &mut egui::Ui, id: u32, actions: &mut Vec<Action>) {
-        let picture = self.playlist_artwork_texture(ui.ctx(), id);
+    pub(crate) fn artwork_menu(&mut self, ui: &mut egui::Ui, id: ListId, actions: &mut Vec<Action>) {
+        let picture = self.list_artwork_texture(ui.ctx(), &self.list_artwork_path(id));
         if let Some(t) = &picture {
             ui.add(egui::Image::new(t).max_size(egui::vec2(120.0, 120.0)));
         }
@@ -1552,9 +1528,19 @@ impl App {
         ui.separator();
     }
 
-    fn set_artwork(&mut self, id: u32, file: Option<&std::path::Path>) {
-        let set = file.map(std::fs::read).transpose().map_err(Into::into).and_then(|b| self.lib.set_playlist_artwork(id, b.as_deref()));
-        self.playlist_artwork.remove(&id);
+    fn list_artwork_path(&self, id: ListId) -> PathBuf {
+        match id {
+            ListId::Playlist(id) => self.lib.playlist_artwork_path(id),
+            ListId::Bank(id) => self.lib.bank_artwork_path(id),
+        }
+    }
+
+    fn set_artwork(&mut self, id: ListId, file: Option<&std::path::Path>) {
+        let set = file.map(std::fs::read).transpose().map_err(Into::into).and_then(|b| match id {
+            ListId::Playlist(id) => self.lib.set_playlist_artwork(id, b.as_deref()),
+            ListId::Bank(id) => self.lib.set_bank_artwork(id, b.as_deref()),
+        });
+        self.list_artwork.remove(&self.list_artwork_path(id));
         self.save();
         if let Err(e) = set {
             self.status = format!("Can't change the artwork: {e:#}");
@@ -1676,12 +1662,8 @@ impl App {
             Action::ReloadDevice(d) => {
                 self.devices_cache.remove(&d);
             }
-            Action::NewBank(ids) => {
-                self.new_bank(&ids);
-            }
-            Action::DeleteBank(id) => self.delete_bank(id),
-            Action::AddToBank(id, ids) => self.add_hot_cues_to_bank(id, &ids),
-            Action::ExportBankTo(d, id) => self.export_to(d, ExportRequest { bank_ids: vec![id], ..Default::default() }),
+            Action::Bank(a) => self.bank_action(a),
+            Action::ExportBankTo(d, id) => self.export_to(d, ExportRequest { bank_ids: self.lib.banks_under(id), ..Default::default() }),
             Action::ExportCollection(d) => {
                 let req = self.collection_export();
                 self.export_to(d, req);
@@ -1755,6 +1737,7 @@ mod tests {
         assert!(matches!(&on_drive(DragAmNode("P".into()))[..], [Action::AmImport(p, Some(_))] if p == "P"), "Music playlist");
         assert!(matches!(&on_drive(DragTracks(vec![7]))[..], [Action::ExportTo(_, t, None)] if t[..] == [7]), "collection tracks");
         assert!(matches!(&on_drive(DragNode(3))[..], [Action::ExportTo(_, _, Some(3))]), "collection playlist");
+        assert!(matches!(&on_drive(DragBank(4))[..], [Action::ExportBankTo(_, 4)]), "hot cue bank list");
     }
 
     #[test]
@@ -1763,7 +1746,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut app = App::test_app();
         app.lib = rekordcraft_core::library::Library::open(dir.path()).unwrap();
-        let id = app.lib.create_playlist("List");
+        let id = ListId::Playlist(app.lib.create_playlist("List"));
         let ctx = egui::Context::default();
         let menu = |app: &mut App| {
             let mut out = ctx.run_ui(Default::default(), |ui| app.artwork_menu(ui, id, &mut vec![]));
@@ -1779,7 +1762,7 @@ mod tests {
         image::RgbImage::new(4, 8).save(&file).unwrap();
         app.set_artwork(id, Some(&file));
         assert_eq!(menu(&mut app), ["Change Artwork…", "Delete Artwork"]);
-        assert!(app.playlist_artwork[&id].1.is_some());
+        assert!(app.list_artwork[&app.list_artwork_path(id)].1.is_some());
 
         std::fs::write(&file, b"no picture").unwrap();
         app.set_artwork(id, Some(&file));

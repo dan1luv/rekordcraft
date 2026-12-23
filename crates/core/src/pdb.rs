@@ -505,13 +505,19 @@ pub struct PlaylistNode {
     pub artwork_id: u32,
 }
 
-/// A Hot Cue Bank List for the device: `entries` are (track id, point id) per slot.
-#[derive(Debug, Clone)]
+/// A Hot Cue Bank List (or a folder of them) for the device: `entries` are (slot 1–8,
+/// track id, point id).
+#[derive(Debug, Clone, Default)]
 pub struct BankNode {
     pub id: u32,
+    /// Enclosing folder, 0 = root.
+    pub parent_id: u32,
     pub sort_order: u32,
+    pub is_folder: bool,
     pub name: String,
-    pub entries: Vec<(u32, u32)>,
+    pub entries: Vec<(u32, u32, u32)>,
+    /// Its picture; only the device library has it.
+    pub artwork_id: u32,
 }
 
 /// One cue point of a bank list slot.
@@ -597,9 +603,9 @@ impl Database {
                 .map(|b| {
                     playlist_tree_row(&PlaylistNode {
                         id: b.id,
-                        parent_id: 0,
+                        parent_id: b.parent_id,
                         sort_order: b.sort_order,
-                        is_folder: false,
+                        is_folder: b.is_folder,
                         name: b.name.clone(),
                         track_ids: Vec::new(),
                         artwork_id: 0,
@@ -609,7 +615,7 @@ impl Database {
             HotCueBankEntries => self
                 .hot_cue_banks
                 .iter()
-                .flat_map(|b| b.entries.iter().enumerate().map(move |(i, (t, p))| bank_entry_row(b.id, *t, i as u32 + 1, *p)))
+                .flat_map(|b| b.entries.iter().map(move |(slot, t, p)| bank_entry_row(b.id, *t, *slot, *p)))
                 .collect(),
             HotCueBankPoints => self.bank_points.iter().map(bank_point_row).collect(),
             _ => Vec::new(),
@@ -906,8 +912,15 @@ pub fn read_history(file: &[u8]) -> Vec<(String, Vec<String>)> {
 
 /// A history list read from a drive: id, name and its (entry index, track id) rows.
 pub type HistoryList = (u32, String, Vec<(u32, u32)>);
-/// A hot cue bank list read from a drive: its name and (track id, in, optional out) points.
-pub type HotCueBank = (String, Vec<(u32, u32, Option<u32>)>);
+/// A hot cue bank list read from a drive.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HotCueBank {
+    /// Names of the folders above it, outermost first.
+    pub folder: Vec<String>,
+    pub name: String,
+    /// (slot 1–8, track id, in ms, loop end ms)
+    pub slots: Vec<(u32, u32, u32, Option<u32>)>,
+}
 
 /// What an `export.pdb` holds, read back: track paths by id, the playlist tree with its
 /// entries, and the Hot Cue Bank Lists.
@@ -916,7 +929,6 @@ pub struct DeviceContents {
     pub tracks: std::collections::HashMap<u32, String>,
     /// (id, parent id, is folder, name, track ids in order)
     pub playlists: Vec<(u32, u32, bool, String, Vec<u32>)>,
-    /// (name, slots as (track id, in ms, loop end ms))
     pub banks: Vec<HotCueBank>,
 }
 
@@ -1087,12 +1099,21 @@ pub fn read_contents(file: &[u8]) -> DeviceContents {
         }
     }
     let mut banks = read_tree(file, TableType::HotCueBankLists);
-    banks.sort_by_key(|n| n.2);
-    for (id, _, _, _, name) in banks {
-        let mut s = slots.remove(&id).unwrap_or_default();
+    banks.sort_by_key(|n| (n.1, n.2));
+    for (id, parent, _, folder, name) in &banks {
+        if *folder {
+            continue;
+        }
+        let mut s = slots.remove(id).unwrap_or_default();
         s.sort_by_key(|x| x.0);
-        let list = s.into_iter().filter_map(|(_, t, p)| points.get(&p).map(|(i, o)| (t, *i, *o))).collect();
-        c.banks.push((name, list));
+        let slots = s.into_iter().filter_map(|(n, t, p)| points.get(&p).map(|(i, o)| (n, t, *i, *o))).collect();
+        let (mut above, mut up) = (Vec::new(), *parent);
+        while let Some(f) = banks.iter().find(|b| b.0 == up).filter(|_| above.len() < banks.len()) {
+            above.push(f.4.clone());
+            up = f.1;
+        }
+        above.reverse();
+        c.banks.push(HotCueBank { folder: above, name: name.clone(), slots });
     }
     c
 }
@@ -1243,14 +1264,18 @@ mod tests {
             BankPoint { id: 1, track_id: 2, in_ms: 61_000, out_ms: None },
             BankPoint { id: 2, track_id: 1, in_ms: 1_500, out_ms: Some(3_500) },
         ];
-        db.hot_cue_banks = vec![BankNode { id: 1, sort_order: 0, name: "Drops".into(), entries: vec![(2, 1), (1, 2)] }];
+        db.hot_cue_banks = vec![
+            BankNode { id: 1, is_folder: true, name: "Night".into(), ..Default::default() },
+            BankNode { id: 2, parent_id: 1, name: "Drops".into(), entries: vec![(2, 2, 1), (5, 1, 2)], ..Default::default() },
+        ];
         let bytes = db.to_bytes();
         let c = read_contents(&bytes);
         assert_eq!(c.tracks.len(), 2);
         let friday = c.playlists.iter().find(|p| p.3 == "Friday").unwrap();
         assert_eq!(friday.4, vec![2, 1]);
         assert_eq!(c.folder_path(friday.1), vec!["Sets".to_string()]);
-        assert_eq!(c.banks, vec![("Drops".to_string(), vec![(2, 61_000, None), (1, 1_500, Some(3_500))])]);
+        let slots = vec![(2, 2, 61_000, None), (5, 1, 1_500, Some(3_500))];
+        assert_eq!(c.banks, vec![HotCueBank { folder: vec!["Night".into()], name: "Drops".into(), slots }]);
         // Row layouts follow rekordbox's schema (INT32 columns reversed, then KIND).
         let point = read_rows(&bytes, TableType::HotCueBankPoints as u32)[0];
         assert_eq!(get_u32(point, 12), Some(u32::MAX)); // OUTMSEC without a loop

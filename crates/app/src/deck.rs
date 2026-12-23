@@ -86,6 +86,8 @@ pub struct Deck {
     pub last_loop: Option<(f64, f64)>,
     /// `hold` comes from a key (CUE, hot cue): it ends when the key is let go, not the mouse.
     pub key_hold: bool,
+    /// A cue of a hot cue bank list to play from as soon as its track is loaded.
+    pub call: Option<Cue>,
 }
 
 /// Tabs of the panel right of the deck.
@@ -131,6 +133,7 @@ impl Default for Deck {
             previous: None,
             last_loop: None,
             key_hold: false,
+            call: None,
         }
     }
 }
@@ -263,6 +266,7 @@ impl App {
     pub(crate) fn eject_deck(&mut self) {
         self.player.unload();
         self.deck.previous = self.deck.track_id.take();
+        self.deck.call = None;
         self.deck.last_loop = None;
         self.deck.hold = None;
         self.deck.scrub = None;
@@ -325,6 +329,7 @@ impl App {
             self.deck.previous = self.deck.track_id;
         }
         self.deck.track_id = Some(id);
+        self.deck.call = None;
         self.deck.last_loop = None;
         self.deck.hold = None;
         self.deck.scrub = None;
@@ -347,7 +352,7 @@ impl App {
     }
 
     /// Position snapped to the beat grid when quantize is on.
-    fn quantized(&mut self, t: f64) -> f64 {
+    pub(crate) fn quantized(&mut self, t: f64) -> f64 {
         match (self.deck.quantize, self.deck.track_id.and_then(|id| self.analysis_for(id))) {
             (true, Some(a)) => a.snap_to_beat(t * 1000.0) / 1000.0,
             _ => t,
@@ -641,6 +646,12 @@ impl App {
         };
         self.sync_metronome(v.analysis.as_deref());
         self.sync_engine_cues(&v.cues);
+        if self.player.is_ready() {
+            if let Some(c) = self.deck.call.take() {
+                self.trigger_cue(&c);
+                self.player.set_playing(true);
+            }
+        }
         self.deck.apply_tempo(&self.player);
         self.active_loop(&v);
 

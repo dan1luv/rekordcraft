@@ -91,10 +91,13 @@ fn import_analyze_export_read_back() {
         rekordcraft_core::anlz::Cue { hot_cue: 0, time_ms: 2000, loop_end_ms: Some(4000), comment: String::new(), active_loop: true },
     ];
 
-    // A Hot Cue Bank List with the hot cue of the second track.
-    let bank = lib.create_bank("Drops");
+    // A Hot Cue Bank List in a folder, with a picture and the hot cue of the second track on C.
+    let night = lib.create_bank_node("Night", 0, true);
+    let bank = lib.create_bank_node("Drops", night, false);
+    lib.set_bank_artwork(bank, Some(&png)).unwrap();
     let cues = lib.hot_cue_entries(ids[1]);
     assert_eq!(lib.add_to_bank(bank, cues), 1, "memory cues are not hot cues");
+    lib.bank_mut(bank).unwrap().swap(1, 3);
 
     let device = tmp.path().join("USB");
     std::fs::create_dir_all(device.join("PIONEER/rekordbox")).unwrap();
@@ -113,8 +116,8 @@ fn import_analyze_export_read_back() {
     assert!(report.check.ok(), "{:?}", report.check.problems);
     assert_eq!((report.check.tracks, report.check.playlists, report.check.banks), (3, 1, 1));
     let back = rekordcraft_core::pdb::read_contents(&std::fs::read(device.join("PIONEER/rekordbox/export.pdb")).unwrap());
-    assert_eq!(back.banks[0].0, "Drops");
-    assert_eq!(back.banks[0].1.iter().map(|s| (s.1, s.2)).collect::<Vec<_>>(), vec![(500, Some(1000))]);
+    assert_eq!((back.banks[0].folder.clone(), back.banks[0].name.as_str()), (vec!["Night".to_string()], "Drops"));
+    assert_eq!(back.banks[0].slots.iter().map(|s| (s.0, s.2, s.3)).collect::<Vec<_>>(), vec![(3, 500, Some(1000))]);
 
     let pdb = std::fs::read(device.join("PIONEER/rekordbox/export.pdb")).unwrap();
     let rows = read_rows(&pdb);
@@ -194,7 +197,9 @@ fn import_analyze_export_read_back() {
         assert_eq!(n("select count(*) from content"), 3);
         assert_eq!(n("select count(*) from playlist"), 2);
         assert_eq!(n("select count(*) from playlist_content"), 3);
-        assert_eq!(n("select count(*) from hotCueBankList"), 1);
+        assert_eq!(n("select count(*) from hotCueBankList"), 2, "folder + list");
+        assert_eq!(n("select count(*) from hotCueBankList l join hotCueBankList f on f.hotCueBankList_id = l.hotCueBankList_id_parent join image i on i.image_id = l.image_id where f.attribute = 1 and l.name = 'Drops'"), 1);
+        assert_eq!(n("select sequenceNo from hotCueBankList_cue"), 3, "pad C");
         assert_eq!(n("select count(*) from hotCueBankList_cue"), 1);
         assert_eq!(n("select inUsec from cue"), 500_000);
         assert_eq!(n("select count(*) from content c join image i on c.image_id = i.image_id"), 1);
@@ -550,10 +555,10 @@ fn export_adopts_rekordbox_library() {
     };
     assert_eq!(warmup(&new_contents), warmup(&old_contents));
     assert_eq!(new_contents.banks.len(), 1);
-    assert_eq!(new_contents.banks[0].1.len(), 1);
+    assert_eq!(new_contents.banks[0].slots.len(), 1);
     assert_eq!(
-        new_contents.tracks[&new_contents.banks[0].1[0].0],
-        old_contents.tracks[&old_contents.banks[0].1[0].0]
+        new_contents.tracks[&new_contents.banks[0].slots[0].1],
+        old_contents.tracks[&old_contents.banks[0].slots[0].1]
     );
 
     // Now a rekordcraft drive: another export makes no second backup.

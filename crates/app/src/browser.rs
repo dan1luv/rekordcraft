@@ -1822,7 +1822,7 @@ impl App {
         }
         if self.prefs.settings.hot_cue_bank_lists {
             ui.menu_button("Add Hot Cues to Bank List", |ui| {
-                for b in &self.lib.hot_cue_banks {
+                for b in self.lib.hot_cue_banks.iter().filter(|b| !b.is_folder) {
                     let label = format!("{} ({}/{})", b.name, b.entries.len(), rekordcraft_core::library::BANK_SLOTS);
                     if ui.button(label).clicked() {
                         actions.push(RowAction::AddToBank(Some(b.id)));
@@ -1970,7 +1970,7 @@ impl App {
             }
             RowAction::AddToBank(Some(b)) => self.add_hot_cues_to_bank(b, &sel),
             RowAction::AddToBank(None) => {
-                self.new_bank(&sel);
+                self.new_bank(0, &sel);
             }
             RowAction::NewPlaylistWithSelection => {
                 let parent = match self.view {
