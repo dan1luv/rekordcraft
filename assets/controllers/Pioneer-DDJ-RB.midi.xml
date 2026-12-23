@@ -4456,6 +4456,146 @@
                     <normal />
                 </options>
             </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>PioneerDDJSB2.padModeButton</key>
+                <description>Pad mode on screen Deck 1, Button: HOT CUE</description>
+                <status>0x90</status>
+                <midino>0x1B</midino>
+                <options>
+                    <script-binding />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>PioneerDDJSB2.padModeButton</key>
+                <description>Pad mode on screen Deck 2, Button: HOT CUE</description>
+                <status>0x91</status>
+                <midino>0x1B</midino>
+                <options>
+                    <script-binding />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>PioneerDDJSB2.padModeButton</key>
+                <description>Pad mode on screen Deck 1, Button: PAD FX1</description>
+                <status>0x90</status>
+                <midino>0x1E</midino>
+                <options>
+                    <script-binding />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>PioneerDDJSB2.padModeButton</key>
+                <description>Pad mode on screen Deck 2, Button: PAD FX1</description>
+                <status>0x91</status>
+                <midino>0x1E</midino>
+                <options>
+                    <script-binding />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>PioneerDDJSB2.padModeButton</key>
+                <description>Pad mode on screen Deck 1, Button: SLICER</description>
+                <status>0x90</status>
+                <midino>0x20</midino>
+                <options>
+                    <script-binding />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>PioneerDDJSB2.padModeButton</key>
+                <description>Pad mode on screen Deck 2, Button: SLICER</description>
+                <status>0x91</status>
+                <midino>0x20</midino>
+                <options>
+                    <script-binding />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>PioneerDDJSB2.padModeButton</key>
+                <description>Pad mode on screen Deck 1, Button: SHIFT &amp; HOT CUE (BEAT JUMP)</description>
+                <status>0x90</status>
+                <midino>0x69</midino>
+                <options>
+                    <script-binding />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>PioneerDDJSB2.padModeButton</key>
+                <description>Pad mode on screen Deck 2, Button: SHIFT &amp; HOT CUE (BEAT JUMP)</description>
+                <status>0x91</status>
+                <midino>0x69</midino>
+                <options>
+                    <script-binding />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>PioneerDDJSB2.padModeButton</key>
+                <description>Pad mode on screen Deck 1, Button: SHIFT &amp; PAD FX1 (PAD FX2)</description>
+                <status>0x90</status>
+                <midino>0x6B</midino>
+                <options>
+                    <script-binding />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>PioneerDDJSB2.padModeButton</key>
+                <description>Pad mode on screen Deck 2, Button: SHIFT &amp; PAD FX1 (PAD FX2)</description>
+                <status>0x91</status>
+                <midino>0x6B</midino>
+                <options>
+                    <script-binding />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>PioneerDDJSB2.padModeButton</key>
+                <description>Pad mode on screen Deck 1, Button: SHIFT &amp; SLICER (SLICER LOOP)</description>
+                <status>0x90</status>
+                <midino>0x6D</midino>
+                <options>
+                    <script-binding />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>PioneerDDJSB2.padModeButton</key>
+                <description>Pad mode on screen Deck 2, Button: SHIFT &amp; SLICER (SLICER LOOP)</description>
+                <status>0x91</status>
+                <midino>0x6D</midino>
+                <options>
+                    <script-binding />
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>PioneerDDJSB2.padModeButton</key>
+                <description>Pad mode on screen Deck 1, Button: SHIFT &amp; SAMPLER (SEQUENCE CALL)</description>
+                <status>0x90</status>
+                <midino>0x6F</midino>
+                <options>
+                    <script-binding />
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>PioneerDDJSB2.padModeButton</key>
+                <description>Pad mode on screen Deck 2, Button: SHIFT &amp; SAMPLER (SEQUENCE CALL)</description>
+                <status>0x91</status>
+                <midino>0x6F</midino>
+                <options>
+                    <script-binding />
+                </options>
+            </control>
         </controls>
         <outputs />
     </controller>

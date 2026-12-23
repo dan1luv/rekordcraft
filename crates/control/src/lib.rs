@@ -290,6 +290,18 @@ mod tests {
             s.tick();
             surface.process(&reg);
         };
+        // The pad mode buttons take the pads on screen along (deck 2: 0x91); SAMPLER does not.
+        // In the first second the controller reports its state, which is no press.
+        press(&mut s, 0x91, 0x1B);
+        assert!(surface.take_app_actions().is_empty());
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        s.tick();
+        for (no, mode) in [(0x1B, 1), (0x1E, 2), (0x20, 3), (0x69, 4), (0x6B, 12), (0x6D, 3), (0x6F, 8)] {
+            press(&mut s, 0x91, no);
+            assert_eq!(surface.take_app_actions(), [AppAction::PadMode { group: "[Channel2]".into(), mode }], "{no:02x}");
+        }
+        press(&mut s, 0x91, 0x22);
+        assert!(surface.take_app_actions().is_empty());
         // A pad in SEQUENCE CALL mode loads nothing.
         press(&mut s, 0x97, 0x70);
         assert!(surface.take_app_actions().is_empty());

@@ -3611,6 +3611,30 @@ const PAD_MENU: [(&str, PadMode); 11] = [
     ("MEMORY CUE", PadMode::MemoryCue),
 ];
 
+impl App {
+    /// Deck `n`'s pads on screen follow the controller's pad mode, as rekordbox's do, and take
+    /// the place of the GRID EDIT panel. `mode` is as in `AppAction::PadMode`.
+    pub fn controller_pad_mode(&mut self, n: u8, mode: u8) {
+        let Some(d) = self.perf.decks.get_mut(usize::from(n).wrapping_sub(1)) else { return };
+        let (at, bank) = match mode {
+            2 => (2, Some(1)),
+            12 => (2, Some(2)),
+            m => (m, None),
+        };
+        let Some((_, m)) = PAD_MENU.get(usize::from(at).wrapping_sub(1)) else { return };
+        d.pad_mode = *m;
+        d.padfx_bank = bank.unwrap_or(d.padfx_bank);
+        d.grid_tab = false;
+    }
+
+    /// Deck `i`'s pad mode and PAD FX bank.
+    #[cfg(test)]
+    pub fn pad_mode_label(&self, i: usize) -> (&'static str, u8) {
+        let d = &self.perf.decks[i];
+        (d.pad_mode.label(), d.padfx_bank)
+    }
+}
+
 impl PadMode {
 
     fn label(self) -> &'static str {

@@ -41,6 +41,11 @@ pub enum AppAction {
     MaximizeLibrary(bool),
     /// Instant double: load into `group` the track of deck `from` (1-based), at its position.
     Clone { group: String, from: u8 },
+    /// The controller's pads went to another mode; the deck's pads on screen follow. 1–11 are
+    /// the pad mode menu's entries in its order (1 HOT CUE, 2 PAD FX 1, 3 SLICER, 4 BEAT JUMP,
+    /// 5 BEAT LOOP, 6 KEYBOARD, 7 KEY SHIFT, 8 SEQ. CALL, 9 ACT. CENSR, 10 STEMS, 11 MEMORY
+    /// CUE), 12 is PAD FX 2.
+    PadMode { group: String, mode: u8 },
     /// Sort the track list by a Mixxx column id (1 artist, 2 title, 15 BPM…); the same column
     /// again flips the order.
     SortColumn(i32),
@@ -83,6 +88,7 @@ enum AppKind {
     Recording,
     Maximize,
     Clone,
+    PadMode,
     Sort,
 }
 
@@ -119,6 +125,9 @@ impl Surface {
             s.app_control(reg, g, "LoadSelectedTrack", PUSH, AppKind::Load { play: false });
             s.app_control(reg, g, "LoadSelectedTrackAndPlay", PUSH, AppKind::Load { play: true });
             s.app_control(reg, g, "CloneFromDeck", Behavior::Plain, AppKind::Clone);
+            if g.starts_with("[Channel") {
+                s.app_control(reg, g, "rekordcraft_pad_mode", Behavior::Plain, AppKind::PadMode);
+            }
             // Old names of loops and hot cues.
             for size in ["0.03125", "0.0625", "0.125", "0.25", "0.5", "1", "2", "4", "8", "16", "32", "64", "128", "256", "512"] {
                 alias(reg, g, &format!("beatloop_{size}"), &format!("beatloop_{size}_activate"));
@@ -342,6 +351,7 @@ fn app_action(kind: AppKind, group: &str, v: f64) -> Option<AppAction> {
         AppKind::Recording if pressed => AppAction::ToggleRecording,
         AppKind::Maximize => AppAction::MaximizeLibrary(pressed),
         AppKind::Clone if steps > 0 => AppAction::Clone { group: group.to_string(), from: steps.min(255) as u8 },
+        AppKind::PadMode if (1..=12).contains(&steps) => AppAction::PadMode { group: group.to_string(), mode: steps as u8 },
         AppKind::Sort if steps != 0 => AppAction::SortColumn(steps),
         _ => return None,
     })
