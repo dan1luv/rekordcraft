@@ -1319,6 +1319,40 @@ fn stems_mute_each_part_and_leave_the_track_alone_with_all_on() {
     drop(e);
 }
 
+/// STEM ISO: the knobs' curve (rekordbox's: silent at the left, half a quarter round,
+/// a flat middle, +6 dB) and what each knob turns, also with the mode off.
+#[test]
+fn stem_iso_knobs_set_the_parts_volumes() {
+    for (at, gain) in [(0.0, 0.0), (8.0, 0.0384), (64.0, 0.5082), (120.0, 0.9672), (125.0, 1.0), (130.0, 1.0), (192.0, 1.4976), (255.0, 1.9953)] {
+        let g = stems::iso_gain(at / 255.0);
+        assert!((g - gain).abs() < 0.003, "{at}: {g}, not {gain}");
+    }
+    let hz = [500.0, 1_100.0, 60.0, 3_000.0];
+    let (e, mut core, st, parts) = stem_setup(12.0, true);
+    (0..st.pieces()).for_each(|k| fill(&st, &parts, k));
+    let d = e.deck(Channel::Deck(1));
+    run(&mut core, 24_000);
+    let whole = run(&mut core, 24_000);
+    for (knob, turns) in [vec![0], vec![1, 2], vec![3]].into_iter().enumerate() {
+        for (at, gain) in [(0.0, 0.0), (64.0 / 255.0, 0.508), (1.0, 1.995)] {
+            e.set(&d.stem_iso[knob], at);
+            run(&mut core, 24_000);
+            let out = run(&mut core, 24_000);
+            for (i, hz) in hz.iter().enumerate() {
+                let want = if turns.contains(&i) { gain } else { 1.0 };
+                let is = level(&out, *hz) / level(&whole, *hz);
+                assert!((is - want).abs() < 0.03, "knob {knob} at {at}: part {i} at {is}, not {want}");
+            }
+        }
+        e.set(&d.stem_iso[knob], 0.5);
+    }
+    // A muted part stays muted whatever its knob.
+    e.set(&d.stem_mute[stems::VOCAL], 1.0);
+    e.set(&d.stem_iso[0], 1.0);
+    run(&mut core, 24_000);
+    assert!(level(&run(&mut core, 24_000), 500.0) < 0.005);
+}
+
 #[test]
 fn stems_not_there_yet_play_the_whole_track_without_a_click() {
     let (e, mut core, st, parts) = stem_setup(6.0, true);

@@ -20,8 +20,10 @@ const PITCH: f32 = 38.4;
 const LABEL: f32 = 20.0;
 
 const LABEL_COLOR: Color32 = Color32::from_gray(0x96);
+/// A muted part's name; it has no frame.
+const MUTED: Color32 = Color32::from_gray(0x87);
 
-const PARTS: [(usize, &str, Color32); 4] = [
+pub(super) const PARTS: [(usize, &str, Color32); 4] = [
     (VOCAL, "VOCAL", Color32::from_rgb(0x00, 0xda, 0x0d)),
     (INST, "INST", Color32::from_rgb(0xda, 0x1c, 0x01)),
     (BASS, "BASS", Color32::from_rgb(0xd6, 0x00, 0x94)),
@@ -51,6 +53,13 @@ impl App {
     /// STEMS: have deck `i`'s track separated, while the function is on.
     pub(super) fn stems_tick(&mut self, i: usize) {
         let s = &self.prefs.settings.stems;
+        if !s.enabled {
+            // STEM ISO goes with the function, back to the middle.
+            let c = self.perf.decks[i].c();
+            for k in c.stem_iso.iter().chain([&c.stem_iso_mode]).filter(|k| k.get() != k.default) {
+                e().controls.reset(k);
+            }
+        }
         let track = self.perf.decks[i].player.wave.as_ref().filter(|_| self.stems_setup.ready(s) && self.perf.decks[i].player.is_ready()).map(|w| (w.samples.clone(), w.rate));
         let Some((samples, rate)) = track else {
             if self.perf.decks[i].stems.take().is_some() {
@@ -69,6 +78,20 @@ impl App {
         let d = &self.perf.decks[i];
         if let Some(t) = &d.stems {
             t.stems.playhead.store((d.player.position_s() * f64::from(rate)) as u64, Relaxed);
+        }
+    }
+
+    /// A click on part `k` of deck `i`, on its button or its pad.
+    pub(super) fn stem_click(&self, i: usize, k: usize) {
+        let s = &self.prefs.settings.stems;
+        let d = &self.perf.decks[i];
+        if !d.player.is_ready() {
+            return;
+        }
+        let c = d.c();
+        let mutes: [bool; 4] = std::array::from_fn(|k| c.stem_mute[k].get_bool());
+        for (m, v) in c.stem_mute.iter().zip(clicked(mutes, k, s.solo, s.four)) {
+            e().set(m, v as u8 as f64);
         }
     }
 
@@ -117,29 +140,27 @@ impl App {
         }
         let c = d.c();
         let mutes: [bool; 4] = std::array::from_fn(|k| c.stem_mute[k].get_bool());
-        let mut retry = false;
+        let (mut retry, mut click) = (false, None);
         for (j, (k, name, color)) in parts.into_iter().enumerate() {
             let b = Rect::from_min_size(Pos2::new(x0 + PITCH * j as f32 * u, y - BUTTON.y / 2.0 * u), BUTTON * u);
             let resp = ui.interact(b, ui.scope_id().with(name), Sense::click());
             let usable = loaded && error.is_none();
             // Lit on an empty deck too, as rekordbox's.
-            let line = match (error.is_none(), mutes[k]) {
-                (true, false) => color,
-                (true, true) => Color32::from_gray(0x60),
-                (false, _) => Color32::from_gray(0x38),
-            };
+            let line = if error.is_none() { color } else { Color32::from_gray(0x38) };
+            let muted = mutes[k] && error.is_none();
             p.rect_filled(b, 1.8 * u, if resp.hovered() && usable { Color32::from_gray(0x28) } else { Color32::BLACK });
-            p.rect_stroke(b, 1.8 * u, Stroke::new(0.8 * u, line), egui::StrokeKind::Inside);
-            p.text(b.center(), egui::Align2::CENTER_CENTER, name, font.clone(), if mutes[k] && error.is_none() { Color32::from_gray(0x80) } else { line });
-            if resp.clicked() && usable {
-                for (m, v) in c.stem_mute.iter().zip(clicked(mutes, k, solo, four)) {
-                    e().set(m, v as u8 as f64);
-                }
+            if !muted {
+                p.rect_stroke(b, 1.8 * u, Stroke::new(0.8 * u, line), egui::StrokeKind::Inside);
             }
+            p.text(b.center(), egui::Align2::CENTER_CENTER, name, font.clone(), if muted { MUTED } else { line });
+            click = click.or((resp.clicked() && usable).then_some(k));
             if let Some(why) = error.as_ref().filter(|_| loaded) {
                 retry |= resp.clicked();
                 resp.on_hover_text(format!("{why}. See Preferences > Extensions > STEMS; click to try again."));
             }
+        }
+        if let Some(k) = click {
+            self.stem_click(i, k);
         }
         if retry {
             self.perf.decks[i].stems = None;

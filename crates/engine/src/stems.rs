@@ -17,6 +17,22 @@ pub const INST: usize = 1;
 pub const BASS: usize = 2;
 pub const DRUMS: usize = 3;
 
+/// The gain of a STEM ISO knob at `v` (0..1), as rekordbox's: silent at the left, the part's own
+/// level around the middle (a little width to find it by hand), +6 dB at the right.
+pub fn iso_gain(v: f64) -> f32 {
+    let k = v.clamp(0.0, 1.0) * 255.0;
+    let g = if k < 11.0 {
+        0.0006 * k * k
+    } else if k < 124.0 {
+        1.0 - (124.0 - k) * 0.0082
+    } else if k <= 131.0 {
+        1.0
+    } else {
+        (1.0 + (k - 131.0) * 0.008_16).min(1.995_26)
+    };
+    g as f32
+}
+
 /// Around a piece's edge the parts must be there this many frames ahead and behind, so that
 /// playing into a missing one fades instead of clicking.
 const MARGIN: f64 = 2_048.0;
