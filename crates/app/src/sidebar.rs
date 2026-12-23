@@ -82,7 +82,7 @@ const TITLE_H: f32 = 17.0;
 const PANEL_BG: egui::Color32 = egui::Color32::from_gray(0x1e);
 const TITLE_BG: egui::Color32 = PANEL_BG;
 
-/// The sections of the sidebar. Suggestion, Streaming and the two cloud sections
+/// The sections of the sidebar. Streaming and the two cloud sections
 /// are rekordbox features rekordcraft lacks: they stay in the enum only so that
 /// prefs saved by 0.8.x (which name them) still load, and are never shown.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
@@ -106,10 +106,11 @@ pub enum Section {
 impl Section {
     /// The strip, top to bottom, as in rekordbox. Apple Music (Music.app) is macOS only.
     #[cfg(target_os = "macos")]
-    const ALL: [Section; 9] = [
+    const ALL: [Section; 10] = [
         Section::Collection,
         Section::Playlists,
         Section::Related,
+        Section::Suggestion,
         Section::AppleMusic,
         Section::RekordboxXml,
         Section::Explorer,
@@ -118,10 +119,11 @@ impl Section {
         Section::Recordings,
     ];
     #[cfg(not(target_os = "macos"))]
-    const ALL: [Section; 8] = [
+    const ALL: [Section; 9] = [
         Section::Collection,
         Section::Playlists,
         Section::Related,
+        Section::Suggestion,
         Section::RekordboxXml,
         Section::Explorer,
         Section::Devices,
@@ -134,13 +136,14 @@ impl Section {
             Section::Collection => "Сборник",
             Section::Playlists => "Списки воспроизведения",
             Section::Related => "Related Tracks",
+            Section::Suggestion => "Track Suggestion",
             Section::AppleMusic => "Apple Music",
             Section::RekordboxXml => "rekordbox xml",
             Section::Explorer => "Explorer",
             Section::Devices => "Устройства",
             Section::Histories => "Histories",
             Section::Recordings => "Recordings",
-            Section::Suggestion | Section::Streaming | Section::CloudLibrary | Section::CloudSync => "",
+            Section::Streaming | Section::CloudLibrary | Section::CloudSync => "",
         }
     }
 
@@ -150,13 +153,14 @@ impl Section {
             Section::Collection => "Display Collection",
             Section::Playlists => "Display Playlists",
             Section::Related => "Display Related Track List",
+            Section::Suggestion => "Display Track Suggestion",
             Section::AppleMusic => "Display Apple Music",
             Section::RekordboxXml => "Display rekordbox xml",
             Section::Explorer => "Display Explorer",
             Section::Devices => "Display Devices",
             Section::Histories => "Display Histories",
             Section::Recordings => "Display Recordings",
-            Section::Suggestion | Section::Streaming | Section::CloudLibrary | Section::CloudSync => "",
+            Section::Streaming | Section::CloudLibrary | Section::CloudSync => "",
         }
     }
 }
@@ -307,7 +311,15 @@ fn draw_section_icon(p: &egui::Painter, c: egui::Pos2, s: Section, col: egui::Co
             p.circle_stroke(c, 6.0, st);
             p.circle_filled(c, 3.0, col);
         }
-        Section::Suggestion | Section::Streaming | Section::CloudLibrary | Section::CloudSync => {}
+        Section::Suggestion => {
+            // An atom, as on the panel's button.
+            for angle in [0.0, std::f32::consts::FRAC_PI_3, -std::f32::consts::FRAC_PI_3] {
+                let points = (0..=32).map(|i| c + egui::emath::Rot2::from_angle(angle) * (egui::Vec2::angled(i as f32 * std::f32::consts::TAU / 32.0) * egui::vec2(7.0, 2.5))).collect();
+                p.add(egui::Shape::line(points, egui::Stroke::new(0.9, col)));
+            }
+            p.circle_filled(c, 1.0, col);
+        }
+        Section::Streaming | Section::CloudLibrary | Section::CloudSync => {}
     }
 }
 
@@ -596,6 +608,7 @@ impl App {
                             }
                         }
                     }
+                    Section::Suggestion => self.suggestion_section(ui),
                     Section::RekordboxXml => {
                         if tree_row_ex(ui, 0, None, "Read rekordbox library now", None, false, Sense::click())
                             .on_hover_text("rekordbox's tracks and playlists show up by themselves and follow rekordbox's changes, and changes made here go back to rekordbox while it is closed (Preferences › Advanced › rekordbox library). This reads it again now.")
@@ -1678,7 +1691,7 @@ mod tests {
 
 
     /// Sections rekordcraft has no function for: kept in the enum for saved prefs only.
-    const STUBS: [Section; 4] = [Section::Suggestion, Section::Streaming, Section::CloudLibrary, Section::CloudSync];
+    const STUBS: [Section; 3] = [Section::Streaming, Section::CloudLibrary, Section::CloudSync];
 
     #[test]
     fn recordings_section_lists_wav_files() {
@@ -1778,7 +1791,7 @@ mod tests {
             assert!(!Section::ALL.contains(&s), "{s:?} is a stub");
         }
         assert_eq!(Section::ALL.contains(&Section::AppleMusic), cfg!(target_os = "macos"));
-        assert_eq!(Section::ALL.len(), if cfg!(target_os = "macos") { 9 } else { 8 });
+        assert_eq!(Section::ALL.len(), if cfg!(target_os = "macos") { 10 } else { 9 });
     }
 
     #[test]

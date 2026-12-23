@@ -184,42 +184,24 @@ impl App {
         self.perf.decks.iter().find(|d| d.track == Some(id)).map_or(0, |d| d.c().p.pitch_adjust.get().round() as i32)
     }
 
-    /// Tracks matching the chosen list's conditions, or Mood's local similarity proxy.
+    /// Tracks matching the chosen list's conditions, or all of them as Track Suggestion ranks them.
     fn related_tracks(&self, base: &Track, options: &RelatedOptions) -> Vec<u32> {
         let source = options.current_list.then(|| self.view_ids().into_iter().collect::<std::collections::HashSet<_>>());
         let tracks = self.lib.tracks.iter().filter(|t| t.id != base.id && source.as_ref().is_none_or(|ids| ids.contains(&t.id)));
+        let semitones = self.related_semitones(options.base, base.id);
         if self.prefs.side != Some(Side::Sampler) {
             let Some(list) = self.prefs.related_lists.get(self.related_index()) else { return Vec::new() };
             let around = Around {
                 history: &self.lib.history,
                 today: chrono::Local::now().date_naive(),
-                semitones: self.related_semitones(options.base, base.id),
+                semitones,
             };
             return list.criteria.find(base, tracks, &around);
         }
-        let key = camelot_num(&base.key);
-        let mut v: Vec<(f32, u32)> = tracks
-            .filter_map(|t| {
-                if !(t.bpm > 0.0 && base.bpm > 0.0) {
-                    return None;
-                }
-                let d = [1.0f32, 0.5, 2.0].iter().map(|m| (t.bpm * m / base.bpm - 1.0).abs()).fold(f32::MAX, f32::min);
-                let key_ok = match (key, camelot_num(&t.key)) {
-                    (Some(a), Some(b)) => keys_match(a, b),
-                    _ => false,
-                };
-                // Local mood proxy: shared genre/tags and similar tempo, with harmonic compatibility as a bonus.
-                let genre = !base.genre.is_empty() && base.genre.eq_ignore_ascii_case(&t.genre);
-                let shared_tags = base.tags.iter().filter(|tag| t.tags.contains(tag)).count();
-                let score = d + if genre { 0.0 } else { 0.20 } + if key_ok { 0.0 } else { 0.05 } - (shared_tags.min(4) as f32 * 0.04);
-                (d <= 0.16 && (genre || shared_tags > 0 || key_ok)).then_some((score, t.id))
-            })
-            .collect();
-        v.sort_by(|a, b| a.0.total_cmp(&b.0));
-        v.into_iter().take(200).map(|x| x.1).collect()
+        self.prefs.suggestion.rank(base, tracks, semitones)
     }
 
-    /// The Related Tracks panel at the right.
+    /// The Related Tracks and Track Suggestion panels at the right.
     pub fn related_panel(&mut self, ui: &mut egui::Ui) {
         let mood = self.prefs.side == Some(Side::Sampler);
         let state_id = ui.make_persistent_id(if mood { "mood_options" } else { "related_options" });
@@ -231,19 +213,19 @@ impl App {
             ui.set_height(27.0);
             ui.add_space(6.0);
             let icon = panel_icon(ui, if mood { PanelIcon::Mood } else { PanelIcon::Related }, false);
-            if mood {
-                ui.label(RichText::new("Mood").size(14.0).color(theme::TEXT));
-                return;
-            }
-            // The title opens the menu of saved lists.
+            // The title opens the menu of saved lists or of modes.
             let current = self.related_index();
-            let name = self.prefs.related_lists.get(current).map(|l| l.name.clone()).unwrap_or_default();
+            let name = if mood { self.prefs.suggestion.name().to_string() } else { self.prefs.related_lists.get(current).map(|l| l.name.clone()).unwrap_or_default() };
             let width = (ui.available_width() - 62.0).max(20.0);
             let title = ui.add(egui::Label::new(RichText::new(name).size(14.0).color(theme::TEXT)).truncate().selectable(false).sense(Sense::click()));
             ui.add_space((width - title.rect.width()).max(0.0));
             let mut chosen = None;
             egui::Popup::menu(&title.union(icon)).show(|ui| {
                 ui.set_min_width(220.0);
+                if mood {
+                    self.suggestion_menu(ui);
+                    return;
+                }
                 for (i, l) in self.prefs.related_lists.iter().enumerate() {
                     if ui.selectable_label(i == current, &l.name).clicked() {
                         chosen = Some(i);
@@ -252,6 +234,10 @@ impl App {
             });
             if let Some(i) = chosen {
                 self.show_related_list(i);
+            }
+            // rekordbox has the gear only on the two radars.
+            if mood {
+                return;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let (r, gear) = ui.allocate_exact_size(egui::vec2(50.0, 24.0), Sense::click());
@@ -572,12 +558,26 @@ fn related_lists_filter_tracks() {
 }
 
 #[test]
-fn mood_results_include_similar_genre_without_matching_key() {
+fn track_suggestion_ranks_the_chosen_source() {
     let mut app = App::test_app();
-    let base = Track { id: 1, genre: "House".into(), key: "Am".into(), bpm: 120.0, ..Default::default() };
-    app.lib.tracks.push(Track { id: 2, genre: "House".into(), key: "F#".into(), bpm: 121.0, ..Default::default() });
+    let base = Track { id: 1, artist: "Artist".into(), key: "Am".into(), bpm: 120.0, year: 1999, ..Default::default() };
+    app.lib.tracks = vec![
+        base.clone(),
+        Track { id: 2, key: "F#".into(), bpm: 90.0, ..Default::default() },
+        Track { id: 3, artist: "Artist".into(), key: "Am".into(), bpm: 126.0, year: 1950, ..Default::default() },
+        Track { id: 4, key: "Am".into(), bpm: 118.0, year: 1960, ..Default::default() },
+        Track { id: 5, key: "Am".into(), bpm: 126.0, year: 1999, ..Default::default() },
+    ];
     app.prefs.side = Some(Side::Sampler);
-    assert_eq!(app.related_tracks(&base, &RelatedOptions::default()), vec![2]);
+    use rekordcraft_core::suggestion::Mode;
+    for (mode, expected) in [(Mode::Era, [5, 4, 3, 2]), (Mode::Mood, [4, 5, 3, 2]), (Mode::Association, [3, 4, 5, 2])] {
+        app.prefs.suggestion = mode;
+        assert_eq!(app.related_tracks(&base, &RelatedOptions::default()), expected, "{mode:?}");
+    }
+    let list = app.lib.create_playlist("Set");
+    app.lib.playlists.iter_mut().find(|p| p.id == list).unwrap().track_ids = vec![2, 5];
+    app.view = View::Playlist(list);
+    assert_eq!(app.related_tracks(&base, &RelatedOptions { current_list: true, ..Default::default() }), [5, 2]);
 }
 
 #[test]

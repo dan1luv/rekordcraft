@@ -229,6 +229,8 @@ pub struct Prefs {
     pub related_lists: Vec<RelatedList>,
     pub related_current: usize,
     pub related_rekordbox: Vec<RelatedList>,
+    /// Track Suggestion: the mode shown.
+    pub suggestion: rekordcraft_core::suggestion::Mode,
     /// The panel docked at the right of the track list, as rekordbox's right-hand strip opens
     /// one at a time: My Tag, Related Tracks or Information.
     #[serde(default)]
@@ -673,6 +675,7 @@ impl Default for Prefs {
             related_lists: rekordcraft_core::related::default_lists(),
             related_current: 0,
             related_rekordbox: Vec::new(),
+            suggestion: Default::default(),
             tree_collapsed: false,
             related_panel: false,
             side: None,

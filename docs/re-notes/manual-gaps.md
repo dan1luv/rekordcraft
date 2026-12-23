@@ -230,7 +230,10 @@ One Shot.
   есть (`core/src/related.rs`, там же про порядок результатов). Нет: Matching, битрейта,
   папок и создания подборок, превращения в плейлист, выбора дек 1–4; галочки форматов из
   rekordbox не переносятся (биты `Form` не разобраны).
-- **[нет] Track Suggestion** (Collection Radar, Era, Mood, Association).
+- **[часть] Track Suggestion** (стр. 35–38): Era, Mood и Association считаются локально, меню в
+  заголовке панели и раздел в дереве (`core/src/suggestion.rs`, там же веса и точность). Нет:
+  Collection Radar и Streaming Radar (данные анализа на сервере rekordbox), большого списка с
+  колонкой [Rank], выбора любой папки или плейлиста как источника, дек 1–4.
 - **[нет] INTELLIGENT CUE CREATION** (стр. 41–44): CUE Analysis Auto / Manual,
   «Set to 1.1 Bars», повтор через N тактов, запрет перезаписи, комментарии к cue.
 - **[нет] Playlist:**
@@ -323,7 +326,6 @@ Controller (MIDI/HID), Keyboard (только просмотр), Advanced.
   - «Display key information on the database».
 - **View > Layout:**
   - Inflyte и стриминги;
-  - Track Suggestion;
   - SEARCH MOBILE;
   - CUE Analysis Playlist;
   - Display Cue Markers on Preview;
