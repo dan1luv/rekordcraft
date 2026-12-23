@@ -365,20 +365,20 @@ fn draw_drive(p: &egui::Painter, c: egui::Pos2, col: egui::Color32) {
 /// Tracks or a playlist dropped on a drive's row are exported there.
 fn drop_export(ui: &egui::Ui, r: &egui::Response, d: &std::path::Path, actions: &mut Vec<Action>) {
     use crate::applemusic::{AmTarget, DragAmNode, DragAmTracks};
-    if let Some(t) = r.dnd_release_payload::<DragAmTracks>() {
+    if let Some(t) = crate::dropped_on::<DragAmTracks>(r) {
         actions.push(Action::AmTo(t.pids.clone(), AmTarget::Device(d.to_path_buf())));
     }
-    if let Some(n) = r.dnd_release_payload::<DragAmNode>() {
+    if let Some(n) = crate::dropped_on::<DragAmNode>(r) {
         actions.push(Action::AmImport(n.0.clone(), Some(d.to_path_buf())));
     }
     let music = r.dnd_hover_payload::<DragAmTracks>().is_some() || r.dnd_hover_payload::<DragAmNode>().is_some();
     if music || r.dnd_hover_payload::<DragTracks>().is_some() || r.dnd_hover_payload::<DragNode>().is_some() {
         ui.painter().rect_stroke(r.rect, 0.0, egui::Stroke::new(1.0, theme::ACCENT), egui::StrokeKind::Inside);
     }
-    if let Some(t) = r.dnd_release_payload::<DragTracks>() {
+    if let Some(t) = crate::dropped_on::<DragTracks>(r) {
         actions.push(Action::ExportTo(d.to_path_buf(), t.0.clone(), None));
     }
-    if let Some(n) = r.dnd_release_payload::<DragNode>() {
+    if let Some(n) = crate::dropped_on::<DragNode>(r) {
         actions.push(Action::ExportTo(d.to_path_buf(), vec![], Some(n.0)));
     }
 }
@@ -1277,13 +1277,13 @@ impl App {
                 ui.painter().rect_stroke(resp.rect, 2.0, egui::Stroke::new(1.5, theme::ACCENT), egui::StrokeKind::Inside);
             }
             if takes_tracks {
-                if let Some(p) = resp.dnd_release_payload::<DragTracks>() {
+                if let Some(p) = crate::dropped_on::<DragTracks>(&resp) {
                     actions.push(Action::AddTracks(node.id, p.0.clone()));
                 }
-                if let Some(p) = resp.dnd_release_payload::<crate::applemusic::DragAmTracks>() {
+                if let Some(p) = crate::dropped_on::<crate::applemusic::DragAmTracks>(&resp) {
                     actions.push(Action::AmTo(p.pids.clone(), crate::applemusic::AmTarget::Playlist(node.id)));
                 }
-            } else if let Some(p) = resp.dnd_release_payload::<DragNode>() {
+            } else if let Some(p) = crate::dropped_on::<DragNode>(&resp) {
                 if p.0 != node.id {
                     actions.push(Action::Move(p.0, node.id));
                 }
@@ -1476,6 +1476,40 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::applemusic::{AmTarget, DragAmNode, DragAmTracks};
+
+    /// What dropping `payload` on a drive's row asks for.
+    fn on_drive<T: std::any::Any + Send + Sync>(payload: T) -> Vec<Action> {
+        let mut actions = vec![];
+        crate::drop_at(payload, egui::pos2(60.0, 15.0), |ui| {
+            let r = tree_row_ex(ui, 0, None, "USB", None, false, Sense::click());
+            drop_export(ui, &r, std::path::Path::new("/usb"), &mut actions);
+        });
+        actions
+    }
+
+    #[test]
+    fn everything_dropped_on_a_drive_is_exported() {
+        let music = DragAmTracks { pids: vec!["A".into()], from: None };
+        assert!(matches!(&on_drive(music)[..], [Action::AmTo(p, AmTarget::Device(_))] if p[0] == "A"));
+        assert!(matches!(&on_drive(DragAmNode("P".into()))[..], [Action::AmImport(p, Some(_))] if p == "P"), "Music playlist");
+        assert!(matches!(&on_drive(DragTracks(vec![7]))[..], [Action::ExportTo(_, t, None)] if t[..] == [7]), "collection tracks");
+        assert!(matches!(&on_drive(DragNode(3))[..], [Action::ExportTo(_, _, Some(3))]), "collection playlist");
+    }
+
+    #[test]
+    fn collection_and_music_tracks_drop_on_a_playlist() {
+        let mut app = App::test_app();
+        let node = Node { id: 5, name: "List".into(), is_folder: false, smart: false, depth: 0, count: 0, open: false };
+        let mut actions = vec![];
+        crate::drop_at(DragTracks(vec![7]), egui::pos2(60.0, 15.0), |ui| app.node_row(ui, &node, &mut actions));
+        assert!(matches!(&actions[..], [Action::AddTracks(5, t)] if t[..] == [7]), "collection tracks");
+        actions.clear();
+        let music = DragAmTracks { pids: vec!["A".into()], from: None };
+        crate::drop_at(music, egui::pos2(60.0, 15.0), |ui| app.node_row(ui, &node, &mut actions));
+        assert!(matches!(&actions[..], [Action::AmTo(p, AmTarget::Playlist(5))] if p[0] == "A"), "Music tracks");
+    }
+
 
     /// Sections rekordcraft has no function for: kept in the enum for saved prefs only.
     const STUBS: [Section; 5] = [Section::Suggestion, Section::Streaming, Section::CloudLibrary, Section::CloudSync, Section::Recordings];
