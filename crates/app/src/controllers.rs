@@ -262,6 +262,12 @@ impl App {
                     self.instant_double(n, from);
                 }
             }
+            AppAction::PadMode { group, mode } => {
+                let n = group.strip_prefix("[Channel").and_then(|g| g.strip_suffix(']')).and_then(|n| n.parse::<u8>().ok());
+                if let Some(n) = n {
+                    self.controller_pad_mode(n, mode);
+                }
+            }
             AppAction::SortColumn(col) => {
                 // Mixxx's column ids.
                 let c = match col {
@@ -824,4 +830,22 @@ fn a_loaded_track_is_cued_as_rekordbox_auto_cue_says() {
     // On at −36 dB: where the sound starts.
     app.prefs.settings.auto_cue_level = Some(0);
     assert_eq!(app.auto_cue_point(1, id, Some(&a)), 2.0);
+}
+
+/// The controller's pad mode buttons change the pads on screen, STEMS included.
+#[test]
+fn pad_mode_follows_the_controller() {
+    let _guard = crate::audio::ENGINE_TEST.lock().unwrap();
+    let mut app = crate::App::test_app();
+    let mut go = |mode| {
+        app.controller_action(AppAction::PadMode { group: "[Channel2]".into(), mode });
+        app.pad_mode_label(1)
+    };
+    assert_eq!(go(10), ("STEMS", 1));
+    assert_eq!(go(1), ("HOT CUE", 1));
+    assert_eq!(go(12), ("PAD FX", 2));
+    assert_eq!(go(4), ("BEAT JUMP", 2));
+    assert_eq!(go(2), ("PAD FX", 1));
+    assert_eq!(go(13), ("PAD FX", 1));
+    assert_eq!(app.pad_mode_label(0), ("HOT CUE", 1));
 }
