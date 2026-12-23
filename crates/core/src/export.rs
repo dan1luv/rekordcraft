@@ -1350,11 +1350,13 @@ pub fn list_devices() -> Vec<PathBuf> {
     let mut out = Vec::new();
     #[cfg(windows)]
     {
+        // The kind of drive first: a disconnected network drive answers `is_dir` after half a
+        // minute.
         let system = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into()).to_ascii_uppercase();
         for letter in b'A'..=b'Z' {
             let drive = format!("{}:", letter as char);
             let root = PathBuf::from(format!("{drive}\\"));
-            if drive != system && root.is_dir() && crate::windrive::is_external(&root) {
+            if drive != system && crate::windrive::is_external(&root) && root.is_dir() {
                 out.push(root);
             }
         }

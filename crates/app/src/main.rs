@@ -12,6 +12,7 @@ mod deck;
 mod device;
 mod device_settings;
 mod diag;
+mod drives;
 mod filters;
 mod preferences;
 mod jobs;
@@ -28,7 +29,7 @@ mod waveform;
 
 use eframe::egui;
 use rekordcraft_core::analysis::Analysis;
-use rekordcraft_core::export::{list_devices, DeviceManifest, ExportRequest};
+use rekordcraft_core::export::{DeviceManifest, ExportRequest};
 use rekordcraft_core::library::{Library, Track};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
@@ -38,6 +39,8 @@ use std::sync::Arc;
 use jobs::{Jobs, Msg};
 
 fn main() -> eframe::Result {
+    #[cfg(windows)]
+    rekordcraft_core::windrive::no_disk_dialogs();
     // Before anything else may create the data folder: moves a library kept under the old name.
     let _ = Library::default_root();
     let options = eframe::NativeOptions {
@@ -795,6 +798,10 @@ pub struct DragNode(pub u32);
 pub struct DeviceCache {
     settings_editor: Option<anyhow::Result<device_settings::Editor>>,
     pub root: PathBuf,
+    /// The read under way: what follows is empty until it is done.
+    pub reading: Option<u64>,
+    /// Plugged in while the app runs, and not read yet.
+    pub arrived: bool,
     pub manifest: DeviceManifest,
     pub space: Option<(u64, u64)>,
     pub has_db: bool,
@@ -875,6 +882,7 @@ pub struct App {
     last_browsed_device: Option<PathBuf>,
     /// What is on each connected drive, loaded when first shown.
     devices_cache: HashMap<PathBuf, DeviceCache>,
+    drives: drives::Drives,
     /// Apple Music: Music's library, read when the section first opens.
     am: applemusic::AmState,
     device_selection: BTreeSet<String>,
@@ -1058,9 +1066,8 @@ impl App {
             prefs.tag_list.clear();
         }
         prefs.settings.apply(&cc.egui_ctx);
-        let devices = list_devices();
         let cli_paths: Vec<PathBuf> = std::env::args().skip(1).map(PathBuf::from).filter(|p| p.exists()).collect();
-        let mut app = Self::from_state(cc, lib, prefs, devices, root, status);
+        let mut app = Self::from_state(cc, lib, prefs, root, status);
         app.menubar = menubar::MenuBar::install(cc);
         app.apply_rekordbox_browse();
         app.initialize(cli_paths);
@@ -1075,12 +1082,12 @@ impl App {
     fn test_app() -> Self {
         audio::init_offline();
         let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
-        let mut app = Self::from_state(&cc, Library::default(), Prefs::default(), vec![], PathBuf::new(), String::new());
+        let mut app = Self::from_state(&cc, Library::default(), Prefs::default(), PathBuf::new(), String::new());
         app.prefs.mode = perform::Mode::Performance;
         app
     }
 
-    fn from_state(cc: &eframe::CreationContext<'_>, lib: Library, prefs: Prefs, devices: Vec<PathBuf>, root: PathBuf, status: String) -> Self {
+    fn from_state(cc: &eframe::CreationContext<'_>, lib: Library, prefs: Prefs, root: PathBuf, status: String) -> Self {
         let [player, other_player] = export_players();
         App {
             ctx: cc.egui_ctx.clone(),
@@ -1094,10 +1101,11 @@ impl App {
             search: String::new(),
             sort: (browser::Col::Index, true),
             jobs: Jobs::new(cc.egui_ctx.clone()),
-            target_device: devices.first().cloned(),
+            target_device: None,
             last_browsed_device: None,
-            devices,
+            devices: Vec::new(),
             devices_cache: HashMap::new(),
+            drives: drives::Drives::default(),
             am: applemusic::AmState::default(),
             device_selection: BTreeSet::new(),
             waveform_cache: HashMap::new(),
@@ -1127,7 +1135,8 @@ impl App {
             perf: perform::Perf::default(),
             grid_cells: None,
             prefs,
-            last_device_scan: 0.0,
+            // The first look at the drives is made in the first frame.
+            last_device_scan: f64::NEG_INFINITY,
             rekordbox_reading: false,
             rekordbox_writing: false,
             rekordbox_backed_up: false,
@@ -1750,34 +1759,6 @@ impl App {
         self.view = v;
     }
 
-    fn rescan_devices(&mut self) {
-        let devices = list_devices();
-        if devices == self.devices {
-            return;
-        }
-        let new: Vec<PathBuf> = devices.iter().filter(|d| !self.devices.contains(d)).cloned().collect();
-        self.devices = devices;
-        // Preferences › DJ System › Device: bring in the players' history when a drive arrives.
-        if self.prefs.settings.auto_import_history {
-            for d in &new {
-                let n = self.device_cache(d).history.len();
-                if n > 0 {
-                    self.import_device_history(d, &(0..n).collect::<Vec<_>>());
-                }
-            }
-        }
-        let present = self.devices.clone();
-        self.devices_cache.retain(|d, _| present.contains(d));
-        if self.target_device.as_ref().is_none_or(|d| !self.devices.contains(d)) {
-            self.target_device = self.devices.first().cloned();
-        }
-        if let View::Device(d) = &self.view {
-            if !self.devices.contains(d) {
-                self.set_view(View::Collection);
-            }
-        }
-    }
-
     /// The slim bar at the top, as in rekordbox: the mode menu (import, analysis) on the left,
     /// progress and messages in the middle, export, settings and the clock on the right.
     fn top_bar(&mut self, ui: &mut egui::Ui) {
@@ -2290,6 +2271,7 @@ impl eframe::App for App {
         self.thumbs.poll();
         self.device_thumbs.poll();
         self.poll_preview();
+        self.poll_drives();
         let ctx = ui.ctx().clone();
 
         let now = ctx.input(|i| i.time);
@@ -2298,9 +2280,7 @@ impl eframe::App for App {
         // is not checked; both carry on when it is done.
         if now - self.last_device_scan > 3.0 && !self.jobs.writing_drive() {
             self.last_device_scan = now;
-            let t0 = std::time::Instant::now();
             self.rescan_devices();
-            self.diag.scan_ms = t0.elapsed().as_secs_f32() * 1000.0;
             self.check_rekordbox(false);
         }
         self.sync_hot_cue_prefs();

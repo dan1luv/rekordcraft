@@ -89,6 +89,7 @@ Everything rekordcraft does, in detail. Back to the [README](../README.md).
   - tags are exported to `exportExt.pdb`.
 - **Playlists:** folders, nested to any depth. Drag a playlist onto a folder or onto the PLAYLISTS header to move it; rename, delete and export from the right-click menu.
 - **USB export:**
+  - drives are looked for and read in the background: a slow or failing one shows "Reading the drive…" and does not hold up the window;
   - click a drive name in Devices to edit its name, background, waveform and jog image, browse categories, sort order, second column, eight colour comments and player/mixer settings. Basic waveform divisions are independent of player divisions. Gate Cue, Smart Cue, headphones B and mic echo beats are editable. Edits are saved immediately. Switching tabs or selecting a row leaves the drive untouched. The disclosure arrow still folds the tree. [File formats and limits](re-notes/device-settings.md).
   - audio goes to `/Contents/Artist/Album/`; two files whose paths differ only in case get their own names (` (2)`), since FAT32 and exFAT ignore case;
   - ANLZ `.DAT`/`.EXT`/`.2EX` files hold the beat grid, waveforms, hot cues, memory cues and loops (PCOB plus PCO2 with comments);
