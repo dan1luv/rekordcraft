@@ -163,8 +163,6 @@ pub struct Perf {
     /// Keys held down, with what they hold, to let go when the key comes up.
     held: Vec<(egui::Key, Arc<Control>)>,
     pub recorder: Option<audio::Recorder>,
-    /// The Rec panel's recording source: 0 the master, 1–4 a deck, 5 the sampler.
-    pub rec_source: u8,
     /// MIX POINT LINK's points and state.
     pub mpl: mpl::Mpl,
     pub sampler: sampler::Sampler,
@@ -183,7 +181,7 @@ impl Default for Perf {
             .unwrap_or_else(|_| DEFAULT_KEYS.to_string());
         #[cfg(test)]
         let text = DEFAULT_KEYS.to_string();
-        Perf { decks: (1..=4).map(PerfDeck::new).collect(), focus: 1, keys: parse_keys(&text), held: Vec::new(), recorder: None, rec_source: 0, mpl: mpl::Mpl::default(), sampler: sampler::Sampler::default(), ctl_seen: false }
+        Perf { decks: (1..=4).map(PerfDeck::new).collect(), focus: 1, keys: parse_keys(&text), held: Vec::new(), recorder: None, mpl: mpl::Mpl::default(), sampler: sampler::Sampler::default(), ctl_seen: false }
     }
 }
 
@@ -812,18 +810,26 @@ impl App {
         }
     }
 
+    pub(crate) fn record_sources(&self) -> Vec<(u8, String)> {
+        let decks = if self.perf_four() && self.performance() { 4 } else { 2 };
+        std::iter::once((0, "Master Out".to_string()))
+            .chain((1..=decks).map(|n| (n, format!("Deck {n}"))))
+            .chain(std::iter::once((5, "Sampler".to_string())).filter(|_| self.performance()))
+            .collect()
+    }
+
     pub fn toggle_recording(&mut self) {
-        // The source chosen under Master Out, shown only with a controller.
-        let with_ctl = self.ctl.manager.as_ref().is_some_and(|m| m.any_open());
         if self.perf.recorder.is_none() {
-            e().set_record_source(if with_ctl { self.perf.rec_source } else { 0 });
+            let selected = self.prefs.settings.record_source;
+            let source = if self.record_sources().iter().any(|(n, _)| *n == selected) { selected } else { 0 };
+            e().set_record_source(source);
         }
         match self.perf.recorder.take() {
             Some(r) => match r.stop() {
                 Ok(p) => self.status = format!("Recorded {}", p.display()),
                 Err(err) => self.status = format!("Recording issue: {err}"),
             },
-            None => match audio::Recorder::start() {
+            None => match audio::Recorder::start(&self.prefs.settings.recordings_dir()) {
                 Ok(r) => {
                     self.status = format!("Recording to {}", r.path.display());
                     self.perf.recorder = Some(r);
@@ -3106,10 +3112,16 @@ impl App {
         }
         }
         }
-        // The Rec panel: output, level knob, L/R meters, record button and time.
-        if !rec {
-            return;
+        if rec {
+            self.recording_controls(ui, r, u);
         }
+    }
+
+    /// The Rec panel: output, level knob, L/R meters, record button and time.
+    pub(crate) fn recording_controls(&mut self, ui: &mut egui::Ui, r: Rect, u: f32) {
+        let m = &e().master;
+        let cy = r.center().y;
+        let kr = 7.5 * u;
         let rx = r.right();
         // rekordbox shows Master Out only with a controller connected
         // (MasterLevelComp::showMasterOut).
@@ -3117,9 +3129,8 @@ impl App {
         if self.ctl.manager.as_ref().is_some_and(|m| m.any_open()) {
             let mo = Rect::from_min_max(Pos2::new(rx - 320.0 * u, cy - 9.0 * u), Pos2::new(rx - 226.0 * u, cy + 9.0 * u));
             let resp = ui.interact(mo, ui.scope_id().with("master-out"), Sense::click()).on_hover_text("Recording source: select a channel to be recorded");
-            let decks = if self.perf_four() { 4 } else { 2 };
-            let names: Vec<(u8, String)> = std::iter::once((0, "Master Out".to_string())).chain((1..=decks).map(|n| (n, format!("Deck {n}")))).chain(std::iter::once((5, "Sampler".to_string()))).collect();
-            let cur = names.iter().find(|(n, _)| *n == self.perf.rec_source).map_or("Master Out".to_string(), |(_, s)| s.clone());
+            let names = self.record_sources();
+            let cur = names.iter().find(|(n, _)| *n == self.prefs.settings.record_source).map_or("Master Out".to_string(), |(_, s)| s.clone());
             let p = ui.painter();
             if resp.hovered() {
                 p.rect_filled(mo, 2.0, Color32::from_gray(0x2a));
@@ -3130,18 +3141,25 @@ impl App {
             egui::Popup::menu(&resp).show(|ui| {
                 theme::rb_menu_style(ui);
                 for (n, name) in &names {
-                    if theme::menu_tick(ui, *n == self.perf.rec_source, self.perf.recorder.is_none(), name) {
+                    if theme::menu_tick(ui, *n == self.prefs.settings.record_source, self.perf.recorder.is_none(), name) {
                         pick = Some(*n);
                         ui.close();
                     }
                 }
             });
             if let Some(n) = pick {
-                self.perf.rec_source = n;
+                self.prefs.settings.record_source = n;
                 e().set_record_source(n);
             }
         }
-        knob(ui, Pos2::new(rx - 208.0 * u, cy), kr, &m.gain, "Master level");
+        let gain_center = Pos2::new(rx - 208.0 * u, cy);
+        if self.performance() {
+            knob(ui, gain_center, kr, &m.gain, "Master level");
+        } else {
+            let rect = Rect::from_center_size(gain_center, Vec2::splat(20.0));
+            let mut gain_ui = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
+            self.master_knob(&mut gain_ui);
+        }
         let mw = 74.0 * u;
         let m0 = Rect::from_min_size(Pos2::new(rx - 195.0 * u, cy - 4.0 * u), Vec2::new(mw, 2.5 * u));
         hmeter(ui.painter(), m0, m.vu_meter_left.get() as f32);
@@ -3162,7 +3180,7 @@ impl App {
         let lim = p.text(Pos2::new(rx - 10.0 * u, cy), egui::Align2::RIGHT_CENTER, limit, egui::FontId::proportional(9.5 * u), Color32::from_gray(0x70));
         let sl = p.text(Pos2::new(lim.left() - 4.0 * u, cy), egui::Align2::RIGHT_CENTER, "/", egui::FontId::proportional(9.5 * u), Color32::from_gray(0x70));
         p.text(Pos2::new(sl.left() - 4.0 * u, cy), egui::Align2::RIGHT_CENTER, t, egui::FontId::proportional(9.5 * u), if recording { Color32::WHITE } else { Color32::from_gray(0x90) });
-        if resp.on_hover_text("Record the mix to a WAV file in Music/rekordcraft/Recordings").clicked() {
+        if resp.on_hover_text("Record the mix to a WAV file").clicked() {
             self.toggle_recording();
         }
         if recording {

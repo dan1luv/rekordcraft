@@ -706,6 +706,29 @@ fn alphabet_search_takes_letters_only_while_the_list_has_the_keyboard() {
 }
 
 #[test]
+fn shift_arrow_extends_and_shrinks_from_the_anchor() {
+    let _guard = crate::audio::ENGINE_TEST.lock().unwrap();
+    let mut app = crate::App::test_app();
+    let rows = [1, 2, 3, 4];
+    app.apply_row_action(RowAction::Click { id: 2, cmd: false, shift: false }, &rows, None);
+    let ctx = egui::Context::default();
+    for (key, expected) in [(egui::Key::ArrowDown, vec![2, 3]), (egui::Key::ArrowDown, vec![2, 3, 4]), (egui::Key::ArrowUp, vec![2, 3]), (egui::Key::ArrowUp, vec![2]), (egui::Key::ArrowUp, vec![1, 2])] {
+        let modifiers = egui::Modifiers::SHIFT;
+        let input = egui::RawInput { events: vec![egui::Event::ModifiersChanged(modifiers), egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }, egui::Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers }], ..Default::default() };
+        let mut output = ctx.run_ui(input, |ui| {
+            let mut actions = Vec::new();
+            app.keyboard(ui, &rows, None, &mut actions);
+            for action in actions {
+                app.apply_row_action(action, &rows, None);
+            }
+        });
+        output.textures_delta.clear();
+        assert_eq!(app.selected_ids(&rows), expected);
+        assert_eq!(app.anchor, Some(2));
+    }
+}
+
+#[test]
 fn preview_keeps_live_decks_playing() {
     use crate::audio::{init_offline, Player};
     let _guard = crate::audio::ENGINE_TEST.lock().unwrap();
@@ -823,7 +846,7 @@ impl Default for SearchFields {
 }
 
 impl SearchFields {
-    fn matches(&self, app: &App, t: &Track, q: &str) -> bool {
+    pub(crate) fn matches(&self, app: &App, t: &Track, q: &str) -> bool {
         let fields = [
             (self.title, t.display_title()),
             (self.artist, t.artist.clone()),
@@ -945,7 +968,7 @@ impl App {
 
     /// The search box at the right of the browser header, as rekordbox draws it: a black field
     /// with a magnifier, a ▾ that picks the fields, the hint, and ⊗ to clear.
-    fn search_box(&mut self, ui: &mut egui::Ui, width: f32) {
+    pub(crate) fn search_box(&mut self, ui: &mut egui::Ui, width: f32) {
         let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 24.0), Sense::hover());
         ui.painter().rect_filled(rect, 0.0, egui::Color32::BLACK);
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(egui::vec2(6.0, 0.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
@@ -974,6 +997,9 @@ impl App {
                 .font(egui::FontId::proportional(11.5))
                 .desired_width((ui.available_width() - clear_w).max(10.0)),
         );
+        if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.search.clear();
+        }
         let ctrl_f = self.has_keys() && std::mem::take(&mut self.focus_search);
         if ctrl_f || (self.has_keys() && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::F))) {
             r.request_focus();
@@ -1666,7 +1692,15 @@ impl App {
             actions.push(if playlist.is_some() { RowAction::RemoveFromPlaylist } else { RowAction::RemoveFromCollection });
         }
         if (up || down) && !rows.is_empty() {
-            let cur = self.anchor.and_then(|a| rows.iter().position(|r| *r == a));
+            let current = if shift {
+                self.range_end
+                    .filter(|&(anchor, end)| self.anchor == Some(anchor) && self.selection.contains(&anchor) && self.selection.contains(&end))
+                    .map(|(_, end)| end)
+                    .or(self.anchor)
+            } else {
+                self.anchor
+            };
+            let cur = current.and_then(|a| rows.iter().position(|r| *r == a));
             let next = match (cur, up) {
                 (None, _) => 0,
                 (Some(p), true) => p.saturating_sub(1),
@@ -1901,6 +1935,7 @@ impl App {
                             self.selection.clear();
                         }
                         self.selection.extend(&rows[a.min(b)..=a.max(b)]);
+                        self.range_end = Some((rows[a], id));
                         return;
                     }
                 }
@@ -1913,6 +1948,7 @@ impl App {
                     self.selection.insert(id);
                 }
                 self.anchor = Some(id);
+                self.range_end = None;
             }
             RowAction::Load(id) => self.load_into_deck(id),
             RowAction::LoadTo(n, id) => self.load_to(Some(n), id),
@@ -2890,4 +2926,19 @@ fn export_painted_row_pitch() {
         assert_eq!(ys.len(), 3);
         assert_eq!(ys[1] - ys[0], pitch);
     }
+}
+
+#[test]
+fn audit_escape_clears_focused_search() {
+    let mut app = App::test_app();
+    app.search = "needle".into();
+    app.focus_search = true;
+    let ctx = egui::Context::default();
+    let escape = egui::Event::Key {
+        key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default(),
+    };
+    for events in [vec![], vec![escape]] {
+        ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| app.search_box(ui, 240.0)).textures_delta.clear();
+    }
+    assert!(app.search.is_empty());
 }

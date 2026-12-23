@@ -194,11 +194,41 @@ pub const APP_KEYS: &[(u16, &str, Combo, AppCmd)] = &[
     (0x3005, "Mute", cmd(Key::F10), AppCmd::Mute),
 ];
 
+/// Overrides indexed by command id. Player 2 keeps its Shift modifier.
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct Bindings(std::collections::BTreeMap<u16, (String, bool, bool)>);
+
+impl Bindings {
+    pub fn get(&self, id: u16, default: Combo) -> Combo {
+        self.0.get(&id).and_then(|(name, command, ctrl)| {
+            Some(Combo { key: Key::from_name(name)?, command: *command, ctrl: *ctrl, shift: false })
+        }).unwrap_or(default)
+    }
+
+    pub fn assign(&mut self, id: u16, key: Key, m: egui::Modifiers) -> Result<(), &'static str> {
+        if m.alt || m.shift || matches!(key, Key::Tab | Key::Enter | Key::Delete | Key::Backspace | Key::Escape) {
+            return Err("Выберите другую клавишу. Shift зарезервирован для второй деки.");
+        }
+        let combo = Combo { key, command: m.command, ctrl: m.ctrl && !m.command, shift: false };
+        if (combo.command && matches!(key, Key::F | Key::A | Key::Q | Key::W | Key::V | Key::X))
+            || matches!(key, Key::ArrowUp | Key::ArrowDown)
+            || APP_KEYS.iter().any(|(_, _, c, _)| Combo { shift: false, ..*c } == combo)
+            || DECK1_KEYS.iter().any(|(_, _, c, _)| Combo { shift: false, ..*c } == combo)
+            || DECK_KEYS.iter().any(|(other, _, c, _)| *other != id && self.get(*other, *c) == combo)
+        {
+            return Err("Комбинация уже занята.");
+        }
+        self.0.insert(id, (key.name().to_owned(), combo.command, combo.ctrl));
+        Ok(())
+    }
+}
+
 /// The player key pressed: player 1 for the key as written, player 2 for it with Shift (only
 /// when both players are shown).
-fn deck_key(key: Key, m: egui::Modifiers, two: bool) -> Option<(u8, DeckCmd)> {
+fn deck_key(bindings: &Bindings, key: Key, m: egui::Modifiers, two: bool) -> Option<(u8, DeckCmd)> {
     let hit = |c: &Combo, shift: bool| c.key == key && c.command == m.command && c.ctrl == (m.ctrl && !m.command) && shift == m.shift;
-    DECK_KEYS.iter().find_map(|(_, _, c, d)| {
+    DECK_KEYS.iter().find_map(|(id, _, default, d)| {
+        let c = &bindings.get(*id, *default);
         if hit(c, c.shift) {
             Some((1u8, *d))
         } else if m.shift && !c.shift && hit(c, true) {
@@ -248,7 +278,7 @@ impl App {
                 continue;
             }
             let two = self.prefs.player_layout == PlayerLayout::Two;
-            let found = deck_key(key, m, two);
+            let found = deck_key(&self.prefs.settings.export_keys, key, m, two);
             let Some((n, d)) = found else { continue };
             let held = matches!(d, DeckCmd::Cue | DeckCmd::HotCue(_));
             let searching = matches!(d, DeckCmd::SearchForward | DeckCmd::SearchBack);
@@ -380,31 +410,7 @@ impl App {
             }
             DeckCmd::Quantize => self.deck.quantize = !self.deck.quantize,
             DeckCmd::MemoryCue if loaded => self.add_memory_cue(),
-            DeckCmd::LoopIn if loaded => self.deck.loop_in = Some(self.quantized(pos)),
-            DeckCmd::LoopOut if loaded => {
-                let b = self.quantized(pos);
-                let start = self.deck.loop_in.take().or(looping.map(|(a, _)| a));
-                if let Some(a) = start.filter(|a| b > a + 0.01) {
-                    self.set_key_loop(a, b);
-                    if looping.is_none() {
-                        self.player.seek(a);
-                    }
-                }
-            }
-            DeckCmd::Reloop if loaded => match looping {
-                Some(l) => {
-                    self.deck.last_loop = Some(l);
-                    self.player.set_loop(None);
-                }
-                None => {
-                    if let Some((a, b)) = self.deck.last_loop {
-                        self.player.set_loop(Some((a, b)));
-                        if pos < a || pos > b {
-                            self.player.seek(a);
-                        }
-                    }
-                }
-            },
+            DeckCmd::LoopIn | DeckCmd::LoopOut | DeckCmd::Reloop if loaded => self.manual_loop_command(d, pos, looping),
             DeckCmd::BeatLoop(beats) if loaded => {
                 self.deck.loop_beats = beats;
                 let start = match looping {
@@ -505,6 +511,39 @@ impl App {
         }
     }
 
+    pub(super) fn manual_loop_command(&mut self, command: DeckCmd, pos: f64, looping: Option<(f64, f64)>) {
+        match command {
+            DeckCmd::LoopIn => self.deck.loop_in = Some(self.quantized(pos)),
+            DeckCmd::LoopOut => {
+                let b = self.quantized(pos);
+                let start = self.deck.loop_in.take().or(looping.map(|(a, _)| a));
+                if let Some(a) = start.filter(|a| b > a + 0.01) {
+                    let beats = ((b - a) / self.beat_period()).clamp(0.125, 128.0) as f32;
+                    self.deck.loop_beats = if beats < 1.0 { 2.0_f32.powf(beats.log2().round()) } else { beats.round() };
+                    self.set_key_loop(a, b);
+                    if looping.is_none() {
+                        self.player.seek(a);
+                    }
+                }
+            }
+            DeckCmd::Reloop => match looping {
+                Some(l) => {
+                    self.deck.last_loop = Some(l);
+                    self.player.set_loop(None);
+                }
+                None => {
+                    if let Some((a, b)) = self.deck.last_loop {
+                        self.player.set_loop(Some((a, b)));
+                        if pos < a || pos > b {
+                            self.player.seek(a);
+                        }
+                    }
+                }
+            },
+            _ => {}
+        }
+    }
+
     /// A loop set from the keyboard, remembered for Reloop.
     fn set_key_loop(&mut self, a: f64, b: f64) {
         self.player.set_loop(Some((a, b)));
@@ -544,13 +583,26 @@ mod tests {
         let shift = egui::Modifiers { shift: true, ..Default::default() };
         let none = egui::Modifiers::default();
         let cmd = egui::Modifiers { command: true, mac_cmd: true, ..Default::default() };
-        assert_eq!(deck_key(Key::C, none, true).map(|x| x.0), Some(1));
-        assert_eq!(deck_key(Key::C, shift, true).map(|x| x.0), Some(2));
-        assert!(deck_key(Key::C, shift, false).is_none(), "one player shown: no player 2");
-        assert_eq!(deck_key(Key::Num1, shift, true).map(|x| x.0), Some(2));
-        assert_eq!(deck_key(Key::ArrowRight, cmd, true).map(|x| x.0), Some(1));
+        assert_eq!(deck_key(&Bindings::default(), Key::C, none, true).map(|x| x.0), Some(1));
+        assert_eq!(deck_key(&Bindings::default(), Key::C, shift, true).map(|x| x.0), Some(2));
+        assert!(deck_key(&Bindings::default(), Key::C, shift, false).is_none(), "one player shown: no player 2");
+        assert_eq!(deck_key(&Bindings::default(), Key::Num1, shift, true).map(|x| x.0), Some(2));
+        assert_eq!(deck_key(&Bindings::default(), Key::ArrowRight, cmd, true).map(|x| x.0), Some(1));
         let shift_cmd = egui::Modifiers { shift: true, ..cmd };
-        assert_eq!(deck_key(Key::ArrowRight, shift_cmd, true).map(|x| x.0), Some(2));
-        assert!(deck_key(Key::C, cmd, true).is_none(), "⌘C is the Cue/Loop panel, not CUE");
+        assert_eq!(deck_key(&Bindings::default(), Key::ArrowRight, shift_cmd, true).map(|x| x.0), Some(2));
+        assert!(deck_key(&Bindings::default(), Key::C, cmd, true).is_none(), "⌘C is the Cue/Loop panel, not CUE");
     }
+}
+
+
+#[test]
+fn export_binding_survives_reload_and_reserves_second_player() {
+    let mut keys = Bindings::default();
+    let m = egui::Modifiers::NONE;
+    assert!(keys.assign(0x301c, Key::C, m).is_err());
+    keys.assign(0x301c, Key::F8, m).unwrap();
+    let saved = serde_json::to_string(&keys).unwrap();
+    let restored = serde_json::from_str(&saved).unwrap();
+    assert!(matches!(deck_key(&restored, Key::F8, egui::Modifiers::SHIFT, true), Some((2, DeckCmd::Quantize))));
+    assert!(deck_key(&restored, Key::Q, m, true).is_none());
 }

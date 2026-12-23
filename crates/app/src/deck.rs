@@ -104,7 +104,7 @@ impl Default for Deck {
             cue_point: 0.0,
             visible_s: 8.0,
             quantize: true,
-            loop_beats: 8.0,
+            loop_beats: 4.0,
             last_pos: 0.0,
             hold: None,
             scrub: None,
@@ -706,6 +706,11 @@ impl App {
     pub(crate) fn auto_cue_point(&self, n: u8, id: u32, a: Option<&rekordcraft_core::analysis::Analysis>) -> f64 {
         let (on, level) = self.auto_cue_setting(n);
         if !on {
+            // EXPORT opens imported beat grids at the first beat, even if it is
+            // not a downbeat. The controller setting still governs Performance.
+            if !self.performance() && self.lib.track(id).is_some_and(|t| t.rekordbox_grid) {
+                return a.and_then(|grid| grid.beats.first()).map_or(0.0, |b| f64::from(b.time_ms) / 1000.0);
+            }
             return 0.0;
         }
         if level >= rekordcraft_core::rbbrowse::AUTO_CUE_MEMORY {
@@ -1300,28 +1305,7 @@ impl App {
         let field = at(0.68, 66.0, 22.0);
         let fwd = at(0.729, 13.0, 22.0);
         if manual {
-            let (label, hint) = match (v.looping, self.deck.loop_in) {
-                (Some(_), _) => ("EXIT", "Leave the loop"),
-                (None, Some(_)) => ("OUT", "Loop out here"),
-                (None, None) => ("IN", "Loop in here"),
-            };
-            let lit = v.looping.is_some() || self.deck.loop_in.is_some();
-            let r = row_box(ui, field, "loop-io", if lit { theme::CUE } else { Color32::from_gray(0x24) }, enabled).on_hover_text(hint);
-            ui.painter().text(field.center(), egui::Align2::CENTER_CENTER, label, theme::bold(11.0), if lit { Color32::BLACK } else { theme::CUE });
-            if r.clicked() {
-                match (v.looping, self.deck.loop_in) {
-                    (Some(_), _) => self.player.set_loop(None),
-                    (None, Some(a)) => {
-                        let b = self.quantized(pos);
-                        if b > a + 0.01 {
-                            self.player.set_loop(Some((a, b)));
-                            self.player.seek(a);
-                        }
-                        self.deck.loop_in = None;
-                    }
-                    (None, None) => self.deck.loop_in = Some(self.quantized(pos)),
-                }
-            }
+            self.manual_loop_buttons(ui, back.union(fwd), v, enabled);
         } else {
             let c = if enabled { Color32::WHITE } else { Color32::from_gray(0x60) };
             let r = ui.interact(back, ui.scope_id().with("loop-half"), egui::Sense::click()).on_hover_text("Halve loop length");
@@ -1346,13 +1330,34 @@ impl App {
             let r = ui.interact(fwd, ui.scope_id().with("loop-double"), egui::Sense::click()).on_hover_text("Double loop length");
             draw_icon(ui.painter(), fwd, Icon::Forward, c);
             if enabled && r.clicked() {
-                self.deck.loop_beats = (self.deck.loop_beats * 2.0).min(64.0);
+                self.deck.loop_beats = (self.deck.loop_beats * 2.0).min(128.0);
                 self.resize_loop(v.looping);
             }
         }
 
         // Q and the waveform menu at the right; these work without a track.
         self.q_and_menu(ui, band.right(), cy);
+    }
+
+    fn manual_loop_buttons(&mut self, ui: &mut egui::Ui, rect: egui::Rect, v: &View, enabled: bool) {
+        use keys::DeckCmd;
+        let active = v.looping.is_some();
+        let controls = [
+            ("IN", DeckCmd::LoopIn, active || self.deck.loop_in.is_some()),
+            ("OUT", DeckCmd::LoopOut, active),
+            (if active { "EXIT" } else { "RELOOP" }, DeckCmd::Reloop, active || self.deck.last_loop.is_some()),
+        ];
+        let edges = [0.0, 0.26, 0.56, 1.0];
+        let x = |i: usize| rect.left() + rect.width() * edges[i];
+        for (i, (name, command, lit)) in controls.into_iter().enumerate() {
+            let button = egui::Rect::from_x_y_ranges(x(i)..=x(i + 1) - 2.0, rect.y_range());
+            let r = row_box(ui, button, name, Color32::from_gray(0x24), enabled);
+            let color = if !enabled { theme::DIM } else if lit { theme::CUE } else { Color32::WHITE };
+            ui.painter().text(button.center(), egui::Align2::CENTER_CENTER, name, theme::bold(9.0), color);
+            if enabled && r.clicked() {
+                self.manual_loop_command(command, v.pos, v.looping);
+            }
+        }
     }
 
     fn resize_loop(&mut self, looping: Option<(f64, f64)>) {
@@ -2315,4 +2320,51 @@ fn export_master_tempo_controls_keylock() {
 fn export_reference_geometry() {
     assert_eq!(DECK_H, 255.0);
     assert_eq!(HEADER_H + DETAIL_H + 2.0 * TAB_H, DECK_H);
+}
+
+#[test]
+fn audit_manual_out_keeps_loop_for_reloop_and_auto() {
+    let _guard = crate::audio::ENGINE_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    let mut app = App::test_app();
+    app.deck.loop_manual = true;
+    app.deck.loop_in = Some(1.0);
+    let v = View {
+        track: None, analysis: None, cues: vec![], pos: 65.0, dur: 100.0,
+        looping: None, loop_marks: None, playing: false, loaded: true,
+    };
+    let ctx = egui::Context::default();
+    // OUT is in the middle of the manual loop controls.
+    let pos = egui::pos2(1088.0, 24.0);
+    for pressed in [false, true, false] {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 60.0))),
+            events: vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton {
+                pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default(),
+            }],
+            ..Default::default()
+        };
+        ctx.run_ui(input, |ui| app.cue_loop_row(ui, &v)).textures_delta.clear();
+    }
+    assert!(app.deck.loop_in.is_none());
+    assert_eq!(app.deck.last_loop, Some((1.0, 65.0)));
+    assert_eq!(app.deck.loop_beats, 128.0);
+}
+
+#[test]
+fn parity_export_load_starts_on_first_grid_beat_with_controller_auto_cue_off() {
+    let mut app = App::test_app();
+    app.prefs.mode = crate::perform::Mode::Export;
+    app.prefs.settings.auto_cue = Some([false; 4]);
+    let id = app.lib.add_track(rekordcraft_core::library::Track { path: "test.mp3".into(), rekordbox_grid: true, cues: vec![Cue::point(0, 1800)], ..Default::default() });
+    let mut a = Analysis::default();
+    assert_eq!(app.auto_cue_point(1, id, Some(&a)), 0.0);
+    a.beats.push(Beat { time_ms: 375, number: 2, tempo: 12500 });
+    assert_eq!(app.auto_cue_point(1, id, Some(&a)), 0.375);
+    app.prefs.mode = crate::perform::Mode::Performance;
+    assert_eq!(app.auto_cue_point(1, id, Some(&a)), 0.0);
+}
+
+#[test]
+fn parity_default_auto_loop_is_four_beats() {
+    assert_eq!(Deck::default().loop_beats, 4.0);
 }

@@ -22,7 +22,6 @@ impl App {
             let (bar, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 26.0), Sense::hover());
             let start = (bar.right() - 405.0).max(bar.left() + bar.width() * 0.48).min(bar.right() - 56.0);
             let title = bar.with_max_x(start - 4.0);
-            let resp = ui.interact(title, ui.scope_id().with("palette-title"), Sense::click());
             let p = ui.painter();
             p.rect_filled(bar, 0.0, theme::BG);
             let ic = egui::pos2(bar.left() + 10.0, bar.center().y);
@@ -49,13 +48,9 @@ impl App {
                     self.save_prefs();
                 }
             }
-            if resp.clicked() {
-                if src == 0 {
-                    self.set_view(View::TagList);
-                } else {
-                    self.prefs.palette_open = !self.prefs.palette_open;
-                    self.save_prefs();
-                }
+            if src == 1 && ui.interact(title, ui.scope_id().with("palette-title"), Sense::click()).clicked() {
+                self.prefs.palette_open = !self.prefs.palette_open;
+                self.save_prefs();
             }
             let hover = egui::DragAndDrop::has_payload_of_type::<DragTracks>(ui.ctx()) && ui.rect_contains_pointer(bar);
             if hover {
@@ -359,14 +354,16 @@ impl App {
                         open = Some(id);
                     }
                 }
-                if let Some(d) = resp.dnd_release_payload::<DragTracks>() {
-                    if let Some(id) = pid {
-                        add = Some((id, d.0.clone()));
+                // egui takes the payload before downcasting. Only release the matching type.
+                if resp.dnd_hover_payload::<crate::DragNode>().is_some() {
+                    if let Some(d) = resp.dnd_release_payload::<crate::DragNode>() {
+                        if self.lib.playlists.iter().any(|p| p.id == d.0 && !p.is_folder) {
+                            set = Some((k, Some(d.0)));
+                        }
                     }
-                }
-                if let Some(d) = resp.dnd_release_payload::<crate::DragNode>() {
-                    if self.lib.playlists.iter().any(|p| p.id == d.0 && !p.is_folder) {
-                        set = Some((k, Some(d.0)));
+                } else if let Some(id) = pid {
+                    if let Some(d) = resp.dnd_release_payload::<DragTracks>() {
+                        add = Some((id, d.0.clone()));
                     }
                 }
                 if resp.dnd_hover_payload::<DragTracks>().is_some() || resp.dnd_hover_payload::<crate::DragNode>().is_some() {
@@ -452,4 +449,52 @@ fn export_toolbar_clicks_change_the_correct_list() {
     assert_eq!(app.prefs.side, Some(Side::Related));
     click(&mut app, 1787.0, 319.0);
     assert_eq!(app.prefs.side, Some(Side::Sampler));
+}
+
+#[test]
+fn palette_drop_assigns_playlist_to_blank_slot() {
+    let mut app = App::test_app();
+    app.prefs.palette_src = 3;
+    let id = app.lib.create_playlist("Test");
+    let ctx = egui::Context::default();
+    let pos = egui::pos2(40.0, 12.0);
+    for pressed in [true, false] {
+        let input = egui::RawInput {
+            events: vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                },
+            ],
+            ..Default::default()
+        };
+        ctx.run_ui(input, |ui| app.palette_tabs(ui)).textures_delta.clear();
+        if pressed {
+            egui::DragAndDrop::set_payload(&ctx, crate::DragNode(id));
+        }
+    }
+    assert_eq!(app.prefs.palette[4], Some(id));
+    assert_eq!(app.prefs.palette[0], None);
+    assert_eq!(app.prefs.palette[8], None);
+}
+
+#[test]
+fn audit_tag_title_keeps_collection() {
+    let mut app = App::test_app();
+    app.prefs.palette_src = 0;
+    let ctx = egui::Context::default();
+    let pos = egui::pos2(45.0, 12.0);
+    for pressed in [false, true, false] {
+        let input = egui::RawInput {
+            events: vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton {
+                pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default(),
+            }],
+            ..Default::default()
+        };
+        ctx.run_ui(input, |ui| app.palette_area(ui)).textures_delta.clear();
+    }
+    assert!(matches!(app.view, View::Collection));
 }

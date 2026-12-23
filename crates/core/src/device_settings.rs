@@ -148,12 +148,40 @@ impl DeviceSettings {
         self.set(0, 13, 1 + u8::from(p.waveform_left));
         self.set(3, 4, 0x80 + u8::from(p.divisions_phrase));
     }
+    /// The same factory values as a new drive, without touching the filesystem.
+    pub fn factory() -> Self {
+        let mut settings = Self::default();
+        for (i, (_, stock)) in SETTINGS_FILES.iter().enumerate() {
+            for at in offsets(i).chain([28, 29].into_iter().filter(|_| i == 1)) {
+                settings.values.insert(i * 256 + at, stock[104 + at]);
+            }
+        }
+        settings
+    }
+
     pub fn load(root: &Path, defaults: Option<&PlayerSettings>) -> Result<Self> {
+        Self::load_with_template(root, defaults, None)
+    }
+
+    pub fn load_with_template(root: &Path, defaults: Option<&PlayerSettings>, template: Option<&Self>) -> Result<Self> {
         ensure!(root.is_dir(), "Device unavailable");
         let saved = DeviceManifest::read(root)?.and_then(|m| m.settings);
         let new_drive = saved.is_none();
         let mut s = saved.unwrap_or_default();
         if new_drive {
+            if let Some(t) = template {
+                // A drive's existing DAT files take precedence below. Never copy a
+                // device name, colors, artwork or undocumented bytes from preferences.
+                if !root.join(PDB).try_exists()? && !root.join(PDB).with_file_name("exportLibrary.db").try_exists()? {
+                    s.menu.categories.clone_from(&t.menu.categories);
+                    s.menu.sorts.clone_from(&t.menu.sorts);
+                    s.menu.column = t.menu.column;
+                }
+                for f in fields::FIELDS {
+                    s.set(f.file, f.offset, t.value(f.file, f.offset));
+                }
+                s.set_mic_echo(t.mic_echo());
+            }
             if let Some(p) = defaults {
                 s.apply_defaults(p)
             }

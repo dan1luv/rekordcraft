@@ -29,7 +29,7 @@ mod waveform;
 use eframe::egui;
 use rekordcraft_core::analysis::Analysis;
 use rekordcraft_core::export::{list_devices, DeviceManifest, ExportRequest};
-use rekordcraft_core::library::Library;
+use rekordcraft_core::library::{Library, Track};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
@@ -114,6 +114,23 @@ impl Category {
 }
 
 impl Prefs {
+    fn sync_phrase_display(&mut self, xml: &str) {
+        // Only import a switch when rekordbox changed it since the last read.
+        for (i, (name, local)) in [("showPhrase", &mut self.settings.phrase_enlarged), ("showPhraseFull", &mut self.settings.phrase_overview)].into_iter().enumerate() {
+            let Some((_, rest)) = xml.split_once(&format!("name=\"{name}\"")) else { continue };
+            let Some((tag, _)) = rest.split_once('>') else { continue };
+            let value = match tag.split_once("val=\"").and_then(|(_, v)| v.split_once('"')) {
+                Some(("0", _)) => false,
+                Some(("1", _)) => true,
+                _ => continue,
+            };
+            if self.imported_phrases[i] != Some(value) {
+                *local = value;
+                self.imported_phrases[i] = Some(value);
+            }
+        }
+    }
+
     pub fn wave_color(&self) -> waveform::WaveColor {
         if self.blue_wave {
             waveform::WaveColor::Blue
@@ -253,6 +270,9 @@ pub struct Prefs {
     pub perf_hide_mixer: bool,
     #[serde(default)]
     pub perf_hide_rec: bool,
+    /// Whether Export's recording controls are shown in the top bar.
+    #[serde(default)]
+    pub export_show_rec: bool,
     /// The SAMPLER panel is shown (rekordbox's Show/Hide Sampler panel; hidden at first).
     #[serde(default)]
     pub perf_show_sampler: bool,
@@ -334,6 +354,7 @@ pub struct Prefs {
     /// rekordbox's browse layout as last taken, so it is taken again only when rekordbox's
     /// changed and changes made here stand otherwise.
     pub rekordbox_browse: Option<String>,
+    imported_phrases: [Option<bool>; 2],
 }
 
 /// What the Preferences window sets, grouped as rekordbox groups it.
@@ -342,6 +363,7 @@ pub struct Prefs {
 pub struct Settings {
     // View › Display Type
     pub tooltips: bool,
+    pub export_keys: deck::keys::Bindings,
     /// The track list's text size and whether it is bold.
     pub list_font: f32,
     pub list_bold: bool,
@@ -356,6 +378,7 @@ pub struct Settings {
     pub tree_counts: bool,
     // Audio
     pub output_device: Option<String>,
+    pub record_source: u8,
     /// Buffer size in frames (0: the device's default).
     pub buffer: u32,
     /// Output pair of the master (0 = channels 1–2) and of the headphones (None: no phones).
@@ -403,6 +426,7 @@ pub struct Settings {
     pub cdj_wave_color: u8,
     pub cdj_wave_left: bool,
     pub cdj_divisions_phrase: bool,
+    pub device_template: Option<rekordcraft_core::device_settings::DeviceSettings>,
     #[serde(default)]
     pub jog_image_source: Option<PathBuf>,
     // DJ System › Device
@@ -424,6 +448,8 @@ pub struct Settings {
     pub auto_cue_level: Option<u8>,
     // Advanced
     pub rekordbox_xml: Option<PathBuf>,
+    /// A custom folder for new recordings, or the default Music folder.
+    pub recordings_folder: Option<PathBuf>,
     pub color_names: Vec<String>,
     pub tag_list_remove_on_load: bool,
     pub tag_list_clear_on_exit: bool,
@@ -446,6 +472,7 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             tooltips: true,
+            export_keys: Default::default(),
             list_font: 14.5,
             list_bold: false,
             line_spacing: 0.0,
@@ -455,6 +482,7 @@ impl Default for Settings {
             all_tracks_in_playlists: true,
             tree_counts: true,
             output_device: None,
+            record_source: 0,
             buffer: 0,
             main_pair: 0,
             head_pair: None,
@@ -482,6 +510,7 @@ impl Default for Settings {
             cdj_wave_color: 1,
             cdj_wave_left: false,
             cdj_divisions_phrase: true,
+            device_template: None,
             jog_image_source: None,
             remove_playlist_tracks: true,
             auto_import_history: false,
@@ -491,6 +520,7 @@ impl Default for Settings {
             auto_cue: None,
             auto_cue_level: None,
             rekordbox_xml: None,
+            recordings_folder: None,
             color_names: ["Pink", "Red", "Orange", "Yellow", "Green", "Aqua", "Blue", "Purple"].iter().map(|s| s.to_string()).collect(),
             tag_list_remove_on_load: false,
             tag_list_clear_on_exit: false,
@@ -506,6 +536,10 @@ impl Default for Settings {
 }
 
 impl Settings {
+    pub fn recordings_dir(&self) -> PathBuf {
+        self.recordings_folder.clone().unwrap_or_else(audio::recordings_dir)
+    }
+
     /// Where Auto Relocate looks: the ticked standard folders, then the specified ones.
     pub fn relocate_search_folders(&self) -> Vec<PathBuf> {
         // The system's own Music, Movies (Videos on Windows) and Desktop folders.
@@ -639,6 +673,7 @@ impl Default for Prefs {
             perf_hide_fx: false,
             perf_hide_mixer: false,
             perf_hide_rec: false,
+            export_show_rec: false,
             perf_show_sampler: false,
             perf_show_mpl: false,
             perf_hide_sync_rate: false,
@@ -667,6 +702,7 @@ impl Default for Prefs {
             layout_gen: 0,
             sidebar_width: None,
             rekordbox_browse: None,
+            imported_phrases: [None; 2],
             sidebar_section: sidebar::Section::Playlists,
         }
     }
@@ -740,6 +776,7 @@ pub struct DeviceCache {
     pub history: Vec<(String, Vec<PathBuf>)>,
     /// The node of the drive's tree being browsed.
     pub node: DevNode,
+    pub search: String,
     /// The column the list is sorted by and whether ascending; `None` keeps the drive's order.
     pub sort: Option<(browser::Col, bool)>,
     /// The row a controller's browse knob is on (its device path), and a row to scroll to.
@@ -770,6 +807,7 @@ pub struct SubBrowser {
     view: View,
     selection: BTreeSet<u32>,
     anchor: Option<u32>,
+    range_end: Option<(u32, u32)>,
     search: String,
     sort: (browser::Col, bool),
     section: sidebar::Section,
@@ -783,6 +821,7 @@ impl Default for SubBrowser {
             view: View::Collection,
             selection: BTreeSet::new(),
             anchor: None,
+            range_end: None,
             search: String::new(),
             sort: (browser::Col::Index, true),
             section: sidebar::Section::Playlists,
@@ -801,11 +840,13 @@ pub struct App {
     view: View,
     selection: BTreeSet<u32>,
     anchor: Option<u32>,
+    range_end: Option<(u32, u32)>,
     search: String,
     sort: (browser::Col, bool),
     jobs: Jobs,
     devices: Vec<PathBuf>,
     target_device: Option<PathBuf>,
+    last_browsed_device: Option<PathBuf>,
     /// What is on each connected drive, loaded when first shown.
     devices_cache: HashMap<PathBuf, DeviceCache>,
     /// Apple Music: Music's library, read when the section first opens.
@@ -1023,10 +1064,12 @@ impl App {
             view: View::Collection,
             selection: BTreeSet::new(),
             anchor: None,
+            range_end: None,
             search: String::new(),
             sort: (browser::Col::Index, true),
             jobs: Jobs::new(cc.egui_ctx.clone()),
             target_device: devices.first().cloned(),
+            last_browsed_device: None,
             devices,
             devices_cache: HashMap::new(),
             am: applemusic::AmState::default(),
@@ -1173,6 +1216,11 @@ impl App {
     fn apply_rekordbox_browse(&mut self) {
         if !self.prefs.settings.rekordbox_browse {
             return;
+        }
+        if let Some(dir) = rekordcraft_core::rbbrowse::settings_dir() {
+            if let Ok(xml) = std::fs::read_to_string(dir.join("rekordbox3.settings")) {
+                self.prefs.sync_phrase_display(&xml);
+            }
         }
         let Some(l) = rekordcraft_core::rbbrowse::read() else { return };
         let key = format!("{l:?}");
@@ -1431,6 +1479,7 @@ impl App {
     fn export(&mut self, mut req: ExportRequest) {
         req.camelot_keys = self.prefs.camelot;
         let st = &self.prefs.settings;
+        req.device_template.clone_from(&st.device_template);
         req.player_settings = Some(rekordcraft_core::export::PlayerSettings {
             waveform_color: st.cdj_wave_color,
             waveform_left: st.cdj_wave_left,
@@ -1593,6 +1642,7 @@ impl App {
         std::mem::swap(&mut self.view, &mut self.sub.view);
         std::mem::swap(&mut self.selection, &mut self.sub.selection);
         std::mem::swap(&mut self.anchor, &mut self.sub.anchor);
+        std::mem::swap(&mut self.range_end, &mut self.sub.range_end);
         std::mem::swap(&mut self.search, &mut self.sub.search);
         std::mem::swap(&mut self.sort, &mut self.sub.sort);
         std::mem::swap(&mut self.prefs.column_view, &mut self.sub.column_view);
@@ -1661,8 +1711,12 @@ impl App {
 
     fn set_view(&mut self, v: View) {
         if self.view != v {
+            if let View::Device(root) = &self.view {
+                self.last_browsed_device = Some(root.clone());
+            }
             self.selection.clear();
             self.anchor = None;
+            self.range_end = None;
             self.device_selection.clear();
             self.am.selection.clear();
             self.am.anchor = None;
@@ -1712,6 +1766,10 @@ impl App {
                 self.perf_panel_icons(ui);
             } else {
                 self.layout_menu(ui);
+                if ui.selectable_label(self.prefs.export_show_rec, egui::RichText::new("REC").font(theme::bold(10.5))).on_hover_text("Show/Hide Rec panel").clicked() {
+                    self.prefs.export_show_rec = !self.prefs.export_show_rec;
+                    self.save_prefs();
+                }
             }
             ui.add_space(14.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1731,9 +1789,15 @@ impl App {
                 }
                 cpu_graph(ui, audio::cpu_load());
                 ui.add_space(10.0);
-                self.level_meter(ui);
-                ui.add_space(6.0);
-                self.master_knob(ui);
+                if !self.performance() && self.prefs.export_show_rec {
+                    let width = if self.ctl.manager.as_ref().is_some_and(|m| m.any_open()) { 320.0 } else { 220.0 };
+                    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 20.0), egui::Sense::hover());
+                    self.recording_controls(ui, rect, 1.0);
+                } else {
+                    self.level_meter(ui);
+                    ui.add_space(6.0);
+                    self.master_knob(ui);
+                }
                 ui.add_space(10.0);
                 self.pc_master_out_icon(ui);
                 ui.add_space(10.0);
@@ -1981,11 +2045,7 @@ impl App {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if !matches!(self.view, View::Device(_) | View::AppleMusic(_)) {
                     let rows = self.visible_track_rows();
-                    let (secs, bytes) = rows
-                        .iter()
-                        .fold((0.0f32, 0u64), |(s, b), t| (s + t.duration_s, b + t.file_size));
-                    let s = secs.round() as u64;
-                    let text = format!("{} tracks, {} hours {} minutes, {:.1} MB", rows.len(), s / 3600, (s % 3600) / 60, bytes as f64 / 1_000_000.0);
+                    let text = footer_totals(&rows, &self.selection);
                     ui.label(egui::RichText::new(text).size(11.0).color(theme::DIM));
                 }
                 ui.add_space(16.0);
@@ -2352,9 +2412,68 @@ fn m3u_paths(text: &str, dir: &std::path::Path) -> Vec<PathBuf> {
         .collect()
 }
 
+fn footer_totals(rows: &[&Track], selection: &BTreeSet<u32>) -> String {
+    let selected = rows.iter().any(|t| selection.contains(&t.id));
+    let (count, secs, bytes) = rows.iter()
+        .filter(|t| !selected || selection.contains(&t.id))
+        .fold((0, 0.0f32, 0u64), |(n, s, b), t| (n + 1, s + t.duration_s, b + t.file_size));
+    let s = secs.round() as u64;
+    let prefix = if selected { "Выбрано " } else { "" };
+    let unit = match (count % 100, count % 10) {
+        (11..=14, _) => "дорожек",
+        (_, 1) => "дорожка",
+        (_, 2..=4) => "дорожки",
+        _ => "дорожек",
+    };
+    let size = format!("{:.1}", bytes as f64 / 1_048_576.0).replace('.', ",");
+    format!("{prefix}{count} {unit}, {} ч {} мин, {size} МБ", s / 3600, (s % 3600) / 60)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn footer_totals_for_visible_selection() {
+        let a = Track { id: 1, duration_s: 3660.0, file_size: 1_048_576, ..Default::default() };
+        let b = Track { id: 2, duration_s: 120.0, file_size: 2 * 1_048_576, ..Default::default() };
+        let rows = [&a, &b];
+        assert_eq!(footer_totals(&rows, &BTreeSet::from([1, 3])), "Выбрано 1 дорожка, 1 ч 1 мин, 1,0 МБ");
+        assert_eq!(footer_totals(&rows, &BTreeSet::from([3])), "2 дорожки, 1 ч 3 мин, 3,0 МБ");
+        assert_eq!(footer_totals(&rows, &BTreeSet::new()), "2 дорожки, 1 ч 3 мин, 3,0 МБ");
+    }
+
+    #[test]
+    fn export_rec_toggle_shows_recording_controls_without_starting_recording() {
+        let mut app = App::test_app();
+        app.prefs.mode = perform::Mode::Export;
+        let perf_hidden = app.prefs.perf_hide_rec;
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let frame = |app: &mut App, events| {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 100.0))), events, ..Default::default() };
+            let mut output = ctx.run_ui(input, |ui| app.top_bar(ui));
+            output.textures_delta.clear();
+            output
+        };
+        let text_center = |output: &egui::FullOutput, text: &str| output.shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == text => Some(t.pos + t.galley.size() / 2.0),
+            _ => None,
+        });
+        let initial = frame(&mut app, vec![]);
+        let pos = text_center(&initial, "REC").expect("export REC toggle");
+        assert!(text_center(&initial, "00:00:00").is_none());
+        let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        frame(&mut app, vec![egui::Event::PointerMoved(pos), button(true)]);
+        let shown = frame(&mut app, vec![button(false)]);
+        assert!(text_center(&shown, "00:00:00").is_some());
+        assert!(text_center(&shown, "03:00:00").is_some());
+        frame(&mut app, vec![button(true)]);
+        let hidden = frame(&mut app, vec![button(false)]);
+        assert!(text_center(&hidden, "00:00:00").is_none());
+        assert!(app.perf.recorder.is_none());
+        assert_eq!(app.prefs.perf_hide_rec, perf_hidden);
+    }
 
     #[test]
     fn m3u_paths_resolve_parent_components_in_playlist_order() {
@@ -2392,4 +2511,17 @@ mod waveform_cache_tests {
             assert!([0, 1, 2].iter().all(|loaded| cache.contains_key(loaded)));
         }
     }
+}
+
+#[test]
+fn parity_phrase_display_matches_export_preferences() {
+    let mut prefs = Prefs::default();
+    let xml = r#"<SETTINGS><VALUE name="showPhrase" val="0"/><VALUE name="showPhraseFull" val="0"/></SETTINGS>"#;
+    prefs.sync_phrase_display(xml);
+    assert!(!prefs.settings.phrase_enlarged && !prefs.settings.phrase_overview);
+    prefs.settings.phrase_overview = true;
+    prefs.sync_phrase_display(xml);
+    assert!(prefs.settings.phrase_overview, "preserve a later local edit");
+    prefs.sync_phrase_display(r#"<SETTINGS><VALUE name="showPhrase" val="1"/><VALUE name="showPhraseFull" val="0"/></SETTINGS>"#);
+    assert!(prefs.settings.phrase_enlarged && prefs.settings.phrase_overview);
 }

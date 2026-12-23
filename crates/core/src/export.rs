@@ -147,6 +147,8 @@ pub struct ExportRequest {
     /// The players' display settings to put on the drive (Preferences › DJ System); None
     /// leaves the drive's setting files as they are.
     pub player_settings: Option<PlayerSettings>,
+    /// DJ System defaults for new media only.
+    pub device_template: Option<crate::device_settings::DeviceSettings>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -330,7 +332,7 @@ fn export_into(
     // A settings file another program wrote in a shape we do not know is left alone; the
     // export itself goes on.
     let mut settings_warning = None;
-    manifest.settings = match crate::device_settings::DeviceSettings::load(device_root, req.player_settings.as_ref()) {
+    manifest.settings = match crate::device_settings::DeviceSettings::load_with_template(device_root, req.player_settings.as_ref(), req.device_template.as_ref()) {
         Ok(s) => Some(s),
         Err(e) => {
             settings_warning = Some(format!("Device settings left as they are: {e:#}"));

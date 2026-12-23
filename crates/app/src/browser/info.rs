@@ -177,9 +177,8 @@ impl App {
         });
         ui.add_space(10.0);
         let date = NaiveDate::parse_from_str(&t.date_created, "%Y-%m-%d").map(|d| d.format("%d.%m.%Y").to_string()).unwrap_or_else(|_| t.date_created.clone());
-        let secs = t.duration_s.round() as u32;
         let rows = [
-            ("Размер", format!("{:02}:{:02}", secs / 60, secs % 60)),
+            ("Размер", Col::Time.text(t, self)),
             ("Тип файла", format!("{} файл", rekordcraft_core::library::extension(&t.path).to_uppercase())),
             ("Размер", format!("{:.1} МБ", t.file_size as f64 / 1_048_576.0).replace('.', ",")),
             ("Дата создания", date),
@@ -373,4 +372,15 @@ fn pending_info_edits_apply_only_to_their_track_and_fields() {
     let t = app.lib.track(id).unwrap();
     assert_eq!((t.track_number, t.disc_number, t.title.as_str()), (17, 2, "New"));
     assert_eq!(app.lib.track(other).unwrap().track_number, 0);
+}
+
+#[test]
+fn audit_brief_duration_matches_track_list() {
+    let mut app = App::test_app();
+    let id = app.lib.add_track(Track { duration_s: 197.9, ..Default::default() });
+    let expected = Col::Time.text(app.lib.track(id).unwrap(), &app);
+    let ctx = egui::Context::default();
+    let mut frame = ctx.run_ui(Default::default(), |ui| app.info_brief(ui, id));
+    frame.textures_delta.clear();
+    assert!(frame.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == expected)));
 }

@@ -744,7 +744,7 @@ mod deck_drop_tests {
         // controllers, which would open real devices).
         let frame = |app: &mut App, events: Vec<Event>| {
             let input = egui::RawInput { screen_rect: Some(Rect::from_min_max(pos2(0.0, 0.0), pos2(1800.0, 1100.0))), events, ..Default::default() };
-            let _ = ctx.run_ui(input, |ui| {
+            let mut output = ctx.run_ui(input, |ui| {
                 let h = app.perf_height(ui.available_width());
                 egui::Panel::top("perf").resizable(false).exact_size(h).show(ui, |ui| app.perf_panel(ui));
                 egui::CentralPanel::default().show(ui, |ui| match app.view.clone() {
@@ -752,6 +752,7 @@ mod deck_drop_tests {
                     _ => app.browser(ui),
                 });
             });
+            output.textures_delta.clear();
             crate::dragging_loadable(&ctx)
         };
         let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Default::default() };

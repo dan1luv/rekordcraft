@@ -50,6 +50,7 @@ impl App {
                 has_db: pdb.exists() && !ours,
                 settings_editor: None,
                 node: DevNode::All,
+                search: String::new(),
                 sort: None,
                 cursor: None,
                 scroll: None,
@@ -103,21 +104,36 @@ impl App {
         let mut eject = false;
         let mut refresh = false;
         let mut actions: Vec<DevAction> = Vec::new();
-        let selection = self.device_selection.clone();
-
         // Library ids of the device's tracks (by their source file), to load and drag them.
         let lib_ids: std::collections::HashMap<PathBuf, u32> = self.lib.tracks.iter().map(|t| (t.path.clone(), t.id)).collect();
         let cols: Vec<Col> = self.prefs.columns.clone();
-        let dev = self.device_cache(&root);
+        let (mut bar, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 26.0), Sense::hover());
+        let search_width = (bar.width() * 0.25).clamp(110.0, 212.0);
+        let mut field = ui.new_child(egui::UiBuilder::new().id_salt(("usb-search", &root))
+            .max_rect(bar.with_min_x(bar.right() - search_width)));
+        bar.max.x -= search_width;
+        // Keep the collection query independent from the search on each drive.
+        let mut query = std::mem::take(&mut self.device_cache(&root).search);
+        let prior = query.clone();
+        std::mem::swap(&mut self.search, &mut query);
+        self.search_box(&mut field, search_width);
+        std::mem::swap(&mut self.search, &mut query);
+        if prior != query {
+            self.device_selection.clear();
+            self.device_cache(&root).scroll = Some(0);
+        }
+        self.device_cache(&root).search = query;
+        let selection = self.device_selection.clone();
+        let dev = &self.devices_cache[&root];
         let node = dev.node;
-        let rows = Self::device_rows(dev, node);
+        let rows = self.filtered_device_rows(dev);
         let title = Self::device_node_title(dev, node);
 
-        // The list header: drive › node (count), then space, reload and eject on the right.
-        let (bar, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 26.0), Sense::hover());
         ui.painter().rect_filled(bar, 0.0, egui::Color32::from_gray(0x1e));
         let mut bar_ui = ui.new_child(egui::UiBuilder::new().max_rect(bar.shrink2(egui::vec2(8.0, 2.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
-        bar_ui.label(RichText::new(format!("{name}  ›  {title}  ({} tracks)", rows.len())).size(14.5).color(theme::TEXT));
+        let reserve = if bar.width() > 610.0 { 350.0 } else { 145.0 };
+        bar_ui.add_sized([(bar.width() - reserve).max(32.0), 22.0],
+            egui::Label::new(RichText::new(format!("{name}  ›  {title}  ({} tracks)", rows.len())).size(14.5).color(theme::TEXT)).truncate());
         bar_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui.add_enabled(!busy, egui::Button::new("⏏ Eject")).on_hover_text("Unmount the drive so it can be unplugged").clicked() {
                 eject = true;
@@ -125,7 +141,7 @@ impl App {
             if ui.button("↻").on_hover_text("Read the drive again").clicked() {
                 refresh = true;
             }
-            if let Some((total, free)) = dev.space {
+            if let Some((total, free)) = dev.space.filter(|_| bar.width() > 610.0) {
                 let used = total.saturating_sub(free);
                 ui.add(
                     egui::ProgressBar::new(used as f32 / total.max(1) as f32)
@@ -147,6 +163,7 @@ impl App {
             ui.add_space(20.0);
             ui.vertical_centered(|ui| {
                 let hint = match node {
+                    _ if !dev.search.trim().is_empty() => "Нет совпадений",
                     DevNode::History(_) => "None of these tracks are on the drive any more",
                     _ if dev.manifest.tracks.is_empty() => "Nothing exported yet: drag tracks or playlists onto the drive in the Devices tree",
                     _ => "This playlist is empty",
@@ -157,7 +174,7 @@ impl App {
 
         // The same columns as the collection's list, filled from the drive: its database for the
         // texts, its ANLZ files for the waveform and cues, its covers.
-        let rows = Self::sorted(dev, rows);
+        let (positions, rows): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
         let sort = dev.sort;
         // A controller's browse knob moves over the rows.
         self.device_controller_move(&root, &rows);
@@ -232,7 +249,7 @@ impl App {
                                 row.col(|ui| match c {
                                     Col::Index => {
                                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                            ui.label(RichText::new((k + 1).to_string()).color(theme::DIM).size(14.0));
+                                            ui.label(RichText::new((positions[k] + 1).to_string()).color(theme::DIM).size(14.0));
                                         });
                                     }
                                     Col::Color => {
@@ -435,23 +452,47 @@ impl App {
         Some(self.lib.add_drive_track(t, a))
     }
 
-    /// Manifest indices of a node's rows in the order the list shows them.
-    fn sorted(dev: &DeviceCache, mut rows: Vec<usize>) -> Vec<usize> {
+    /// Original row positions and manifest indices in the order the list shows them.
+    // Symbols such as a leading star precede digits in the device title list.
+    fn device_order(col: Col, a: &rekordcraft_core::library::Track, b: &rekordcraft_core::library::Track) -> std::cmp::Ordering {
+        if col == Col::Title {
+            let group = |t: &rekordcraft_core::library::Track| t.display_title().chars().next().is_some_and(char::is_alphanumeric);
+            return group(a).cmp(&group(b)).then_with(|| col.compare(a, b));
+        }
+        col.compare(a, b)
+    }
+
+    fn sorted(dev: &DeviceCache, rows: Vec<usize>) -> Vec<(usize, usize)> {
+        let mut rows: Vec<_> = rows.into_iter().enumerate().collect();
         if let Some((col, asc)) = dev.sort {
             let tracks = &dev.manifest.tracks;
             rows.sort_by(|a, b| {
-                let o = col.compare(&tracks[*a].meta, &tracks[*b].meta);
+                let o = if col == Col::Index {
+                    a.0.cmp(&b.0)
+                } else {
+                    Self::device_order(col, &tracks[a.1].meta, &tracks[b.1].meta)
+                };
                 if asc { o } else { o.reverse() }
             });
         }
         rows
     }
 
+    fn filtered_device_rows(&self, dev: &DeviceCache) -> Vec<(usize, usize)> {
+        let q = dev.search.trim().to_lowercase();
+        let mut rows = Self::sorted(dev, Self::device_rows(dev, dev.node));
+        if !q.is_empty() {
+            rows.retain(|&(_, i)| self.prefs.search_fields.matches(self, &dev.manifest.tracks[i].meta, &q));
+        }
+        rows
+    }
+
     /// The rows of the drive's list as shown.
     fn device_list(&mut self, root: &Path) -> Vec<usize> {
-        let dev = self.device_cache(root);
-        let rows = Self::device_rows(dev, dev.node);
-        Self::sorted(dev, rows)
+        self.device_cache(root);
+        let dev = &self.devices_cache[root];
+        let rows = self.filtered_device_rows(dev);
+        rows.into_iter().map(|(_, index)| index).collect()
     }
 
     /// Move the controller's browse cursor over the drive's list by the knob's pending steps:
@@ -540,4 +581,94 @@ impl App {
         self.status = format!("Imported {n} history list(s) from {name}");
         self.save();
     }
+}
+
+#[test]
+fn audit_usb_search_limits_visible_tracks() {
+    let mut app = App::test_app();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    app.set_view(View::Device(root.into()));
+    for title in ["First", "Second"] {
+        app.device_cache(root).manifest.tracks.push(rekordcraft_core::export::DeviceTrack {
+            source: PathBuf::new(), device_path: title.into(),
+            meta: rekordcraft_core::library::Track { title: title.into(), ..Default::default() },
+            bpm: 0.0, analyze_path: String::new(), artwork: None, from_rekordbox: false,
+        });
+    }
+    app.focus_search = true;
+    let ctx = egui::Context::default();
+    for events in [vec![], vec![egui::Event::Text("seCo".into())], vec![]] {
+        let input = egui::RawInput { events, ..Default::default() };
+        ctx.run_ui(input, |ui| app.device_view(ui, root.into())).textures_delta.clear();
+    }
+    assert_eq!(app.device_list(root), vec![1]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn usb_order_index_descending_reverses_node_order() {
+        let mut dev = DeviceCache {
+            settings_editor: None,
+            root: PathBuf::new(),
+            manifest: Default::default(),
+            space: None,
+            has_db: false,
+            history: vec![],
+            node: DevNode::Playlist(0),
+            search: String::new(),
+            sort: Some((Col::Index, false)),
+            cursor: None,
+            scroll: None,
+        };
+        dev.manifest.tracks = (0..3).map(|i| rekordcraft_core::export::DeviceTrack {
+            source: PathBuf::new(),
+            device_path: i.to_string(),
+            meta: rekordcraft_core::library::Track { title: format!("Track {i}"), ..Default::default() },
+            bpm: 0.0,
+            analyze_path: String::new(),
+            artwork: None,
+            from_rekordbox: false,
+        }).collect();
+        let rows = vec![2, 0, 1, 0];
+        assert_eq!(App::sorted(&dev, rows.clone()), vec![(3, 0), (2, 1), (1, 0), (0, 2)]);
+        dev.sort = Some((Col::Title, true));
+        assert_eq!(App::sorted(&dev, rows.clone()), vec![(1, 0), (3, 0), (2, 1), (0, 2)]);
+        dev.sort = Some((Col::Index, true));
+        assert_eq!(App::sorted(&dev, rows), vec![(0, 2), (1, 0), (2, 1), (3, 0)]);
+    }
+}
+
+#[test]
+fn parity_usb_symbols_sort_before_digits() {
+        let mut dev = DeviceCache {
+            settings_editor: None,
+            root: PathBuf::new(),
+            manifest: Default::default(),
+            space: None,
+            has_db: false,
+            history: vec![],
+            node: DevNode::Playlist(0),
+            search: String::new(),
+            sort: Some((Col::Index, false)),
+            cursor: None,
+            scroll: None,
+        };
+        dev.manifest.tracks = (0..3).map(|i| rekordcraft_core::export::DeviceTrack {
+            source: PathBuf::new(),
+            device_path: i.to_string(),
+            meta: rekordcraft_core::library::Track { title: ["9", "★", "a"][i].into(), ..Default::default() },
+            bpm: 0.0,
+            analyze_path: String::new(),
+            artwork: None,
+            from_rekordbox: false,
+        }).collect();
+
+        dev.sort = Some((Col::Title, true));
+        assert_eq!(App::sorted(&dev, vec![0, 1, 2]), vec![(1, 1), (0, 0), (2, 2)]);
+        dev.sort = Some((Col::Title, false));
+        assert_eq!(App::sorted(&dev, vec![0, 1, 2]), vec![(2, 2), (0, 0), (1, 1)]);
 }

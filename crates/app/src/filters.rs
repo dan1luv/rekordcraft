@@ -27,9 +27,9 @@ pub struct CategoryFilter {
 
 impl CategoryFilter {
     pub fn keeps(&self, t: &Track) -> bool {
-        self.genre.as_ref().is_none_or(|g| t.genre == *g)
-            && self.artist.as_ref().is_none_or(|a| t.artist == *a)
-            && self.album.as_ref().is_none_or(|a| t.album == *a)
+        self.genre.as_ref().is_none_or(|g| same_category(&t.genre, g))
+            && self.artist.as_ref().is_none_or(|a| same_category(&t.artist, a))
+            && self.album.as_ref().is_none_or(|a| same_category(&t.album, a))
     }
 }
 
@@ -217,9 +217,74 @@ fn vsep(ui: &egui::Ui, x: f32, top: f32, bottom: f32) {
 
 /// Distinct non-empty values, sorted case-insensitively.
 fn values<'a>(it: impl Iterator<Item = &'a str>) -> Vec<String> {
-    let mut v: Vec<String> = it.filter(|s| !s.trim().is_empty()).map(str::to_string).collect::<BTreeSet<_>>().into_iter().collect();
-    v.sort_by_key(|s| s.to_lowercase());
-    v
+    // A missing value is a selectable category. Preserve the first spelling for display.
+    let mut names = std::collections::BTreeMap::new();
+    for name in it {
+        names.entry(name.to_lowercase()).or_insert(name);
+    }
+    names.into_values().map(str::to_owned).collect()
+}
+
+fn same_category(a: &str, b: &str) -> bool {
+    a.eq_ignore_ascii_case(b) || (!a.is_ascii() && a.to_lowercase() == b.to_lowercase())
+}
+
+#[test]
+fn category_filter_counts_blank_artist_in_selected_genre() {
+    let _guard = crate::audio::ENGINE_TEST.lock().unwrap();
+    let mut app = App::test_app();
+    app.lib.tracks.push(Track { id: 1, genre: "House".into(), ..Default::default() });
+    app.lib.tracks.push(Track { id: 2, genre: "Techno".into(), artist: "Artist".into(), ..Default::default() });
+    app.category.genre = Some("House".into());
+    let ctx = egui::Context::default();
+    let screen = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 300.0));
+    let mut frame = |events| {
+        let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| app.category_panel(ui, &[1, 2]));
+        output.textures_delta.clear();
+        output
+    };
+    let output = frame(vec![]);
+    let all = output.shapes.iter().find_map(|s| match &s.shape {
+        egui::Shape::Text(t) if t.galley.text() == "All(1 artist)" => Some(t.pos),
+        _ => None,
+    }).expect("the blank artist should count as a category value");
+    let pos = all + egui::vec2(5.0, ROW_H + 6.0);
+    let click = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    frame(vec![egui::Event::PointerMoved(pos), click(true)]);
+    frame(vec![click(false)]);
+    assert_eq!(app.category.artist.as_deref(), Some(""));
+    assert!(app.category.keeps(app.lib.track(1).unwrap()));
+    assert!(!app.category.keeps(app.lib.track(2).unwrap()));
+}
+
+#[test]
+fn track_filter_lists_zero_bpm_and_selects_it() {
+    let _guard = crate::audio::ENGINE_TEST.lock().unwrap();
+    let mut app = App::test_app();
+    app.lib.tracks.push(Track { id: 1, bpm: 0.0, ..Default::default() });
+    app.lib.tracks.push(Track { id: 2, bpm: 120.0, ..Default::default() });
+    app.lib.tracks.push(Track { id: 3, bpm: 0.0, ..Default::default() });
+    let ctx = egui::Context::default();
+    let screen = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 300.0));
+    let mut frame = |events| {
+        let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| app.track_filter_panel(ui, &[1, 2, 3]));
+        output.textures_delta.clear();
+        output
+    };
+    let output = frame(vec![]);
+    let zero_rows: Vec<_> = output.shapes.iter().filter_map(|s| match &s.shape {
+        egui::Shape::Text(t) if t.galley.text() == "0" => Some(t.pos),
+        _ => None,
+    }).collect();
+    assert_eq!(zero_rows.len(), 1, "zero BPM should appear once in the list");
+    let pos = zero_rows[0] + egui::vec2(5.0, 6.0);
+    let click = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    frame(vec![egui::Event::PointerMoved(pos), click(true)]);
+    frame(vec![click(false)]);
+    assert_eq!(app.filter.bpm, Some(0));
+    assert!(app.filter.keeps(app.lib.track(1).unwrap(), None));
+    assert!(!app.filter.keeps(app.lib.track(2).unwrap(), None));
+    assert!(app.filter.keeps(app.lib.track(3).unwrap(), None));
 }
 
 impl App {
@@ -231,9 +296,9 @@ impl App {
         let tracks: Vec<&Track> = view_ids.iter().filter_map(|id| self.lib.track(*id)).collect();
         let f = &self.category;
         let genres = values(tracks.iter().map(|t| t.genre.as_str()));
-        let in_genre: Vec<&&Track> = tracks.iter().filter(|t| f.genre.as_ref().is_none_or(|g| t.genre == *g)).collect();
+        let in_genre: Vec<&&Track> = tracks.iter().filter(|t| f.genre.as_ref().is_none_or(|g| same_category(&t.genre, g))).collect();
         let artists = values(in_genre.iter().map(|t| t.artist.as_str()));
-        let albums = values(in_genre.iter().filter(|t| f.artist.as_ref().is_none_or(|a| t.artist == *a)).map(|t| t.album.as_str()));
+        let albums = values(in_genre.iter().filter(|t| f.artist.as_ref().is_none_or(|a| same_category(&t.artist, a))).map(|t| t.album.as_str()));
         let cols: [(&str, &str, &Vec<String>, &Option<String>); 3] =
             [("Жанр", "genres", &genres, &f.genre), ("Исполнитель", "artists", &artists, &f.artist), ("Альбом", "albums", &albums, &f.album)];
         let w = rect.width() / 3.0;
@@ -245,7 +310,7 @@ impl App {
             let noun = if vals.len() == 1 { plural.trim_end_matches('s') } else { plural };
             let all = format!("All({} {noun})", vals.len());
             let mut items: Vec<(Item, bool)> = vec![(Item::Text(&all), sel.is_none())];
-            items.extend(vals.iter().map(|v| (Item::Text(v), sel.as_deref() == Some(v.as_str()))));
+            items.extend(vals.iter().map(|v| (Item::Text(v), sel.as_deref().is_some_and(|s| same_category(s, v)))));
             let body = Rect::from_min_max(egui::pos2(x0, hr.bottom() + 3.0), egui::pos2(x0 + w - 1.0, rect.bottom()));
             if let Some(i) = list(ui, ui.scope_id().with(("cat-list", k)), body, &items, false) {
                 pick = Some((k, if i == 0 { None } else { Some(vals[i - 1].clone()) }));
@@ -281,7 +346,7 @@ impl App {
         let bpms: Vec<u32> = view_ids
             .iter()
             .filter_map(|id| self.lib.track(*id))
-            .filter(|t| t.bpm > 0.0)
+            .filter(|t| t.bpm >= 0.0)
             .map(|t| t.bpm.floor() as u32)
             .collect::<BTreeSet<_>>()
             .into_iter()
@@ -425,4 +490,17 @@ impl App {
             }
         });
     }
+}
+
+#[test]
+fn parity_category_values_group_case_and_keep_empty() {
+    use crate::filters::CategoryFilter;
+    let names = values(["Dance", "dance", "", "", "Звук", "ЗВУК"].into_iter());
+    assert_eq!(names.len(), 3);
+    assert_eq!(names[0], "");
+    let f = CategoryFilter { genre: Some("dance".into()), artist: Some("Звук".into()), album: Some(String::new()) };
+    let mut t = Track { genre: "DANCE".into(), artist: "ЗВУК".into(), ..Default::default() };
+    assert!(f.keeps(&t));
+    t.album = "other".into();
+    assert!(!f.keeps(&t));
 }
