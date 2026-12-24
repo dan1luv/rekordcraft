@@ -49,10 +49,12 @@ fn recordings_preferences_display_and_reset_the_output_folder() {
     assert_eq!(restored.recordings_dir(), folder);
     let old: crate::Settings = serde_json::from_value(serde_json::json!({})).unwrap();
     assert_eq!(old.recordings_dir(), audio::recordings_dir());
+    app.prefs.settings.recording.threshold_db = -60;
     app.reset_page();
     let saved = serde_json::to_value(&app.prefs.settings).unwrap();
     assert!(saved["recordings_folder"].is_null());
     assert_eq!(app.prefs.settings.recordings_dir(), audio::recordings_dir());
+    assert!(app.prefs.settings.recording == Default::default());
     assert!(!app.prefs.settings.write_tags, "resetting recordings must not affect other pages");
     assert!(contains(&frame(&mut app), &audio::recordings_dir().to_string_lossy()));
 }
@@ -115,6 +117,37 @@ fn radio<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, mine: T, label: 
         }
     });
     changed
+}
+
+/// rekordbox's Recordings settings (manual p. 236, 240).
+fn recording_options(ui: &mut egui::Ui, r: &mut crate::recordings::RecordingSettings) {
+    let slider = |ui: &mut egui::Ui, v: egui::Slider| {
+        ui.horizontal(|ui| {
+            ui.add_space(30.0);
+            ui.spacing_mut().slider_width = (ui.available_width() - 110.0).max(60.0);
+            ui.add(v);
+        });
+    };
+    sub(ui, "Silence Level Threshold");
+    slider(ui, egui::Slider::new(&mut r.threshold_db, -78..=-18).suffix(" dB"));
+    sub(ui, "Recording starts when:");
+    radio(ui, &mut r.start_on_sound, false, "Pressing the REC button.");
+    radio(ui, &mut r.start_on_sound, true, "Detecting audio input.");
+    sub(ui, "Recording ends when:");
+    radio(ui, &mut r.stop_on_silence, false, "Pressing the REC button.");
+    radio(ui, &mut r.stop_on_silence, true, "Detecting 20 sec. of silence.");
+    sub(ui, "Recorded files");
+    check(ui, &mut r.separate, "Automatically separate files when silence continues.");
+    ui.add_enabled_ui(r.separate, |ui| {
+        ui.horizontal(|ui| {
+            ui.add_space(50.0);
+            ui.label("When silence continues for:");
+        });
+        slider(ui, egui::Slider::new(&mut r.separate_s, 1..=10).suffix(" sec."));
+    });
+    check(ui, &mut r.optimize, "Automatically optimize audio level of a recorded file.");
+    check(ui, &mut r.import, "Automatically import a recorded file.");
+    check(ui, &mut r.tag_window, "Automatically display tag information window of a recorded file.");
 }
 
 fn check(ui: &mut egui::Ui, on: &mut bool, label: &str) -> bool {
@@ -1032,6 +1065,7 @@ impl App {
                             }
                         }
                     });
+                    recording_options(ui, &mut s.recording);
                 });
             }
             _ => {
@@ -1131,7 +1165,7 @@ impl App {
             }
             (5, _) => s.export_keys = Default::default(),
             (7, _) => s.stems = crate::StemsSettings { enabled: s.stems.enabled, program: s.stems.program.take(), ..d.stems },
-            (6, 2) => s.recordings_folder = None,
+            (6, 2) => (s.recordings_folder, s.recording) = (None, Default::default()),
             (6, _) => {
                 s.color_names = d.color_names;
                 s.tag_list_remove_on_load = false;

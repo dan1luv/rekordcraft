@@ -212,7 +212,7 @@ impl DeviceCheck {
 }
 
 /// Characters FAT32/exFAT do not allow in names.
-fn sanitize(s: &str, fallback: &str) -> String {
+pub fn sanitize(s: &str, fallback: &str) -> String {
     let cleaned: String = s
         .chars()
         .map(|c| if "\\/:*?\"<>|".contains(c) || c.is_control() { '_' } else { c })
