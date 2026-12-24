@@ -119,12 +119,13 @@ pub enum Section {
     CloudSync,
     Histories,
     Recordings,
+    Sampler,
 }
 
 impl Section {
     /// The strip, top to bottom, as in rekordbox. Apple Music (Music.app) is macOS only.
     #[cfg(target_os = "macos")]
-    const ALL: [Section; 10] = [
+    const ALL: [Section; 11] = [
         Section::Collection,
         Section::Playlists,
         Section::Related,
@@ -135,9 +136,10 @@ impl Section {
         Section::Devices,
         Section::Histories,
         Section::Recordings,
+        Section::Sampler,
     ];
     #[cfg(not(target_os = "macos"))]
-    const ALL: [Section; 9] = [
+    const ALL: [Section; 10] = [
         Section::Collection,
         Section::Playlists,
         Section::Related,
@@ -147,6 +149,7 @@ impl Section {
         Section::Devices,
         Section::Histories,
         Section::Recordings,
+        Section::Sampler,
     ];
 
     fn title(self) -> &'static str {
@@ -161,6 +164,7 @@ impl Section {
             Section::Devices => "Устройства",
             Section::Histories => "Histories",
             Section::Recordings => "Recordings",
+            Section::Sampler => "Sampler",
             Section::Streaming | Section::CloudLibrary | Section::CloudSync => "",
         }
     }
@@ -178,6 +182,7 @@ impl Section {
             Section::Devices => "Display Devices",
             Section::Histories => "Display Histories",
             Section::Recordings => "Display Recordings",
+            Section::Sampler => "Display Sampler",
             Section::Streaming | Section::CloudLibrary | Section::CloudSync => "",
         }
     }
@@ -355,6 +360,12 @@ fn draw_section_icon(p: &egui::Painter, c: egui::Pos2, s: Section, col: egui::Co
             p.circle_stroke(c, 6.0, st);
             p.circle_filled(c, 3.0, col);
         }
+        Section::Sampler => {
+            // Four pads.
+            for (x, y) in [(-6.0, -6.0), (0.8, -6.0), (-6.0, 0.8), (0.8, 0.8)] {
+                p.rect_filled(r(x, y, x + 5.2, y + 5.2), 1.0, col);
+            }
+        }
         Section::Suggestion => {
             // An atom, as on the panel's button.
             for angle in [0.0, std::f32::consts::FRAC_PI_3, -std::f32::consts::FRAC_PI_3] {
@@ -489,7 +500,7 @@ impl App {
     /// for dates).
     fn category_values(&self, cat: Category) -> Vec<(String, usize)> {
         let mut m: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
-        for t in &self.lib.tracks {
+        for t in self.lib.collection() {
             *m.entry(cat.value(t)).or_default() += 1;
         }
         let mut v: Vec<(String, usize)> = m.into_iter().collect();
@@ -640,6 +651,12 @@ impl App {
                     Section::Histories => self.histories_section(ui, &mut actions),
                     Section::Explorer => self.explorer_section(ui, &mut actions),
                     Section::Recordings => self.recordings_section(ui, &mut actions),
+                    Section::Sampler => {
+                        let n = self.lib.tracks.iter().filter(|t| t.capture).count();
+                        if tree_row_ex(ui, 0, None, "Capture", Some(n), self.view == View::Captures, Sense::click()).clicked() {
+                            actions.push(Action::Select(View::Captures));
+                        }
+                    }
                     Section::Devices => self.devices_section(ui, &mut actions),
                     Section::AppleMusic => self.apple_music_section(ui, &mut actions),
                     Section::Related => {
@@ -930,7 +947,7 @@ impl App {
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 1.0;
             if self.prefs.settings.all_tracks_in_playlists {
-                let all = tree_row_ex(ui, 0, None, "♪ All Tracks", Some(self.lib.tracks.len()), self.view == View::Collection, Sense::click());
+                let all = tree_row_ex(ui, 0, None, "♪ All Tracks", Some(self.lib.collection().count()), self.view == View::Collection, Sense::click());
                 self.mark_cursor(ui, &all, TreeItem::All);
                 if all.clicked() {
                     actions.push(Action::Select(View::Collection));
@@ -2021,7 +2038,7 @@ mod tests {
             assert!(!Section::ALL.contains(&s), "{s:?} is a stub");
         }
         assert_eq!(Section::ALL.contains(&Section::AppleMusic), cfg!(target_os = "macos"));
-        assert_eq!(Section::ALL.len(), if cfg!(target_os = "macos") { 10 } else { 9 });
+        assert_eq!(Section::ALL.len(), if cfg!(target_os = "macos") { 11 } else { 10 });
     }
 
     #[test]

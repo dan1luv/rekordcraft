@@ -187,7 +187,7 @@ impl App {
     /// Tracks matching the chosen list's conditions, or all of them as Track Suggestion ranks them.
     fn related_tracks(&self, base: &Track, options: &RelatedOptions) -> Vec<u32> {
         let source = options.current_list.then(|| self.view_ids().into_iter().collect::<std::collections::HashSet<_>>());
-        let tracks = self.lib.tracks.iter().filter(|t| t.id != base.id && source.as_ref().is_none_or(|ids| ids.contains(&t.id)));
+        let tracks = self.lib.collection().filter(|t| t.id != base.id && source.as_ref().is_none_or(|ids| ids.contains(&t.id)));
         let semitones = self.related_semitones(options.base, base.id);
         if self.prefs.side != Some(Side::Sampler) {
             let Some(list) = self.prefs.related_lists.get(self.related_index()) else { return Vec::new() };

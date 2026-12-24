@@ -5,6 +5,7 @@
 //! Export mode keeps its own players: switching modes unloads the other mode's decks and
 //! loads this mode's tracks again.
 
+mod capture;
 mod ctl_pads;
 mod groove;
 mod mpl;
@@ -12,6 +13,7 @@ mod padfx;
 mod sampler;
 mod stems;
 
+pub use capture::SamplerSettings;
 pub use groove::{capture_dir, GroovePrefs};
 
 use rekordcraft_control::surface::PadKind;
@@ -194,6 +196,9 @@ pub struct Perf {
     pub mpl: mpl::Mpl,
     pub sampler: sampler::Sampler,
     groove: groove::Groove,
+    capture: capture::Capture,
+    /// What the waveforms' tool column shows: 0 the zoom, 1 CAPTURE, 2 DRUM CAPTURE.
+    wave_page: u8,
     /// The CROSSFADER Curve the engine was last given.
     pub(crate) crossfader_curve: u8,
     /// When the decks were last looked after with the window hidden.
@@ -213,7 +218,7 @@ impl Default for Perf {
             .unwrap_or_else(|_| DEFAULT_KEYS.to_string());
         #[cfg(test)]
         let text = DEFAULT_KEYS.to_string();
-        Perf { decks: (1..=4).map(PerfDeck::new).collect(), focus: 1, keys: parse_keys(&text), held: Vec::new(), recorder: None, mpl: mpl::Mpl::default(), sampler: sampler::Sampler::default(), groove: groove::Groove::default(), crossfader_curve: 0, hidden_tick: None, ctl_seen: false }
+        Perf { decks: (1..=4).map(PerfDeck::new).collect(), focus: 1, keys: parse_keys(&text), held: Vec::new(), recorder: None, mpl: mpl::Mpl::default(), sampler: sampler::Sampler::default(), groove: groove::Groove::default(), capture: Default::default(), wave_page: 0, crossfader_curve: 0, hidden_tick: None, ctl_seen: false }
     }
 }
 
@@ -1155,31 +1160,45 @@ impl App {
         }
     }
 
-    /// Zoom in, reset and zoom out for all enlarged waveforms; the arrows lead to DRUM CAPTURE.
+    /// What the waveforms' tool column shows (`Perf::wave_page`), and how many pages it has.
+    fn wave_page(&self) -> (u8, u8) {
+        let pages = if self.groove_on() { 3 } else { 2 };
+        (self.perf.wave_page % pages, pages)
+    }
+
+    /// Zoom in, reset and zoom out for all enlarged waveforms; the arrows lead to CAPTURE and
+    /// DRUM CAPTURE.
     fn wave_tools(&mut self, ui: &mut egui::Ui, r: Rect, u: f32, order: &[u8]) {
-        let pages = self.groove_on();
+        let (page, pages) = self.wave_page();
         let cx = r.center().x;
         // rekordbox's ^ and v at the ends and < by RST.
         for (y, up) in [(8.0, true), (r.height() / u - 8.0, false)] {
             let c = Pos2::new(cx, r.top() + y * u);
-            let resp = ui.interact(Rect::from_center_size(c, Vec2::splat(14.0 * u)), ui.scope_id().with(("wave-arrow", up)), if pages { Sense::click() } else { Sense::hover() });
+            let resp = ui.interact(Rect::from_center_size(c, Vec2::splat(14.0 * u)), ui.scope_id().with(("wave-arrow", up)), Sense::click());
             let col = if resp.hovered() { Color32::WHITE } else { DIM_TEXT };
             let h = 3.0 * u;
             let d = if up { -1.0 } else { 1.0 };
             ui.painter().line_segment([c + Vec2::new(-h, -d * h * 0.5), c + Vec2::new(0.0, d * h * 0.5)], Stroke::new(1.2, col));
             ui.painter().line_segment([c + Vec2::new(0.0, d * h * 0.5), c + Vec2::new(h, -d * h * 0.5)], Stroke::new(1.2, col));
-            self.perf.groove.page ^= resp.clicked();
-            resp.on_hover_text(if pages { "Zoom / DRUM CAPTURE" } else { "Not ready yet" });
+            if resp.on_hover_text(if pages == 3 { "Zoom / CAPTURE / DRUM CAPTURE" } else { "Zoom / CAPTURE" }).clicked() {
+                self.perf.wave_page = (page + if up { pages - 1 } else { 1 }) % pages;
+            }
         }
         {
             let c = Pos2::new(r.right() - 3.0 * u, r.top() + 52.0 * u);
             let b = Rect::from_center_size(c, Vec2::new(5.5 * u, 12.0 * u));
-            let resp = ui.interact(b, ui.scope_id().with("wave-side"), Sense::hover());
+            let resp = ui.interact(b, ui.scope_id().with("wave-side"), Sense::click());
             ui.painter().rect_filled(b, 1.0, Color32::from_gray(0x2a));
-            chevron(ui.painter(), c, 2.5 * u, false, if resp.hovered() { Color32::WHITE } else { DIM_TEXT });
-            resp.on_hover_text("Not ready yet");
+            chevron(ui.painter(), c, 2.5 * u, page == 1, if resp.hovered() { Color32::WHITE } else { DIM_TEXT });
+            if resp.on_hover_text(if page == 1 { "Zoom" } else { "CAPTURE" }).clicked() {
+                self.perf.wave_page = u8::from(page != 1);
+            }
         }
-        if pages && self.perf.groove.page {
+        if page == 1 {
+            self.capture_button(ui, Pos2::new(cx - 2.0 * u, r.center().y), u);
+            return;
+        }
+        if page == 2 {
             let lane = r.height() / order.len() as f32;
             let decks: Vec<_> = order.iter().enumerate().map(|(k, n)| (*n, Pos2::new(cx, r.top() + lane * (k as f32 + 0.5)))).collect();
             self.capture_tools(ui, &decks, Pos2::new(cx - 2.0 * u, r.center().y), u);
@@ -1220,6 +1239,7 @@ impl App {
         let color = self.prefs.wave_color();
         let count = self.prefs.beat_count;
         let capture = self.capture_range(i);
+        let cut = self.cut_on(i);
         let d = &mut self.perf.decks[i];
         let pos = d.player.scrub_target().unwrap_or_else(|| d.player.position_s());
         let looping = d.player.loop_marks();
@@ -1269,7 +1289,9 @@ impl App {
                     }
                 }
             }
-            if d.pad_mode == PadMode::Slicer {
+            if let Some(cut) = &cut {
+                capture::layer(ui, n, area, cut, false, |t0, t1| Rect::from_min_max(Pos2::new(x_of(t0), area.top()), Pos2::new(x_of(t1), area.bottom())));
+            } else if d.pad_mode == PadMode::Slicer {
                 if let (Some(st), Some(an)) = (d.slicer.start, a.as_deref()) {
                     let per = (d.slicer.beats / 8).max(1);
                     let t = |k: usize| an.beats.get(k).map(|b| f64::from(b.time_ms) / 1000.0);
@@ -1350,6 +1372,7 @@ impl App {
             let a = id.and_then(|id| self.analysis_for(id));
             let cues = id.and_then(|id| self.lib.track(id)).map(|t| t.cues.clone()).unwrap_or_default();
             let capture = self.capture_range(i);
+            let cut = self.cut_on(i);
             let d = &mut self.perf.decks[i];
             let pos = d.player.scrub_target().unwrap_or_else(|| d.player.position_s());
             let speed = d.c().rate_ratio.get();
@@ -1365,6 +1388,10 @@ impl App {
             if let Some((t0, t1)) = capture {
                 let y_of = |t: f64| lane.center().y + (t - pos) as f32 * lane.height() / (d.visible_s * k * speed);
                 groove::capture_band(&ui.painter().with_clip_rect(lane), Rect::from_min_max(Pos2::new(lane.left() + 1.0, y_of(t0)), Pos2::new(lane.right() - 1.0, y_of(t1))));
+            }
+            if let Some(cut) = &cut {
+                let y_of = |t: f64| lane.center().y + (t - pos) as f32 * lane.height() / (d.visible_s * k * speed);
+                capture::layer(ui, n, lane, cut, true, |t0, t1| Rect::from_min_max(Pos2::new(lane.left(), y_of(t0)), Pos2::new(lane.right(), y_of(t1))));
             }
             if let Some(text) = a.as_deref().filter(|_| d.player.is_ready()).and_then(|a| waveform::count_text(count, a, &cues, pos)) {
                 ui.painter().text(at((x0 + x1) / 2.0, count_y), egui::Align2::CENTER_CENTER, text, theme::bold(7.0 * s), Color32::from_rgb(0x2a, 0x7d, 0xff));
@@ -1397,14 +1424,15 @@ impl App {
         let py = r.top() + (y0 + y1) / 2.0 * s;
         ui.painter().line_segment([Pos2::new(r.left(), py), Pos2::new(r.right(), py)], Stroke::new(1.0, Color32::from_gray(0x9a)));
         // The tools.
-        let pages = self.groove_on();
-        let capturing = pages && self.perf.groove.page;
-        if capturing {
+        let (page, pages) = self.wave_page();
+        if page == 1 {
+            self.capture_button(ui, at(97.6, 7.0), 0.8 * s);
+        } else if page == 2 {
             let decks: Vec<_> = lanes.iter().map(|(n, x0, x1)| (*n, at(if four { (x0 + x1) / 2.0 } else if *n == 1 { 70.0 } else { 125.0 }, 7.0))).collect();
             self.capture_tools(ui, &decks, at(97.6, 7.0), s);
         }
         for (x, label, factor) in [(72.5, "+", 0.5f32), (97.6, "RST", 0.0), (122.8, "-", 2.0)] {
-            if capturing {
+            if page != 0 {
                 break;
             }
             let c = at(x, 7.0);
@@ -1436,15 +1464,16 @@ impl App {
         }
         {
             let b = Rect::from_center_size(at(97.6, 18.0), Vec2::new(14.0 * s, 7.0 * s));
-            let resp = ui.interact(b, ui.scope_id().with("vup"), if pages { Sense::click() } else { Sense::hover() });
+            let resp = ui.interact(b, ui.scope_id().with("vup"), Sense::click());
             ui.painter().rect_filled(b, 1.0, Color32::from_gray(0x33));
             let c = b.center();
             let h = 2.2 * s;
             let col = if resp.hovered() { Color32::WHITE } else { theme::TEXT };
             ui.painter().line_segment([c + Vec2::new(-h, h * 0.5), c + Vec2::new(0.0, -h * 0.5)], Stroke::new(1.2, col));
             ui.painter().line_segment([c + Vec2::new(0.0, -h * 0.5), c + Vec2::new(h, h * 0.5)], Stroke::new(1.2, col));
-            self.perf.groove.page ^= resp.clicked();
-            resp.on_hover_text(if pages { "Zoom / DRUM CAPTURE" } else { "Not ready yet" });
+            if resp.on_hover_text(if pages == 3 { "Zoom / CAPTURE / DRUM CAPTURE" } else { "Zoom / CAPTURE" }).clicked() {
+                self.perf.wave_page = (page + 1) % pages;
+            }
         }
         let _ = u;
     }

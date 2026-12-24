@@ -175,6 +175,31 @@ impl App {
         });
     }
 
+    pub(super) fn page_controller_sampler(&mut self, ui: &mut egui::Ui) {
+        let s = &mut self.prefs.settings.sampler;
+        card(ui, "SLOT", |ui| {
+            check(ui, &mut s.slot_lock, "Do not overwrite the loaded Slot");
+            note(ui, "Tracks and captures then go into empty slots only.");
+        });
+        card(ui, "Capture", |ui| {
+            sub(ui, "Location of Files");
+            ui.horizontal(|ui| {
+                ui.add_space(30.0);
+                let folder = s.capture_dir();
+                let path = folder.display().to_string();
+                let w = (ui.available_width() - 90.0).max(0.0);
+                ui.add_sized([w, 22.0], egui::Label::new(RichText::new(&path).monospace().size(11.5)).truncate()).on_hover_text(&path);
+                if ui.button("Browse").clicked() {
+                    if let Some(folder) = rfd::FileDialog::new().set_directory(folder).pick_folder() {
+                        s.folder = Some(folder);
+                    }
+                }
+            });
+            check(ui, &mut s.loop_to_empty, "Capture the loop in an empty slot");
+            note(ui, "During loop playback, by its pad on the controller or a click on the slot.");
+        });
+    }
+
     /// Per frame, whatever the mode: these settings in the engine for the PERFORMANCE decks, its
     /// own values for EXPORT's players.
     pub(crate) fn sync_controller_prefs(&mut self) {
@@ -467,5 +492,21 @@ mod tests {
         assert!(app.prefs.settings.controller == ControllerSettings { auto_gain: false, output_level: 0, ..all });
         // Settings saved before these were there.
         assert!(serde_json::from_str::<crate::Settings>("{}").unwrap().controller == Default::default());
+    }
+
+    #[test]
+    fn the_sampler_page_draws_and_resets() {
+        let _guard = crate::audio::ENGINE_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let mut app = App::test_app();
+        app.prefs.settings.sampler = crate::perform::SamplerSettings { slot_lock: true, folder: Some("captures".into()), loop_to_empty: false };
+        (app.prefs_cat, app.prefs_tab) = (4, 2);
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 500.0));
+        let out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| app.prefs_page(ui));
+        for text in ["Do not overwrite the loaded Slot", "captures", "Capture the loop in an empty slot"] {
+            assert!(out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == text)), "{text}");
+        }
+        app.reset_page();
+        assert!(app.prefs.settings.sampler == Default::default());
     }
 }
