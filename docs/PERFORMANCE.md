@@ -118,6 +118,8 @@ crates/app       egui: режимы Export и Performance
     где был бы трек. Также `beatlooproll_X_activate`, `beatlooproll_activate`, `reverseroll`, `play_stutter`,
     `loop_move`, `beat_distance`;
   - keylock на `signalsmith-stretch` (MIT, C++) и `pitch_adjust` (сдвиг тональности в полутонах).
+  - Позиция деки — всегда то, что слышно. Растяжение читает трек впереди неё на свои входную и
+    выходную задержки (вместе около 120 мс), место чтения хранится отдельно.
     Для Windows libstdc++ линкуется статически, .exe по-прежнему без лишних DLL.
 - Нагрузка: 21 канал плюс keylock на 4 деках — 3.8 % реального времени при буфере 256.
 - Осталось: тормоз и раскрутка (это функции JS API `engine.brake` / `engine.spinback`, этап 5)
