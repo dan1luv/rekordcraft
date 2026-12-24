@@ -173,24 +173,24 @@ impl App {
         1 << (usize::from(self.prefs.perf_sampler_bank) * SLOTS + k)
     }
 
-    fn slot_sync(&self, k: usize) -> bool {
+    pub(super) fn slot_sync(&self, k: usize) -> bool {
         self.prefs.perf_sampler_slot_sync & self.bit(k) != 0
     }
 
-    fn slot_loop(&self, k: usize) -> bool {
+    pub(super) fn slot_loop(&self, k: usize) -> bool {
         self.prefs.perf_sampler_loop & self.bit(k) != 0
     }
 
-    fn slot_gate(&self, k: usize) -> bool {
+    pub(super) fn slot_gate(&self, k: usize) -> bool {
         self.prefs.perf_sampler_gate & self.bit(k) != 0
     }
 
-    fn slot_mt(&self, k: usize) -> bool {
+    pub(super) fn slot_mt(&self, k: usize) -> bool {
         self.prefs.perf_sampler_mt_off & self.bit(k) == 0
     }
 
     /// Slot `k`'s colour in the shown bank (its play button).
-    fn slot_color(&self, k: usize) -> Color32 {
+    pub(super) fn slot_color(&self, k: usize) -> Color32 {
         let i = self.prefs.perf_sampler_color.get(usize::from(self.prefs.perf_sampler_bank) * SLOTS + k).copied().unwrap_or(0);
         if i == 0 { PURPLE } else { SLOT_COLORS.get(usize::from(i) - 1).copied().unwrap_or(PURPLE) }
     }
@@ -239,7 +239,7 @@ impl App {
     }
 
     /// A slot's start point in milliseconds (One Shot only, as rekordbox's).
-    fn slot_start(&self, k: usize) -> u32 {
+    pub(super) fn slot_start(&self, k: usize) -> u32 {
         if self.slot_loop(k) {
             return 0;
         }

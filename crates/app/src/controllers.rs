@@ -847,7 +847,8 @@ fn pad_mode_follows_the_controller() {
     assert_eq!(go(12), ("PAD FX", 2));
     assert_eq!(go(4), ("BEAT JUMP", 2));
     assert_eq!(go(2), ("PAD FX", 1));
-    assert_eq!(go(14), ("PAD FX", 1));
+    assert_eq!(go(15), ("PAD FX", 1), "no such mode");
+    assert_eq!(go(14), ("SP.SCRATCH", 1));
     assert_eq!(app.pad_mode_label(0), ("HOT CUE", 1));
 }
 
