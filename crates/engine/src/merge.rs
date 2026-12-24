@@ -326,7 +326,7 @@ fn lin(a: f64, a0: f64, a1: f64, v0: f64, v1: f64) -> f64 {
 }
 
 /// Changes the pitch by reading a short delay at another speed, two readers in turns.
-struct Shifter {
+pub(crate) struct Shifter {
     ring: Vec<f32>,
     w: usize,
     phase: f64,
@@ -335,12 +335,12 @@ struct Shifter {
 const SHIFT_FRAMES: usize = 1 << 13;
 
 impl Shifter {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Shifter { ring: vec![0.0; SHIFT_FRAMES * 2], w: 0, phase: 0.0 }
     }
 
     #[inline]
-    fn tick(&mut self, x: (f32, f32), ratio: f64) -> (f32, f32) {
+    pub(crate) fn tick(&mut self, x: (f32, f32), ratio: f64) -> (f32, f32) {
         const WINDOW: f64 = 2400.0;
         let i = (self.w & (SHIFT_FRAMES - 1)) * 2;
         (self.ring[i], self.ring[i + 1]) = x;
@@ -390,7 +390,7 @@ fn repeat(delay: f64, send: f64, fb: f64) -> Repeat {
 }
 
 /// `n` semitones as a ratio.
-fn semis(n: f64) -> f64 {
+pub(crate) fn semis(n: f64) -> f64 {
     2f64.powf(n / 12.0)
 }
 

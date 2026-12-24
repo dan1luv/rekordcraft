@@ -317,6 +317,9 @@ pub struct Prefs {
     /// MERGE FX: what MERGE FX1–4 are made of, and the panel's choices.
     #[serde(default)]
     pub perf_merge: perform::MergePrefs,
+    /// FX1's and FX2's single mode: the effect, its beats and snapshots.
+    #[serde(default)]
+    pub perf_single_fx: [perform::SinglePrefs; 2],
     /// The Automix playlist and its settings.
     #[serde(default)]
     pub automix: perform::AutomixPrefs,
@@ -784,6 +787,7 @@ impl Default for Prefs {
             perf_show_sampler: false,
             perf_show_mpl: false,
             perf_merge: Default::default(),
+            perf_single_fx: Default::default(),
             automix: Default::default(),
             perf_hide_groove: false,
             perf_groove: Default::default(),

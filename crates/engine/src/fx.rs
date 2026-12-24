@@ -11,10 +11,13 @@
 //! `super1` drives the metas of its slots, as in Mixxx. Beat-synced parameters step through
 //! [`BEATS`] and follow the tempo of the routed deck.
 //!
+//! FX1 and FX2 also have a single mode, one effect in place of the three: see [`crate::single`].
+//!
 //! Every slot's memory is made up front: switching effects on the audio thread allocates nothing.
 
 use crate::control::{Behavior, ButtonMode, Control, ControlId, Registry};
 use crate::dsp::{Biquad, Shape};
+use crate::single::{self, Single, SingleControls};
 use signalsmith_stretch::Stretch;
 use std::f64::consts::PI;
 use std::sync::Arc;
@@ -37,7 +40,7 @@ const MASTER_ROUTE: usize = 4;
 /// rekordbox's S: the unit on the sampler's players (`group_[Sampler]_enable`).
 pub const SAMPLER_ROUTE: usize = 6;
 /// Delay memory per slot, in frames: 5.4 s at 48 kHz.
-const RING_FRAMES: usize = 1 << 18;
+pub(crate) const RING_FRAMES: usize = 1 << 18;
 const MAX_RATE: f64 = 192_000.0;
 
 /// How a parameter follows its slot's meta knob (Mixxx's link types).
@@ -332,6 +335,15 @@ pub struct UnitControls {
     /// `group_X_enable` for each of [`ROUTES`].
     pub routes: Vec<Arc<Control>>,
     pub slots: Vec<SlotControls>,
+    /// FX1's and FX2's single mode.
+    pub single: Option<SingleControls>,
+}
+
+impl UnitControls {
+    /// Whether the unit runs one effect in place of three.
+    pub fn is_single(&self) -> bool {
+        self.single.as_ref().is_some_and(|c| c.mode.get_bool())
+    }
 }
 
 pub struct FxControls {
@@ -395,6 +407,7 @@ impl FxControls {
                         .enumerate()
                         .map(|(i, route)| r.add(&g, &format!("group_{route}_enable"), POWER, (i + 1 == u && u <= 2 || u > UNITS && i + 1 + UNITS == u) as u8 as f64, false))
                         .collect(),
+                    single: (u <= single::UNITS).then(|| SingleControls::new(r, &g)),
                     group: g,
                     slots,
                 }
@@ -414,14 +427,14 @@ impl FxControls {
 }
 
 /// Delay memory: stereo frames, written in a circle.
-struct Ring {
+pub(crate) struct Ring {
     buf: Vec<f32>,
     /// Frames written so far.
-    w: u64,
+    pub(crate) w: u64,
 }
 
 impl Ring {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Ring { buf: vec![0.0; RING_FRAMES * 2], w: 0 }
     }
 
@@ -430,7 +443,7 @@ impl Ring {
     }
 
     #[inline]
-    fn push(&mut self, l: f32, r: f32) {
+    pub(crate) fn push(&mut self, l: f32, r: f32) {
         let i = (self.w as usize & (RING_FRAMES - 1)) * 2;
         self.buf[i] = l;
         self.buf[i + 1] = r;
@@ -440,7 +453,7 @@ impl Ring {
     /// The frame at an absolute position (interpolated), which must be among the last
     /// `RING_FRAMES` written.
     #[inline]
-    fn at(&self, pos: f64) -> (f32, f32) {
+    pub(crate) fn at(&self, pos: f64) -> (f32, f32) {
         let pos = pos.max(0.0);
         let i = pos.floor();
         let f = (pos - i) as f32;
@@ -457,7 +470,7 @@ impl Ring {
 }
 
 /// Freeverb (Jezar's public-domain design): eight combs and four all-passes per side.
-struct Reverb {
+pub(crate) struct Reverb {
     combs: [[Comb; 8]; 2],
     allpasses: [[Allpass; 4]; 2],
     rate: f64,
@@ -481,7 +494,7 @@ const ALLPASS_TUNING: [usize; 4] = [556, 441, 341, 225];
 const STEREO_SPREAD: usize = 23;
 
 impl Reverb {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let max = |t: usize| ((t + STEREO_SPREAD) as f64 * MAX_RATE / 44_100.0).ceil() as usize + 1;
         Reverb {
             combs: std::array::from_fn(|_| std::array::from_fn(|k| Comb { buf: vec![0.0; max(COMB_TUNING[k])], len: 1, i: 0, store: 0.0 })),
@@ -490,7 +503,7 @@ impl Reverb {
         }
     }
 
-    fn set_rate(&mut self, rate: f64) {
+    pub(crate) fn set_rate(&mut self, rate: f64) {
         if rate == self.rate {
             return;
         }
@@ -508,7 +521,7 @@ impl Reverb {
         }
     }
 
-    fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         for c in self.combs.iter_mut().flatten() {
             c.buf.fill(0.0);
             c.store = 0.0;
@@ -519,7 +532,7 @@ impl Reverb {
     }
 
     #[inline]
-    fn tick(&mut self, input: f32, feedback: f32, damp: f32) -> (f32, f32) {
+    pub(crate) fn tick(&mut self, input: f32, feedback: f32, damp: f32) -> (f32, f32) {
         let mut out = [0f32; 2];
         for (side, o) in out.iter_mut().enumerate() {
             let mut acc = 0.0;
@@ -934,6 +947,10 @@ pub struct FxCore {
     mix_now: [f32; ALL_UNITS],
     /// Frames since a PAD FX unit's release echo started.
     released: [f64; ALL_UNITS],
+    singles: Vec<Single>,
+    /// The mode each unit is in, and where the other mode left the slots' knobs.
+    single_now: [bool; single::UNITS],
+    metas: [[f64; SLOTS]; single::UNITS],
 }
 
 impl FxCore {
@@ -947,6 +964,9 @@ impl FxCore {
             tmp: vec![0.0; crate::MAX_FRAMES * 2],
             mix_now: [1.0; ALL_UNITS],
             released: [0.0; ALL_UNITS],
+            singles: (0..single::UNITS).map(|_| Single::new()).collect(),
+            single_now: [false; single::UNITS],
+            metas: [[0.5; SLOTS]; single::UNITS],
         };
         for (u, names) in DEFAULTS.iter().enumerate() {
             for (s, name) in names.iter().enumerate() {
@@ -966,6 +986,9 @@ impl FxCore {
         let c = self.c.clone();
         for u in 0..ALL_UNITS {
             let uc = &c.units[u];
+            if self.single_event(u, uc, id, v) {
+                return;
+            }
             if id == uc.super1.id {
                 for (s, sc) in uc.slots.iter().enumerate() {
                     sc.meta.publish(v);
@@ -1018,6 +1041,76 @@ impl FxCore {
                 return;
             }
         }
+    }
+
+    /// What a control does in single mode, if it does something else there.
+    fn single_event(&mut self, u: usize, uc: &UnitControls, id: ControlId, v: f64) -> bool {
+        let Some(c) = &uc.single else { return false };
+        if id == c.mode.id {
+            self.set_single(u, uc, v > 0.0);
+            return true;
+        }
+        if id == c.effect.id {
+            self.load_single(u, uc, c.index());
+            return true;
+        }
+        if !self.single_now[u] {
+            return false;
+        }
+        if id == uc.super1.id {
+            uc.slots[0].meta.publish(v);
+            return true;
+        }
+        let n = single::EFFECTS.len() as i64;
+        let step = |by: i64| (c.index() as i64 + by).rem_euclid(n) as usize;
+        for (s, sc) in uc.slots.iter().enumerate() {
+            let first = s == 0;
+            if id == sc.meta.id {
+                return true;
+            } else if id == sc.next.id || id == sc.prev.id || id == sc.selector.id {
+                let by = if id == sc.prev.id { -v } else { v };
+                if first && by != 0.0 {
+                    self.load_single(u, uc, step(by.signum() as i64));
+                }
+                return true;
+            } else if id == sc.beats_up.id || id == sc.beats_down.id {
+                if first && v > 0.0 {
+                    c.move_step(if id == sc.beats_up.id { 1 } else { -1 });
+                }
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Go between three effects and one. What was on goes off; each mode finds its knobs where
+    /// it left them.
+    fn set_single(&mut self, u: usize, uc: &UnitControls, on: bool) {
+        if std::mem::replace(&mut self.single_now[u], on) == on {
+            return;
+        }
+        for (sc, kept) in uc.slots.iter().zip(&mut self.metas[u]) {
+            sc.enabled.publish(0.0);
+            let now = sc.meta.get();
+            sc.meta.publish(std::mem::replace(kept, now));
+        }
+    }
+
+    /// Choose the single effect: it comes with its own beat and the knobs its SNAPSHOT kept.
+    fn load_single(&mut self, u: usize, uc: &UnitControls, n: usize) {
+        let Some(c) = &uc.single else { return };
+        c.effect.publish(n as f64);
+        c.beat.publish(c.saved[n].step() as f64);
+        let knobs = c.saved[n].knobs();
+        for (k, v) in knobs.into_iter().enumerate() {
+            if self.single_now[u] {
+                uc.slots[k + 1].meta.publish(f64::from(v));
+                uc.slots[k + 1].enabled.publish(0.0);
+            } else {
+                self.metas[u][k + 1] = f64::from(v);
+            }
+        }
+        self.singles[u].load(single::EFFECTS[n].kind);
     }
 
     fn load(&mut self, u: usize, s: usize, n: usize) {
@@ -1075,11 +1168,12 @@ impl FxCore {
     /// Whether a unit changes the sound now: on, with an effect on or still fading out.
     fn active(&self, u: usize) -> bool {
         let uc = &self.c.units[u];
+        let single = self.single_now.get(u) == Some(&true);
         uc.enabled.get_bool()
-            && (0..SLOTS).any(|s| {
+            && ((0..SLOTS).any(|s| {
                 let slot = &self.slots[u * SLOTS + s];
-                slot.kind.is_some() && (uc.slots[s].enabled.get_bool() || slot.ramp > 0.0)
-            })
+                slot.kind.is_some() && (!single && uc.slots[s].enabled.get_bool() || slot.ramp > 0.0)
+            }) || self.singles.get(u).is_some_and(|s| s.sounds(single && uc.slots[0].enabled.get_bool())))
     }
 
     /// Start a buffer: empty the buses.
@@ -1169,11 +1263,12 @@ impl FxCore {
         let ease = 1.0 - (-1.0 / (rate as f32 * 0.01)).exp();
         self.dry[..n].copy_from_slice(io);
         let uc = &self.c.units[u];
+        let single = self.single_now.get(u) == Some(&true);
         for s in 0..SLOTS {
             let sc = &uc.slots[s];
             let slot = &mut self.slots[u * SLOTS + s];
             let Some(kind) = slot.kind else { continue };
-            let on = sc.enabled.get_bool();
+            let on = !single && sc.enabled.get_bool();
             if on && !slot.was_on {
                 slot.start();
             }
@@ -1195,6 +1290,9 @@ impl FxCore {
                 o[0] += (w[0] - o[0]) * slot.ramp;
                 o[1] += (w[1] - o[1]) * slot.ramp;
             }
+        }
+        if let (Some(c), Some(s)) = (&uc.single, self.singles.get_mut(u)) {
+            s.run(c, &uc.slots, single && uc.slots[0].enabled.get_bool(), io, ctx);
         }
         // The unit's mix: dry to wet.
         let mix = uc.mix.get() as f32;
