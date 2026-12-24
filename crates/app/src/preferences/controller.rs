@@ -1,4 +1,4 @@
-//! Preferences › Controller › Deck and Mixer (rekordbox's manual, pp. 233–235), and what they do
+//! Preferences › Controller › Deck to Others (rekordbox's manual, pp. 233–238), and what they do
 //! to the PERFORMANCE decks. EXPORT's players keep the engine's own values.
 
 use super::{card, check, note, radio, sub, toggle};
@@ -11,6 +11,50 @@ use rekordcraft_engine::control::{db2ratio, ratio2db, Control};
 const LEVELS: [i8; 8] = [-21, -18, -15, -12, -9, -6, -3, 0];
 /// The channel fader curves: their names and the power the fader's gain is taken to.
 const FADER_CURVES: [(&str, f64); 3] = [("Slow rise, then steep near the top", 2.0), ("Normal", 1.0), ("Steep rise near the bottom", 0.5)];
+
+/// One kind of quantize: whether it is on, and its beat length, as the 1/`part` of a beat.
+#[derive(Clone, Copy, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
+pub struct Beats {
+    pub on: bool,
+    pub part: u8,
+}
+
+impl Beats {
+    const fn on(part: u8) -> Self {
+        Beats { on: true, part }
+    }
+
+    /// In beats, 0 when off, as the engine has it.
+    fn unit(self) -> f64 {
+        if self.on {
+            1.0 / f64::from(self.part.max(1))
+        } else {
+            0.0
+        }
+    }
+}
+
+/// QUANTIZE, for the decks whose Q is on.
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct QuantizeSettings {
+    /// Jump before reaching the next beat, rather than when it comes.
+    pub at_once: bool,
+    pub snap: Beats,
+    pub hot_cue: Beats,
+    /// LOOP/SAMPLER(LOOP).
+    pub looping: Beats,
+    pub reverse: Beats,
+    pub sequencer: Beats,
+    /// Q turns quantize on or off for all decks and the sampler.
+    pub all_decks: bool,
+}
+
+impl Default for QuantizeSettings {
+    fn default() -> Self {
+        QuantizeSettings { at_once: true, snap: Beats::on(1), hot_cue: Beats::on(4), looping: Beats::on(1), reverse: Beats::on(1), sequencer: Beats::on(4), all_decks: false }
+    }
+}
 
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -39,6 +83,7 @@ pub struct ControllerSettings {
     pub merge_fx: bool,
     /// Stop playing the operating deck after MERGE FX finishes.
     pub merge_stop: bool,
+    pub quantize: QuantizeSettings,
 }
 
 impl Default for ControllerSettings {
@@ -57,6 +102,7 @@ impl Default for ControllerSettings {
             output_level: 0,
             merge_fx: false,
             merge_stop: false,
+            quantize: Default::default(),
         }
     }
 }
@@ -64,7 +110,7 @@ impl Default for ControllerSettings {
 impl ControllerSettings {
     pub(super) fn reset_deck(&mut self) {
         let d = Self::default();
-        *self = ControllerSettings { auto_gain: self.auto_gain, fader_curve: self.fader_curve, crossfader_curve: self.crossfader_curve, output_level: self.output_level, merge_fx: self.merge_fx, merge_stop: self.merge_stop, ..d };
+        *self = ControllerSettings { auto_gain: self.auto_gain, fader_curve: self.fader_curve, crossfader_curve: self.crossfader_curve, output_level: self.output_level, merge_fx: self.merge_fx, merge_stop: self.merge_stop, quantize: self.quantize.clone(), ..d };
     }
 
     pub(super) fn reset_mixer(&mut self) {
@@ -220,6 +266,67 @@ impl App {
         });
     }
 
+    pub(super) fn page_controller_others(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("These are for the decks of PERFORMANCE mode whose Q is on.").size(12.0).color(Color32::from_gray(0xa8)));
+        let q = &mut self.prefs.settings.controller.quantize;
+        card(ui, "QUANTIZE", |ui| {
+            sub(ui, "Mode");
+            check(ui, &mut q.at_once, "Jump before reaching the next beat.");
+            note(ui, "On, a hot cue or a loop called while playing jumps at once and lands in time. Off, the deck plays on and jumps to the point when it reaches the next beat. HOT CUE and LOOP/SAMPLER(LOOP) below set the beat length.");
+            sub(ui, "Type");
+            for (name, beats, finest, about) in [
+                ("SNAP", &mut q.snap, 16, "Where cues, hot cues and loop points are set"),
+                ("HOT CUE", &mut q.hot_cue, 16, "Calling a hot cue while playing"),
+                ("LOOP/SAMPLER(LOOP)", &mut q.looping, 16, "RELOOP, hot cue loops, the start of a beat loop, and the sampler's Loop slots"),
+                ("REVERSE", &mut q.reverse, 16, "Turning REVERSE on waits for the beat"),
+                ("SEQUENCER", &mut q.sequencer, 32, "Hits recorded by the sampler's sequencer"),
+            ] {
+                let row = ui.horizontal(|ui| {
+                    let left = ui.cursor().left();
+                    toggle(ui, &mut beats.on, name);
+                    ui.add_space((left + 250.0 - ui.cursor().left()).max(0.0));
+                    let on = beats.on;
+                    ui.add_enabled_ui(on, |ui| {
+                        egui::ComboBox::from_id_salt(name).width(70.0).selected_text(format!("1/{}", beats.part)).show_ui(ui, |ui| {
+                            for part in [32, 16, 8, 4, 2, 1].into_iter().filter(|p| *p <= finest) {
+                                ui.selectable_value(&mut beats.part, part, format!("1/{part}"));
+                            }
+                        });
+                    });
+                    ui.label(RichText::new("beat").size(12.0).color(Color32::from_gray(0x90)));
+                });
+                row.response.on_hover_text(about);
+            }
+            sub(ui, "Setting");
+            radio(ui, &mut q.all_decks, true, "All Decks");
+            radio(ui, &mut q.all_decks, false, "Each Deck / Sampler Deck");
+            note(ui, "Whether a deck's or the sampler's Q is for all of them or for itself.");
+        });
+    }
+
+    /// All Decks: a Q turned on or off, on the screen, a key or a controller, is for every deck
+    /// and the sampler.
+    fn quantize_together(&mut self) {
+        if !(self.performance() && self.prefs.settings.controller.quantize.all_decks) {
+            self.perf.quantize_was = None;
+            return;
+        }
+        let decks = [1, 2, 3, 4].map(|n| &e().deck(rekordcraft_engine::Channel::Deck(n)).quantize);
+        let sampler = self.prefs.perf_sampler_q;
+        let now = [decks[0].get_bool(), decks[1].get_bool(), decks[2].get_bool(), decks[3].get_bool(), sampler];
+        let changed = self.perf.quantize_was.and_then(|was| (0..now.len()).find(|&k| was[k] != now[k]));
+        self.perf.quantize_was = Some(now);
+        let Some(on) = changed.map(|k| now[k]) else { return };
+        for c in decks {
+            set(c, f64::from(u8::from(on)));
+        }
+        self.perf.quantize_was = Some([on; 5]);
+        if sampler != on {
+            self.prefs.perf_sampler_q = on;
+            self.save_prefs();
+        }
+    }
+
     /// Per frame, whatever the mode: these settings in the engine for the PERFORMANCE decks, its
     /// own values for EXPORT's players.
     pub(crate) fn sync_controller_prefs(&mut self) {
@@ -241,6 +348,11 @@ impl App {
         set(&m.sync_multiples, f64::from(u8::from(c.sync_multiples)));
         set(&m.fader_curve, FADER_CURVES.get(usize::from(c.fader_curve)).map_or(1.0, |f| f.1));
         set(&m.deck_level, db2ratio(f64::from(c.output_level.clamp(-21, 0))));
+        let (q, s) = (&m.quantize, &c.quantize);
+        set(&q.wait, f64::from(u8::from(!s.at_once)));
+        for (c, beats) in [(&q.snap, s.snap), (&q.hotcue, s.hot_cue), (&q.looping, s.looping), (&q.reverse, s.reverse), (&q.sequencer, s.sequencer)] {
+            set(c, beats.unit());
+        }
         // Only when it changes here: a controller with a curve knob sets it as well.
         if self.perf.crossfader_curve != c.crossfader_curve {
             self.perf.crossfader_curve = c.crossfader_curve;
@@ -249,6 +361,7 @@ impl App {
         for n in 1..=4 {
             set(&e().deck(rekordcraft_engine::Channel::Deck(n)).needle_lock, f64::from(u8::from(c.needle_lock)));
         }
+        self.quantize_together();
     }
 
     /// Continuous Playing: the deck's track ended on its own, so the next one of its list plays.
@@ -505,6 +618,61 @@ mod tests {
         app.set_mode(crate::perform::Mode::Export);
         app.sync_controller_prefs();
         assert_eq!((c.auto_gain.get(), m.deck_level.get(), m.fader_curve.get(), m.xfader_curve.get(), m.bpm_sync.get(), m.sync_multiples.get(), c.needle_lock.get()), (1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 0.0));
+        done(app);
+    }
+
+    #[test]
+    fn quantize_settings_reach_the_engine_and_the_page_resets() {
+        let _guard = crate::audio::ENGINE_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let mut app = App::test_app();
+        app.set_mode(crate::perform::Mode::Performance);
+        let off = Beats { on: false, part: 4 };
+        app.prefs.settings.controller = ControllerSettings { load_lock: true, quantize: QuantizeSettings { at_once: false, snap: off, hot_cue: Beats::on(16), sequencer: Beats::on(32), ..Default::default() }, ..Default::default() };
+        app.sync_controller_prefs();
+        let q = &e().master.quantize;
+        let now = || [&q.wait, &q.snap, &q.hotcue, &q.looping, &q.reverse, &q.sequencer].map(|c| c.get());
+        assert_eq!(now(), [1.0, 0.0, 1.0 / 16.0, 1.0, 1.0, 1.0 / 32.0]);
+        // The other pages leave them alone.
+        let quantize = app.prefs.settings.controller.quantize.clone();
+        (app.prefs_cat, app.prefs_tab) = (4, 0);
+        app.reset_page();
+        assert!(app.prefs.settings.controller.quantize == quantize);
+        app.prefs_tab = 4;
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 700.0));
+        let out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| app.prefs_page(ui));
+        for text in ["Jump before reaching the next beat.", "SNAP", "LOOP/SAMPLER(LOOP)", "1/32", "All Decks"] {
+            assert!(out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == text)), "{text}");
+        }
+        app.reset_page();
+        app.sync_controller_prefs();
+        assert_eq!(now(), [0.0, 1.0, 0.25, 1.0, 1.0, 0.25]);
+        done(app);
+    }
+
+    #[test]
+    fn q_is_for_all_decks_when_set_so() {
+        let _guard = crate::audio::ENGINE_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let mut app = App::test_app();
+        app.set_mode(crate::perform::Mode::Performance);
+        let q = |n: u8| &e().deck(rekordcraft_engine::Channel::Deck(n)).quantize;
+        (1..=4).for_each(|n| e().set(q(n), 1.0));
+        e().set(q(2), 0.0);
+        app.prefs.perf_sampler_q = true;
+        app.sync_controller_prefs();
+        e().set(q(3), 0.0);
+        app.sync_controller_prefs();
+        assert!(q(1).get_bool() && app.prefs.perf_sampler_q, "each deck by itself");
+        // Chosen: nothing changes until a Q is pressed.
+        app.prefs.settings.controller.quantize.all_decks = true;
+        app.sync_controller_prefs();
+        assert!(q(1).get_bool() && !q(2).get_bool());
+        e().set(q(1), 0.0);
+        app.sync_controller_prefs();
+        assert!((1..=4).all(|n| !q(n).get_bool()) && !app.prefs.perf_sampler_q);
+        app.prefs.perf_sampler_q = true;
+        app.sync_controller_prefs();
+        assert!((1..=4).all(|n| q(n).get_bool()));
         done(app);
     }
 

@@ -19,6 +19,7 @@ pub mod fx;
 pub mod merge;
 mod output;
 pub mod perform;
+pub mod quantize;
 pub mod seq;
 pub mod single;
 pub mod stems;
@@ -107,6 +108,7 @@ pub struct MasterControls {
     pub bpm_sync: Arc<Control>,
     /// Synced decks may play at half or double the leader's tempo when that is closer to theirs.
     pub sync_multiples: Arc<Control>,
+    pub quantize: quantize::QuantizeControls,
 }
 
 impl MasterControls {
@@ -138,6 +140,7 @@ impl MasterControls {
             deck_level: r.add(m, "rekordcraft_deck_level", Behavior::Plain, 1.0, false),
             bpm_sync: r.add(m, "rekordcraft_bpm_sync", Behavior::Plain, 0.0, false),
             sync_multiples: r.add(m, "rekordcraft_sync_multiples", Behavior::Plain, 1.0, false),
+            quantize: quantize::QuantizeControls::new(r),
             limiter_active: out(m, "limiter_active"),
             latency_usage: out("[App]", "audio_latency_usage"),
         };
@@ -291,9 +294,11 @@ impl Core {
         let mut done = 0;
         while done < total {
             // A block ends where the sequencer's next hit is, or the beat a quantized slot
-            // waits for, so it starts on its frame.
+            // waits for, so it starts on its frame; a deck's quantized jump likewise.
             let q = if self.q_pending != 0 { self.q_frames(rate).map(|f| (f.floor() as usize).max(1)) } else { None };
             let n = (total - done).min(MAX_FRAMES).min(self.seq.frames_to_next(rate).unwrap_or(usize::MAX)).min(q.unwrap_or(usize::MAX));
+            let jump = self.decks.iter().filter_map(|d| d.frames_to_beat(rate)).fold(f64::INFINITY, f64::min);
+            let n = n.min((jump as usize).max(1));
             self.render(n, rate, head_at.is_some());
             for (f, fr) in out[done * channels..(done + n) * channels].chunks_exact_mut(channels).enumerate() {
                 let (l, r) = (self.mix[f * 2], self.mix[f * 2 + 1]);
@@ -358,7 +363,7 @@ impl Core {
                 .or_else(|| (0..n).find(|&j| j != i && self.decks[j].is_playing() && self.decks[j].bpm_now().is_some()))
                 .or_else(|| (0..n).find(|&j| j != i && self.decks[j].bpm_now().is_some()));
             if let Some(j) = other {
-                let (bpm, beat) = (self.decks[j].bpm_now(), self.decks[j].beat_now());
+                let (bpm, beat, offset) = (self.decks[j].bpm_now(), self.decks[j].beat_now(), self.decks[j].perf.sync.offset);
                 let d = &mut self.decks[i];
                 if req != perform::SyncRequest::Phase {
                     follow_tempo(d, bpm.unwrap_or(0.0));
@@ -366,6 +371,7 @@ impl Core {
                 if req == perform::SyncRequest::Phase || (req == perform::SyncRequest::Both && !bpm_only) {
                     if let (Some(b), Some(m)) = (beat, tempo_multiple(d, bpm.unwrap_or(0.0))) {
                         d.snap_phase((b * m).rem_euclid(1.0));
+                        d.perf.sync.offset = offset * m;
                     }
                 }
             }
@@ -386,13 +392,16 @@ impl Core {
                     d.perf.sync.nudge = 1.0;
                     continue;
                 };
-                let mut e = (lb * m).rem_euclid(1.0) - own.rem_euclid(1.0);
+                if std::mem::take(&mut d.perf.sync.realign) || d.perf.sync.snap {
+                    d.perf.sync.offset = 0.0;
+                }
+                let mut e = (lb * m + d.perf.sync.offset).rem_euclid(1.0) - own.rem_euclid(1.0);
                 if e > 0.5 {
                     e -= 1.0;
                 } else if e < -0.5 {
                     e += 1.0;
                 }
-                d.perf.sync.nudge = if d.is_playing() { 1.0 + (e * 0.5).clamp(-0.03, 0.03) } else { 1.0 };
+                d.perf.sync.nudge = if d.is_playing() && !d.perf.turned { 1.0 + (e * 0.5).clamp(-0.03, 0.03) } else { 1.0 };
             }
             return;
         }
@@ -404,10 +413,12 @@ impl Core {
             return;
         };
         let (lbpm, lbeat, lplay) = (self.decks[l].bpm_now().unwrap_or(0.0), self.decks[l].beat_now(), self.decks[l].is_playing());
+        let (loffset, lturned) = (self.decks[l].perf.sync.offset, self.decks[l].perf.turned);
         for (i, d) in self.decks.iter_mut().enumerate().take(n) {
             if i == l || !synced(d) {
                 d.perf.sync.nudge = 1.0;
                 d.perf.sync.snap = false;
+                d.perf.sync.realign = false;
                 continue;
             }
             follow_tempo(d, lbpm);
@@ -417,20 +428,25 @@ impl Core {
                 continue;
             }
             let (Some(lb), Some(m), Some(own)) = (lbeat, tempo_multiple(d, lbpm), d.beat_now()) else { continue };
-            let target = (lb * m).rem_euclid(1.0);
             if std::mem::take(&mut d.perf.sync.snap) && (lplay || !d.is_playing()) {
-                d.snap_phase(target);
+                d.snap_phase((lb * m).rem_euclid(1.0));
+                d.perf.sync.offset = loffset * m;
                 d.perf.sync.nudge = 1.0;
                 continue;
             }
+            if std::mem::take(&mut d.perf.sync.realign) {
+                d.perf.sync.offset = loffset * m;
+            }
             // Keep in phase while both play: a small speed correction, at most ±3 %.
+            let target = ((lb - loffset) * m + d.perf.sync.offset).rem_euclid(1.0);
             let mut e = target - own.rem_euclid(1.0);
             if e > 0.5 {
                 e -= 1.0;
             } else if e < -0.5 {
                 e += 1.0;
             }
-            d.perf.sync.nudge = if lplay && d.is_playing() { 1.0 + (e * 0.5).clamp(-0.03, 0.03) } else { 1.0 };
+            // Not while one of them plays backwards: there is no phase to keep.
+            d.perf.sync.nudge = if lplay && d.is_playing() && !lturned && !d.perf.turned { 1.0 + (e * 0.5).clamp(-0.03, 0.03) } else { 1.0 };
         }
     }
 
@@ -469,7 +485,7 @@ impl Core {
                     d.perf.sync.explicit_leader = false;
                 }
             }
-            let has_beat = q_beat(&self.seq, &self.decks, self.leader).is_some();
+            let beat = q_beat(&self.seq, &self.decks, self.leader);
             if let Some((i, d)) = self.decks.iter_mut().enumerate().find(|(_, d)| d.c.owns(id)) {
                 // A sampler slot played by hand: the sequencer may record it, a One Shot slot
                 // only, as rekordbox's.
@@ -477,10 +493,17 @@ impl Core {
                 if i >= sampler0 && id == d.c.start_play.id && v > 0.5 && !looping {
                     self.seq.played((i - sampler0) as u8);
                 }
-                // The sampler's Q: a Loop slot starts on the next beat, if anything keeps one
-                // (rekordbox quantizes Loop slots only).
-                if i >= sampler0 && id == d.c.start_play.id && v > 0.5 && looping && self.seq.c.quantize.get_bool() && has_beat {
-                    self.q_pending |= 1 << (i - sampler0);
+                // The sampler's Q: a Loop slot starts in time, if anything keeps a beat
+                // (rekordbox quantizes Loop slots only): at once, that far into it, or on the
+                // next beat.
+                let unit = self.master.quantize.looping.get();
+                if let (Some((b, bpm)), true) = (beat, i >= sampler0 && id == d.c.start_play.id && v > 0.5 && looping && self.seq.c.quantize.get_bool() && unit > 0.0) {
+                    if self.master.quantize.wait.get_bool() {
+                        self.q_pending |= 1 << (i - sampler0);
+                    } else {
+                        d.event(id, v);
+                        d.start_in_time(b, bpm, unit);
+                    }
                     continue;
                 }
                 if i >= sampler0 && id == d.c.stop.id && v > 0.5 {
@@ -513,6 +536,9 @@ impl Core {
                     }
                 }
             }
+        }
+        for d in &mut self.decks {
+            d.quantize_tick(rate);
         }
         let mix = &mut self.mix[..frames * 2];
         let pfl = &mut self.pfl[..frames * 2];
@@ -758,10 +784,11 @@ impl Core {
     /// Frames to the next beat the sampler's Q waits for; None when there is no beat to wait for.
     fn q_frames(&self, rate: u32) -> Option<f64> {
         let (b, bpm) = q_beat(&self.seq, &self.decks, self.leader)?;
-        let mut left = b.ceil() - b;
+        let unit = Some(self.master.quantize.looping.get()).filter(|u| *u > 0.0)?;
+        let mut left = (b / unit).ceil() * unit - b;
         // At a beat now (within a frame's worth): that is the one.
         let frame_beats = bpm / 60.0 / f64::from(rate.max(1));
-        if left > 1.0 - frame_beats * 0.5 {
+        if left > unit - frame_beats * 0.5 {
             left = 0.0;
         }
         Some(left * 60.0 / bpm.max(1.0) * f64::from(rate))

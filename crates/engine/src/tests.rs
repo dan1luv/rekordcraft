@@ -920,7 +920,142 @@ fn quantized_hot_cue_keeps_the_beat_phase() {
     e.set(&d.play, 1.0);
     run(&mut core, 64);
     tap(&e, &mut core, &d.p.hotcues[0].activate);
-    assert!((secs(&e, ch) - 4.3).abs() < 0.03, "{}", secs(&e, ch));
+    // In time by a quarter of a beat: 0.1 beat past it, not 0.6.
+    assert!((secs(&e, ch) - 4.05).abs() < 0.01, "{}", secs(&e, ch));
+    // By a whole one it was pressed early for the next beat: 0.4 beat before it.
+    e.set(&e.master.quantize.hotcue, 1.0);
+    e.set(&d.playposition, 10.3 / 60.0);
+    tap(&e, &mut core, &d.p.hotcues[0].activate);
+    assert!((secs(&e, ch) - 3.8).abs() < 0.01, "{}", secs(&e, ch));
+    e.set(&e.master.quantize.hotcue, 0.0);
+    e.set(&d.playposition, 10.3 / 60.0);
+    tap(&e, &mut core, &d.p.hotcues[0].activate);
+    assert!((secs(&e, ch) - 4.0).abs() < 0.01, "{}", secs(&e, ch));
+}
+
+#[test]
+fn points_are_set_by_snaps_beat_length() {
+    let (e, mut core) = setup();
+    let ch = Channel::Deck(1);
+    load_with_grid(&e, &mut core, ch, 120.0);
+    let d = e.deck(ch);
+    for (unit, at) in [(1.0, 6.0), (0.25, 6.125), (1.0 / 16.0, 6.15625), (0.0, 6.15)] {
+        e.set(&e.master.quantize.snap, unit);
+        e.set(&d.playposition, 6.15 / 60.0);
+        run(&mut core, 64);
+        tap(&e, &mut core, &d.p.hotcues[1].set);
+        let set = d.p.hotcues[1].position.get() / 2.0 / f64::from(RATE);
+        assert!((set - at).abs() < 0.002, "{unit}: {set}");
+    }
+}
+
+#[test]
+fn a_jump_that_waits_goes_to_the_point_on_its_beat() {
+    let (e, mut core) = setup();
+    let ch = Channel::Deck(1);
+    load_with_grid(&e, &mut core, ch, 120.0);
+    let d = e.deck(ch);
+    e.set(&e.master.quantize.wait, 1.0);
+    e.set(&d.p.hotcues[0].position, f64::from(RATE) * 2.0 * 4.0);
+    e.set(&d.playposition, 10.3 / 60.0);
+    e.set(&d.play, 1.0);
+    run(&mut core, 48);
+    tap(&e, &mut core, &d.p.hotcues[0].activate);
+    assert!(secs(&e, ch) > 10.3, "not yet: {}", secs(&e, ch));
+    // The next quarter of a beat is at 10.375 s, 3600 frames on.
+    run(&mut core, 4800);
+    assert!((secs(&e, ch) - 4.027).abs() < 0.003, "{}", secs(&e, ch));
+    // A loop, by a whole beat; stopped before it, nothing is left waiting.
+    e.set(&d.loop_start, f64::from(RATE) * 2.0 * 20.0);
+    e.set(&d.loop_end, f64::from(RATE) * 2.0 * 21.0);
+    tap(&e, &mut core, &d.reloop_toggle);
+    assert!(!d.loop_enabled.get_bool() && secs(&e, ch) < 5.0);
+    e.set(&d.play, 0.0);
+    run(&mut core, 64);
+    e.set(&d.play, 1.0);
+    run(&mut core, RATE as usize);
+    assert!(!d.loop_enabled.get_bool() && secs(&e, ch) < 6.0, "{}", secs(&e, ch));
+    tap(&e, &mut core, &d.reloop_toggle);
+    run(&mut core, RATE as usize / 2);
+    assert!(d.loop_enabled.get_bool() && (20.0..20.5).contains(&secs(&e, ch)), "{}", secs(&e, ch));
+}
+
+#[test]
+fn a_quantized_jump_into_a_short_loop_stays_inside_it() {
+    let (e, mut core) = setup();
+    let ch = Channel::Deck(1);
+    load_with_grid(&e, &mut core, ch, 120.0);
+    let d = e.deck(ch);
+    // Half a beat, 2.0–2.25 s; playing 0.8 beat past a beat.
+    e.set(&d.loop_start, f64::from(RATE) * 2.0 * 2.0);
+    e.set(&d.loop_end, f64::from(RATE) * 2.0 * 2.25);
+    e.set(&d.playposition, 6.4 / 60.0);
+    e.set(&d.play, 1.0);
+    run(&mut core, 48);
+    tap(&e, &mut core, &d.reloop_toggle);
+    assert!((secs(&e, ch) - 2.15).abs() < 0.01, "0.3 beat in: {}", secs(&e, ch));
+}
+
+#[test]
+fn quantized_reverse_turns_on_the_beat_and_comes_back_in_time() {
+    let (e, mut core) = setup();
+    let ch = Channel::Deck(1);
+    load_with_grid(&e, &mut core, ch, 120.0);
+    let d = e.deck(ch);
+    e.set(&d.playposition, 10.3 / 60.0);
+    e.set(&d.play, 1.0);
+    run(&mut core, 48);
+    let from = secs(&e, ch);
+    e.set(&d.reverse, 1.0);
+    // On to the beat at 10.5 s, then back 0.1 s.
+    run(&mut core, ((10.6 - from) * f64::from(RATE)).round() as usize);
+    assert!((secs(&e, ch) - 10.4).abs() < 0.002, "{}", secs(&e, ch));
+    // Forward: as far past a beat as if it had gone on, at 10.6 s.
+    e.set(&d.reverse, 0.0);
+    run(&mut core, 48);
+    assert!((secs(&e, ch) - 10.601).abs() < 0.003, "{}", secs(&e, ch));
+    // Q off: at once, and back from where it is.
+    e.set(&d.quantize, 0.0);
+    let from = secs(&e, ch);
+    e.set(&d.reverse, 1.0);
+    run(&mut core, 4800);
+    e.set(&d.reverse, 0.0);
+    run(&mut core, 48);
+    assert!((secs(&e, ch) - from + 0.1).abs() < 0.003, "{} from {from}", secs(&e, ch));
+}
+
+#[test]
+fn sync_leaves_a_jump_by_a_part_of_a_beat_where_it_landed() {
+    let (e, mut core) = setup();
+    let (a, b) = (Channel::Deck(1), Channel::Deck(2));
+    for ch in [a, b] {
+        load_with_grid(&e, &mut core, ch, 120.0);
+        e.set(&e.deck(ch).playposition, 10.0 / 60.0);
+        e.set(&e.deck(ch).p.sync_enabled, 1.0);
+        e.set(&e.deck(ch).play, 1.0);
+        e.set(&e.deck(ch).p.hotcues[0].position, f64::from(RATE) * 2.0 * 4.0);
+    }
+    run(&mut core, (0.3 * f64::from(RATE)) as usize);
+    let apart = || ((secs(&e, b) - secs(&e, a)) * 2.0).rem_euclid(1.0);
+    // The follower: half a beat off, and it stays so.
+    tap(&e, &mut core, &e.deck(b).p.hotcues[0].activate);
+    let off = apart();
+    assert!((off - 0.5).abs() < 0.02, "{off}");
+    run(&mut core, 5 * RATE as usize);
+    assert!((apart() - off).abs() < 0.02, "{} was {off}", apart());
+    // The leader jumps: the other one does not run after it.
+    run(&mut core, (0.05 * f64::from(RATE)) as usize);
+    tap(&e, &mut core, &e.deck(a).p.hotcues[0].activate);
+    let off = apart();
+    run(&mut core, 5 * RATE as usize);
+    assert!((apart() - off).abs() < 0.02, "{} was {off}", apart());
+    // SYNC again puts it back on the beat.
+    e.set(&e.deck(b).p.sync_enabled, 0.0);
+    run(&mut core, 64);
+    e.set(&e.deck(b).p.sync_enabled, 1.0);
+    run(&mut core, RATE as usize);
+    let off = apart();
+    assert!(off.min(1.0 - off) < 0.02, "{off}");
 }
 
 #[test]
@@ -1296,6 +1431,7 @@ fn with_q_a_sample_waits_for_the_next_beat() {
     let s = e.deck(ch);
     e.set(&s.repeat, 1.0);
     e.set(&e.seq.quantize, 1.0);
+    e.set(&e.master.quantize.wait, 1.0);
     e.set(&s.start_play, 1.0);
     e.set(&s.start_play, 0.0);
     run(&mut core, RATE as usize / 4);
@@ -1305,13 +1441,23 @@ fn with_q_a_sample_waits_for_the_next_beat() {
     // Started on the beat at 0.5 s: the deck is at 0.6 s, the sample 0.1 s in.
     let off = secs(&e, Channel::Deck(1)) - 0.5 - secs(&e, ch);
     assert!(off.abs() < 0.005, "off by {off}");
-    // Q off: at once.
+    // Without waiting: at once, as far into it as the deck is into its beat (0.6 s: 0.1 s).
+    e.set(&s.stop, 1.0);
+    e.set(&e.master.quantize.wait, 0.0);
+    e.set(&s.start_play, 1.0);
+    e.set(&s.start_play, 0.0);
+    run(&mut core, 64);
+    assert_eq!(s.play.get(), 1.0, "at once");
+    let off = (secs(&e, Channel::Deck(1)) - secs(&e, ch)).rem_euclid(0.5);
+    assert!(secs(&e, ch) < 0.5 && off.min(0.5 - off) < 0.005, "off by {off}");
+    // Q off: from its start.
     e.set(&s.stop, 1.0);
     e.set(&e.seq.quantize, 0.0);
     e.set(&s.start_play, 1.0);
     e.set(&s.start_play, 0.0);
     run(&mut core, 64);
     assert_eq!(s.play.get(), 1.0);
+    assert!(secs(&e, ch) < 0.01);
 }
 
 #[test]
@@ -1885,6 +2031,7 @@ fn a_drum_loop_keeps_to_the_beat() {
         let moved = place(&mut core) - before;
         assert!((moved - moved.round()).abs() < 0.03, "keylock {keylock}: moved by {moved} beats");
         // Played backwards there is no beat to keep to.
+        e.set(&e.master.quantize.reverse, 0.0);
         e.set(&c.reverse, 1.0);
         run_blocks(&mut core, 490);
         assert!(!c.swap[0][0].get_bool());
