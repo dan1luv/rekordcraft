@@ -829,7 +829,8 @@ impl App {
     fn update_recording_status(&mut self) {
         // ToggleRecording is already handled by controller_action.
         if let Some(s) = e().controls.find("[Recording]", "status") {
-            s.publish(if self.perf.recorder.is_some() { 2.0 } else { 0.0 });
+            // Mixxx's values: 1 waits for the first sound.
+            s.publish(self.perf.recorder.as_ref().map_or(0.0, |r| if r.is_waiting() { 1.0 } else { 2.0 }));
         }
     }
 
@@ -862,12 +863,17 @@ impl App {
         }
         match self.perf.recorder.take() {
             Some(r) => match r.stop() {
-                Ok(p) => self.status = format!("Recorded {}", p.display()),
+                Ok(Some(take)) => self.recording_ended(take),
+                Ok(None) => self.status = "Nothing recorded: no sound was detected".into(),
                 Err(err) => self.status = format!("Recording issue: {err}"),
             },
-            None => match audio::Recorder::start(&self.prefs.settings.recordings_dir()) {
+            None => match audio::Recorder::start(&self.prefs.settings.recordings_dir(), &self.prefs.settings.recording) {
                 Ok(r) => {
-                    self.status = format!("Recording {source_name} to {}", r.path.display());
+                    self.status = if r.is_waiting() {
+                        format!("Recording of {source_name} starts with the first sound")
+                    } else {
+                        format!("Recording {source_name} to {}", r.path.display())
+                    };
                     self.perf.recorder = Some(r);
                 }
                 Err(err) => self.status = format!("Could not record: {err}"),
@@ -3232,13 +3238,16 @@ impl App {
         hmeter(ui.painter(), m0.translate(Vec2::new(0.0, 5.0 * u)), m.vu_meter_right.get() as f32);
         let rec_c = Pos2::new(rx - 108.0 * u, cy);
         let recording = self.perf.recorder.as_ref().is_some_and(audio::Recorder::is_active);
+        // Flashes while it waits for the first sound.
+        let waiting = recording && self.perf.recorder.as_ref().is_some_and(audio::Recorder::is_waiting);
+        let lit = recording && (!waiting || ui.input(|i| i.time) % 1.0 < 0.5);
         let hit = Rect::from_center_size(rec_c, Vec2::splat(16.0 * u));
         let resp = ui.interact(hit, ui.scope_id().with("rec"), Sense::click());
         let p = ui.painter();
         p.rect_filled(hit, 2.0, if resp.hovered() { Color32::from_gray(0x3a) } else { Color32::from_gray(0x2a) });
-        p.circle_filled(rec_c, 4.0 * u, if recording { RED } else { Color32::from_gray(0xb0) });
+        p.circle_filled(rec_c, 4.0 * u, if lit { RED } else { Color32::from_gray(0xb0) });
         let t = match &self.perf.recorder {
-            Some(r) => clock_hms(r.started.elapsed().as_secs_f64()),
+            Some(r) => clock_hms(r.seconds()),
             None => "00:00:00".into(),
         };
         // Match rekordbox’s displayed maximum per recording. WAV size is checked separately.
@@ -3246,7 +3255,7 @@ impl App {
         let lim = p.text(Pos2::new(rx - 10.0 * u, cy), egui::Align2::RIGHT_CENTER, limit, egui::FontId::proportional(9.5 * u), Color32::from_gray(0x70));
         let sl = p.text(Pos2::new(lim.left() - 4.0 * u, cy), egui::Align2::RIGHT_CENTER, "/", egui::FontId::proportional(9.5 * u), Color32::from_gray(0x70));
         p.text(Pos2::new(sl.left() - 4.0 * u, cy), egui::Align2::RIGHT_CENTER, t, egui::FontId::proportional(9.5 * u), if recording { Color32::WHITE } else { Color32::from_gray(0x90) });
-        if resp.on_hover_text("Record the mix to a WAV file").clicked() {
+        if resp.on_hover_text(if waiting { "Waiting for the first sound" } else { "Record the mix to a WAV file" }).clicked() {
             self.toggle_recording();
         }
         if recording {

@@ -1125,9 +1125,38 @@ impl App {
         if recordings.is_empty() {
             empty_note(ui, "No recordings yet");
         }
+        // Tagged recordings are in folders: artist, then album.
+        let mut shown: Vec<PathBuf> = vec![];
         for path in recordings.iter() {
+            let parent = path.parent().unwrap_or(&dir);
+            let folders: Vec<PathBuf> = parent.ancestors().take_while(|a| *a != dir).map(PathBuf::from).collect();
+            let mut hidden = false;
+            for (k, folder) in folders.iter().rev().enumerate() {
+                let id = egui::Id::unique(("recordings-open", folder));
+                let open = ui.ctx().data_mut(|d| *d.get_persisted_mut_or(id, true));
+                if !shown.contains(folder) {
+                    shown.push(folder.clone());
+                    let name = folder.file_name().unwrap_or_default().to_string_lossy();
+                    let view = View::Folder(folder.clone());
+                    let r = tree_row_ex(ui, k + 1, Some(open), &name, None, self.view == view, Sense::click());
+                    if r.clicked() {
+                        if r.interact_pointer_pos().is_some_and(|p| p.x < r.rect.left() + 12.0 + (k + 1) as f32 * 14.0) {
+                            ui.ctx().data_mut(|d| d.insert_persisted(id, !open));
+                        } else {
+                            actions.push(Action::Select(view));
+                        }
+                    }
+                }
+                if !open {
+                    hidden = true;
+                    break;
+                }
+            }
+            if hidden {
+                continue;
+            }
             let name = path.file_name().unwrap_or_default().to_string_lossy();
-            let r = tree_row(ui, 1, None, &name, false);
+            let r = tree_row(ui, folders.len() + 1, None, &name, false);
             if r.double_clicked() {
                 crate::platform::open(path);
             }
@@ -1138,8 +1167,12 @@ impl App {
                     ui.close();
                 }
                 if ui.button("Import to Collection").clicked() {
-                    self.set_view(View::Folder(dir.clone()));
+                    self.set_view(View::Folder(parent.to_path_buf()));
                     self.import(vec![path.clone()]);
+                    ui.close();
+                }
+                if ui.button("Remove Recorded File…").clicked() {
+                    self.confirm = Some(crate::Confirm::RemoveRecording(path.clone()));
                     ui.close();
                 }
                 if ui.button(format!("Show in {}", crate::platform::FILE_MANAGER)).clicked() {
@@ -1738,10 +1771,21 @@ fn recordings_cached(ctx: &egui::Context, dir: &std::path::Path) -> std::sync::A
 }
 
 fn recording_files(dir: &std::path::Path) -> Vec<PathBuf> {
-    let mut files: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| path.is_file() && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("wav")))
-        .collect();
+    /// Into artist and album folders, and not without end in a folder that is something else.
+    fn collect(dir: &std::path::Path, depth: usize, files: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().filter_map(Result::ok) {
+            let path = entry.path();
+            if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                if depth < 2 {
+                    collect(&path, depth + 1, files);
+                }
+            } else if path.is_file() && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("wav")) {
+                files.push(path);
+            }
+        }
+    }
+    let mut files = vec![];
+    collect(dir, 0, &mut files);
     files.sort();
     files
 }
@@ -1877,6 +1921,16 @@ mod tests {
         }
         std::fs::create_dir(dir.path().join("folder.wav")).unwrap();
         assert_eq!(recording_files(dir.path()), vec![dir.path().join("a.WAV"), dir.path().join("b.wav")]);
+        // Tagged recordings are in artist and album folders.
+        let album = dir.path().join("artist").join("album");
+        std::fs::create_dir_all(album.join("deeper")).unwrap();
+        for file in [album.join("c.wav"), album.join("deeper").join("d.wav")] {
+            std::fs::File::create(file).unwrap();
+        }
+        assert_eq!(recording_files(dir.path()).last(), Some(&dir.path().join("b.wav")));
+        assert_eq!(recording_files(dir.path())[1], album.join("c.wav"));
+        assert_eq!(recording_files(dir.path()).len(), 3);
+        std::fs::remove_dir_all(dir.path().join("artist")).unwrap();
         assert!(recording_files(&dir.path().join("missing")).is_empty());
         let ctx = egui::Context::default();
         let first = recordings_cached(&ctx, dir.path());

@@ -3,6 +3,7 @@
 //! then hands the samples to the engine. State lives in the engine's controls, so a DJ
 //! controller and the GUI see the same deck.
 
+use crate::recordings::{Listener, RecordingSettings, Take};
 use rekordcraft_engine::control::Control;
 use rekordcraft_engine::deck::DeckCmd;
 use rekordcraft_engine::{Channel, Engine};
@@ -546,9 +547,10 @@ impl Player {
 /// Recording the mix: a thread takes the master from the engine and writes a 24-bit WAV.
 pub struct Recorder {
     stop: Arc<std::sync::atomic::AtomicBool>,
-    thread: Option<std::thread::JoinHandle<Result<(), String>>>,
+    thread: Option<std::thread::JoinHandle<Result<Option<Take>, String>>>,
     pub path: PathBuf,
-    pub started: std::time::Instant,
+    /// Seconds in the file, in milliseconds; -1 while waiting for the first sound.
+    ms: Arc<std::sync::atomic::AtomicI64>,
 }
 
 /// Default recording folder: Music/rekordcraft/Recordings.
@@ -556,14 +558,7 @@ pub fn recordings_dir() -> PathBuf {
     dirs::audio_dir().or_else(dirs::home_dir).unwrap_or_else(|| PathBuf::from(".")).join("rekordcraft").join("Recordings")
 }
 
-fn recording_result(lost: u64) -> Result<(), String> {
-    if lost != 0 {
-        return Err(format!("WAV saved with {lost} missing audio frames"));
-    }
-    Ok(())
-}
-
-fn create_recording(dir: &std::path::Path, name: &str) -> std::io::Result<(PathBuf, std::fs::File)> {
+pub(crate) fn create_recording(dir: &std::path::Path, name: &str) -> std::io::Result<(PathBuf, std::fs::File)> {
     let stem = name.strip_suffix(".wav").unwrap_or(name);
     let mut path = dir.join(name);
     for n in 2u64.. {
@@ -581,8 +576,19 @@ impl Recorder {
         self.thread.as_ref().is_some_and(|thread| !thread.is_finished())
     }
 
+    /// Waiting for the first sound; nothing is in the file yet.
+    pub fn is_waiting(&self) -> bool {
+        self.ms.load(std::sync::atomic::Ordering::Relaxed) < 0
+    }
+
+    /// The recording's length so far.
+    pub fn seconds(&self) -> f64 {
+        self.ms.load(std::sync::atomic::Ordering::Relaxed).max(0) as f64 / 1000.0
+    }
+
     /// Start recording the master into a new file in the chosen folder.
-    pub fn start(dir: &std::path::Path) -> Result<Recorder, String> {
+    pub fn start(dir: &std::path::Path, settings: &RecordingSettings) -> Result<Recorder, String> {
+        use std::sync::atomic::{AtomicBool, AtomicI64, Ordering::Relaxed};
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let name = chrono::Local::now().format("mix %Y-%m-%d %H-%M-%S.wav").to_string();
         let (path, file) = create_recording(dir, &name).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -590,10 +596,12 @@ impl Recorder {
         let mut file = std::io::BufWriter::new(file);
         use std::io::Write;
         file.write_all(&wav_header(rate, 0)).map_err(|e| e.to_string())?;
-        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let stop2 = stop.clone();
+        let stop = Arc::new(AtomicBool::new(false));
+        let ms = Arc::new(AtomicI64::new(if settings.start_on_sound { -1 } else { 0 }));
+        let listener = Listener::new(settings, rate);
+        let (stop2, ms2, path2) = (stop.clone(), ms.clone(), path.clone());
         engine().set_recording(true);
-        let thread = std::thread::spawn(move || -> Result<(), String> {
+        let thread = std::thread::spawn(move || -> Result<Option<Take>, String> {
             // A disk error can end the writer before the user presses STOP.
             struct StopCapture;
             impl Drop for StopCapture {
@@ -602,54 +610,77 @@ impl Recorder {
                 }
             }
             let _capture = StopCapture;
-            use std::io::{Seek, SeekFrom};
-            let mut frames = Vec::with_capacity(48_000);
-            let mut bytes: u64 = 0;
-            let mut out = Vec::with_capacity(48_000 * 6);
-            let lost = loop {
-                let last = stop2.load(std::sync::atomic::Ordering::Relaxed);
+            write_recording(file, path2, rate, listener, &ms2, |new| {
+                let last = stop2.load(Relaxed);
                 if last {
                     engine().set_recording(false);
                 }
-                frames.clear();
-                let dropped = engine().take_recorded(&mut frames);
-                out.clear();
-                for f in &frames {
-                    for x in f {
-                        let v = (x.clamp(-1.0, 1.0) * 8_388_607.0).round() as i32;
-                        out.extend_from_slice(&v.to_le_bytes()[..3]);
-                    }
-                }
-                // A WAV file stops at 4 GiB.
-                if bytes + out.len() as u64 > u64::from(u32::MAX) - 64 {
-                    engine().set_recording(false);
-                    break dropped;
-                }
-                file.write_all(&out).map_err(|e| e.to_string())?;
-                bytes += out.len() as u64;
-                if last {
-                    break dropped;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(50));
-            };
-            file.flush().map_err(|e| e.to_string())?;
-            let mut f = file.into_inner().map_err(|e| e.to_string())?;
-            f.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
-            f.write_all(&wav_header(rate, bytes as u32)).map_err(|e| e.to_string())?;
-            recording_result(lost)
+                (last, engine().take_recorded(new))
+            })
         });
-        Ok(Recorder { stop, thread: Some(thread), path, started: std::time::Instant::now() })
+        Ok(Recorder { stop, thread: Some(thread), path, ms })
     }
 
-    /// Stop and finish the file.
-    pub fn stop(mut self) -> Result<PathBuf, String> {
+    /// Stop and finish the file; `None` when no sound came, and there is no file.
+    pub fn stop(mut self) -> Result<Option<Take>, String> {
         self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
         match self.thread.take().map(|t| t.join()) {
-            Some(Ok(Ok(()))) | None => Ok(self.path.clone()),
-            Some(Ok(Err(e))) => Err(e),
+            Some(Ok(r)) => r,
             Some(Err(_)) => Err("the recording thread failed".into()),
+            None => Ok(None),
         }
     }
+}
+
+/// Write what `next` hands over (whether it is the last, and the frames lost so far) until the
+/// recording ends.
+fn write_recording(
+    mut file: std::io::BufWriter<std::fs::File>,
+    path: PathBuf,
+    rate: u32,
+    mut listener: Listener,
+    ms: &std::sync::atomic::AtomicI64,
+    mut next: impl FnMut(&mut Vec<[f32; 2]>) -> (bool, u64),
+) -> Result<Option<Take>, String> {
+    use std::io::{Seek, SeekFrom, Write};
+    let mut new = Vec::with_capacity(48_000);
+    let mut frames = Vec::with_capacity(48_000);
+    let mut out = Vec::with_capacity(48_000 * 6);
+    let lost = loop {
+        new.clear();
+        frames.clear();
+        let (last, dropped) = next(&mut new);
+        let on = listener.take(&new, &mut frames);
+        out.clear();
+        for f in &frames {
+            for x in f {
+                let v = (x.clamp(-1.0, 1.0) * 8_388_607.0).round() as i32;
+                out.extend_from_slice(&v.to_le_bytes()[..3]);
+            }
+        }
+        file.write_all(&out).map_err(|e| e.to_string())?;
+        if !listener.waiting() {
+            ms.store((listener.frames() * 1000 / u64::from(rate)) as i64, std::sync::atomic::Ordering::Relaxed);
+        }
+        // A WAV file stops at 4 GiB; its tag needs some room too. A pass adds at most
+        // the engine's queue of 4 s.
+        let full = listener.frames() * 6 > u64::from(u32::MAX) - (8 << 20);
+        if last || !on || full {
+            break dropped;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    file.flush().map_err(|e| e.to_string())?;
+    let mut f = file.into_inner().map_err(|e| e.to_string())?;
+    let frames = listener.frames();
+    if frames == 0 {
+        drop(f);
+        let _ = std::fs::remove_file(&path);
+        return Ok(None);
+    }
+    f.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
+    f.write_all(&wav_header(rate, (frames * 6) as u32)).map_err(|e| e.to_string())?;
+    Ok(Some(Take { path, rate, frames, cuts: listener.into_cuts(), lost }))
 }
 
 impl Drop for Recorder {
@@ -676,7 +707,7 @@ pub fn write_wav(dir: &std::path::Path, name: &str, rate: u32, samples: &[f32]) 
 }
 
 /// A 24-bit stereo PCM WAV header for `data` bytes of samples.
-fn wav_header(rate: u32, data: u32) -> [u8; 44] {
+pub(crate) fn wav_header(rate: u32, data: u32) -> [u8; 44] {
     let mut h = [0u8; 44];
     let block = 2 * 3;
     h[0..4].copy_from_slice(b"RIFF");
@@ -728,12 +759,6 @@ mod tests {
     }
 
     #[test]
-    fn recording_reports_dropped_frames() {
-        assert!(recording_result(0).is_ok());
-        assert!(recording_result(137).unwrap_err().contains("137"));
-    }
-
-    #[test]
     fn recording_names_never_truncate_an_earlier_take() {
         use std::io::Write;
         let dir = std::env::temp_dir().join(format!("recording-test-{}", std::process::id()));
@@ -752,7 +777,7 @@ mod tests {
 
     #[test]
     fn recording_finishes_when_writer_exits() {
-        for result in [Ok(()), Err("disk full".to_string())] {
+        for result in [Ok(None), Err("disk full".to_string())] {
             let thread = std::thread::spawn(move || result);
             while !thread.is_finished() {
                 std::thread::yield_now();
@@ -761,10 +786,44 @@ mod tests {
                 stop: Arc::default(),
                 thread: Some(thread),
                 path: PathBuf::new(),
-                started: std::time::Instant::now(),
+                ms: Arc::default(),
             };
             assert!(!recorder.is_active());
         }
+    }
+
+    /// What the writer is handed ends up in the file, with the header it needs.
+    #[test]
+    fn the_writer_starts_and_ends_with_the_sound() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, file) = create_recording(dir.path(), "mix.wav").unwrap();
+        let mut file = std::io::BufWriter::new(file);
+        std::io::Write::write_all(&mut file, &wav_header(1000, 0)).unwrap();
+        let ms = std::sync::atomic::AtomicI64::new(-1);
+        let level = |v: f32, n: usize| vec![[v, v]; n];
+        let mut sound = [level(0.0, 700), level(0.5, 1000), level(0.0, 3000), level(0.5, 1000), level(0.0, 21_000), level(0.5, 9)].into_iter();
+        let listener = Listener::new(&RecordingSettings::default(), 1000);
+        let take = write_recording(file, path.clone(), 1000, listener, &ms, |new| {
+            new.extend(sound.next().expect("it ends by itself"));
+            (false, 0)
+        });
+        let take = take.unwrap().unwrap();
+        assert_eq!(take, Take { path: path.clone(), rate: 1000, frames: 25_200, cuts: vec![4000], lost: 0 });
+        assert_eq!(ms.into_inner(), 25_200);
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!((bytes.len(), &bytes[..44]), (44 + 25_200 * 6, &wav_header(1000, 25_200 * 6)[..]));
+    }
+
+    /// Through the engine: REC waits, and a recording without a sound leaves no file.
+    #[test]
+    fn a_recording_without_sound_leaves_no_file() {
+        let _guard = crate::audio::ENGINE_TEST.lock().unwrap();
+        init_offline();
+        let dir = tempfile::tempdir().unwrap();
+        let r = Recorder::start(dir.path(), &RecordingSettings::default()).unwrap();
+        assert!(r.is_waiting() && r.path.is_file());
+        assert_eq!(r.stop().unwrap(), None);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 
     #[test]

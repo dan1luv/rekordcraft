@@ -18,6 +18,7 @@ mod drives;
 mod filters;
 mod playlist_files;
 mod preferences;
+mod recordings;
 mod related;
 mod jobs;
 mod menubar;
@@ -486,6 +487,7 @@ pub struct Settings {
     pub rekordbox_xml: Option<PathBuf>,
     /// A custom folder for new recordings, or the default Music folder.
     pub recordings_folder: Option<PathBuf>,
+    pub recording: recordings::RecordingSettings,
     /// Where Import Playlist copies a drive's tracks; `None` is Music/rekordcraft/Imported from Device.
     pub device_import_folder: Option<PathBuf>,
     pub color_names: Vec<String>,
@@ -561,6 +563,7 @@ impl Default for Settings {
             auto_cue_level: None,
             rekordbox_xml: None,
             recordings_folder: None,
+            recording: Default::default(),
             device_import_folder: None,
             color_names: ["Pink", "Red", "Orange", "Yellow", "Green", "Aqua", "Blue", "Purple"].iter().map(|s| s.to_string()).collect(),
             tag_list_remove_on_load: false,
@@ -1004,6 +1007,8 @@ pub struct App {
     device_update: Option<device_update::UpdateWindow>,
     /// Import Playlist / Import Folder from a drive.
     device_import: Option<device_import::DeviceImport>,
+    /// Recordings that have ended, with the windows that follow.
+    recordings: std::collections::VecDeque<recordings::Ended>,
     status: String,
     player: audio::Player,
     /// Listening from the browser's Preview column, apart from the deck.
@@ -1115,6 +1120,8 @@ pub enum Confirm {
     /// Sort Items: the playlists and folders of a folder (0 = root) by name.
     SortItems(u32),
     DeleteHistory(u32),
+    /// A recorded file, from the disk.
+    RemoveRecording(PathBuf),
     RemoveFromDevice { root: PathBuf, tracks: Vec<String>, playlists: Vec<(Vec<String>, String)> },
 }
 
@@ -1234,6 +1241,7 @@ impl App {
             confirm: None,
             device_update: None,
             device_import: None,
+            recordings: Default::default(),
             status,
             player,
             preview: audio::Player::preview(),
@@ -2262,6 +2270,10 @@ impl App {
                 let name = self.lib.history.iter().find(|h| h.id == *id).map(|h| h.name.clone()).unwrap_or_default();
                 format!("Delete the history \"{name}\"? Tracks stay in the collection.")
             }
+            Confirm::RemoveRecording(path) => {
+                let known = if self.lib.tracks.iter().any(|t| t.path == *path) { " Its track stays in the collection without a file." } else { "" };
+                format!("Delete the recorded file \"{}\" from this computer? This cannot be undone.{known}", path.file_name().unwrap_or_default().to_string_lossy())
+            }
             Confirm::RemoveFromDevice { tracks, playlists, .. } => format!(
                 "Remove {} track(s) and {} playlist(s) from the device? Their files on the drive are deleted{}.",
                 tracks.len(),
@@ -2330,6 +2342,13 @@ impl App {
                     self.target_device = Some(root.clone());
                     self.jobs.sync(self.lib.clone(), root, plan, self.prefs.camelot);
                 }
+            }
+            Confirm::RemoveRecording(path) => {
+                self.status = match std::fs::remove_file(&path) {
+                    Ok(()) => format!("Deleted {}", path.display()),
+                    Err(e) => format!("Could not delete {}: {e}", path.display()),
+                };
+                self.refresh_missing();
             }
             Confirm::RemoveFromCollection(ids) => {
                 let s: std::collections::HashSet<u32> = ids.into_iter().collect();
@@ -2511,6 +2530,7 @@ impl eframe::App for App {
         self.confirm_dialog(&ctx);
         self.device_update_window(&ctx);
         self.device_import_window(&ctx);
+        self.recording_windows(&ctx);
         self.preferences_window(&ctx);
         self.related_window(&ctx);
         self.midi_window(&ctx);
