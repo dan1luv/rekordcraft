@@ -365,6 +365,7 @@ fn stem_clicks_mute_or_solo() {
 
 #[test]
 fn stem_fx_pads_and_buttons() {
+    let _guard = crate::audio::ENGINE_TEST.lock().unwrap_or_else(|e| e.into_inner());
     crate::audio::init_offline();
     let m = &e().master;
     assert!((0..4).all(fx_on));

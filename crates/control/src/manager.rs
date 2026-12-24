@@ -1,6 +1,7 @@
 //! Finding controllers, opening them with a mapping, and running them on one thread: MIDI
 //! ports through midir, HID devices through hidapi.
 
+use crate::learn::{self, MidiSetting};
 use crate::mapping::{Mapping, Protocol, SettingValue};
 use crate::script::{Level, LogLine, Reader};
 use crate::session::Session;
@@ -53,8 +54,13 @@ pub struct Status {
 }
 
 enum Cmd {
-    Open { device: Device, mapping: Box<Mapping>, settings: HashMap<String, SettingValue> },
+    Open { device: Device, mapping: Box<Mapping>, settings: HashMap<String, SettingValue>, user: MidiSetting },
     Close(String),
+    /// The user's MIDI setting changed.
+    User(String, MidiSetting),
+    /// Hand over the next press or turn instead of acting on it: the kind of control awaited,
+    /// and whether it is for a pad mode.
+    Learn(Option<(String, learn::Kind, bool)>),
 }
 
 pub struct Controllers {
@@ -66,6 +72,8 @@ pub struct Controllers {
     status: Arc<Mutex<BTreeMap<String, Status>>>,
     /// What the controller thread last found plugged in.
     found: Arc<Mutex<Option<Vec<Device>>>>,
+    /// Codes learned, oldest first.
+    learned: Arc<Mutex<Vec<u16>>>,
     /// Called on the controller thread when a controller sent something or the app has work.
     waker: Waker,
 }
@@ -117,11 +125,13 @@ impl Controllers {
         let hid_maps: Vec<Mapping> = mappings.iter().filter(|m| m.protocol == Protocol::Hid).cloned().collect();
         let waker: Waker = Arc::new(Mutex::new(None));
         let wk = waker.clone();
+        let learned = Arc::new(Mutex::new(Vec::new()));
+        let ln = learned.clone();
         std::thread::Builder::new()
             .name("controllers".into())
-            .spawn(move || run(rx, reg, sf, st, fd, hid_maps, wk))
+            .spawn(move || run(rx, reg, sf, st, fd, hid_maps, (wk, ln)))
             .expect("controller thread");
-        Controllers { surface, mappings, broken, tx, status, found, waker }
+        Controllers { surface, mappings, broken, tx, status, found, learned, waker }
     }
 
     /// Controllers plugged in, as the controller thread last found them (every two seconds):
@@ -181,10 +191,27 @@ impl Controllers {
         }
     }
 
-    pub fn open(&self, dev: &Device, mapping: usize, settings: HashMap<String, SettingValue>) {
-        if let Some(m) = self.mappings.get(mapping) {
-            let _ = self.tx.send(Cmd::Open { device: dev.clone(), mapping: Box::new(m.clone()), settings });
-        }
+    /// Open a controller with a mapping, or with none: only the user's MIDI setting then.
+    pub fn open(&self, dev: &Device, mapping: Option<usize>, settings: HashMap<String, SettingValue>, user: MidiSetting) {
+        let m = mapping.and_then(|i| self.mappings.get(i)).cloned().unwrap_or_else(Mapping::blank);
+        let _ = self.tx.send(Cmd::Open { device: dev.clone(), mapping: Box::new(m), settings, user });
+    }
+
+    /// Give an open controller the changed MIDI setting.
+    pub fn set_user(&self, key: &str, user: MidiSetting) {
+        let _ = self.tx.send(Cmd::User(key.to_string(), user));
+    }
+
+    /// Wait for a press or turn on controller `key`, or stop waiting. While it waits, what the
+    /// controller sends does nothing else.
+    pub fn learn(&self, what: Option<(String, learn::Kind, bool)>) {
+        self.learned.lock().unwrap().clear();
+        let _ = self.tx.send(Cmd::Learn(what));
+    }
+
+    /// The codes learned since the last call.
+    pub fn take_learned(&self) -> Vec<u16> {
+        std::mem::take(&mut *self.learned.lock().unwrap())
     }
 
     pub fn close(&self, key: &str) {
@@ -307,8 +334,9 @@ fn run(
     status: Arc<Mutex<BTreeMap<String, Status>>>,
     found: Arc<Mutex<Option<Vec<Device>>>>,
     hid_maps: Vec<Mapping>,
-    waker: Waker,
+    (waker, learned): (Waker, Arc<Mutex<Vec<u16>>>),
 ) {
+    let mut learning: Option<(String, learn::Kind, bool)> = None;
     let mut live: BTreeMap<String, Live> = BTreeMap::new();
     let mut hid = hidapi::HidApi::new().ok();
     let mut last_scan: Option<Instant> = None;
@@ -323,14 +351,15 @@ fn run(
         }
         loop {
             match rx.try_recv() {
-                Ok(Cmd::Open { device, mapping, settings }) => {
+                Ok(Cmd::Open { device, mapping, settings, user }) => {
                     if let Some(mut l) = live.remove(&device.key) {
                         l.session.shutdown();
                         flush(&mut l, &status, &device.key);
                     }
                     let mut st = Status { device: device.name.clone(), mapping: mapping.name.clone(), ..Default::default() };
                     match open(&device, *mapping, &reg, &surface, settings, hid.as_ref()) {
-                        Ok(l) => {
+                        Ok(mut l) => {
+                            l.session.set_user(user);
                             st.scripts = l.session.scripts_running();
                             status.lock().unwrap().insert(device.key.clone(), st);
                             live.insert(device.key.clone(), l);
@@ -341,6 +370,12 @@ fn run(
                         }
                     }
                 }
+                Ok(Cmd::User(key, user)) => {
+                    if let Some(l) = live.get_mut(&key) {
+                        l.session.set_user(user);
+                    }
+                }
+                Ok(Cmd::Learn(what)) => learning = what,
                 Ok(Cmd::Close(key)) => {
                     if let Some(mut l) = live.remove(&key) {
                         l.session.shutdown();
@@ -360,8 +395,17 @@ fn run(
             match &l.io {
                 Io::Midi { rx, .. } => {
                     while let Ok(msg) = rx.try_recv() {
-                        l.session.receive(&msg);
                         n += 1;
+                        let Some((_, kind, mode)) = learning.as_ref().filter(|w| w.0 == *key) else {
+                            l.session.receive(&msg);
+                            continue;
+                        };
+                        if let Some(code) = learn::learned(*kind, &msg) {
+                            learned.lock().unwrap().push(code);
+                            if *mode {
+                                l.session.echo(code);
+                            }
+                        }
                     }
                 }
                 Io::Hid(dev) => {

@@ -5,6 +5,7 @@
 //! Export mode keeps its own players: switching modes unloads the other mode's decks and
 //! loads this mode's tracks again.
 
+mod ctl_pads;
 mod groove;
 mod mpl;
 mod padfx;
@@ -90,6 +91,8 @@ pub struct PerfDeck {
     pad_mode: PadMode,
     /// The SLICER pads a controller holds, a bit each.
     ctl_slices: u8,
+    /// The pads a controller holds in the mode on screen.
+    ctl_held: [Option<ctl_pads::Release>; 8],
     /// KEYBOARD: the hot cue (0–15) the pads play at their keys.
     key_cue: Option<usize>,
     /// KEYBOARD: the first key column shown (of `KEY_COLS`), and the Edit button's state
@@ -133,7 +136,7 @@ pub(crate) struct GridState {
 
 impl PerfDeck {
     fn new(n: u8) -> Self {
-        PerfDeck { player: Player::deck(n), track: None, cue_point: 0.0, visible_s: 8.0, scrub: None, jog_vel: 0.0, coast: None, clone_from: None, played_s: 0.0, recorded: false, pad_scroll: 0.0, pad_mode: PadMode::HotCue, ctl_slices: 0, padfx_bank: 1, slicer: Slicer::default(), censor: Censor::default(), key_cue: None, key_scroll: 0.0, key_edit: false, pad_page: [4, 1, 1], mem_top: 0, mem_edit: None, bpm_edit: None, bpm_notice: None, key_sync: false, manual_loop: false, grid_tab: false, grid: GridState::default(), stems: None, sounding: None }
+        PerfDeck { player: Player::deck(n), track: None, cue_point: 0.0, visible_s: 8.0, scrub: None, jog_vel: 0.0, coast: None, clone_from: None, played_s: 0.0, recorded: false, pad_scroll: 0.0, pad_mode: PadMode::HotCue, ctl_slices: 0, ctl_held: Default::default(), padfx_bank: 1, slicer: Slicer::default(), censor: Censor::default(), key_cue: None, key_scroll: 0.0, key_edit: false, pad_page: [4, 1, 1], mem_top: 0, mem_edit: None, bpm_edit: None, bpm_notice: None, key_sync: false, manual_loop: false, grid_tab: false, grid: GridState::default(), stems: None, sounding: None }
     }
 
     fn reset_for_track(&mut self, id: u32) {
@@ -1943,61 +1946,16 @@ impl App {
                     (String::new(), down, pf.color)
                 }
                 PadMode::Censor => {
-                    let cs = self.perf.decks[i].censor;
-                    let clicked = resp.clicked() && loaded;
-                    if k < 4 {
-                        // The effect.
-                        if clicked && cs.fx != k {
-                            if cs.until.is_some() {
-                                padfx::set(i, c, &padfx::CENSOR[cs.fx], false);
-                                padfx::set(i, c, &padfx::CENSOR[k], true);
-                            }
-                            self.perf.decks[i].censor.fx = k;
-                        }
-                        break 'pad (padfx::CENSOR[k].name.to_string(), cs.fx == k, theme::ACCENT);
+                    if resp.clicked() && loaded {
+                        self.censor_pad(i, k);
                     }
-                    let tid = id.unwrap_or(0);
+                    let cs = self.perf.decks[i].censor;
                     match k {
-                        4 => {
-                            if clicked {
-                                self.perf.decks[i].censor.pending = Some(pos);
-                            }
-                            ("IN".to_string(), cs.pending.is_some(), theme::ACCENT)
-                        }
-                        5 => {
-                            if clicked {
-                                if let Some(a) = cs.pending.filter(|a| pos > *a) {
-                                    let v = self.prefs.perf_censors.entry(tid).or_default();
-                                    v.push((a, pos));
-                                    v.sort_by(|x, y| x.0.total_cmp(&y.0));
-                                    self.perf.decks[i].censor.pending = None;
-                                    self.save_prefs();
-                                }
-                            }
-                            ("OUT".to_string(), false, theme::ACCENT)
-                        }
-                        6 => {
-                            if clicked {
-                                // The section the deck is in, else the nearest.
-                                if let Some(v) = self.prefs.perf_censors.get_mut(&tid) {
-                                    let at = v.iter().position(|(a, b)| pos >= *a && pos < *b).or_else(|| {
-                                        (0..v.len()).min_by(|x, y| (v[*x].0 - pos).abs().total_cmp(&(v[*y].0 - pos).abs()))
-                                    });
-                                    if let Some(at) = at {
-                                        v.remove(at);
-                                    }
-                                    self.perf.decks[i].censor.pending = None;
-                                    self.save_prefs();
-                                }
-                            }
-                            ("CLEAR".to_string(), false, theme::ACCENT)
-                        }
-                        _ => {
-                            if clicked {
-                                self.perf.decks[i].censor.on = !cs.on;
-                            }
-                            ("ON/OFF".to_string(), cs.on, theme::ACCENT)
-                        }
+                        0..4 => (padfx::CENSOR[k].name.to_string(), cs.fx == k, theme::ACCENT),
+                        4 => ("IN".to_string(), cs.pending.is_some(), theme::ACCENT),
+                        5 => ("OUT".to_string(), false, theme::ACCENT),
+                        6 => ("CLEAR".to_string(), false, theme::ACCENT),
+                        _ => ("ON/OFF".to_string(), cs.on, theme::ACCENT),
                     }
                 }
                 PadMode::SeqCall => {
@@ -2023,11 +1981,7 @@ impl App {
                     let lit = on && if k < 4 { !c.stem_mute[part].get_bool() } else { stems::fx_on(part) };
                     // On the press, as rekordbox's.
                     if on && resp.hovered() && ui.input(|inp| inp.pointer.primary_pressed()) {
-                        if k < 4 {
-                            self.stem_click(i, part);
-                        } else {
-                            stems::fx_click(part);
-                        }
+                        self.stem_pad(i, k);
                     }
                     if !s.enabled {
                         resp.clone().on_hover_text("Turn on Preferences > Extensions > STEMS > Enable the STEMS Function");
@@ -2065,25 +2019,7 @@ impl App {
                         _ => resp.is_pointer_button_down_on(),
                     };
                     if resp.clicked() && loaded {
-                        let d = &mut self.perf.decks[i];
-                        match pad {
-                            KeyPad::Semis(v) => {
-                                d.key_sync = false;
-                                e().set(&c.p.pitch_adjust, v);
-                            }
-                            KeyPad::Up | KeyPad::Down => {
-                                d.key_sync = false;
-                                let step = if pad == KeyPad::Up { 1.0 } else { -1.0 };
-                                e().set(&c.p.pitch_adjust, (now + step).clamp(-12.0, 12.0));
-                            }
-                            KeyPad::Sync => {
-                                self.set_key_sync(!key_on);
-                            }
-                            KeyPad::Reset => {
-                                d.key_sync = false;
-                                e().set(&c.p.pitch_adjust, 0.0);
-                            }
-                        }
+                        self.key_pad(i, pad);
                     }
                     let label = match pad {
                         KeyPad::Semis(0.0) => "0".to_string(),
@@ -3689,13 +3625,8 @@ impl App {
     /// the place of the GRID EDIT panel. `mode` is as in `AppAction::PadMode`.
     pub fn controller_pad_mode(&mut self, n: u8, mode: u8) {
         let Some(d) = self.perf.decks.get_mut(usize::from(n).wrapping_sub(1)) else { return };
-        let (at, bank) = match mode {
-            2 => (2, Some(1)),
-            12 => (2, Some(2)),
-            m => (m, None),
-        };
-        let Some((_, m)) = PAD_MENU.get(usize::from(at).wrapping_sub(1)) else { return };
-        d.pad_mode = *m;
+        let Some((m, bank)) = ctl_pads::mode_numbered(mode) else { return };
+        d.pad_mode = m;
         d.padfx_bank = bank.unwrap_or(d.padfx_bank);
         d.grid_tab = false;
     }
@@ -3708,6 +3639,20 @@ impl App {
         }
         match kind {
             PadKind::Fx(bank) => padfx::set(i, self.perf.decks[i].c(), padfx::pad(bank, pad.into()), down),
+            PadKind::Screen | PadKind::ScreenShift => self.mode_pad(i, self.perf.decks[i].pad_mode, pad.into(), kind == PadKind::ScreenShift, down),
+            PadKind::Mode(n) => {
+                if let Some((mode, _)) = ctl_pads::mode_numbered(n) {
+                    self.mode_pad(i, mode, pad.into(), false, down);
+                }
+            }
+            PadKind::Page(n) if down => {
+                if let Some((mode, _)) = ctl_pads::mode_numbered(n) {
+                    self.pad_page(i, mode, pad == 0);
+                }
+            }
+            PadKind::Memory if down => self.memory_pad(i, pad),
+            PadKind::Stem if down && pad < 4 => self.stem_pad(i, pad.into()),
+            PadKind::StemFx if down && pad < 4 => self.stem_pad(i, usize::from(pad) + 4),
             PadKind::SeqCall if down => self.seq_call(pad),
             PadKind::SeqStop if down => e().set(&e().seq.play, 0.0),
             PadKind::Slicer => {
@@ -3721,6 +3666,67 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    /// ACTIVE CENSOR's pad `k` of deck `i`: the four effects, then IN, OUT, CLEAR, ON/OFF.
+    fn censor_pad(&mut self, i: usize, k: usize) {
+        let d = &self.perf.decks[i];
+        let (cs, pos, tid) = (d.censor, d.player.position_s(), d.track.unwrap_or(0));
+        match k {
+            0..4 => {
+                // The effect.
+                if cs.fx != k {
+                    if cs.until.is_some() {
+                        padfx::set(i, d.c(), &padfx::CENSOR[cs.fx], false);
+                        padfx::set(i, d.c(), &padfx::CENSOR[k], true);
+                    }
+                    self.perf.decks[i].censor.fx = k;
+                }
+            }
+            4 => self.perf.decks[i].censor.pending = Some(pos),
+            5 => {
+                if let Some(a) = cs.pending.filter(|a| pos > *a) {
+                    let v = self.prefs.perf_censors.entry(tid).or_default();
+                    v.push((a, pos));
+                    v.sort_by(|x, y| x.0.total_cmp(&y.0));
+                    self.perf.decks[i].censor.pending = None;
+                    self.save_prefs();
+                }
+            }
+            6 => {
+                // The section the deck is in, else the nearest.
+                if let Some(v) = self.prefs.perf_censors.get_mut(&tid) {
+                    let at = v.iter().position(|(a, b)| pos >= *a && pos < *b).or_else(|| {
+                        (0..v.len()).min_by(|x, y| (v[*x].0 - pos).abs().total_cmp(&(v[*y].0 - pos).abs()))
+                    });
+                    if let Some(at) = at {
+                        v.remove(at);
+                    }
+                    self.perf.decks[i].censor.pending = None;
+                    self.save_prefs();
+                }
+            }
+            _ => self.perf.decks[i].censor.on = !cs.on,
+        }
+    }
+
+    /// A KEY SHIFT pad of deck `i`.
+    fn key_pad(&mut self, i: usize, pad: KeyPad) {
+        let d = &mut self.perf.decks[i];
+        let to = match pad {
+            KeyPad::Sync => {
+                let on = !d.key_sync;
+                return self.set_key_sync(on);
+            }
+            KeyPad::Semis(v) => v,
+            KeyPad::Up | KeyPad::Down => {
+                let step = if pad == KeyPad::Up { 1.0 } else { -1.0 };
+                (d.c().p.pitch_adjust.get() + step).clamp(-12.0, 12.0)
+            }
+            KeyPad::Reset => 0.0,
+        };
+        d.key_sync = false;
+        e().set(&d.c().p.pitch_adjust, to);
     }
 
     /// SEQUENCE CALL: load saved sequence `k` and play it; the one playing stops.
@@ -3737,6 +3743,11 @@ impl App {
             self.load_pattern(k);
             e().set(&q.play, 1.0);
         }
+    }
+
+    #[cfg(test)]
+    pub fn pad_pages(&self, i: usize) -> [usize; 3] {
+        self.perf.decks[i].pad_page
     }
 
     /// Deck `i`'s pad mode and PAD FX bank.

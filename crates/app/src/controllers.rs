@@ -23,6 +23,9 @@ pub struct ControllerPref {
     pub enabled: bool,
     /// The mapping's settings that differ from its defaults.
     pub settings: BTreeMap<String, serde_json::Value>,
+    /// The MIDI setting window's: functions put on it over the mapping.
+    #[serde(skip_serializing_if = "rekordcraft_control::learn::MidiSetting::is_empty")]
+    pub midi: rekordcraft_control::learn::MidiSetting,
 }
 
 /// The app's side of the controllers.
@@ -51,6 +54,8 @@ pub struct Ctl {
     pub tree_scroll: bool,
     /// The controller chosen in Preferences › Controller.
     pub chosen: Option<String>,
+    /// The MIDI setting window.
+    pub midi: crate::midi_setting::MidiWindow,
 }
 
 /// The system's audio outputs, listed on a thread of its own: listing them takes CoreAudio
@@ -83,7 +88,7 @@ impl OutputList {
     }
 }
 
-fn file_of(m: &rekordcraft_control::mapping::Mapping) -> String {
+pub(crate) fn file_of(m: &rekordcraft_control::mapping::Mapping) -> String {
     m.path.file_name().and_then(|f| f.to_str()).unwrap_or("").to_string()
 }
 
@@ -137,6 +142,10 @@ impl App {
         for a in actions {
             self.controller_action(a);
         }
+        self.midi_learn_tick();
+        if self.prefs.controllers.values().any(|p| !p.midi.rows.is_empty()) {
+            self.controller_lights();
+        }
     }
 
     fn scan_controllers(&mut self) {
@@ -154,7 +163,7 @@ impl App {
             if !self.prefs.controllers.contains_key(&d.key) {
                 if let Some(i) = m.suggest(d) {
                     let mapping = file_of(&m.mappings[i]);
-                    self.prefs.controllers.insert(d.key.clone(), ControllerPref { mapping, enabled: true, settings: BTreeMap::new() });
+                    self.prefs.controllers.insert(d.key.clone(), ControllerPref { mapping, enabled: true, ..Default::default() });
                     added = true;
                 }
             }
@@ -210,17 +219,21 @@ impl App {
         if !p.enabled {
             return;
         }
-        let Some(i) = m.mappings.iter().position(|x| file_of(x) == p.mapping) else { return };
-        let settings: HashMap<String, SettingValue> = m.mappings[i]
-            .settings
+        let i = m.mappings.iter().position(|x| file_of(x) == p.mapping);
+        // One without a mapping runs what the MIDI setting gives it; the window listens to it too.
+        if i.is_none() && p.midi.is_empty() {
+            return;
+        }
+        let settings: HashMap<String, SettingValue> = i
             .iter()
+            .flat_map(|&i| &m.mappings[i].settings)
             .filter_map(|s| Some((s.variable.clone(), from_value(&s.kind, p.settings.get(&s.variable)?)?)))
             .collect();
-        m.open(dev, i, settings);
+        m.open(dev, i, settings, p.midi.clone());
         self.ctl.open.insert(key.to_string());
     }
 
-    fn controller_action(&mut self, a: AppAction) {
+    pub(crate) fn controller_action(&mut self, a: AppAction) {
         self.controller_to_devices();
         if self.ctl.moves != 0 && !matches!(self.view, crate::View::Device(_)) && matches!(a, AppAction::LoadSelected { .. } | AppAction::LoadIntoFirstStopped | AppAction::GoToItem) {
             let rows = self.visible_tracks();
@@ -557,6 +570,8 @@ impl App {
                         if ui.selectable_label(current == Some(i), &m.mappings[i].name).clicked() {
                             pref.mapping = file_of(&m.mappings[i]);
                             pref.settings.clear();
+                            // Its controls had their own codes.
+                            pref.midi.moved.clear();
                             changed = Some(dev.key.clone());
                         }
                     }

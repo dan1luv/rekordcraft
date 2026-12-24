@@ -215,6 +215,28 @@ fn child_text(n: roxmltree::Node, name: &str) -> String {
 }
 
 impl Mapping {
+    /// A mapping with nothing in it, for a controller none is made for.
+    pub fn blank() -> Mapping {
+        Mapping {
+            path: PathBuf::new(),
+            protocol: Protocol::Midi,
+            name: String::new(),
+            author: String::new(),
+            description: String::new(),
+            forums: String::new(),
+            manual: String::new(),
+            wiki: String::new(),
+            mixxx_version: String::new(),
+            schema_version: String::new(),
+            device_id: String::new(),
+            products: Vec::new(),
+            script_files: Vec::new(),
+            settings: Vec::new(),
+            inputs: Vec::new(),
+            outputs: Vec::new(),
+        }
+    }
+
     /// Read a mapping. Script files are looked up next to it, then in `system_dir`.
     pub fn load(path: &Path, system_dir: &Path) -> Result<Mapping, String> {
         let protocol = Protocol::of(path).ok_or_else(|| format!("{}: not a controller mapping", path.display()))?;
