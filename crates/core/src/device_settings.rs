@@ -307,7 +307,7 @@ impl DeviceSettings {
     /// On a populated device a player adjustment must not rewrite the browse
     /// menu (OneLibrary and DeviceSQL can legitimately have different lists).
     pub fn save_edit(&self, root: &Path, previous: &Self) -> Result<()> {
-        let _lock = write_lock();
+        let _lock = write_lock(root);
         if self.menu != previous.menu
             || self.image != previous.image
             || !root.join(PDB).try_exists()?
@@ -327,7 +327,7 @@ impl DeviceSettings {
     }
 
     pub fn save(&self, root: &Path) -> Result<()> {
-        let _lock = write_lock();
+        let _lock = write_lock(root);
         self.save_unlocked(root)
     }
 
@@ -406,9 +406,27 @@ impl DeviceSettings {
 
 /// Settings are saved on their own thread while an export may start: the two take turns, so
 /// neither writes the manifest over the other's.
-pub(crate) fn write_lock() -> std::sync::MutexGuard<'static, ()> {
-    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+pub(crate) fn write_lock(root: &Path) -> WriteLock {
+    let mut busy = WRITING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    while busy.iter().any(|r| r == root) {
+        busy = WRITTEN.wait(busy).unwrap_or_else(std::sync::PoisonError::into_inner);
+    }
+    busy.push(root.to_path_buf());
+    WriteLock(root.to_path_buf())
+}
+
+/// The drives being written to.
+static WRITING: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+static WRITTEN: std::sync::Condvar = std::sync::Condvar::new();
+
+/// Held while one drive is written; other drives can be written meanwhile.
+pub(crate) struct WriteLock(PathBuf);
+
+impl Drop for WriteLock {
+    fn drop(&mut self) {
+        WRITING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|r| *r != self.0);
+        WRITTEN.notify_all();
+    }
 }
 
 // Stage and flush all replacements first. Keep backups on the same

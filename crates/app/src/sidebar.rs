@@ -1185,7 +1185,7 @@ impl App {
                 Some((total, free)) => format!("Eject {name} ({} free of {})", crate::device::gb(free), crate::device::gb(total)),
                 None => format!("Eject {name}"),
             };
-            if ej_resp.on_hover_text(tip).clicked() && !busy {
+            if ej_resp.on_hover_text(tip).clicked() && self.jobs.drive_free(&d) {
                 actions.push(Action::Eject(d.clone()));
             } else if r.clicked() {
                 if r.interact_pointer_pos().is_some_and(|p| p.x < r.rect.left() + 16.0) {
@@ -1198,7 +1198,7 @@ impl App {
             drop_export(ui, &r, &d, actions);
             r.context_menu(|ui| {
                 theme::rb_menu_style(ui);
-                if ui.add_enabled(!busy, egui::Button::new("Export Collection to Device")).clicked() {
+                if ui.add_enabled(self.jobs.can_export(&d), egui::Button::new("Export Collection to Device")).clicked() {
                     actions.push(Action::ExportCollection(d.clone()));
                     ui.close();
                 }
@@ -1223,7 +1223,7 @@ impl App {
                     ui.close();
                 }
                 if ui
-                    .add_enabled(!busy, egui::Button::new("Sync with Playlists…"))
+                    .add_enabled(self.jobs.can_export(&d), egui::Button::new("Sync with Playlists…"))
                     .on_hover_text("Bring the playlists on the drive up to date with the collection: new tracks are copied, removed playlists and tracks no playlist needs are deleted from the drive. Asks first.")
                     .clicked()
                 {
@@ -1231,7 +1231,7 @@ impl App {
                     ui.close();
                 }
                 ui.separator();
-                if ui.add_enabled(!busy, egui::Button::new("Eject")).clicked() {
+                if ui.add_enabled(self.jobs.drive_free(&d), egui::Button::new("Eject")).clicked() {
                     actions.push(Action::Eject(d.clone()));
                     ui.close();
                 }
@@ -1512,9 +1512,10 @@ impl App {
                     actions.push(Action::StartRename(node.id));
                     ui.close();
                 }
+                let can = self.target_device.as_ref().is_some_and(|d| self.jobs.can_export(d));
                 let dev = self.target_device.as_ref().and_then(|d| d.file_name()).map(|s| s.to_string_lossy().into_owned());
                 if ui
-                    .add_enabled(dev.is_some() && !self.jobs.busy(), egui::Button::new(format!("Export to {}", dev.unwrap_or_else(|| "device".into()))))
+                    .add_enabled(can, egui::Button::new(format!("Export to {}", dev.unwrap_or_else(|| "device".into()))))
                     .clicked()
                 {
                     actions.push(Action::Export(node.id));

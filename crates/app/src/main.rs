@@ -1621,7 +1621,7 @@ impl App {
             self.status = "Select a device first".into();
             return;
         };
-        if self.jobs.busy() {
+        if !self.jobs.can_export(&device) {
             self.status = "Wait for the current job to finish".into();
             return;
         }
@@ -1658,20 +1658,26 @@ impl App {
                     let name = self.lib.track(id).map(|t| t.display_title()).unwrap_or_default();
                     self.status = format!("Analysis failed for {name}: {e}");
                 }
-                Msg::ExportDone(Ok(r)) => {
+                Msg::ExportDone(root, Ok(r)) => {
                     let c = &r.check;
-                    self.status = if !r.errors.is_empty() {
-                        format!("Export finished with {} errors: {}", r.errors.len(), r.errors.join("; "))
+                    let name = device::device_name(&root);
+                    self.status = if r.cancelled {
+                        format!("Export to {name} cancelled: {} tracks are on the drive, its playlists are as before", r.exported)
+                    } else if !r.errors.is_empty() {
+                        format!("Export to {name} finished with {} errors: {}", r.errors.len(), r.errors.join("; "))
                     } else if !c.ok() {
-                        format!("Export written, but the check of the drive found {} problem(s): {}", c.problems.len(), c.problems.join("; "))
+                        format!("Export to {name} written, but the check of the drive found {} problem(s): {}", c.problems.len(), c.problems.join("; "))
                     } else {
                         format!(
-                            "Export finished: {} tracks ({} copied). Drive checked: {} tracks, {} playlists, {} bank lists ✓. Eject the drive before unplugging.",
+                            "Export to {name} finished: {} tracks ({} copied). Drive checked: {} tracks, {} playlists, {} bank lists ✓. Eject the drive before unplugging.",
                             r.exported, r.copied, c.tracks, c.playlists, c.banks
                         )
                     };
-                    self.flush_device_settings();
-                    self.devices_cache.clear();
+                    if let Some(Ok(editor)) = self.devices_cache.get_mut(&root).and_then(|c| c.settings_editor.as_mut()) {
+                        editor.flush(&root);
+                    }
+                    // The other drive may still be written to.
+                    self.devices_cache.remove(&root);
                     let root = Library::default_root();
                     for t in &mut self.lib.tracks {
                         if !t.analyzed {
@@ -1687,7 +1693,7 @@ impl App {
                         }
                     }
                 }
-                Msg::ExportDone(Err(e)) => self.status = format!("Export failed: {e}"),
+                Msg::ExportDone(root, Err(e)) => self.status = format!("Export to {} failed: {e}", device::device_name(&root)),
                 Msg::DeviceCompared(root, r) => self.device_compared(&root, r),
                 Msg::DeviceTrackCopied(path, r) => self.device_track_copied(path, r.map(|x| *x)),
                 Msg::DeviceImported(r) => self.device_imported(r),
@@ -2175,6 +2181,15 @@ impl App {
             if let Some(p) = self.jobs.progress() {
                 ui.add(egui::ProgressBar::new(p.fraction()).desired_width(180.0).desired_height(12.0).text(egui::RichText::new(p.text.clone()).size(10.0)));
             }
+            for d in self.jobs.drive_jobs() {
+                let name = device::device_name(&d.root);
+                let text = if d.cancelled() { format!("{name}: stopping…") } else { format!("{name}: {}", d.progress.text) };
+                let bar = egui::ProgressBar::new(d.progress.fraction()).desired_width(180.0).desired_height(12.0).text(egui::RichText::new(&text).size(10.0));
+                ui.add(bar).on_hover_text(text);
+                if ui.add_enabled(!d.cancelled(), egui::Button::new(egui::RichText::new("×").size(12.0)).frame(false)).on_hover_text(format!("Stop writing to {name}")).clicked() {
+                    self.jobs.cancel_export(&d.root);
+                }
+            }
             let status = self.status.clone();
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if !matches!(self.view, View::Device(_) | View::AppleMusic(_)) {
@@ -2309,7 +2324,7 @@ impl App {
                 Err(e) => self.status = format!("Could not restore: {e:#}"),
             },
             Confirm::Sync { root, plan } => {
-                if self.jobs.busy() {
+                if !self.jobs.can_export(&root) {
                     self.status = "Wait for the current job to finish".into();
                 } else {
                     self.target_device = Some(root.clone());
