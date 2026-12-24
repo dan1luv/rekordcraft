@@ -86,13 +86,13 @@ fn device_comment(c: &str) -> String {
 /// The collection's track a drive's track is: the file it was exported from, else (a drive
 /// from rekordbox or another computer) the one with the same title and artist, of the same
 /// length, or of the same file size if there are several.
-struct Matcher<'a> {
+pub(crate) struct Matcher<'a> {
     by_path: HashMap<&'a Path, &'a Track>,
     by_name: HashMap<(String, String), Vec<&'a Track>>,
 }
 
 impl<'a> Matcher<'a> {
-    fn new(lib: &'a Library) -> Self {
+    pub(crate) fn new(lib: &'a Library) -> Self {
         let mut by_name: HashMap<_, Vec<&Track>> = HashMap::new();
         for t in &lib.tracks {
             by_name.entry(Self::name(t)).or_default().push(t);
@@ -104,11 +104,24 @@ impl<'a> Matcher<'a> {
         (t.display_title().trim().to_lowercase(), t.artist.trim().to_lowercase())
     }
 
+    /// Every track it can be, the one of the same file size first.
+    fn near(&self, d: &DeviceTrack) -> Vec<&'a Track> {
+        let of_name = self.by_name.get(&Self::name(&d.meta)).into_iter().flatten().copied();
+        let mut near: Vec<&Track> = of_name.filter(|t| (t.duration_s - d.meta.duration_s).abs() <= 1.5).collect();
+        near.sort_by_key(|t| t.file_size != d.meta.file_size);
+        near
+    }
+
+    /// The track, or one of several copies of it.
+    pub(crate) fn find_any(&self, d: &DeviceTrack) -> Option<&'a Track> {
+        self.by_path.get(d.source.as_path()).copied().or_else(|| self.near(d).first().copied())
+    }
+
     fn find(&self, d: &DeviceTrack) -> Option<&'a Track> {
         if let Some(t) = self.by_path.get(d.source.as_path()) {
             return Some(t);
         }
-        let near: Vec<&Track> = self.by_name.get(&Self::name(&d.meta))?.iter().copied().filter(|t| (t.duration_s - d.meta.duration_s).abs() <= 1.5).collect();
+        let near = self.near(d);
         if let [one] = near[..] {
             return Some(one);
         }
@@ -125,6 +138,37 @@ fn unnamed(cues: &[Cue]) -> Vec<CueKey> {
     }
     k.sort();
     k
+}
+
+/// The two databases of a drive: rating, colour and comment by the track's path.
+pub struct Infos([HashMap<String, Info>; 2]);
+
+impl Infos {
+    pub fn read(device_root: &Path) -> Infos {
+        let dir = device_root.join("PIONEER/rekordbox");
+        let pdb = std::fs::read(dir.join("export.pdb"))
+            .map(|b| crate::pdb::read_tracks(&b).into_iter().map(|t| (t.file_path, (t.rating, t.color, t.comment))).collect())
+            .unwrap_or_default();
+        Infos([pdb, crate::onelib::track_info(&dir.join("exportLibrary.db")).unwrap_or_default()])
+    }
+
+    fn of(&self, device_path: &str) -> [Option<&Info>; 2] {
+        self.0.each_ref().map(|m| m.get(device_path))
+    }
+}
+
+/// A drive's track as it is there now, with what the players changed on it.
+pub(crate) fn current(d: &DeviceTrack, infos: &Infos, dat: &[u8], ext: &[u8]) -> Track {
+    let mut t = d.meta.clone();
+    let mut u = TrackUpdate::default();
+    compare_info(&d.meta, d, infos.of(&d.device_path), &mut u);
+    t.rating = u.rating.unwrap_or(t.rating);
+    t.color = u.color.unwrap_or(t.color);
+    t.comment = u.comment.unwrap_or(t.comment);
+    if let Some(found) = crate::anlz::read_cues(dat, ext) {
+        t.cues = device_cues(found, (!d.from_rekordbox).then_some(&d.meta.cues[..]));
+    }
+    t
 }
 
 /// The drive's cues of a track. An older player changes only the `PCOB` lists, so when the
@@ -151,11 +195,7 @@ fn device_cues(found: crate::anlz::DeviceCues, exported: Option<&[Cue]>) -> Vec<
 /// on.
 pub fn compare(lib: &Library, device_root: &Path, mut progress: impl FnMut(usize, usize, &str) -> bool) -> Result<DeviceUpdate> {
     let manifest = crate::export::read_device_library(device_root)?;
-    let pdb_dir = device_root.join("PIONEER/rekordbox");
-    let pdb: HashMap<String, Info> = std::fs::read(pdb_dir.join("export.pdb"))
-        .map(|b| crate::pdb::read_tracks(&b).into_iter().map(|t| (t.file_path, (t.rating, t.color, t.comment))).collect())
-        .unwrap_or_default();
-    let onelib = crate::onelib::track_info(&pdb_dir.join("exportLibrary.db")).unwrap_or_default();
+    let infos = Infos::read(device_root);
     let matcher = Matcher::new(lib);
     let mut out = DeviceUpdate::default();
     let total = manifest.tracks.len();
@@ -179,7 +219,7 @@ pub fn compare(lib: &Library, device_root: &Path, mut progress: impl FnMut(usize
                 compare_grid(lib, t, d, crate::anlz::read_device(&dat, &[], &[]).0, &mut u);
             }
         }
-        compare_info(t, d, [pdb.get(&d.device_path), onelib.get(&d.device_path)], &mut u);
+        compare_info(t, d, infos.of(&d.device_path), &mut u);
         if !u.is_empty() {
             out.tracks.push(u);
         }

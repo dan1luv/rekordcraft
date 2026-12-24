@@ -305,10 +305,9 @@ One Shot.
   rekordbox не сверен: списков в нём не было. Нет обмена с `djmdHotCueBanklist` и
   `djmdSongHotCueBanklist` в `master.db` по той же причине.
 - **[часть] USB:** перенос треков, плейлистов и Hot Cue Bank List на устройство,
-  настройки устройства (стр. 104) и Update Collection (стр. 108) есть.
+  настройки устройства (стр. 104), Import Playlist / Folder с флешки (стр. 103) и
+  Update Collection (стр. 108) есть.
   Нет:
-  - Import Playlist / Folder с чужой флешки вместе с её файлами (стр. 103): сейчас в плейлист
-    попадают только треки, которые уже есть в коллекции;
   - переноса на 2 устройства сразу.
 - **[нет] PRO DJ LINK, LINK EXPORT, Tag List для CDJ, LINK MONITOR:** сеть, не делаем.
 - **[часть] Recording в EXPORT:** только внешний вход. Нет автоделения файлов по тишине

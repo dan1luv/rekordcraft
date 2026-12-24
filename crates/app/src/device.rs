@@ -524,21 +524,6 @@ impl App {
         }
     }
 
-    /// Copy a drive's playlist into the collection's playlists (tracks found by their source file).
-    pub(crate) fn import_device_playlist(&mut self, root: &Path, i: usize) {
-        let dev = self.device_cache(root);
-        let Some(p) = dev.manifest.playlists.get(i).cloned() else { return };
-        let sources: Vec<PathBuf> =
-            p.tracks.iter().filter_map(|path| dev.manifest.tracks.iter().find(|t| &t.device_path == path)).map(|t| t.source.clone()).collect();
-        let ids: Vec<u32> = sources.iter().filter_map(|s| self.lib.track_by_path(s)).collect();
-        let id = self.lib.new_node(&format!("{} ({})", p.name, device_name(root)), 0, false);
-        if let Some(pl) = self.lib.playlist_mut(id) {
-            pl.track_ids = ids.clone();
-        }
-        self.status = format!("Imported \"{}\": {} of {} tracks found in the collection", p.name, ids.len(), p.tracks.len());
-        self.save();
-    }
-
     /// Copy history lists the players recorded on the drive into rekordcraft's Histories.
     pub(crate) fn import_device_history(&mut self, root: &Path, which: &[usize]) {
         let name = device_name(root);

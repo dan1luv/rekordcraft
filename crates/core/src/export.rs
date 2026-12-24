@@ -992,7 +992,7 @@ fn rekordbox_copy(manifest: &DeviceManifest, track: &Track) -> Option<String> {
 /// included: tags sit at either end, and a different encode or master differs throughout.
 /// That reads 1 MiB of each file however long it is, as the check runs on every export to a
 /// drive rekordbox wrote and the copy is on a USB drive. Unreadable files are not the same.
-fn same_contents(a: &Path, b: &Path, len: u64) -> bool {
+pub(crate) fn same_contents(a: &Path, b: &Path, len: u64) -> bool {
     use std::io::{Read, Seek, SeekFrom};
     const BLOCK: u64 = 64 * 1024;
     const BLOCKS: u64 = 16;
