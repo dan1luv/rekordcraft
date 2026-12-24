@@ -1324,6 +1324,13 @@ impl App {
                                 let r = ui.max_rect();
                                 ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, mark, egui::FontId::proportional(11.0), egui::Color32::from_gray(0x96));
                             }
+                            // ACTIVE CENSOR's sections: grey, yellow while it is on.
+                            if let Some(c) = this.prefs.perf_censor.get(&id) {
+                                let r = ui.max_rect();
+                                crate::perform::censor::list_mark(ui.painter(), egui::pos2(r.right() - 5.0, r.center().y), c.on);
+                                let tip = if c.on { "ACTIVE CENSOR on" } else { "ACTIVE CENSOR set" };
+                                ui.interact(r, ui.scope_id().with(("censor", id)), Sense::hover()).on_hover_text(tip);
+                            }
                         });
                         let in_perf = perf_decks.iter().find(|d| d.1 == id).map(|d| d.0);
                         row.col(|ui| status_marks(ui, t, Some(id) == deck_id, in_perf, preview.is_some_and(|p| p.0 == id && p.2), this.missing.contains(&id)));
