@@ -926,12 +926,13 @@ impl App {
                     .map(|h| h.track_ids.iter().copied().filter(|id| seen.insert(*id)).collect())
                     .unwrap_or_default()
             }
-            View::Category(c, Some(v)) => self.lib.tracks.iter().filter(|t| c.value(t) == *v).map(|t| t.id).collect(),
+            View::Category(c, Some(v)) => self.lib.collection().filter(|t| c.value(t) == *v).map(|t| t.id).collect(),
             View::Folder(dir) => self.lib.tracks.iter().filter(|t| t.path.parent() == Some(dir.as_path())).map(|t| t.id).collect(),
             View::TagList => self.prefs.tag_list.iter().copied().filter(|id| self.lib.track(*id).is_some()).collect(),
+            View::Captures => self.lib.tracks.iter().filter(|t| t.capture).map(|t| t.id).collect(),
             View::Missing => self.lib.tracks.iter().filter(|t| self.missing.contains(&t.id)).map(|t| t.id).collect(),
             View::Duplicates => self.dupes.iter().flatten().copied().filter(|id| self.lib.track(*id).is_some()).collect(),
-            _ => self.lib.tracks.iter().map(|t| t.id).collect(),
+            _ => self.lib.collection().map(|t| t.id).collect(),
         }
     }
 
@@ -1034,6 +1035,7 @@ impl App {
             View::Folder(d) => d.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| d.display().to_string()),
             View::TagList => "Список тэгов".into(),
             View::Bank(b) => self.lib.hot_cue_banks.iter().find(|x| x.id == *b).map(|x| x.name.clone()).unwrap_or_default(),
+            View::Captures => "Capture".into(),
             View::Missing => "Missing files".into(),
             View::Duplicates => "Duplicates".into(),
             View::AppleMusic(_) => "Apple Music".into(),

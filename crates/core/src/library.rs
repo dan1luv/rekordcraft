@@ -84,6 +84,10 @@ pub struct Track {
     /// library; `None`: the analysis's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_gain: Option<f32>,
+    /// Cut out of a track for the sampler (CAPTURE): listed under Sampler › Capture, and not
+    /// with the collection's tracks.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub capture: bool,
 }
 
 /// rekordbox's Track Type (track list > right click > Track Type). A sample loaded into a
@@ -495,6 +499,11 @@ impl Library {
             self.refresh_artwork(*id);
         }
         added
+    }
+
+    /// The collection's tracks: all but the samples CAPTURE made.
+    pub fn collection(&self) -> impl Iterator<Item = &Track> {
+        self.tracks.iter().filter(|t| !t.capture)
     }
 
     /// Add a track built elsewhere (an import); returns its new id.

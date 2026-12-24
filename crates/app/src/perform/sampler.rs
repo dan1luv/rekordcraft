@@ -9,6 +9,7 @@
 //! (only while held), with its own Master Tempo, SYNC (Loop only) and BPM /2 x2, set in its
 //! editor (EDIT); the sampler's Q starts slots on the next beat.
 
+use super::capture::Cut;
 use super::{e, flat, knob_from, press, vfader, Look, DECK_BG};
 use crate::audio::Player;
 use crate::{theme, App};
@@ -112,7 +113,7 @@ fn loop_after_load(t: rekordcraft_core::library::TrackType, looping: bool) -> bo
 
 impl App {
     /// The track in a slot of the shown bank.
-    fn slot_track(&self, k: usize) -> Option<u32> {
+    pub(super) fn slot_track(&self, k: usize) -> Option<u32> {
         let i = usize::from(self.prefs.perf_sampler_bank) * SLOTS + k;
         self.prefs.perf_sampler.get(i).copied().filter(|id| *id != 0)
     }
@@ -122,6 +123,9 @@ impl App {
             return;
         }
         let k = n - 1;
+        if !self.slot_free(k) {
+            return self.say_slot_locked();
+        }
         self.perf.sampler.players[k].unload();
         self.set_slot_track(k, Some(id));
         self.perf.sampler.start_when_loaded &= !(1 << k);
@@ -130,11 +134,15 @@ impl App {
         }
     }
 
-    fn set_slot_track(&mut self, k: usize, id: Option<u32>) {
-        let i = usize::from(self.prefs.perf_sampler_bank) * SLOTS + k;
+    pub(super) fn set_slot_track(&mut self, k: usize, id: Option<u32>) {
+        self.put_in_slot(usize::from(self.prefs.perf_sampler_bank) * SLOTS + k, id);
+    }
+
+    /// A track into slot `i` of the four banks' 64, or none.
+    pub(super) fn put_in_slot(&mut self, i: usize, id: Option<u32>) {
         if let Some(t) = id.and_then(|id| self.lib.track(id)) {
-            let bit = self.bit(k);
-            if loop_after_load(t.track_type, self.slot_loop(k)) {
+            let bit = 1u64 << i;
+            if loop_after_load(t.track_type, self.prefs.perf_sampler_loop & bit != 0) {
                 self.prefs.perf_sampler_loop |= bit;
             } else {
                 self.prefs.perf_sampler_loop &= !bit;
@@ -282,6 +290,7 @@ impl App {
     /// the bank changes plays on in the background until it ends or its slot is played in the
     /// shown bank.
     pub fn sampler_tick(&mut self, ctx: &egui::Context) {
+        self.capture_tick(ctx);
         for k in 0..SLOTS {
             let want = self.slot_track(k);
             let have = self.perf.sampler.players[k].track_id;
@@ -371,10 +380,23 @@ impl App {
             let left = r.left() + 5.0 * u + col as f32 * slot_w;
             if col < 4 { left } else { left + centre_w }
         };
+        let slot_r = |k: usize| Rect::from_min_size(Pos2::new(x_of(k % 8), row0 + (k / 8) as f32 * (row_h + 5.0 * u)), Vec2::new(slot_w - 6.0 * u, row_h));
         for k in 0..SLOTS {
-            let (row, col) = (k / 8, k % 8);
-            let b = Rect::from_min_size(Pos2::new(x_of(col), row0 + row as f32 * (row_h + 5.0 * u)), Vec2::new(slot_w - 6.0 * u, row_h));
-            self.sampler_slot(ui, b, k, u);
+            self.sampler_slot(ui, slot_r(k), k, u);
+        }
+        // CAPTURE's loop or slices dragged from a waveform.
+        if let Some(cut) = egui::DragAndDrop::payload::<Cut>(ui.ctx()) {
+            let at = ui.input(|i| i.pointer.interact_pos());
+            if let Some(k) = (0..SLOTS).find(|k| at.is_some_and(|pt| slot_r(*k).contains(pt))) {
+                let slots = cut.slots(k);
+                for k in slots.iter().filter(|k| self.slot_free(**k)) {
+                    ui.painter().rect_stroke(slot_r(*k), 1.5, Stroke::new(1.5, theme::ACCENT), egui::StrokeKind::Inside);
+                }
+                if ui.input(|i| i.pointer.any_released()) {
+                    egui::DragAndDrop::clear_payload(ui.ctx());
+                    self.capture_to((*cut).clone(), &slots);
+                }
+            }
         }
         // A slot's editor covers the next column (the one before, at the end of a side), both rows.
         if let Some(k) = self.perf.sampler.edit {
@@ -629,7 +651,11 @@ impl App {
             ui.painter().rect_stroke(b, 1.5, Stroke::new(1.5, theme::ACCENT), egui::StrokeKind::Inside);
             if ui.input(|i| i.pointer.any_released()) {
                 if let Some(t) = egui::DragAndDrop::take_payload::<crate::DragTracks>(ui.ctx()).and_then(|pl| pl.0.first().copied()) {
-                    self.set_slot_track(k, Some(t));
+                    if self.slot_free(k) {
+                        self.set_slot_track(k, Some(t));
+                    } else {
+                        self.say_slot_locked();
+                    }
                 }
             }
         }
@@ -651,7 +677,7 @@ impl App {
         } else if over_edit {
             "Edit the slot: play mode, Master Tempo, SYNC and BPM"
         } else if id.is_none() {
-            "Drag a track here to load it into the Sampler Slot"
+            "Drag a track here to load it into the Sampler Slot. While a loop plays on a deck, a click captures it"
         } else if gate {
             "Gate mode: Playback the sampler audio while pressing/clicking Play button (Pad)."
         } else if looping {
@@ -761,6 +787,8 @@ impl App {
                 press(&c.start_play, true);
                 press(&c.start_play, false);
             }
+        } else {
+            self.capture_loop(k);
         }
     }
 

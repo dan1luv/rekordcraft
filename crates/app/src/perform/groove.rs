@@ -99,8 +99,6 @@ pub struct Groove {
     /// The engine's controls have what the preferences say.
     live: bool,
     capture: Option<Capture>,
-    /// The waveforms' tool column shows DRUM CAPTURE instead of the zoom.
-    pub(super) page: bool,
     /// DRUM RELEASE FX is held: the deck, and STEM FX as it was.
     held: Option<(usize, usize, [f64; 4])>,
     /// Save as New Preset: the deck and the name.

@@ -85,6 +85,8 @@ pub enum View {
     TagList,
     /// A Hot Cue Bank List.
     Bank(u32),
+    /// Sampler › Capture: the samples cut out of tracks.
+    Captures,
     /// Tracks whose audio file is not found.
     Missing,
     /// Groups of probable duplicates.
@@ -97,7 +99,7 @@ impl View {
     /// Whether the list has an order of its own, so its "#" column means something. rekordbox
     /// has no such column in All Tracks and the collection's other nodes.
     pub fn numbered(&self) -> bool {
-        !matches!(self, View::Collection | View::Category(..) | View::Folder(_) | View::Missing | View::Duplicates)
+        !matches!(self, View::Collection | View::Category(..) | View::Folder(_) | View::Captures | View::Missing | View::Duplicates)
     }
 }
 
@@ -456,6 +458,8 @@ pub struct Settings {
     pub preview_cue_markers: bool,
     /// Advanced › rekordbox xml: write the beat grids (BPM change points) into an exported XML.
     pub xml_grid: bool,
+    /// Controller › Sampler.
+    pub sampler: perform::SamplerSettings,
     /// Extensions › STEMS.
     pub stems: StemsSettings,
     // DJ System › General: shown on the players, written to the drive on export.
@@ -564,6 +568,7 @@ impl Default for Settings {
             auto_cue: None,
             auto_cue_level: None,
             controller: Default::default(),
+            sampler: Default::default(),
             rekordbox_xml: None,
             recordings_folder: None,
             recording: Default::default(),
@@ -1595,10 +1600,10 @@ impl App {
     }
 
     /// Preferences › Analysis › CUE Analysis: the cues of a track that was just analysed. A
-    /// drive's own track keeps the drive's cues.
+    /// drive's own track keeps the drive's cues; a captured sample gets none.
     fn set_intelligent_cues(&mut self, id: u32, a: &Analysis) {
         let s = &self.prefs.settings.intelligent_cue;
-        if !s.enabled || Library::is_drive_track(id) {
+        if !s.enabled || Library::is_drive_track(id) || self.lib.track(id).is_some_and(|t| t.capture) {
             return;
         }
         if let Some(t) = self.lib.track_mut(id) {
@@ -1615,7 +1620,7 @@ impl App {
     /// The whole collection with its playlists' tracks and every hot cue bank list.
     pub(crate) fn collection_export(&self) -> ExportRequest {
         ExportRequest {
-            track_ids: self.lib.tracks.iter().map(|t| t.id).collect(),
+            track_ids: self.lib.collection().map(|t| t.id).collect(),
             bank_ids: self.lib.hot_cue_banks.iter().map(|b| b.id).collect(),
             ..Default::default()
         }
