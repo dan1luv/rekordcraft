@@ -13,10 +13,12 @@ mod mergefx;
 mod mpl;
 mod padfx;
 mod sampler;
+mod singlefx;
 mod stems;
 
 pub use automix::AutomixPrefs;
 pub use mergefx::MergePrefs;
+pub use singlefx::SinglePrefs;
 pub(crate) use automix::rings;
 pub use capture::SamplerSettings;
 pub use groove::{capture_dir, GroovePrefs};
@@ -204,6 +206,7 @@ pub struct Perf {
     capture: capture::Capture,
     automix: automix::Automix,
     merge: mergefx::MergeFx,
+    single: singlefx::SingleFx,
     /// What the waveforms' tool column shows: 0 the zoom, 1 CAPTURE, 2 DRUM CAPTURE.
     wave_page: u8,
     /// The CROSSFADER Curve the engine was last given.
@@ -225,7 +228,7 @@ impl Default for Perf {
             .unwrap_or_else(|_| DEFAULT_KEYS.to_string());
         #[cfg(test)]
         let text = DEFAULT_KEYS.to_string();
-        Perf { decks: (1..=4).map(PerfDeck::new).collect(), focus: 1, keys: parse_keys(&text), held: Vec::new(), recorder: None, mpl: mpl::Mpl::default(), sampler: sampler::Sampler::default(), groove: groove::Groove::default(), capture: Default::default(), automix: Default::default(), merge: Default::default(), wave_page: 0, crossfader_curve: 0, hidden_tick: None, ctl_seen: false }
+        Perf { decks: (1..=4).map(PerfDeck::new).collect(), focus: 1, keys: parse_keys(&text), held: Vec::new(), recorder: None, mpl: mpl::Mpl::default(), sampler: sampler::Sampler::default(), groove: groove::Groove::default(), capture: Default::default(), automix: Default::default(), merge: Default::default(), single: Default::default(), wave_page: 0, crossfader_curve: 0, hidden_tick: None, ctl_seen: false }
     }
 }
 
@@ -762,6 +765,7 @@ impl App {
         self.perf_decks_tick(f64::from(ui.input(|i| i.stable_dt).min(0.1)));
         self.groove_tick(ui.ctx());
         self.merge_tick(ui.ctx());
+        self.single_tick(ui.ctx());
         // Instant doubles that are loaded take their source's place, now, so they play in step.
         for i in 0..4 {
             let Some(src) = self.perf.decks[i].clone_from else { continue };
@@ -4076,13 +4080,20 @@ fn fx_rows(ui: &mut egui::Ui, r: Rect, u: f32, stem: bool) {
         }
         // Multi / single FX mode, as rekordbox's: the mode in use filled blue, the other framed.
         let m = g.r(ox + at(144.0, 123.0), y1 - 7.0, ox + at(166.0, 145.0), y1 + 7.0);
-        mode_box(&p, m, "•••", true, u);
-        ui.interact(m, ui.scope_id().with(("fx-multi", n)), Sense::hover()).on_hover_text("Multi mode: three effects");
+        let single = unit.is_single();
+        mode_box(&p, m, "•••", !single, u);
+        let to_multi = ui.interact(m, ui.scope_id().with(("fx-multi", n)), Sense::click()).on_hover_text("Multi mode: three effects");
         let one = g.r(ox + at(144.0, 123.0), y2 - 7.0, ox + at(166.0, 145.0), y2 + 7.0);
-        mode_box(&p, one, "•", false, u);
-        ui.interact(one, ui.scope_id().with(("fx-single", n)), Sense::hover()).on_hover_text("Single mode is not ready yet");
+        mode_box(&p, one, "•", single, u);
+        let to_single = ui.interact(one, ui.scope_id().with(("fx-single", n)), Sense::click()).on_hover_text("Single mode: one effect with two parameters");
+        if let Some(c) = unit.single.as_ref().filter(|_| to_multi.clicked() || to_single.clicked()) {
+            e().set(&c.mode, to_single.clicked() as u8 as f64);
+        }
+        if single {
+            singlefx::panel(ui, &g, u, n, ox + at(176.0, 153.8), at(309.0, 305.4), unit);
+        }
         // Three effects: name (on / off) with its menu; level knob, ‹ beat ›.
-        for (k, sc) in unit.slots.iter().enumerate() {
+        for (k, sc) in unit.slots.iter().enumerate().filter(|_| !single) {
             let x = ox + at(176.0, 153.8) + at(103.0, 101.8) * k as f32;
             let loaded = rekordcraft_engine::fx::effect(sc.loaded_effect.get());
             let on = sc.enabled.get_bool();

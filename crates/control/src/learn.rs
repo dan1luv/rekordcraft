@@ -523,6 +523,11 @@ fn fx_functions(l: &mut List) {
             l.add(&format!("{id}SelectBack"), &format!("{id} Select Back"), Kind::Button, (g, "prev_effect"), Light::None, &format!("{id} previous effect"));
         }
         let g = &format!("[EffectRack1_EffectUnit{u}]");
+        // In single mode FX{u}-1 is the effect, -2 and -3 its two parameters.
+        l.add(&format!("FX{u}Single"), &format!("FX{u} Multi/Single"), Kind::Button, (g, "rekordcraft_single"), on(g, "rekordcraft_single"), &format!("FX{u} single mode On/Off"));
+        let first = &format!("[EffectRack1_EffectUnit{u}_Effect1]");
+        l.add(&format!("FX{u}-1BeatUp"), &format!("FX{u}-1 Beat Up"), Kind::Button, (first, "beats_up"), Light::None, &format!("FX{u}-1 longer beat"));
+        l.add(&format!("FX{u}-1BeatDown"), &format!("FX{u}-1 Beat Down"), Kind::Button, (first, "beats_down"), Light::None, &format!("FX{u}-1 shorter beat"));
         for ch in 1..=4 {
             let item = &format!("group_[Channel{ch}]_enable");
             l.add(&format!("FX{u}Assign{ch}"), &format!("FX{u} AssignDeck{ch}"), Kind::Button, (g, item), on(g, item), &format!("FX{u} on deck {ch}"));

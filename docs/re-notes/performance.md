@@ -236,3 +236,50 @@ ACTIVE CENSOR: левый столбец REV ROLL, TRANS 1/4, ECHO, V.BRAKE 3/4 
 - Master Tempo включён. BEAT SYNC — только при темпах в пределах 8 %. После сведения темп плавно возвращается к своему: 400 долей на каждые 100 % разницы, не дольше 16 с.
 - Настройки по умолчанию: Repeat включён, Random и удаление сыгранных выключены, ручной старт — при загрузке трека на свободную деку.
 - Решено у нас без подтверждения: трек из одной фразы считается треком без фраз; один трек в списке только раз; двойной щелчок по умолчанию не загружает; при остановке во время сведения остаётся входящий трек.
+
+**BEAT FX, single mode (rekordbox 7).** По руководству (стр. 136, 176–179), `RbxSingleFxUnitPanel`, `FxBeatParameter` и файлу настроек `FxUnitSettings7.xml`. С работающим single mode в rekordbox не сверено.
+- Эффекты по порядку списка: ручка 1; ручка 2; кнопки. ↔ — ручка работает от центра в обе стороны.
+  - DELAY: SWING ↔; LR RATIO ↔; LOW CUT, HI CUT
+  - ECHO: FEEDBACK; FILTER ↔; REV, FREEZE
+  - SPIRAL: FEEDBACK; PITCH ↔; LOW CUT, HI CUT
+  - REVERB: ROOM SIZE; DECAY; LOW CUT, HI CUT
+  - REV DELAY: SWING ↔; LR RATIO ↔; LOW CUT, HI CUT
+  - MT DELAY: SWING ↔; TAP NUM; LOW CUT, HI CUT
+  - PITCH ECHO: FEEDBACK; PITCH ↔; REV, FREEZE
+  - TRANS: DUTY; SWING ↔; LOW CUT, HI CUT
+  - PAN: LFO AMP; LFO; LOW CUT, HI CUT
+  - FILTER: RESONANCE; LFO AMP; TONE, PHASE
+  - FLANGER: FEEDBACK; LFO AMP; TONE, PHASE
+  - PHASER: FEEDBACK; STAGE ↔; TONE, PHASE
+  - SLIP ROLL: DUTY; SWING ↔; LOW CUT, HI CUT
+  - ROLL: DUTY; SWING ↔; LOW CUT, HI CUT
+  - REV ROLL: DUTY; SWING ↔; LOW CUT, HI CUT
+  - ROBOT: PITCH ↔; MOD; LOW CUT, HI CUT
+  - PITCH: PITCH ↔; –; LOW CUT, HI CUT
+  - ENIGMA JET: FEEDBACK; MOD ↔; REV, FREEZE
+  - MOBIUS SAW: ECHO LEVEL; MOD ↔; REV, FREEZE
+  - MOBIUS TRI: ECHO LEVEL; MOD ↔; REV, FREEZE
+  - LOW CUT ECHO: FEEDBACK; SWING ↔; REV, FREEZE
+  - PING PONG: FEEDBACK; FILTER ↔; REV, FREEZE
+  - HELIX: TIME ↔; SPEED ↔; LOW CUT, HI CUT
+  - VINYL BRAKE: REPEAT; ECHO ↔; ON, BPF
+  - STRETCH: LOW / HI CUT ↔; –; REPITCH, BPF
+  - BPF ECHO: ECHO MIX; MOD; REV, FREEZE
+  - NOISE: VOL; MOD; CRUSH, FREEZE
+  - SPIRAL UP: ECHO MIX; PITCH; LOW CUT, HI CUT
+  - REVERB UP: TIME; HPF; LOW CUT, HI CUT
+  - HPF ECHO: ECHO MIX; MOD; REV, FREEZE
+  - LPF ECHO: ECHO MIX; MOD; REV, FREEZE
+  - CRUSH ECHO: ECHO MIX; MOD; REV, FREEZE
+  - SPIRAL DOWN: ECHO MIX; PITCH; LOW CUT, HI CUT
+  - REVERB DOWN: TIME; LPF; LOW CUT, HI CUT
+- Ряды ‹ ›:
+  - эхо (DELAY, ECHO, SPIRAL, REV DELAY, MT DELAY, PITCH ECHO, LOW CUT ECHO, PING PONG): 1/16, 1/8, 1/4, 1/2, 3/4, 1, 2, 4, 8, 16, сначала 1; повтор не длиннее 4000 мс;
+  - TRANS, PAN, роллы, HELIX, VINYL BRAKE, STRETCH: то же без 3/4; сначала 1, у STRETCH 2, у VINYL BRAKE 4;
+  - FILTER, FLANGER, PHASER: от 1/16 до 64 без 3/4, сначала 4;
+  - ENIGMA JET, MOBIUS SAW, MOBIUS TRI: от −64 до 64 (минус — вниз), сначала 4;
+  - REVERB: 1, 10, 25, 50, 75, 90, 100 %, сначала 50; ROBOT и PITCH: −50, −37, −25, 0, 26, 50, 100 %, сначала 0 и −50;
+  - у остальных такта нет, ‹ › не работают.
+- Такт запоминается для каждого эффекта, S — положение ручек параметров (не LEVEL/DEPTH и не кнопок). Сначала включён режим •••.
+- Панель шириной 283 от края эффектов: поле эффекта x 6–76, список за ним, S у правого края; нижний ряд: LEVEL/DEPTH x 20, ‹ 41, такт 63, › 86; подписи параметров x 92 и 180, под ними ручка и кнопка.
+- Решено у нас без подтверждения: звучание всех эффектов своё; при смене режима эффекты блока выключаются; первый круг роллов и HELIX звучит как сам трек; колебания TRANS, PAN и фильтров идут от включения, а не от сетки; FREEZE, нажатый заранее, сначала записывает один повтор; в single место FX1-1 контроллера — сам эффект, FX1-2 и FX1-3 — его параметры.

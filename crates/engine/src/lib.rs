@@ -20,6 +20,7 @@ pub mod merge;
 mod output;
 pub mod perform;
 pub mod seq;
+pub mod single;
 pub mod stems;
 pub mod swap;
 
