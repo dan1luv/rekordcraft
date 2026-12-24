@@ -239,36 +239,11 @@ impl App {
             self.deck.visible_s = z;
             self.other_deck.visible_s = z;
         }
-        // rekordbox's chain at the right, between the two waveforms: links their zoom.
-        let link = egui::Rect::from_center_size(egui::pos2(center.right() - 16.0, rect.top() + 203.0), Vec2::splat(20.0));
-        let on = self.prefs.zoom_link;
-        let r = ui.interact(link, ui.scope_id().with("two-link"), egui::Sense::click()).on_hover_text("Link the zoom of the two waveforms");
-        let c = if on { theme::ACCENT } else if r.hovered() { Color32::WHITE } else { Color32::from_gray(0x90) };
-        let p = ui.painter();
-        p.circle_stroke(link.center(), 9.0, egui::Stroke::new(1.0, Color32::from_gray(0x50)));
-        // Two links of a chain, at 45°.
-        let d = Vec2::new(2.4, -2.4);
-        for k in [-1.0f32, 1.0] {
-            let o = link.center() + d * k;
-            let a = o;
-            let pts: Vec<egui::Pos2> = (0..=16)
-                .map(|i| {
-                    let t = std::f32::consts::TAU * i as f32 / 16.0;
-                    // An ellipse along the 45° axis.
-                    let (x, y) = (3.6 * t.cos(), 1.9 * t.sin());
-                    let s = std::f32::consts::FRAC_1_SQRT_2;
-                    a + Vec2::new((x + y) * s, (-x + y) * s)
-                })
-                .collect();
-            p.add(egui::Shape::line(pts, egui::Stroke::new(1.4, c)));
-        }
-        if r.clicked() {
-            self.prefs.zoom_link = !on;
-            if !on {
-                self.other_deck.visible_s = self.deck.visible_s;
-            }
-            self.save_prefs();
-        }
+        // rekordbox's chain at the right, between the two waveforms; dark behind, to show over them.
+        let link = egui::pos2(center.right() - 16.0, rect.top() + 203.0);
+        ui.painter().circle_filled(link, 9.0, Color32::from_black_alpha(0xc8));
+        ui.painter().circle_stroke(link, 9.0, egui::Stroke::new(1.0, Color32::from_gray(0x50)));
+        self.matching_button(ui, link, 1.0);
     }
 
     /// The vertical crossfader between A (top) and B (bottom); double-click centres it.

@@ -1215,7 +1215,8 @@ impl App {
             }
             DetailInput::Zoom(f) => {
                 self.deck.visible_s = (self.deck.visible_s * f).clamp(1.0, 64.0);
-                if self.prefs.zoom_link && self.prefs.player_layout.two() {
+                // One set of zoom buttons serves both waveforms, and so does the wheel.
+                if self.prefs.player_layout.two() {
                     self.other_deck.visible_s = self.deck.visible_s;
                 }
             }

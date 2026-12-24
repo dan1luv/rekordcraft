@@ -12,6 +12,7 @@
 //! be told apart that way.
 
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 
 use crate::library::{HistoryList, Track};
 
@@ -70,8 +71,7 @@ pub struct Criteria {
     pub year_max: u16,
     pub added: bool,
     pub added_days: u32,
-    /// Only pairs saved with rekordbox's Matching button. rekordcraft does not keep those, so
-    /// this finds nothing.
+    /// Only tracks marked as a good match with the Matching button ([`Around::matching`]).
     pub matching: bool,
     /// Played up to `history_n` tracks before or after the track in a history list.
     pub history: bool,
@@ -170,6 +170,8 @@ pub struct Around<'a> {
     pub today: chrono::NaiveDate,
     /// The deck's key shift in semitones, for the current key.
     pub semitones: i32,
+    /// The tracks marked as a good match with the current one (`Library::matches_of`).
+    pub matching: HashSet<u32>,
 }
 
 pub(crate) type Camelot = (i32, char);
@@ -227,7 +229,7 @@ impl Criteria {
 
     /// The tracks that go with `base`, best first.
     pub fn find<'t>(&self, base: &Track, tracks: impl IntoIterator<Item = &'t Track>, around: &Around) -> Vec<u32> {
-        if !self.any() || self.matching {
+        if !self.any() {
             return Vec::new();
         }
         let key = camelot(&base.key).map(|k| if self.key_current { shifted(k, around.semitones) } else { k });
@@ -235,7 +237,7 @@ impl Criteria {
         let played: std::collections::HashSet<u32> = if self.history { played_near(base.id, around.history, self.history_n) } else { Default::default() };
         let mut found: Vec<(f32, &Track)> = tracks
             .into_iter()
-            .filter(|t| t.id != base.id && self.matches(base, key, &artist, &played, t, around.today))
+            .filter(|t| t.id != base.id && (!self.matching || around.matching.contains(&t.id)) && self.matches(base, key, &artist, &played, t, around.today))
             .map(|t| (penalty(base, key, t), t))
             .collect();
         found.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.title.cmp(&b.1.title)));
@@ -411,7 +413,7 @@ mod tests {
 
     fn find_in_order(c: &Criteria, base: &Track, tracks: &[Track], semitones: i32) -> Vec<u32> {
         let history = [HistoryList { id: 1, name: String::new(), date: String::new(), track_ids: vec![9, 2, 3, 1, 4, 5] }];
-        c.find(base, tracks, &Around { history: &history, today: chrono::NaiveDate::from_ymd_opt(2026, 12, 23).unwrap(), semitones })
+        c.find(base, tracks, &Around { history: &history, today: chrono::NaiveDate::from_ymd_opt(2026, 12, 23).unwrap(), semitones, matching: HashSet::from([3, 5]) })
     }
 
     #[test]
@@ -451,6 +453,15 @@ mod tests {
         assert_eq!(find(&c, &base, &tracks), [2, 3]);
         assert_eq!(find(&Criteria { artist_in_title: false, ..c.clone() }, &base, &tracks), [2]);
         assert!(find(&c, &named(1, "", "Song"), &tracks).is_empty());
+    }
+
+    #[test]
+    fn matching_finds_only_the_marked_tracks() {
+        let tracks: Vec<Track> = (2..7).map(|id| track(id, if id == 5 { 150.0 } else { 100.0 }, "")).collect();
+        let base = track(1, 100.0, "");
+        let c = Criteria { matching: true, ..Default::default() };
+        assert_eq!(find(&c, &base, &tracks), [3, 5]);
+        assert_eq!(find(&Criteria { bpm: true, ..c }, &base, &tracks), [3]);
     }
 
     #[test]

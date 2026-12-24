@@ -302,6 +302,9 @@ pub struct Library {
     /// Hot Cue Bank Lists.
     #[serde(default)]
     pub hot_cue_banks: Vec<HotCueBank>,
+    /// Pairs of tracks marked as a good match (rekordbox's Matching button); either order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) matching: Vec<(u32, u32)>,
     next_track_id: u32,
     next_playlist_id: u32,
     /// Folder managed by the rekordbox XML importer. Older libraries have no marker.
@@ -531,7 +534,32 @@ impl Library {
         true
     }
 
+    /// Whether the two tracks are marked as a good match.
+    pub fn matched(&self, a: u32, b: u32) -> bool {
+        self.matching.iter().any(|p| *p == (a, b) || *p == (b, a))
+    }
+
+    /// Mark two tracks of the library as a good match, or take the mark off. Returns whether
+    /// anything changed; a track does not match itself, and one on a drive is not kept.
+    pub fn set_matched(&mut self, a: u32, b: u32, on: bool) -> bool {
+        if on == self.matched(a, b) || on && (a == b || [a, b].iter().any(|id| !self.tracks.iter().any(|t| t.id == *id))) {
+            return false;
+        }
+        if on {
+            self.matching.push((a, b));
+        } else {
+            self.matching.retain(|p| *p != (a, b) && *p != (b, a));
+        }
+        true
+    }
+
+    /// The tracks marked as a good match with `id`.
+    pub fn matches_of(&self, id: u32) -> HashSet<u32> {
+        self.matching.iter().filter_map(|(a, b)| if *a == id { Some(*b) } else { (*b == id).then_some(*a) }).collect()
+    }
+
     pub fn remove_tracks(&mut self, ids: &HashSet<u32>) {
+        self.matching.retain(|(a, b)| !ids.contains(a) && !ids.contains(b));
         for b in &mut self.hot_cue_banks {
             b.entries.retain(|e| !ids.contains(&e.track_id));
         }

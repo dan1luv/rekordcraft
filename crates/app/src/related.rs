@@ -198,7 +198,7 @@ fn conditions(ui: &mut egui::Ui, list: &mut RelatedList) -> Option<bool> {
         ui.add(egui::DragValue::new(&mut c.added_days).range(0..=9999).speed(0.2));
         ui.label("days");
     });
-    row(ui, &mut c.matching, "Matching", |_| {}).on_hover_text("Pairs saved with rekordbox's Matching button. rekordcraft does not keep them yet, so this finds nothing.");
+    row(ui, &mut c.matching, "Matching", |_| {}).on_hover_text("Tracks marked as a good match with the chain button by the enlarged waveforms (2 PLAYER, DUAL PLAYER, PERFORMANCE with two decks)");
     row(ui, &mut c.history, "History", |ui| {
         let names: Vec<String> = (1..=5).map(|n| format!("{n} track{} before & after the track", if n == 1 { "" } else { "s" })).collect();
         let options: Vec<(usize, &str)> = names.iter().enumerate().map(|(i, n)| (i + 1, n.as_str())).collect();

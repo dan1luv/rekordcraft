@@ -85,6 +85,8 @@ pub struct RbCollection {
     pub playlists: Vec<RbNode>,
     /// My Tag categories (from `master.db`; none from an XML export).
     pub my_tags: Vec<RbTagCategory>,
+    /// Pairs of tracks (their ids) marked as a good match (from `master.db`).
+    pub matching: Vec<(String, String)>,
 }
 
 impl RbCollection {
@@ -389,6 +391,18 @@ impl Library {
                 let mut tags: Vec<u32> = t.tags.iter().copied().filter(|x| !linked.contains(x)).collect();
                 tags.extend(x.my_tags.iter().filter_map(|rb| tag_map.get(rb)));
                 t.tags = tags;
+            }
+        }
+        // Good matches: what rekordbox added or took off since the last read; all of its pairs
+        // for a track that is new here.
+        let agreed = base.as_ref().and_then(|b| b.matching.clone()).unwrap_or_default();
+        let now = theirs.matching.clone().unwrap_or_default();
+        for (a, b) in agreed.union(&now) {
+            let (Some(x), Some(y)) = (by_key.get(a).copied(), by_key.get(b).copied()) else { continue };
+            let pair = (a.clone(), b.clone());
+            let on = now.contains(&pair);
+            if on != agreed.contains(&pair) || on && [x, y].iter().any(|id| report.added.contains(id)) {
+                self.set_matched(x, y, on);
             }
         }
         if let Some(old) = self.rekordbox_import_folder().map(|p| p.id) {
