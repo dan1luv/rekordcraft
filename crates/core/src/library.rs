@@ -454,8 +454,15 @@ impl Library {
         if Self::is_drive_track(id) {
             return Ok(());
         }
-        std::fs::write(self.analysis_path(id), serde_json::to_vec(a)?)?;
-        Ok(())
+        // Two exports at once may store the same track's: a reader sees one whole file.
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let path = self.analysis_path(id);
+        let tmp = path.with_extension(format!("{}.tmp", N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        let written = std::fs::write(&tmp, serde_json::to_vec(a)?).and_then(|_| std::fs::rename(&tmp, &path));
+        if written.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        Ok(written?)
     }
 
     /// Add files (and folders, recursively). Returns the ids of new tracks; files already in

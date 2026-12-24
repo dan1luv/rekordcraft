@@ -115,7 +115,7 @@ impl App {
         bar_ui.add_sized([(bar.width() - reserve).max(32.0), 22.0],
             egui::Label::new(RichText::new(format!("{name}  ›  {title}  ({} tracks)", rows.len())).size(14.5).color(theme::TEXT)).truncate());
         bar_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.add_enabled(!busy, egui::Button::new("⏏ Eject")).on_hover_text("Unmount the drive so it can be unplugged").clicked() {
+            if ui.add_enabled(self.jobs.drive_free(&root), egui::Button::new("⏏ Eject")).on_hover_text("Unmount the drive so it can be unplugged").clicked() {
                 eject = true;
             }
             if ui.button("↻").on_hover_text("Read the drive again").clicked() {

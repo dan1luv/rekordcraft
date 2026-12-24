@@ -395,7 +395,7 @@ impl App {
             i.set_enabled(has_selection);
         }
         bar.add_to.set_enabled(has_selection);
-        bar.export_to.set_enabled(has_selection && !self.devices.is_empty() && !self.jobs.busy());
+        bar.export_to.set_enabled(has_selection && self.devices.iter().any(|d| self.jobs.can_export(d)));
         let has_playlist = matches!(self.view, View::Playlist(_));
         for i in &bar.playlist_items {
             i.set_enabled(has_playlist);

@@ -9,14 +9,15 @@ use rekordcraft_core::device_import::ImportPlan;
 use rekordcraft_core::device_update::{DeviceUpdate, Infos, TrackUpdate};
 use rekordcraft_core::export::{export_to_device, sync_device, ExportReport, ExportRequest, SyncPlan};
 use rekordcraft_core::library::{Library, Track};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 
 pub enum Msg {
     Analyzed(u32, Result<Analysis, String>),
-    ExportDone(Result<ExportReport, String>),
+    /// An export to or sync of a drive.
+    ExportDone(PathBuf, Result<ExportReport, String>),
     /// 3-band waveforms (detail, preview) computed for an existing analysis.
     /// Waveforms recomputed for an older analysis (3-band and detail fields filled).
     ThreeBand(u32, Result<Analysis, String>),
@@ -57,30 +58,48 @@ impl Progress {
     }
 }
 
+/// How many drives are written to at the same time, as in rekordbox.
+const DRIVES_AT_ONCE: usize = 2;
+
+/// An export to or sync of a drive.
+#[derive(Clone)]
+pub struct DriveJob {
+    pub root: PathBuf,
+    pub progress: Progress,
+    cancel: Arc<AtomicBool>,
+}
+
+impl DriveJob {
+    pub fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
+    }
+}
+
 pub struct Jobs {
     ctx: egui::Context,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
     progress: Arc<Mutex<Option<Progress>>>,
     running: Arc<Mutex<usize>>,
-    /// Exports and syncs writing to a drive right now.
+    /// Something else than an export or sync writes to a drive right now.
     writing: Arc<Mutex<usize>>,
+    drives: Arc<Mutex<Vec<DriveJob>>>,
 }
 
 impl Jobs {
     pub fn new(ctx: egui::Context) -> Self {
         let (tx, rx) = channel();
-        Jobs { ctx, tx, rx, progress: Arc::default(), running: Arc::default(), writing: Arc::default() }
+        Jobs { ctx, tx, rx, progress: Arc::default(), running: Arc::default(), writing: Arc::default(), drives: Arc::default() }
     }
 
     pub fn busy(&self) -> bool {
-        *self.running.lock().unwrap() > 0
+        *self.running.lock().unwrap() > 0 || !self.drives.lock().unwrap().is_empty()
     }
 
     /// An export or sync is writing to a drive: a drive that busy can keep file-system calls
     /// waiting, so the app leaves the drives alone meanwhile.
     pub fn writing_drive(&self) -> bool {
-        *self.writing.lock().unwrap() > 0
+        *self.writing.lock().unwrap() > 0 || !self.drives.lock().unwrap().is_empty()
     }
 
     pub fn restore(&mut self, lib: &Library, path: &std::path::Path, keep: usize) -> anyhow::Result<Library> {
@@ -193,43 +212,58 @@ impl Jobs {
         });
     }
 
+    /// A drive can be exported to: no other work is under way but one export to another drive.
+    pub fn can_export(&self, root: &Path) -> bool {
+        let drives = self.drives.lock().unwrap();
+        *self.running.lock().unwrap() == 0 && drives.len() < DRIVES_AT_ONCE && drives.iter().all(|d| d.root != root)
+    }
+
+    /// Nothing is being done with this drive: it can be ejected while another is written to.
+    pub fn drive_free(&self, root: &Path) -> bool {
+        *self.running.lock().unwrap() == 0 && self.drives.lock().unwrap().iter().all(|d| d.root != root)
+    }
+
+    /// The exports and syncs under way, in the order they were started.
+    pub fn drive_jobs(&self) -> Vec<DriveJob> {
+        self.drives.lock().unwrap().clone()
+    }
+
+    /// Stop writing to a drive after the track being copied.
+    pub fn cancel_export(&self, root: &Path) {
+        if let Some(d) = self.drives.lock().unwrap().iter().find(|d| d.root == root) {
+            d.cancel.store(true, Ordering::Relaxed);
+        }
+    }
+
     pub fn export(&self, lib: Library, device: PathBuf, req: ExportRequest) {
-        *self.running.lock().unwrap() += 1;
-        *self.writing.lock().unwrap() += 1;
-        let (tx, ctx, progress, running) = (self.tx.clone(), self.ctx.clone(), self.progress.clone(), self.running.clone());
-        let writing = self.writing.clone();
-        std::thread::spawn(move || {
-            let r = guarded(|| {
-                export_to_device(&lib, &device, &req, |done, total, text| {
-                    *progress.lock().unwrap() = Some(Progress { done, total, text: format!("Exporting {text}") });
-                    ctx.request_repaint();
-                })
-            });
-            let _ = tx.send(Msg::ExportDone(r));
-            *running.lock().unwrap() -= 1;
-            *writing.lock().unwrap() -= 1;
-            *progress.lock().unwrap() = None;
-            ctx.request_repaint();
-        });
+        self.to_drive(device, "Exporting", move |device, cancel, progress| export_to_device(&lib, device, &ExportRequest { cancel, ..req }, progress));
     }
 
     /// Bring a drive in line with the collection's playlists (see `export::sync_plan`).
     pub fn sync(&self, lib: Library, device: PathBuf, plan: SyncPlan, camelot_keys: bool) {
-        *self.running.lock().unwrap() += 1;
-        *self.writing.lock().unwrap() += 1;
-        let (tx, ctx, progress, running) = (self.tx.clone(), self.ctx.clone(), self.progress.clone(), self.running.clone());
-        let writing = self.writing.clone();
+        self.to_drive(device, "Syncing", move |device, cancel, progress| sync_device(&lib, device, &SyncPlan { cancel, ..plan }, camelot_keys, progress));
+    }
+
+    fn to_drive(
+        &self,
+        root: PathBuf,
+        verb: &'static str,
+        work: impl FnOnce(&Path, Option<Arc<AtomicBool>>, &mut dyn FnMut(usize, usize, &str)) -> anyhow::Result<ExportReport> + Send + 'static,
+    ) {
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.drives.lock().unwrap().push(DriveJob { root: root.clone(), progress: Progress::default(), cancel: cancel.clone() });
+        let (tx, ctx, drives) = (self.tx.clone(), self.ctx.clone(), self.drives.clone());
         std::thread::spawn(move || {
             let r = guarded(|| {
-                sync_device(&lib, &device, &plan, camelot_keys, |done, total, text| {
-                    *progress.lock().unwrap() = Some(Progress { done, total, text: format!("Syncing {text}") });
+                work(&root, Some(cancel), &mut |done, total, text| {
+                    if let Some(d) = drives.lock().unwrap().iter_mut().find(|d| d.root == root) {
+                        d.progress = Progress { done, total, text: format!("{verb} {text}") };
+                    }
                     ctx.request_repaint();
                 })
             });
-            let _ = tx.send(Msg::ExportDone(r));
-            *running.lock().unwrap() -= 1;
-            *writing.lock().unwrap() -= 1;
-            *progress.lock().unwrap() = None;
+            drives.lock().unwrap().retain(|d| d.root != root);
+            let _ = tx.send(Msg::ExportDone(root, r));
             ctx.request_repaint();
         });
     }
@@ -314,6 +348,49 @@ fn guarded<T>(f: impl FnOnce() -> anyhow::Result<T>) -> Result<T, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn two_drives_at_once_each_with_its_own_progress_and_cancel() {
+        let jobs = Jobs::new(egui::Context::default());
+        let (a, b, c) = (PathBuf::from("/a"), PathBuf::from("/b"), PathBuf::from("/c"));
+        // Each works until it is cancelled.
+        let start = |root: &PathBuf| {
+            jobs.to_drive(root.clone(), "Exporting", |root, cancel, progress| {
+                progress(1, 4, &root.display().to_string());
+                while !cancel.as_ref().unwrap().load(Ordering::Relaxed) {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                Ok(ExportReport { cancelled: true, ..Default::default() })
+            });
+        };
+        assert!(jobs.can_export(&a));
+        start(&a);
+        assert!(!jobs.can_export(&a) && jobs.can_export(&b) && jobs.busy() && jobs.writing_drive());
+        start(&b);
+        assert!(!jobs.can_export(&c), "no third one");
+        let done = |n: usize| {
+            for _ in 0..2000 {
+                if jobs.drive_jobs().len() == n && jobs.drive_jobs().iter().all(|d| d.progress.total == 4) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            panic!("{n} expected");
+        };
+        done(2);
+        assert_eq!(jobs.drive_jobs()[1].progress.text, "Exporting /b");
+        jobs.cancel_export(&a);
+        done(1);
+        assert!(jobs.drive_free(&a) && !jobs.drive_free(&b));
+        assert_eq!(jobs.drive_jobs()[0].root, b);
+        assert!(jobs.can_export(&a) && jobs.busy());
+        jobs.cancel_export(&b);
+        done(0);
+        assert!(!jobs.busy());
+        // Other work keeps exports waiting, as before.
+        *jobs.running.lock().unwrap() = 1;
+        assert!(!jobs.can_export(&a));
+    }
 
     #[test]
     fn restore_waits_for_running_jobs() {

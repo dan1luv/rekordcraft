@@ -316,7 +316,7 @@ pub fn apply(lib: &mut Library, updates: &[TrackUpdate]) -> Vec<u32> {
 /// Note on the drive what was taken from it, so that it is not offered again. A drive without
 /// rekordcraft's manifest is left as it is.
 pub fn mark_taken(device_root: &Path, updates: &[TrackUpdate]) -> Result<()> {
-    let _lock = crate::device_settings::write_lock();
+    let _lock = crate::device_settings::write_lock(device_root);
     if !crate::export::has_manifest(device_root) {
         return Ok(());
     }

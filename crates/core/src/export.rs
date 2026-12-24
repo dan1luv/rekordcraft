@@ -7,6 +7,8 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use crate::analysis::{analyze_file, Analysis};
 use crate::anlz::{anlz_dir, build_2ex, build_dat, build_ext};
@@ -177,6 +179,8 @@ pub struct ExportRequest {
     pub player_settings: Option<PlayerSettings>,
     /// DJ System defaults for new media only.
     pub device_template: Option<crate::device_settings::DeviceSettings>,
+    /// Set to stop: see [`ExportReport::cancelled`].
+    pub cancel: Option<Arc<AtomicBool>>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -185,6 +189,9 @@ pub struct ExportReport {
     pub copied: usize,
     pub device_tracks: usize,
     pub errors: Vec<String>,
+    /// It was stopped: the tracks copied until then are on the drive, its playlists and bank
+    /// lists are as before, and a sync has removed nothing.
+    pub cancelled: bool,
     /// What reading the drive back found.
     pub check: DeviceCheck,
 }
@@ -266,6 +273,8 @@ pub struct SyncPlan {
     pub remove_tracks: Vec<String>,
     /// Tracks of the synced playlists not on the drive yet.
     pub new_tracks: usize,
+    /// Set to stop: see [`ExportReport::cancelled`].
+    pub cancel: Option<Arc<AtomicBool>>,
 }
 
 impl SyncPlan {
@@ -343,7 +352,7 @@ pub fn sync_device(
     progress: impl FnMut(usize, usize, &str),
 ) -> Result<ExportReport> {
     let manifest = read_device_library(device_root)?;
-    let req = ExportRequest { playlist_ids: plan.playlist_ids.clone(), camelot_keys, ..Default::default() };
+    let req = ExportRequest { playlist_ids: plan.playlist_ids.clone(), camelot_keys, cancel: plan.cancel.clone(), ..Default::default() };
     export_into(lib, device_root, manifest, &req, Some(plan), progress)
 }
 
@@ -356,7 +365,7 @@ fn export_into(
     mut progress: impl FnMut(usize, usize, &str),
 ) -> Result<ExportReport> {
     std::fs::create_dir_all(device_root)?;
-    let _lock = crate::device_settings::write_lock();
+    let _lock = crate::device_settings::write_lock(device_root);
     // A settings file another program wrote in a shape we do not know is left alone; the
     // export itself goes on.
     let mut settings_warning = None;
@@ -406,6 +415,10 @@ fn export_into(
     let mut exported_tracks = HashSet::new();
     let total = ids.len();
     for (i, id) in ids.iter().enumerate() {
+        if req.cancel.as_ref().is_some_and(|c| c.load(Ordering::Relaxed)) {
+            report.cancelled = true;
+            break;
+        }
         let Some(track) = lib.track(*id) else {
             report.errors.push(format!("track {id} is missing from the collection"));
             continue;
@@ -423,7 +436,7 @@ fn export_into(
         }
     }
 
-    for pid in &playlist_ids {
+    for pid in playlist_ids.iter().filter(|_| !report.cancelled) {
         let Some(p) = lib.playlists.iter().find(|p| p.id == *pid) else { continue };
         let folder = lib.folder_path(*pid);
         // The source map also contains earlier exports, even when this export failed.
@@ -447,7 +460,7 @@ fn export_into(
         });
     }
 
-    for b in banks {
+    for b in banks.into_iter().filter(|_| !report.cancelled) {
         let entries = b
             .entries
             .iter()
@@ -468,7 +481,7 @@ fn export_into(
     }
 
     // Reserve old paths until incoming tracks have their own files.
-    let removed = if let Some(plan) = sync {
+    let removed = if let Some(plan) = sync.filter(|_| !report.cancelled) {
         if let Some(error) = report.errors.first() {
             anyhow::bail!("Sync stopped before removing tracks: {error}");
         }

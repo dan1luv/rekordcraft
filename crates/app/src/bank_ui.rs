@@ -377,7 +377,7 @@ impl App {
                 }
                 for d in &self.devices {
                     let label = format!("Export to {}", crate::device::device_name(d));
-                    let can = !self.jobs.busy() && self.lib.banks_under(id).iter().any(|l| self.bank(*l).is_some_and(|l| !l.entries.is_empty()));
+                    let can = self.jobs.can_export(d) && self.lib.banks_under(id).iter().any(|l| self.bank(*l).is_some_and(|l| !l.entries.is_empty()));
                     if ui.add_enabled(can, egui::Button::new(label)).clicked() {
                         actions.push(Action::ExportBankTo(d.clone(), id));
                         ui.close();
