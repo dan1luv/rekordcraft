@@ -8,6 +8,7 @@ pub mod durable;
 pub mod anlz;
 pub mod artwork;
 pub mod device_settings;
+pub mod device_update;
 pub mod export;
 pub mod intelligent_cue;
 pub mod key;

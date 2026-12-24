@@ -11,6 +11,7 @@ mod controllers;
 mod deck;
 mod device;
 mod device_settings;
+mod device_update;
 mod diag;
 mod drives;
 mod filters;
@@ -995,6 +996,8 @@ pub struct App {
     inline_edit: Option<browser::InlineEdit>,
     inline_pending: Option<(u32, browser::Col, f64, egui::Rect)>,
     confirm: Option<Confirm>,
+    /// The "Update Collection with USB Device" window.
+    device_update: Option<device_update::UpdateWindow>,
     status: String,
     player: audio::Player,
     /// Listening from the browser's Preview column, apart from the deck.
@@ -1223,6 +1226,7 @@ impl App {
             inline_edit: None,
             inline_pending: None,
             confirm: None,
+            device_update: None,
             status,
             player,
             preview: audio::Player::preview(),
@@ -1677,6 +1681,8 @@ impl App {
                     }
                 }
                 Msg::ExportDone(Err(e)) => self.status = format!("Export failed: {e}"),
+                Msg::DeviceCompared(root, r) => self.device_compared(&root, r),
+                Msg::DeviceMarked(root, r) => self.device_marked(&root, r),
                 Msg::AppleMusicLoaded(r) => self.am_loaded(r),
                 Msg::AppleMusicEdited(p, r) => self.am_edited(p, r),
                 Msg::ThreeBand(id, Ok(w)) => {
@@ -2276,6 +2282,7 @@ impl App {
         match c {
             Confirm::Restore(path) => match self.jobs.restore(&self.lib, &path, BACKUPS_KEPT) {
                 Ok(lib) => {
+                    self.device_update = None;
                     self.player.unload();
                     self.other_player.unload();
                     self.deck = deck::Deck::default();
@@ -2477,6 +2484,7 @@ impl eframe::App for App {
 
         self.track_editor(&ctx);
         self.confirm_dialog(&ctx);
+        self.device_update_window(&ctx);
         self.preferences_window(&ctx);
         self.related_window(&ctx);
         self.midi_window(&ctx);

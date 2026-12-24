@@ -5,9 +5,11 @@ use rekordcraft_core::rbxml::RbCollection;
 use eframe::egui;
 use rekordcraft_core::analysis::{analyze_file, Analysis};
 use rekordcraft_core::applemusic::{edit::Edit, AmLibrary};
+use rekordcraft_core::device_update::{DeviceUpdate, TrackUpdate};
 use rekordcraft_core::export::{export_to_device, sync_device, ExportReport, ExportRequest, SyncPlan};
 use rekordcraft_core::library::Library;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 
@@ -25,6 +27,10 @@ pub enum Msg {
     RekordboxRead(Result<(RbCollection, ReadNotes, String), String>),
     /// rekordbox's Related Tracks lists.
     RelatedRead(Result<Vec<rekordcraft_core::related::RelatedList>, String>),
+    /// What the players changed on a drive (Update Collection).
+    DeviceCompared(PathBuf, Result<DeviceUpdate, String>),
+    /// It was noted on the drive what was taken from it.
+    DeviceMarked(PathBuf, Result<(), String>),
     /// Changes written into rekordbox's library, with the signature of its files after.
     RekordboxWritten(Result<(rekordcraft_core::rbsync::Written, String), String>),
 }
@@ -219,6 +225,39 @@ impl Jobs {
             *running.lock().unwrap() -= 1;
             *writing.lock().unwrap() -= 1;
             *progress.lock().unwrap() = None;
+            ctx.request_repaint();
+        });
+    }
+
+    /// Look for what the players changed on a drive (see `device_update::compare`).
+    pub fn compare_device(&self, lib: Library, device: PathBuf, cancel: Arc<AtomicBool>) {
+        *self.running.lock().unwrap() += 1;
+        let (tx, ctx, progress, running) = (self.tx.clone(), self.ctx.clone(), self.progress.clone(), self.running.clone());
+        std::thread::spawn(move || {
+            let r = guarded(|| {
+                rekordcraft_core::device_update::compare(&lib, &device, |done, total, text| {
+                    *progress.lock().unwrap() = Some(Progress { done, total, text: format!("Reading {text}") });
+                    ctx.request_repaint();
+                    !cancel.load(Ordering::Relaxed)
+                })
+            });
+            let _ = tx.send(Msg::DeviceCompared(device, r));
+            *running.lock().unwrap() -= 1;
+            *progress.lock().unwrap() = None;
+            ctx.request_repaint();
+        });
+    }
+
+    /// Note on a drive which changes were taken from it.
+    pub fn mark_taken(&self, device: PathBuf, taken: Vec<TrackUpdate>) {
+        *self.running.lock().unwrap() += 1;
+        *self.writing.lock().unwrap() += 1;
+        let (tx, ctx, running, writing) = (self.tx.clone(), self.ctx.clone(), self.running.clone(), self.writing.clone());
+        std::thread::spawn(move || {
+            let r = guarded(|| rekordcraft_core::device_update::mark_taken(&device, &taken));
+            let _ = tx.send(Msg::DeviceMarked(device, r));
+            *running.lock().unwrap() -= 1;
+            *writing.lock().unwrap() -= 1;
             ctx.request_repaint();
         });
     }

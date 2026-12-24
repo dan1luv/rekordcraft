@@ -33,6 +33,15 @@ pub struct DeviceTrack {
     /// Read from a library rekordbox wrote; Sync never removes it.
     #[serde(default)]
     pub from_rekordbox: bool,
+    /// The beat grid as exported ([`crate::device_update::grid_mark`]): a different one on the
+    /// drive was set on a player. Manifests written before Update Collection have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grid: Option<u32>,
+    /// Rating, colour and comment in `export.pdb` and `exportLibrary.db` when Update Collection
+    /// last took them: a player changes one of the two, the other keeps the old ones until
+    /// the next export.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub taken: Option<[Option<crate::device_update::Info>; 2]>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -231,7 +240,7 @@ fn device_path_for(t: &Track) -> String {
     format!("/Contents/{artist}/{album}/{file}")
 }
 
-fn on_device(root: &Path, device_path: &str) -> PathBuf {
+pub(crate) fn on_device(root: &Path, device_path: &str) -> PathBuf {
     root.join(device_path.trim_start_matches('/'))
 }
 
@@ -504,7 +513,7 @@ pub fn device_history(device_root: &Path) -> Vec<(String, Vec<PathBuf>)> {
 }
 
 /// True when rekordcraft wrote the drive's library (its manifest is there).
-fn has_manifest(device_root: &Path) -> bool {
+pub(crate) fn has_manifest(device_root: &Path) -> bool {
     device_root.join(MANIFEST).exists() || device_root.join(OLD_MANIFEST).exists()
 }
 
@@ -516,7 +525,7 @@ pub fn device_library(device_root: &Path) -> DeviceManifest {
 }
 
 // Mutations must never replace a library that could not be read.
-fn read_device_library(device_root: &Path) -> Result<DeviceManifest> {
+pub(crate) fn read_device_library(device_root: &Path) -> Result<DeviceManifest> {
     let saved = DeviceManifest::read(device_root)?.unwrap_or_default();
     if !saved.settings_only && has_manifest(device_root) {
         return Ok(saved);
@@ -605,6 +614,8 @@ fn rekordbox_track(device_root: &Path, t: crate::pdb::TrackInfo) -> DeviceTrack 
         analyze_path: t.analyze_path,
         artwork: (!t.artwork.is_empty()).then_some(t.artwork),
         from_rekordbox: true,
+        grid: None,
+        taken: None,
     }
 }
 
@@ -661,6 +672,10 @@ fn write_device(device_root: &Path, manifest: &mut DeviceManifest) -> Result<()>
     // The audio and analysis files the databases point at go to the drive first.
     crate::durable::sync_all_files();
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+    // Both databases are written anew from the manifest.
+    for t in &mut manifest.tracks {
+        t.taken = None;
+    }
     let db = build_database(manifest, &today);
     let ext = build_ext_database(manifest);
     let pdb_dir = device_root.join("PIONEER/rekordbox");
@@ -944,6 +959,8 @@ fn export_track(
         bpm: analysis.bpm,
         analyze_path,
         from_rekordbox: false,
+        grid: Some(crate::device_update::grid_mark(&device_analysis.beats)),
+        taken: None,
     };
     match manifest.tracks.iter_mut().find(|t| t.device_path == device_path) {
         Some(existing) => *existing = entry,
@@ -1076,7 +1093,7 @@ pub fn conform_to_length(a: &Analysis, mp3: Option<(u64, u32)>) -> Analysis {
     a
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     crate::durable::write(path, bytes).with_context(|| format!("write {}", path.display()))
 }
 

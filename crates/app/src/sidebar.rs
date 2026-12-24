@@ -72,6 +72,8 @@ pub(crate) enum Action {
     CheckDevice(PathBuf),
     /// Bring the drive's playlists up to date with the collection (asks first).
     SyncDevice(PathBuf),
+    /// Take over what the players changed on a drive.
+    UpdateCollection(PathBuf),
     /// Read the Music library again.
     AmRefresh,
     /// Change a Music playlist in Music.app.
@@ -1198,6 +1200,14 @@ impl App {
                     actions.push(Action::ExportCollection(d.clone()));
                     ui.close();
                 }
+                if ui
+                    .add_enabled(!busy && !reading, egui::Button::new("Update Collection"))
+                    .on_hover_text("Bring cues, loops, beat grids, ratings, colors and comments changed on a DJ player back into the collection. Shows the changes first.")
+                    .clicked()
+                {
+                    actions.push(Action::UpdateCollection(d.clone()));
+                    ui.close();
+                }
                 if ui.button("Show in Finder").clicked() {
                     crate::platform::open(&d);
                     ui.close();
@@ -1672,6 +1682,7 @@ impl App {
                 self.target_device = Some(d);
                 self.ask_sync();
             }
+            Action::UpdateCollection(d) => self.ask_device_update(&d),
             Action::CheckDevice(d) => {
                 let manifest = rekordcraft_core::export::device_library(&d);
                 let c = rekordcraft_core::export::check_device(&d, &manifest);

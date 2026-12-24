@@ -755,6 +755,8 @@ fn browse_and_load_in_a_drives_list() {
         analyze_path: String::new(),
         artwork: None,
         from_rekordbox: false,
+        grid: None,
+        taken: None,
     };
     let manifest = DeviceManifest {
         tracks: vec![dt("/music/a.mp3".into(), "/Contents/a.mp3"), dt(root.join("Contents/b.mp3"), "/Contents/b.mp3")],
