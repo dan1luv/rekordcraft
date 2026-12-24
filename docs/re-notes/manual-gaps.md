@@ -397,12 +397,8 @@ Controller (MIDI/HID), Keyboard, Advanced.
 - **[есть] Controller > Recordings:** папка, порог тишины, старт и стоп записи, автоделение,
   нормализация, автоимпорт, окно тегов (у нас Advanced › Recordings в обоих режимах).
 - **Controller > MIX POINT LINK:** весь блок (см. п. 6).
-- **Controller > Others:**
-  - Quantize Mode (сразу со сдвигом или на следующей доле);
-  - Type: SNAP с длиной доли;
-  - QUANTIZE: HOT CUE, LOOP / SAMPLER(LOOP), REVERSE, SEQUENCER;
-  - Setting «All Decks» для Q;
-  - Ableton Link (Start Stop Sync, окно).
+- **[есть] Controller > Others** (стр. 238, сделано 2026-12-24): Mode, Type (SNAP, HOT CUE,
+  LOOP/SAMPLER(LOOP), REVERSE, SEQUENCER) и Setting для Q. Нет Ableton Link (Start Stop Sync, окно).
 - **[есть] Keyboard** (стр. 238, сделано 2026-12-24): в PERFORMANCE — наборы клавиш, переназначение,
   функции Deck 1–4, режимы пэдов и Pad A–H. Клавиши по умолчанию — «Performance 1» rekordbox.
   У rekordbox пресеты правятся и копируются, но не удаляются и не переименовываются — так и у нас.

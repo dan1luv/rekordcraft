@@ -1,6 +1,7 @@
 //! One playback channel: a deck, the preview deck or a sampler. Its controls carry Mixxx's
 //! names; the audio-thread half renders the track with the tempo, loops and cue logic.
 
+use crate::quantize::Wait;
 use crate::control::{Behavior, ButtonMode, ConfigKey, Control, ControlId, Registry};
 use crate::dsp::Isolator;
 use crate::perform::{Notice, PerfControls, PerfState, SyncState};
@@ -79,6 +80,8 @@ pub struct DeckControls {
     /// Play on from the start at the track's end (a sampler slot's Loop mode).
     pub repeat: Arc<Control>,
     pub quantize: Arc<Control>,
+    /// What Q does, the same for every deck.
+    pub q: crate::quantize::QuantizeControls,
     pub bpm: Arc<Control>,
     /// The tempo heard now: `bpm` with the pitch bend (Mixxx's name).
     pub visual_bpm: Arc<Control>,
@@ -220,6 +223,7 @@ impl DeckControls {
             repeat: tog("repeat"),
             // On from the start, as rekordbox.
             quantize: ev("quantize", Behavior::TOGGLE, 1.0),
+            q: crate::quantize::QuantizeControls::new(r),
             bpm: ev("bpm", Behavior::pot(0.0, 300.0), 0.0),
             visual_bpm: out("visual_bpm"),
             file_bpm: out("file_bpm"),
@@ -550,6 +554,7 @@ impl Deck {
     pub fn command(&mut self, cmd: DeckCmd, trash: &mut dyn FnMut(Garbage)) {
         match cmd {
             DeckCmd::Load { samples, rate } => {
+                self.perf.wait = None;
                 self.clear_swaps(trash);
                 self.set_stems(None, trash);
                 trash(Garbage::Samples(std::mem::replace(&mut self.samples, samples)));
@@ -569,6 +574,7 @@ impl Deck {
                 self.c.duration.publish(if loaded { self.frames() as f64 / f64::from(rate) } else { 0.0 });
             }
             DeckCmd::Unload => {
+                self.perf.wait = None;
                 self.clear_swaps(trash);
                 self.set_stems(None, trash);
                 trash(Garbage::Samples(std::mem::take(&mut self.samples)));
@@ -587,6 +593,7 @@ impl Deck {
                 self.c.loop_end.publish(-1.0);
             }
             DeckCmd::Seek(f) => {
+                self.perf.wait = None;
                 self.pos = f.clamp(0.0, self.frames() as f64);
                 self.leave_loop_if_outside();
             }
@@ -656,7 +663,7 @@ impl Deck {
     // ---- beat grid ----
 
     /// The position as a fractional beat index into the grid, extrapolating past its ends.
-    fn beat_index(&self, pos: f64) -> Option<f64> {
+    pub(crate) fn beat_index(&self, pos: f64) -> Option<f64> {
         let b = &self.beats;
         if b.len() < 2 {
             return None;
@@ -666,7 +673,7 @@ impl Deck {
         Some((i - 1) as f64 + (pos - a) / (z - a).max(1e-9))
     }
 
-    fn beat_pos(&self, idx: f64) -> Option<f64> {
+    pub(crate) fn beat_pos(&self, idx: f64) -> Option<f64> {
         let b = &self.beats;
         if b.len() < 2 {
             return None;
@@ -674,29 +681,6 @@ impl Deck {
         let i = (idx.floor().max(0.0) as usize).min(b.len() - 2);
         let (a, z) = (b[i].0, b[i + 1].0);
         Some(a + (idx - i as f64) * (z - a))
-    }
-
-    fn nearest_beat(&self, pos: f64) -> f64 {
-        self.beat_index(pos).and_then(|i| self.beat_pos(i.round())).unwrap_or(pos)
-    }
-
-    /// Where a jump to `a` (RELOOP, a hot cue) lands: `a`, or, playing with Q on, the point
-    /// just past it that keeps the play position's phase in the beat (before `b`, a loop's end).
-    pub(crate) fn in_time(&self, a: f64, b: f64) -> f64 {
-        if !(self.c.quantize.get_bool() && self.is_playing()) {
-            return a;
-        }
-        let (Some(now), Some(ia)) = (self.beat_index(self.pos), self.beat_index(a)) else { return a };
-        let off = (now.rem_euclid(1.0) - ia.rem_euclid(1.0)).rem_euclid(1.0);
-        self.beat_pos(ia + off).filter(|p| *p >= a && *p < b).unwrap_or(a)
-    }
-
-    pub(crate) fn quantized(&self, pos: f64) -> f64 {
-        if self.c.quantize.get_bool() {
-            self.nearest_beat(pos)
-        } else {
-            pos
-        }
     }
 
     fn set_loop(&mut self, l: Option<(f64, f64)>, enable: bool) {
@@ -738,7 +722,7 @@ impl Deck {
     }
 
     /// The loop markers as frames (they stay set while the loop is off).
-    fn loop_markers(&self) -> Option<(f64, f64)> {
+    pub(crate) fn loop_markers(&self) -> Option<(f64, f64)> {
         let (a, b) = (self.c.loop_start.get(), self.c.loop_end.get());
         (a >= 0.0 && b > a).then_some((a / 2.0, b / 2.0))
     }
@@ -749,7 +733,7 @@ impl Deck {
             return;
         }
         // From the nearest beat, as rekordbox (a stopped deck shows it best).
-        let start = self.quantized(self.pos);
+        let start = self.loop_start_at(self.pos);
         let end = self.beat_index(start).and_then(|i| self.beat_pos(i + beats));
         let end = end.unwrap_or_else(|| {
             let bpm = self.c.file_bpm.get();
@@ -780,11 +764,11 @@ impl Deck {
         }
     }
 
-    fn speed(&self) -> f64 {
+    pub(crate) fn speed(&self) -> f64 {
         if self.search != 0.0 {
             return self.search;
         }
-        let dir = if self.c.reverse.get_bool() { -1.0 } else { 1.0 };
+        let dir = if self.perf.turned { -1.0 } else { 1.0 };
         dir * ((self.c.rate_ratio.get() + self.bend).max(0.0) * self.perf.sync.nudge + self.nudge_speed())
     }
 
@@ -866,6 +850,7 @@ impl Deck {
             self.playing = false;
         } else if id == c.playposition.id {
             if !(self.playing && c.needle_lock.get_bool()) {
+                self.perf.wait = None;
                 self.pos = (v * max).clamp(0.0, max);
                 self.leave_loop_if_outside();
             }
@@ -925,19 +910,20 @@ impl Deck {
             if self.looping.is_some() && id != c.reloop_andstop.id {
                 self.set_loop(None, false);
             } else if let Some((a, b)) = self.loop_markers() {
-                // Back to the loop in and looping, as a CDJ's RELOOP. Playing with Q on, it
-                // lands as far past the loop in as the play position is past its beat, so the
-                // beats stay in time.
-                let to = self.in_time(a, b);
-                self.set_loop(Some((a, b)), true);
-                self.pos = if id == c.reloop_andstop.id { a } else { to };
+                // Back to the loop in and looping, as a CDJ's RELOOP; playing with Q on, in time.
                 if id == c.reloop_andstop.id {
+                    self.set_loop(Some((a, b)), true);
+                    self.pos = a;
                     self.playing = false;
+                } else {
+                    self.launch(Wait::Reloop);
                 }
             }
         } else if (id == c.loop_in_goto.id || id == c.loop_out_goto.id) && on {
-            if let Some((a, b)) = self.loop_markers() {
-                self.pos = if id == c.loop_in_goto.id { a } else { b };
+            if id == c.loop_in_goto.id {
+                self.launch(Wait::LoopIn);
+            } else if let Some((_, b)) = self.loop_markers() {
+                self.pos = b;
             }
         } else if (id == c.loop_halve.id || id == c.loop_double.id) && on {
             // Without a playing loop only the size changes; the stored loop stays as it is.
@@ -1072,7 +1058,7 @@ impl Deck {
             self.stop_swaps();
         }
         if self.swap.any_active() {
-            let turning = self.c.reverse.get_bool() || self.search < 0.0;
+            let turning = self.perf.turned || self.search < 0.0;
             // A loop set by hand off the beat (Q off): there is no beat to keep to.
             let odd = self.loop_beats().is_some_and(|n| (n * 32.0 - (n * 32.0).round()).abs() > 0.05);
             if turning || (odd && !self.c.quantize.get_bool()) {
@@ -1138,7 +1124,7 @@ impl Deck {
             self.swap.stop(k);
             return;
         }
-        let phase = self.beat_index(self.read_pos()).filter(|_| self.playing && !self.c.reverse.get_bool()).map(|i| i.rem_euclid(1.0));
+        let phase = self.beat_index(self.read_pos()).filter(|_| self.playing && !self.perf.turned).map(|i| i.rem_euclid(1.0));
         if !phase.is_some_and(|p| self.swap.start(k, p)) {
             self.c.swap[k][0].publish(0.0);
             return;

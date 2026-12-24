@@ -217,6 +217,8 @@ pub struct Perf {
     wave_page: u8,
     /// The CROSSFADER Curve the engine was last given.
     pub(crate) crossfader_curve: u8,
+    /// The decks' Q and the sampler's as last seen, while one is for all.
+    pub(crate) quantize_was: Option<[bool; 5]>,
     /// When the decks were last looked after with the window hidden.
     pub(crate) hidden_tick: Option<std::time::Instant>,
     /// A controller has been connected since rekordcraft started: PAD Mode's Auto then shows
@@ -226,7 +228,7 @@ pub struct Perf {
 
 impl Default for Perf {
     fn default() -> Self {
-        Perf { decks: (1..=4).map(PerfDeck::new).collect(), focus: 1, keys: Default::default(), last_loaded: None, replaced: None, recorder: None, mpl: mpl::Mpl::default(), sampler: sampler::Sampler::default(), groove: groove::Groove::default(), capture: Default::default(), sequences: Default::default(), automix: Default::default(), merge: Default::default(), single: Default::default(), wave_page: 0, crossfader_curve: 0, hidden_tick: None, ctl_seen: false }
+        Perf { decks: (1..=4).map(PerfDeck::new).collect(), focus: 1, keys: Default::default(), last_loaded: None, replaced: None, recorder: None, mpl: mpl::Mpl::default(), sampler: sampler::Sampler::default(), groove: groove::Groove::default(), capture: Default::default(), sequences: Default::default(), automix: Default::default(), merge: Default::default(), single: Default::default(), wave_page: 0, crossfader_curve: 0, quantize_was: None, hidden_tick: None, ctl_seen: false }
     }
 }
 
@@ -452,16 +454,17 @@ impl App {
         v
     }
 
-    /// MEMORY: a memory cue at the position (on the beat with quantize), or a memory loop of
+    /// MEMORY: a memory cue at the position (snapped with quantize), or a memory loop of
     /// the loop that plays.
     fn set_memory_cue(&mut self, i: usize) {
         let d = &self.perf.decks[i];
         let (Some(id), true) = (d.track, d.player.is_ready()) else { return };
         let c = d.c();
         let mut at = d.player.position_s();
-        if c.quantize.get_bool() {
+        let snap = e().master.quantize.snap.get();
+        if c.quantize.get_bool() && snap > 0.0 {
             if let Some(a) = self.analysis_for(id) {
-                at = a.snap_to_beat(at * 1000.0) / 1000.0;
+                at = a.snap_to_part(at * 1000.0, snap).max(0.0) / 1000.0;
             }
         }
         let mut cue = Cue::point(0, (at * 1000.0).round() as u32);

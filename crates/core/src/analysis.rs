@@ -350,6 +350,17 @@ impl Analysis {
         Some((bar, b.number))
     }
 
+    /// The nearest multiple of `unit` beats (1, or a part of one) to `time_ms`.
+    pub fn snap_to_part(&self, time_ms: f64, unit: f64) -> f64 {
+        if unit >= 1.0 || self.beats.len() < 2 {
+            return self.snap_to_beat(time_ms);
+        }
+        let at = |i: usize| f64::from(self.beats[i].time_ms);
+        let i = self.beats.partition_point(|b| f64::from(b.time_ms) <= time_ms).clamp(1, self.beats.len() - 1);
+        let (a, len) = (at(i - 1), (at(i) - at(i - 1)).max(1.0));
+        a + ((time_ms - a) / len / unit).round() * unit * len
+    }
+
     /// Nearest beat time to `time_ms` (for quantised cue placement).
     pub fn snap_to_beat(&self, time_ms: f64) -> f64 {
         self.beats
@@ -931,6 +942,16 @@ fn merge(cols: &[Frame]) -> Frame {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn points_snap_to_parts_of_a_beat() {
+        let beats = (0..4).map(|i| Beat { number: 1, tempo: 12_000, time_ms: 1000 + i * 500 }).collect();
+        let a = Analysis { beats, ..Default::default() };
+        let snapped = [1.0, 0.5, 0.25, 1.0 / 16.0].map(|unit| a.snap_to_part(1660.0, unit));
+        assert_eq!(snapped, [1500.0, 1750.0, 1625.0, 1656.25]);
+        // Past the grid's ends it goes on.
+        assert_eq!((a.snap_to_part(880.0, 0.25), a.snap_to_part(2880.0, 0.25)), (875.0, 2875.0));
+    }
 
     #[test]
     fn preview_level_reads_the_lower_peak_signed() {

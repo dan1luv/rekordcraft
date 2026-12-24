@@ -14,9 +14,6 @@ pub const SLOTS: usize = crate::NUM_SAMPLERS;
 /// thread).
 pub const MAX_HITS: usize = 4096;
 
-/// Hits snap to sixteenth notes when the sequencer quantizes.
-const GRID: f64 = 0.25;
-
 /// The sequencer's controls, group `[SamplerSequencer]`.
 pub struct SeqControls {
     /// The sampler deck's tempo.
@@ -27,8 +24,10 @@ pub struct SeqControls {
     pub rec: Arc<Control>,
     /// Length in bars: 1, 2 or 4.
     pub bars: Arc<Control>,
-    /// Recorded hits snap to sixteenths.
+    /// Recorded hits snap to multiples of `grid`.
     pub quantize: Arc<Control>,
+    /// In beats; 0: they do not snap ([`crate::quantize`]).
+    pub grid: Arc<Control>,
     /// Slots whose hits are not played: one bit per slot.
     pub mute: Arc<Control>,
     /// The sampler deck leads the decks' sync.
@@ -49,6 +48,7 @@ impl SeqControls {
             rec: ev("rec", Behavior::TOGGLE, 0.0),
             bars: ev("bars", Behavior::Plain, 1.0),
             quantize: ev("quantize", Behavior::TOGGLE, 1.0),
+            grid: crate::quantize::QuantizeControls::new(r).sequencer,
             mute: ev("mute", Behavior::Plain, 0.0),
             master: ev("master", Behavior::TOGGLE, 0.0),
             metronome: ev("metronome", Behavior::TOGGLE, 0.0),
@@ -179,8 +179,9 @@ impl SeqCore {
         }
         let len = self.c.length();
         let mut t = self.pos;
-        if self.c.quantize.get_bool() {
-            t = (t / GRID).round() * GRID;
+        let grid = self.c.grid.get();
+        if self.c.quantize.get_bool() && grid > 0.0 {
+            t = (t / grid).round() * grid;
         }
         let t = t.rem_euclid(len);
         if self.hits.iter().any(|h| h.0 == slot && (h.1 - t).abs() < 1e-6) {

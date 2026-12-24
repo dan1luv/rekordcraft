@@ -2,6 +2,7 @@
 //! slip mode, beat-loop rolls and reverse roll.
 
 use crate::control::{Behavior, ConfigKey, Control, ControlId, Registry};
+use crate::quantize::Wait;
 use crate::deck::{size_name, Deck, BEAT_SIZES};
 use std::sync::Arc;
 
@@ -161,6 +162,11 @@ pub struct SyncState {
     pub request: SyncRequest,
     /// Speed factor the phase correction applies (1 = none).
     pub nudge: f64,
+    /// How far, in beats, quantized jumps by a part of a beat have put the deck off its place in
+    /// the beat: sync keeps it there until it is set again.
+    pub offset: f64,
+    /// A jump that was not quantized: back in the leader's phase.
+    pub realign: bool,
 }
 
 /// What the deck keeps for these features between buffers.
@@ -182,6 +188,11 @@ pub struct PerfState {
     pub jog: f64,
     /// Gain while scratching from a stop, so a still platter is silent instead of a DC step.
     pub motion_gain: f32,
+    /// A quantized jump that waits for its beat.
+    pub(crate) wait: Option<Wait>,
+    /// Playing backwards: `reverse`, once its beat has come; and the beat index it turned at.
+    pub turned: bool,
+    pub turned_at: Option<f64>,
     pub sync: SyncState,
 }
 
@@ -258,14 +269,12 @@ impl Deck {
         matches!(find_hotcue(&self.c.p, id), Some((i, role)) if !matches!(role, Role::Set | Role::Clear) && self.hotcue(i).is_some())
     }
 
-    /// Jump to a hot cue; a saved loop becomes the active loop.
+    /// Jump to a hot cue (playing with Q on, in time); a saved loop becomes the active loop.
     fn hotcue_goto(&mut self, i: usize) -> bool {
-        let Some((a, b)) = self.hotcue(i) else { return false };
-        // Playing with Q on, the jump keeps the beat (`in_time`), as RELOOP's.
-        self.jump(self.in_time(a, b.unwrap_or(f64::INFINITY)));
-        if let Some(b) = b {
-            self.set_loop_pub(Some((a, b)));
+        if self.hotcue(i).is_none() {
+            return false;
         }
+        self.launch(Wait::HotCue(i));
         true
     }
 
@@ -456,7 +465,7 @@ impl Deck {
     pub(crate) fn slip_tick(&mut self, moved: f64) {
         let p = &self.c.p;
         let on = p.slip_enabled.get_bool() || self.perf.slip_temp;
-        let slipping = on && (self.looping().is_some() || p.scratch2_enable.get_bool() || self.c.reverse.get_bool() || self.perf.slip_temp);
+        let slipping = on && (self.looping().is_some() || p.scratch2_enable.get_bool() || self.perf.turned || self.perf.slip_temp);
         let last = std::mem::replace(&mut self.perf.slip_moved, moved);
         let shadow = self.perf.slip_pos.map(|s| self.in_range(s + last));
         self.perf.slip_pos = match (on, shadow) {
