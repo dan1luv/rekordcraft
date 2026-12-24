@@ -446,6 +446,9 @@ fn pad_functions(l: &mut List) {
         for k in 1..=8 {
             l.pad(format!("PAD{k}_PadFx{bank}"), format!("PadFX{bank} Pad{k}"), format!("rekordcraft_pad_fx_{bank}_pad_{k}"), None, format!("PAD FX{bank}, while held"));
         }
+        for (id, side, item) in [("Right", "Up", "next"), ("Left", "Down", "back")] {
+            l.pad(format!("Parameter1{id}_PadFx{bank}"), format!("PadFX{bank}Beat {side}"), format!("rekordcraft_mode_{mode}_page_{item}"), None, "The beat of the pads held".into());
+        }
     }
     l.at(Tab::Pad, "Slicer");
     l.mode("Slicer", 3.0, "SLICER");

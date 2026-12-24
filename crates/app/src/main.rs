@@ -362,6 +362,9 @@ pub struct Prefs {
     /// Each slot's GAIN (linear, 1 = 0 dB), per slot of the four banks.
     #[serde(default)]
     pub perf_sampler_slot_gain: Vec<f32>,
+    /// The PAD FX pads that are not rekordbox's own (`perform::padfx`).
+    #[serde(default)]
+    pub perf_pad_fx: std::collections::BTreeMap<u8, perform::padfx::PadSet>,
     /// Each slot's start point in milliseconds, per slot of the four banks.
     #[serde(default)]
     pub perf_sampler_start: Vec<u32>,
@@ -805,6 +808,7 @@ impl Default for Prefs {
             perf_sampler_mt_off: 0,
             perf_sampler_bpm_shift: Vec::new(),
             perf_sampler_slot_gain: Vec::new(),
+            perf_pad_fx: Default::default(),
             perf_sampler_start: Vec::new(),
             perf_sampler_color: Vec::new(),
             perf_sampler_q: false,

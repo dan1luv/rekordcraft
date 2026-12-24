@@ -38,7 +38,8 @@ pub enum PadKind {
     StemFx,
     /// What the pad does in pad mode `n` (as `AppAction::PadMode`), whichever is on screen.
     Mode(u8),
-    /// Pad mode `n`'s pages: pad 0 the next, 1 the one before.
+    /// Pad mode `n`'s pages: pad 0 the next, 1 the one before. In PAD FX the beat of the held pads:
+    /// 0 longer, 1 shorter.
     Page(u8),
     /// Memory cues: pad 0 calls the next, 1 the one before, 2 sets one, 3 deletes the called one.
     Memory,
@@ -171,7 +172,7 @@ impl Surface {
                         s.app_control(reg, g, &format!("rekordcraft_mode_{mode}_pad_{}", k + 1), PUSH, AppKind::Pad(PadKind::Mode(mode), k));
                     }
                 }
-                for mode in [4, 6, 7] {
+                for mode in [2, 4, 6, 7, 12] {
                     for (k, item) in ["next", "back"].into_iter().enumerate() {
                         s.app_control(reg, g, &format!("rekordcraft_mode_{mode}_page_{item}"), PUSH, AppKind::Pad(PadKind::Page(mode), k as u8));
                     }

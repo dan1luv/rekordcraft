@@ -875,7 +875,8 @@ fn controller_pads_play_the_modes_of_the_app() {
     let state = || {
         let rolls: Vec<bool> = c.p.rolls.iter().map(|r| r.get_bool()).collect();
         let on: Vec<bool> = en.fx.units[rekordcraft_engine::fx::UNITS + 1].slots.iter().map(|s| s.enabled.get_bool()).collect();
-        (rolls, on, c.p.reverseroll.get_bool(), c.reverse.get_bool())
+        let single = en.fx.units[rekordcraft_engine::fx::UNITS + 1].pad.as_ref().unwrap().on.get_bool();
+        (rolls, on, single, en.cfx.pads[1].enabled.get_bool())
     };
     let idle = state();
     for bank in [1, 2] {

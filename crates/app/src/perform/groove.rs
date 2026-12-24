@@ -750,7 +750,7 @@ impl App {
 
 fn release_pad(fx: usize, beats: f64) -> padfx::Pad {
     let (name, effect, params) = RELEASE_FX[fx];
-    padfx::Pad { name, beat: Some(beats.min(16.0)), value: None, release: true, color: Color32::WHITE, act: padfx::Act::Fx { effect, params } }
+    padfx::Pad { name, beat: Some(beats.min(16.0)), release: true, act: padfx::Act::Fx { effect, params } }
 }
 
 /// DRUM CAPTURE's range over a waveform: purple in a dashed white frame.

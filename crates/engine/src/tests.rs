@@ -1072,6 +1072,46 @@ fn the_samplers_metronome_clicks_once_a_beat() {
     assert!(clicks(&run_blocks(&mut core, RATE as usize)).is_empty());
 }
 
+/// A PAD FX effect of the single mode and one of the CFX change the deck, and leave the sound
+/// as it was once they are off and rung out.
+#[test]
+fn pad_effects_leave_no_trace() {
+    let play = |on: bool| {
+        let (e, mut core) = Engine::offline();
+        let ch = Channel::Deck(1);
+        load_with_grid(&e, &mut core, ch, 120.0);
+        let mut out = Vec::new();
+        e.set(&e.deck(ch).play, 1.0);
+        let pad = e.fx.units[crate::fx::UNITS].pad.as_ref().unwrap();
+        let color = &e.cfx.pads[0];
+        for (single, kind) in [("SPIRAL", "SPACE"), ("REV ROLL", "FILTER"), ("NOISE", "CRUSH"), ("ROBOT", "GATE COMP")] {
+            let n = crate::single::EFFECTS.iter().position(|m| m.name == single).unwrap();
+            e.set(&pad.effect, n as f64);
+            e.set(&pad.beat, 0.5);
+            e.set(&pad.knobs[1], 0.4);
+            e.set(&pad.on, on as u8 as f64);
+            out.push(run(&mut core, RATE as usize));
+            e.set(&pad.on, 0.0);
+            run(&mut core, RATE as usize * 16);
+            out.push(run(&mut core, RATE as usize / 4));
+            e.set(&color.kind, crate::cfx::NAMES.iter().position(|k| *k == kind).unwrap() as f64);
+            e.set(&color.knob, 0.9);
+            e.set(&color.enabled, on as u8 as f64);
+            out.push(run(&mut core, RATE as usize / 2));
+            e.set(&color.enabled, 0.0);
+            // Its reverb rings for six seconds.
+            run(&mut core, RATE as usize * 16);
+            out.push(run(&mut core, RATE as usize / 4));
+            e.send(ch, DeckCmd::Seek(0.0));
+        }
+        out
+    };
+    for (n, (dry, wet)) in play(false).iter().zip(&play(true)).enumerate() {
+        let off = dry.iter().zip(wet).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        assert!(if n % 2 == 0 { off > 0.01 } else { off < 1e-3 }, "{n}: {off}");
+    }
+}
+
 #[test]
 fn slicer_loop_keeps_the_deck_in_its_range() {
     for keylock in [false, true] {

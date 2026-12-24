@@ -337,6 +337,31 @@ pub struct UnitControls {
     pub slots: Vec<SlotControls>,
     /// FX1's and FX2's single mode.
     pub single: Option<SingleControls>,
+    /// PAD FX units only: an effect of the single mode beside the three of the slots.
+    pub pad: Option<PadControls>,
+}
+
+/// One of [`single::EFFECTS`] on a PAD FX unit, for the pads the slots have no effect for.
+pub struct PadControls {
+    /// An index into [`single::EFFECTS`]; it stays after the pad is let go, for what rings on.
+    pub effect: Arc<Control>,
+    pub on: Arc<Control>,
+    /// The length in beats, or the percentage of an effect without one.
+    pub beat: Arc<Control>,
+    /// LEVEL/DEPTH and the effect's two knobs.
+    pub knobs: [Arc<Control>; 3],
+}
+
+impl PadControls {
+    fn new(r: &Registry, g: &str) -> Self {
+        let plain = |item: &str, d: f64| r.add(g, item, Behavior::Plain, d, false);
+        PadControls {
+            effect: plain("rekordcraft_pad_effect", 0.0),
+            on: plain("rekordcraft_pad_on", 0.0),
+            beat: plain("rekordcraft_pad_beat", 1.0),
+            knobs: ["level", "knob1", "knob2"].map(|k| plain(&format!("rekordcraft_pad_{k}"), 0.5)),
+        }
+    }
 }
 
 impl UnitControls {
@@ -408,6 +433,7 @@ impl FxControls {
                         .map(|(i, route)| r.add(&g, &format!("group_{route}_enable"), POWER, (i + 1 == u && u <= 2 || u > UNITS && i + 1 + UNITS == u) as u8 as f64, false))
                         .collect(),
                     single: (u <= single::UNITS).then(|| SingleControls::new(r, &g)),
+                    pad: (u > UNITS).then(|| PadControls::new(r, &g)),
                     group: g,
                     slots,
                 }
@@ -948,6 +974,8 @@ pub struct FxCore {
     /// Frames since a PAD FX unit's release echo started.
     released: [f64; ALL_UNITS],
     singles: Vec<Single>,
+    /// The PAD FX units' own.
+    pads: Vec<Single>,
     /// The mode each unit is in, and where the other mode left the slots' knobs.
     single_now: [bool; single::UNITS],
     metas: [[f64; SLOTS]; single::UNITS],
@@ -965,6 +993,7 @@ impl FxCore {
             mix_now: [1.0; ALL_UNITS],
             released: [0.0; ALL_UNITS],
             singles: (0..single::UNITS).map(|_| Single::new()).collect(),
+            pads: (0..PAD_UNITS).map(|_| Single::new()).collect(),
             single_now: [false; single::UNITS],
             metas: [[0.5; SLOTS]; single::UNITS],
         };
@@ -1173,7 +1202,8 @@ impl FxCore {
             && ((0..SLOTS).any(|s| {
                 let slot = &self.slots[u * SLOTS + s];
                 slot.kind.is_some() && (!single && uc.slots[s].enabled.get_bool() || slot.ramp > 0.0)
-            }) || self.singles.get(u).is_some_and(|s| s.sounds(single && uc.slots[0].enabled.get_bool())))
+            }) || self.singles.get(u).is_some_and(|s| s.sounds(single && uc.slots[0].enabled.get_bool()))
+                || uc.pad.as_ref().is_some_and(|c| self.pads[u - UNITS].sounds(c.on.get_bool())))
     }
 
     /// Start a buffer: empty the buses.
@@ -1293,6 +1323,11 @@ impl FxCore {
         }
         if let (Some(c), Some(s)) = (&uc.single, self.singles.get_mut(u)) {
             s.run(c, &uc.slots, single && uc.slots[0].enabled.get_bool(), io, ctx);
+        }
+        if let Some(c) = &uc.pad {
+            let effect = (c.effect.get().max(0.0) as usize).min(single::EFFECTS.len() - 1);
+            let ask = single::Ask { effect, step: c.beat.get(), knobs: std::array::from_fn(|k| c.knobs[k].get()), buttons: [false; 2] };
+            self.pads[u - UNITS].play(&ask, c.on.get_bool(), io, ctx);
         }
         // The unit's mix: dry to wet.
         let mix = uc.mix.get() as f32;

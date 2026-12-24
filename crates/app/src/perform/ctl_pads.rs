@@ -9,7 +9,8 @@ use std::sync::Arc;
 /// What a held pad does when it is let go.
 pub(super) enum Release {
     Control(Arc<Control>),
-    Fx(&'static padfx::Pad),
+    /// PAD FX: the bank and the pad.
+    Fx(u8, usize),
     Slice,
     /// Only lit while held.
     Nothing,
@@ -46,10 +47,9 @@ impl App {
     pub(super) fn mode_pad(&mut self, i: usize, mode: PadMode, k: usize, shift: bool, down: bool) {
         // Let go first: the mode may have changed while it was held.
         if let Some(r) = self.perf.decks[i].ctl_held[k].take() {
-            let d = &self.perf.decks[i];
             match r {
                 Release::Control(c) => press(&c, false),
-                Release::Fx(p) => padfx::set(i, d.c(), p, false),
+                Release::Fx(bank, k) => self.padfx_pad(i, bank, k, false),
                 Release::Slice => self.controller_pad(i as u8 + 1, PadKind::Slicer, k as u8, false),
                 Release::Nothing => {}
             }
@@ -111,9 +111,9 @@ impl App {
             }
             PadMode::PadFx => {
                 // SHIFT: the other bank.
-                let p = padfx::pad(if shift { 3 - d.padfx_bank } else { d.padfx_bank }, k);
-                padfx::set(i, c, p, true);
-                hold = Release::Fx(p);
+                let bank = if shift { 3 - d.padfx_bank } else { d.padfx_bank };
+                self.padfx_pad(i, bank, k, true);
+                hold = Release::Fx(bank, k);
             }
             PadMode::Slicer => {
                 self.controller_pad(i as u8 + 1, PadKind::Slicer, k as u8, true);
@@ -215,7 +215,8 @@ impl App {
             },
             PadMode::Stems => self.part_lit(i, k),
             PadMode::MemoryCue => d.track.and_then(|id| self.lib.track(id)).is_some_and(|t| t.cues.iter().filter(|c| c.hot_cue == 0).count() > d.mem_top + k),
-            PadMode::BeatJump | PadMode::Keyboard | PadMode::PadFx | PadMode::Slicer => d.ctl_held[k].is_some(),
+            PadMode::PadFx => d.padfx.lit(d.padfx_bank, k),
+            PadMode::BeatJump | PadMode::Keyboard | PadMode::Slicer => d.ctl_held[k].is_some(),
         }
     }
 
