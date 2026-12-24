@@ -50,7 +50,7 @@ Every feature in detail: **[docs/FEATURES.md](docs/FEATURES.md)**.
 
 ## Screenshots
 
-<sub>The tracks, artists and covers in the new screenshots are invented.</sub>
+<sub>The tracks, artists and covers in the screenshots are invented.</sub>
 
 <p align="center"><img src="docs/screenshots/performance.png" alt="Performance mode: two decks, the mixer and FX above the browser; the PAD FX of deck 2 are being edited"><br><sub>Performance mode: two decks, the mixer and FX above the browser; the PAD FX of deck 2 are being edited</sub></p>
 
