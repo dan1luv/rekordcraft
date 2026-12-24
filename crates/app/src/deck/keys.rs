@@ -41,7 +41,7 @@ pub enum DeckCmd {
     IntervalWider,
     IntervalNarrower,
     Sync,
-    Master,
+    MasterTempo,
     TempoReset,
     BpmUp,
     BpmDown,
@@ -156,7 +156,7 @@ pub const DECK_KEYS: &[(u16, &str, Combo, DeckCmd)] = &[
     (0x3044, "Move Beat Grid Left", cmd(Key::ArrowLeft), DeckCmd::GridEarlier),
     (0x3045, "Move Beat Grid to Center", cmd(Key::Backslash), DeckCmd::GridToPlayhead),
     (0x304b, "Beat Sync", k(Key::F1), DeckCmd::Sync),
-    (0x304d, "Master", k(Key::F2), DeckCmd::Master),
+    (0x304d, "Master Tempo", k(Key::F2), DeckCmd::MasterTempo),
     (0x304e, "Tempo Reset", k(Key::F3), DeckCmd::TempoReset),
     (0x3051, "BPM +", k(Key::F7), DeckCmd::BpmUp),
     (0x3052, "BPM −", k(Key::F6), DeckCmd::BpmDown),
@@ -494,11 +494,7 @@ impl App {
                     self.align_to_other();
                 }
             }
-            DeckCmd::Master => {
-                self.deck.tempo_master = true;
-                self.other_deck.tempo_master = false;
-                self.deck.sync = false;
-            }
+            DeckCmd::MasterTempo => self.deck.master_tempo = !self.deck.master_tempo,
             DeckCmd::TempoReset => {
                 self.deck.tempo = 1.0;
                 self.deck.sync = false;
@@ -609,4 +605,24 @@ fn export_binding_survives_reload_and_reserves_second_player() {
     let restored = serde_json::from_str(&saved).unwrap();
     assert!(matches!(deck_key(&restored, Key::F8, egui::Modifiers::SHIFT, true), Some((2, DeckCmd::Quantize))));
     assert!(deck_key(&restored, Key::Q, m, true).is_none());
+}
+
+#[test]
+fn f2_is_master_tempo_of_its_player() {
+    let _guard = crate::audio::ENGINE_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    let mut app = App::test_app();
+    app.prefs.mode = crate::perform::Mode::Export;
+    app.prefs.player_layout = PlayerLayout::Two;
+    (app.deck.tempo_master, app.other_deck.tempo_master) = (false, true);
+    let press = |app: &mut App, modifiers| {
+        let events = vec![egui::Event::Key { key: Key::F2, physical_key: None, pressed: true, repeat: false, modifiers }];
+        drop(egui::Context::default().run_ui(egui::RawInput { events, ..Default::default() }, |ui| app.handle_shortcuts(ui.ctx())));
+    };
+    press(&mut app, egui::Modifiers::NONE);
+    assert_eq!((app.deck.master_tempo, app.other_deck.master_tempo), (true, false));
+    assert!(!app.deck.tempo_master && app.other_deck.tempo_master, "the sync's master stays");
+    press(&mut app, egui::Modifiers::SHIFT);
+    assert_eq!((app.deck.master_tempo, app.other_deck.master_tempo), (true, true));
+    press(&mut app, egui::Modifiers::NONE);
+    assert_eq!((app.deck.master_tempo, app.other_deck.master_tempo), (false, true));
 }
