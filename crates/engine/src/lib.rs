@@ -97,6 +97,14 @@ pub struct MasterControls {
     pub stem_fx: Vec<Arc<Control>>,
     /// The effects are for every part for now, whatever `stem_fx` says (ACTIVE CENSOR).
     pub stem_fx_all: Arc<Control>,
+    /// The decks' channel fader curve: their volume to this power (1 = as it is).
+    pub fader_curve: Arc<Control>,
+    /// Output Level: the gain of every deck after its fader.
+    pub deck_level: Arc<Control>,
+    /// Sync Type BPM: synced decks take the leader's tempo, not its beat.
+    pub bpm_sync: Arc<Control>,
+    /// Synced decks may play at half or double the leader's tempo when that is closer to theirs.
+    pub sync_multiples: Arc<Control>,
 }
 
 impl MasterControls {
@@ -124,6 +132,10 @@ impl MasterControls {
             head_enabled: out(m, "headEnabled"),
             stem_fx: ["vocal", "inst", "bass", "drums"].iter().map(|k| ev(m, &format!("stem_fx_{k}"), Behavior::TOGGLE, 1.0)).collect(),
             stem_fx_all: ev(m, "stem_fx_all", Behavior::TOGGLE, 0.0),
+            fader_curve: r.add(m, "rekordcraft_fader_curve", Behavior::Plain, 1.0, false),
+            deck_level: r.add(m, "rekordcraft_deck_level", Behavior::Plain, 1.0, false),
+            bpm_sync: r.add(m, "rekordcraft_bpm_sync", Behavior::Plain, 0.0, false),
+            sync_multiples: r.add(m, "rekordcraft_sync_multiples", Behavior::Plain, 1.0, false),
             limiter_active: out(m, "limiter_active"),
             latency_usage: out("[App]", "audio_latency_usage"),
         };
@@ -305,6 +317,9 @@ impl Core {
     /// speed when that is closer to their own, and keep their beats in phase with it.
     fn sync(&mut self) {
         let n = NUM_DECKS.min(self.decks.len());
+        let (bpm_only, multiples) = (self.master.bpm_sync.get_bool(), self.master.sync_multiples.get_bool());
+        let tempo_multiple = |d: &Deck, bpm: f64| tempo_multiple(d, bpm, multiples);
+        let follow_tempo = |d: &Deck, bpm: f64| follow_tempo(d, bpm, multiples);
         let synced = |d: &Deck| d.c.p.sync_enabled.get_bool() && d.bpm_now().is_some();
         // The leader: chosen by the user, else the current one while it plays, else the first
         // synced deck that plays, else the first synced one.
@@ -342,7 +357,7 @@ impl Core {
                 if req != perform::SyncRequest::Phase {
                     follow_tempo(d, bpm.unwrap_or(0.0));
                 }
-                if req != perform::SyncRequest::Tempo {
+                if req == perform::SyncRequest::Phase || (req == perform::SyncRequest::Both && !bpm_only) {
                     if let (Some(b), Some(m)) = (beat, tempo_multiple(d, bpm.unwrap_or(0.0))) {
                         d.snap_phase((b * m).rem_euclid(1.0));
                     }
@@ -361,7 +376,7 @@ impl Core {
                 }
                 d.c.p.sync_mode.publish(1.0);
                 follow_tempo(d, sbpm);
-                let (Some(lb), Some(m), Some(own)) = (sbeat, tempo_multiple(d, sbpm), d.beat_now()) else {
+                let (Some(lb), Some(m), Some(own)) = (sbeat.filter(|_| !bpm_only), tempo_multiple(d, sbpm), d.beat_now()) else {
                     d.perf.sync.nudge = 1.0;
                     continue;
                 };
@@ -390,6 +405,11 @@ impl Core {
                 continue;
             }
             follow_tempo(d, lbpm);
+            if bpm_only {
+                d.perf.sync.nudge = 1.0;
+                d.perf.sync.snap = false;
+                continue;
+            }
             let (Some(lb), Some(m), Some(own)) = (lbeat, tempo_multiple(d, lbpm), d.beat_now()) else { continue };
             let target = (lb * m).rem_euclid(1.0);
             if std::mem::take(&mut d.perf.sync.snap) && (lplay || !d.is_playing()) {
@@ -535,7 +555,8 @@ impl Core {
                 2 => gr,
                 _ => 1.0,
             };
-            d.fader(buf, past.as_deref_mut(), xf, rate);
+            let (xf, curve) = if i < NUM_DECKS { (xf * m.deck_level.get() as f32, m.fader_curve.get() as f32) } else { (xf, 1.0) };
+            d.fader(buf, past.as_deref_mut(), xf, curve, rate);
             // PAD FX, on this deck alone.
             if i < NUM_DECKS {
                 let beat = d.bpm_now().filter(|b| *b > 0.0).map(|b| f64::from(rate) * 60.0 / b);
@@ -659,8 +680,8 @@ impl Core {
 }
 
 /// Of half, same or double the leader's tempo, the multiple closest to the deck's own tempo;
-/// SYNC RATE ×2 or ×½ picks double or half.
-fn tempo_multiple(d: &Deck, leader_bpm: f64) -> Option<f64> {
+/// SYNC RATE ×2 or ×½ picks double or half. Without `multiples` it is the leader's own.
+fn tempo_multiple(d: &Deck, leader_bpm: f64, multiples: bool) -> Option<f64> {
     let file = d.c.file_bpm.get();
     if file <= 0.0 || leader_bpm <= 0.0 {
         return None;
@@ -669,12 +690,15 @@ fn tempo_multiple(d: &Deck, leader_bpm: f64) -> Option<f64> {
     if rate == 2.0 || rate == 0.5 {
         return Some(rate);
     }
+    if !multiples {
+        return Some(1.0);
+    }
     [0.5, 1.0, 2.0].into_iter().min_by(|a, b| ((leader_bpm * a / file).ln().abs()).total_cmp(&(leader_bpm * b / file).ln().abs()))
 }
 
 /// Set a deck's tempo to the leader's (or a multiple of it); the rate slider follows.
-fn follow_tempo(d: &Deck, leader_bpm: f64) {
-    let Some(m) = tempo_multiple(d, leader_bpm) else { return };
+fn follow_tempo(d: &Deck, leader_bpm: f64, multiples: bool) {
+    let Some(m) = tempo_multiple(d, leader_bpm, multiples) else { return };
     let ratio = leader_bpm * m / d.c.file_bpm.get();
     d.c.rate_ratio.publish(ratio);
     let range = d.c.rate_range.get().max(1e-6);

@@ -1699,3 +1699,87 @@ fn stem_fx_is_for_the_drum_loop_too() {
         assert!(if dulled { out < 0.15 } else { out > 0.3 }, "drums {drums}, multi {multi}, release {drum_fx}: {out}");
     }
 }
+
+#[test]
+fn needle_lock_holds_a_playing_deck() {
+    let (e, mut core) = setup();
+    let d = e.deck(Channel::Deck(1));
+    e.set(&d.needle_lock, 1.0);
+    // Stopped: it goes.
+    e.set(&d.playposition, 0.5);
+    run(&mut core, 64);
+    assert!((d.playposition.get() - 0.5).abs() < 1e-3);
+    e.set(&d.play, 1.0);
+    run(&mut core, 64);
+    e.set(&d.playposition, 0.1);
+    run(&mut core, 64);
+    assert!((d.playposition.get() - 0.5).abs() < 0.01, "{}", d.playposition.get());
+    e.set(&d.needle_lock, 0.0);
+    e.set(&d.playposition, 0.1);
+    run(&mut core, 64);
+    assert!((d.playposition.get() - 0.1).abs() < 0.01, "{}", d.playposition.get());
+}
+
+#[test]
+fn mixer_settings_change_the_decks_level() {
+    let (e, mut core) = setup();
+    let d = e.deck(Channel::Deck(1));
+    e.set(&d.play, 1.0);
+    let mut level = |c: &Arc<Control>, v: f64| {
+        e.set(c, v);
+        run(&mut core, 9600);
+        peak(&run(&mut core, 4800))
+    };
+    let full = level(&d.volume, 1.0);
+    let near = |a: f32, b: f32| (a - b).abs() < 0.01;
+    // The curves meet at the top and bend in between.
+    assert!(near(level(&e.master.fader_curve, 2.0), full));
+    assert!(near(level(&d.volume, 0.5), full * 0.25));
+    assert!(near(level(&e.master.fader_curve, 0.5), full * 0.5f32.sqrt()));
+    assert!(near(level(&e.master.fader_curve, 1.0), full * 0.5));
+    // Output Level and Auto Gain multiply with the fader and the trim.
+    assert!(near(level(&e.master.deck_level, 0.5), full * 0.25));
+    assert!(near(level(&d.auto_gain, 0.5), full * 0.125));
+    assert!(near(level(&d.pregain, 2.0), full * 0.25));
+}
+
+#[test]
+fn bpm_sync_leaves_the_beat_and_multiples_can_be_off() {
+    let (e, mut core) = Engine::offline();
+    load_with_grid(&e, &mut core, Channel::Deck(1), 128.0);
+    load_with_grid(&e, &mut core, Channel::Deck(2), 124.0);
+    let (a, b) = (e.deck(Channel::Deck(1)), e.deck(Channel::Deck(2)));
+    e.set(&e.master.bpm_sync, 1.0);
+    e.set(&a.play, 1.0);
+    e.set(&a.p.sync_enabled, 1.0);
+    run(&mut core, 48_000);
+    e.set(&b.playposition, 0.0042);
+    e.set(&b.p.sync_enabled, 1.0);
+    e.set(&b.play, 1.0);
+    let off = || (a.p.beat_distance.get() - b.p.beat_distance.get()).rem_euclid(1.0);
+    run(&mut core, 64);
+    assert!((b.bpm.get() - 128.0).abs() < 1e-6, "bpm {}", b.bpm.get());
+    let first = off();
+    assert!(first > 0.05 && first < 0.95, "out of phase at first: {first}");
+    run(&mut core, 48_000 * 3);
+    assert!((off() - first).abs() < 0.01, "{first} became {}", off());
+    // One-shot sync takes the tempo alone too.
+    e.set(&b.p.sync_enabled, 0.0);
+    e.set(&b.p.beatsync, 1.0);
+    run(&mut core, 64);
+    assert!((off() - first).abs() < 0.01);
+    // Back to BEAT SYNC.
+    e.set(&e.master.bpm_sync, 0.0);
+    e.set(&b.p.sync_enabled, 1.0);
+    run(&mut core, 48_000 * 3);
+    assert!(off() < 0.01 || off() > 0.99, "{}", off());
+    // Half the tempo, when multiples are allowed.
+    load_with_grid(&e, &mut core, Channel::Deck(3), 65.0);
+    let c = e.deck(Channel::Deck(3));
+    e.set(&c.p.sync_enabled, 1.0);
+    run(&mut core, 64);
+    assert!((c.bpm.get() - 64.0).abs() < 1e-6, "bpm {}", c.bpm.get());
+    e.set(&e.master.sync_multiples, 0.0);
+    run(&mut core, 64);
+    assert!((c.bpm.get() - 128.0).abs() < 1e-6, "bpm {}", c.bpm.get());
+}

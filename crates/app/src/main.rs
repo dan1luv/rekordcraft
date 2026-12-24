@@ -483,6 +483,8 @@ pub struct Settings {
     /// Controller › Deck › Auto Cue Level: an index into rekordbox's levels (−36 … −78 dB),
     /// 8 = MEMORY; `None` follows rekordbox's own setting.
     pub auto_cue_level: Option<u8>,
+    /// Controller › Deck and Mixer: the rest of them.
+    pub controller: preferences::controller::ControllerSettings,
     // Advanced
     pub rekordbox_xml: Option<PathBuf>,
     /// A custom folder for new recordings, or the default Music folder.
@@ -561,6 +563,7 @@ impl Default for Settings {
             rekordbox_write: true,
             auto_cue: None,
             auto_cue_level: None,
+            controller: Default::default(),
             rekordbox_xml: None,
             recordings_folder: None,
             recording: Default::default(),
@@ -2450,6 +2453,14 @@ pub fn format_time(s: f32) -> String {
 }
 
 impl eframe::App for App {
+    /// Before each frame, and in place of it while the window is covered or minimized.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let hidden = ctx.input(|i| i.viewport().visible()) == Some(false);
+        if self.continuous_hidden(hidden) {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         // Settings edited just before quitting are still being written to the drive.
         if ui.ctx().input(|i| i.viewport().close_requested()) {
@@ -2475,6 +2486,7 @@ impl eframe::App for App {
             self.check_rekordbox(false);
         }
         self.sync_hot_cue_prefs();
+        self.sync_controller_prefs();
         self.controllers_tick(now);
         if now - self.missing_checked > 30.0 {
             self.missing_checked = now;

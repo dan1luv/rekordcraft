@@ -108,6 +108,10 @@ pub struct DeckControls {
     /// `beatjump_N_forward`, `beatjump_N_backward`.
     pub beatloops: Vec<[Arc<Control>; 5]>,
     pub pregain: Arc<Control>,
+    /// The loaded track's Auto Gain, before the trim (`pregain`).
+    pub auto_gain: Arc<Control>,
+    /// Needle Lock: controllers do not move the position while the deck plays.
+    pub needle_lock: Arc<Control>,
     pub volume: Arc<Control>,
     pub mute: Arc<Control>,
     pub orientation: Arc<Control>,
@@ -238,6 +242,8 @@ impl DeckControls {
             beatjump_backward: btn("beatjump_backward"),
             beatloops,
             pregain: ev("pregain", Behavior::AudioTaper { min_db: -12.0, max_db: 12.0, neutral: 0.5 }, 1.0),
+            auto_gain: r.add(group, "rekordcraft_auto_gain", Behavior::AudioTaper { min_db: -12.0, max_db: 12.0, neutral: 0.5 }, 1.0, false),
+            needle_lock: r.add(group, "rekordcraft_needle_lock", Behavior::Plain, 0.0, false),
             volume: ev("volume", Behavior::AudioTaper { min_db: -20.0, max_db: 0.0, neutral: 1.0 }, 1.0),
             mute: ev("mute", Behavior::Button { mode: ButtonMode::PowerWindow, states: 2 }, 0.0),
             orientation: ev("orientation", Behavior::Button { mode: ButtonMode::Toggle, states: 3 }, orientation),
@@ -826,8 +832,10 @@ impl Deck {
         } else if id == c.stop.id && on {
             self.playing = false;
         } else if id == c.playposition.id {
-            self.pos = (v * max).clamp(0.0, max);
-            self.leave_loop_if_outside();
+            if !(self.playing && c.needle_lock.get_bool()) {
+                self.pos = (v * max).clamp(0.0, max);
+                self.leave_loop_if_outside();
+            }
         } else if id == c.rate.id || id == c.rate_range.id || id == c.rate_dir.id {
             self.update_rate_ratio();
         } else if id == c.rate_ratio.id {
@@ -1418,7 +1426,7 @@ impl Deck {
     pub fn strip(&mut self, buf: &mut [f32], mut past: Option<&mut [f32]>, out_rate: u32) {
         let rate = f64::from(out_rate);
         let ease = 1.0 - (-1.0 / (out_rate as f32 * 0.005)).exp();
-        let pregain = self.c.pregain.get() as f32;
+        let pregain = (self.c.pregain.get() * self.c.auto_gain.get()) as f32;
         if pregain != 1.0 || self.pregain_now != 1.0 {
             ramp(buf, past.as_deref_mut(), &mut self.pregain_now, pregain, ease);
             if (self.pregain_now - pregain).abs() < 1e-6 {
@@ -1442,9 +1450,10 @@ impl Deck {
         }
     }
 
-    /// The fader's gain (volume, mute) times the crossfader's `xf`, eased per frame.
-    pub fn fader(&mut self, buf: &mut [f32], past: Option<&mut [f32]>, xf: f32, out_rate: u32) {
-        let target = if self.c.mute.get_bool() { 0.0 } else { self.c.volume.get() as f32 * xf };
+    /// The fader's gain (volume to the power `curve`, mute) times the crossfader's `xf`, eased
+    /// per frame.
+    pub fn fader(&mut self, buf: &mut [f32], past: Option<&mut [f32]>, xf: f32, curve: f32, out_rate: u32) {
+        let target = if self.c.mute.get_bool() { 0.0 } else { (self.c.volume.get() as f32).powf(curve) * xf };
         let ease = 1.0 - (-1.0 / (out_rate as f32 * 0.005)).exp();
         ramp(buf, past, &mut self.fader_now, target, ease);
     }

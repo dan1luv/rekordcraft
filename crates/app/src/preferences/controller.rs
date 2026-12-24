@@ -1,0 +1,471 @@
+//! Preferences › Controller › Deck and Mixer (rekordbox's manual, pp. 233–235), and what they do
+//! to the PERFORMANCE decks. EXPORT's players keep the engine's own values.
+
+use super::{card, check, note, radio, sub, toggle};
+use crate::deck::dual::GAIN_DB;
+use crate::App;
+use eframe::egui::{self, Color32, RichText};
+use rekordcraft_engine::control::{db2ratio, ratio2db, Control};
+
+/// The Output Levels, in dB; 0 is NONE.
+const LEVELS: [i8; 8] = [-21, -18, -15, -12, -9, -6, -3, 0];
+/// The channel fader curves: their names and the power the fader's gain is taken to.
+const FADER_CURVES: [(&str, f64); 3] = [("Slow rise, then steep near the top", 2.0), ("Normal", 1.0), ("Steep rise near the bottom", 0.5)];
+
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct ControllerSettings {
+    /// Eject/Load Lock: nothing is loaded to a deck that plays.
+    pub load_lock: bool,
+    pub needle_lock: bool,
+    /// Memory Cue Call Lock.
+    pub memory_lock: bool,
+    /// Load Setting: a loaded track starts at its first memory or hot cue.
+    pub load_first_cue: bool,
+    /// Continuous Playing.
+    pub continuous: bool,
+    /// Sync Type: BPM SYNC instead of BEAT SYNC.
+    pub bpm_sync: bool,
+    /// Allow BEAT/BPM SYNC with double/half BPM.
+    pub sync_multiples: bool,
+    pub auto_gain: bool,
+    /// Channel Fader Curve, an index into `FADER_CURVES`.
+    pub fader_curve: u8,
+    /// CROSSFADER Curve: 0 a smooth mix … 100 a cut.
+    pub crossfader_curve: u8,
+    /// Output Level of the decks in dB.
+    pub output_level: i8,
+}
+
+impl Default for ControllerSettings {
+    fn default() -> Self {
+        ControllerSettings {
+            load_lock: false,
+            needle_lock: false,
+            memory_lock: false,
+            load_first_cue: false,
+            continuous: false,
+            bpm_sync: false,
+            sync_multiples: true,
+            auto_gain: false,
+            fader_curve: 1,
+            crossfader_curve: 0,
+            output_level: 0,
+        }
+    }
+}
+
+impl ControllerSettings {
+    pub(super) fn reset_deck(&mut self) {
+        let d = Self::default();
+        *self = ControllerSettings { auto_gain: self.auto_gain, fader_curve: self.fader_curve, crossfader_curve: self.crossfader_curve, output_level: self.output_level, ..d };
+    }
+
+    pub(super) fn reset_mixer(&mut self) {
+        let d = Self::default();
+        (self.auto_gain, self.fader_curve, self.crossfader_curve, self.output_level) = (d.auto_gain, d.fader_curve, d.crossfader_curve, d.output_level);
+    }
+}
+
+/// The engine's crossfader slope (Mixxx's `xFaderCurve`, 1 … 1000) for a curve of 0–100.
+fn crossfader_slope(curve: u8) -> f64 {
+    1000f64.powf(f64::from(curve.min(100)) / 100.0)
+}
+
+fn e() -> &'static rekordcraft_engine::Engine {
+    crate::audio::engine()
+}
+
+fn set(c: &Control, v: f64) {
+    if c.get() != v {
+        e().set(c, v);
+    }
+}
+
+impl App {
+    pub(super) fn page_controller_deck(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("These are for the decks of PERFORMANCE mode; Auto Cue is for EXPORT's players too.").size(12.0).color(Color32::from_gray(0xa8)));
+        let c = &mut self.prefs.settings.controller;
+        for (title, value) in [("Eject/Load Lock", &mut c.load_lock), ("Needle Lock", &mut c.needle_lock), ("Memory Cue Call Lock", &mut c.memory_lock)] {
+            card(ui, title, |ui| {
+                radio(ui, value, false, "Unlock");
+                radio(ui, value, true, "Lock while a track is playing");
+            });
+        }
+        card(ui, "Load", |ui| {
+            sub(ui, "Load Setting");
+            check(ui, &mut c.load_first_cue, "Playback starts at Memory/Hot Cue nearest to the beginning of the track");
+            note(ui, "A track without cues is cued as Auto Cue says.");
+        });
+        self.card_auto_cue(ui);
+        let s = &mut self.prefs.settings;
+        let c = &mut s.controller;
+        card(ui, "Continuous Playing", |ui| {
+            check(ui, &mut c.continuous, "Automatically load tracks in a list and have them play continuously one after another");
+            note(ui, "When a track ends, its deck loads and plays the next one of the list it was loaded from.");
+        });
+        card(ui, "BEAT/BPM SYNC", |ui| {
+            sub(ui, "Sync Type");
+            radio(ui, &mut c.bpm_sync, false, "BEAT SYNC");
+            radio(ui, &mut c.bpm_sync, true, "BPM SYNC");
+            check(ui, &mut c.sync_multiples, "Allow BEAT/BPM SYNC with double/half BPM");
+        });
+        card(ui, "HOT CUE", |ui| {
+            toggle(ui, &mut s.smart_cue, "Overwrite the current Cue with a Hot Cue (Smart Cue)");
+            toggle(ui, &mut s.gate_cue, "Gate playback during Pause (Gate Cue)");
+        });
+    }
+
+    /// Auto Cue, which follows rekordbox's own setting until one is chosen here.
+    fn card_auto_cue(&mut self, ui: &mut egui::Ui) {
+        let mut on = [1u8, 2, 3, 4].map(|n| self.auto_cue_setting(n).0);
+        let mut level = self.auto_cue_setting(1).1;
+        let (on0, level0) = (on, level);
+        card(ui, "Auto Cue", |ui| {
+            ui.label(RichText::new("When a track is loaded, the cue point is set where the sound starts (or at the first memory cue with MEMORY); off, it is the start of the track. Until changed here, rekordbox's own setting is used.").size(12.0).color(Color32::from_gray(0xa8)));
+            ui.horizontal(|ui| {
+                for (i, o) in on.iter_mut().enumerate() {
+                    ui.checkbox(o, format!("Deck {}", i + 1));
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Auto Cue Level");
+                for (i, db) in rekordcraft_core::rbbrowse::AUTO_CUE_LEVELS.iter().enumerate() {
+                    ui.radio_value(&mut level, i as u8, format!("{db}dB"));
+                }
+                ui.radio_value(&mut level, rekordcraft_core::rbbrowse::AUTO_CUE_MEMORY, "MEMORY");
+            });
+        });
+        if on != on0 {
+            self.prefs.settings.auto_cue = Some(on);
+        }
+        if level != level0 {
+            self.prefs.settings.auto_cue_level = Some(level);
+        }
+    }
+
+    pub(super) fn page_controller_mixer(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("These are for the decks of PERFORMANCE mode.").size(12.0).color(Color32::from_gray(0xa8)));
+        let c = &mut self.prefs.settings.controller;
+        card(ui, "Auto Gain", |ui| {
+            radio(ui, &mut c.auto_gain, true, "Enable");
+            radio(ui, &mut c.auto_gain, false, "Disable");
+            note(ui, "Brings the tracks loaded to the decks to the same volume. The knob on GRID EDIT changes a track's gain.");
+        });
+        card(ui, "Channel Fader Curve", |ui| {
+            for (k, (name, _)) in FADER_CURVES.iter().enumerate() {
+                radio(ui, &mut c.fader_curve, k as u8, name);
+            }
+        });
+        card(ui, "CROSSFADER Curve", |ui| {
+            ui.horizontal(|ui| {
+                ui.add_space(30.0);
+                ui.spacing_mut().item_spacing.x = 10.0;
+                ui.label("Smooth");
+                ui.spacing_mut().slider_width = (ui.available_width() - 110.0).max(60.0);
+                ui.add(egui::Slider::new(&mut c.crossfader_curve, 0..=100).show_value(false));
+                ui.label("Cut");
+            });
+        });
+        card(ui, "Output Level", |ui| {
+            for db in LEVELS {
+                radio(ui, &mut c.output_level, db, &if db == 0 { "NONE".into() } else { format!("{db} dB") });
+            }
+            note(ui, "Lower it if the limiter works a lot with several decks or effects on.");
+        });
+    }
+
+    /// Per frame, whatever the mode: these settings in the engine for the PERFORMANCE decks, its
+    /// own values for EXPORT's players.
+    pub(crate) fn sync_controller_prefs(&mut self) {
+        // Not running yet: nothing to set, and the engine is not started for it.
+        if !crate::audio::engine_running() {
+            return;
+        }
+        let neutral = ControllerSettings::default();
+        let c = if self.performance() { &self.prefs.settings.controller } else { &neutral };
+        let m = &e().master;
+        set(&m.bpm_sync, f64::from(u8::from(c.bpm_sync)));
+        set(&m.sync_multiples, f64::from(u8::from(c.sync_multiples)));
+        set(&m.fader_curve, FADER_CURVES.get(usize::from(c.fader_curve)).map_or(1.0, |f| f.1));
+        set(&m.deck_level, db2ratio(f64::from(c.output_level.clamp(-21, 0))));
+        // Only when it changes here: a controller with a curve knob sets it as well.
+        if self.perf.crossfader_curve != c.crossfader_curve {
+            self.perf.crossfader_curve = c.crossfader_curve;
+            e().set(&m.xfader_curve, crossfader_slope(c.crossfader_curve));
+        }
+        for n in 1..=4 {
+            set(&e().deck(rekordcraft_engine::Channel::Deck(n)).needle_lock, f64::from(u8::from(c.needle_lock)));
+        }
+    }
+
+    /// Continuous Playing: the deck's track ended on its own, so the next one of its list plays.
+    pub(crate) fn continuous_tick(&mut self, i: usize) {
+        let on = self.prefs.settings.controller.continuous;
+        let d = &mut self.perf.decks[i];
+        let playing = d.player.is_ready() && d.player.is_playing();
+        let stopped = std::mem::replace(&mut d.was_playing, playing) && !playing;
+        if on && stopped && d.player.is_ready() && d.c().end_of_track.get_bool() {
+            self.play_next(i);
+        }
+    }
+
+    /// Continuous Playing goes on while the window is hidden, when no frame is drawn. True when
+    /// this is to be called again soon.
+    pub(crate) fn continuous_hidden(&mut self, hidden: bool) -> bool {
+        if !hidden || !self.performance() || !self.prefs.settings.controller.continuous || !crate::audio::engine_running() {
+            self.perf.hidden_tick = None;
+            return false;
+        }
+        let now = std::time::Instant::now();
+        let dt = self.perf.hidden_tick.replace(now).map_or(0.0, |t| (now - t).as_secs_f64().min(1.0));
+        self.perf_decks_tick(dt);
+        self.perf.decks.iter().any(|d| d.player.is_playing() || d.player.is_loading() || d.autoplay)
+    }
+
+    /// Load and play the track after the one on the deck (index `i`) in the list it was loaded
+    /// from, else in the list on screen; nothing after the last one.
+    pub(crate) fn play_next(&mut self, i: usize) {
+        let Some(id) = self.perf.decks[i].track else { return };
+        let mut list = std::mem::take(&mut self.perf.decks[i].list);
+        if !list.contains(&id) {
+            list = self.visible_tracks();
+        }
+        let Some(at) = list.iter().position(|x| *x == id) else { return };
+        let focus = self.list_focus;
+        // A track deleted since then is passed over.
+        for next in &list[at + 1..] {
+            if self.perf_load(i as u8 + 1, *next) {
+                self.perf.decks[i].autoplay = true;
+                break;
+            }
+        }
+        self.list_focus = focus;
+        self.perf.decks[i].list = list;
+    }
+
+    /// Auto Gain: the deck's (index `i`) level follows its track.
+    pub(crate) fn auto_gain_tick(&mut self, i: usize) {
+        let track = self.perf.decks[i].track.filter(|_| self.prefs.settings.controller.auto_gain);
+        let Some(id) = track else {
+            let d = &mut self.perf.decks[i];
+            if d.gain_set.take().is_some() {
+                e().controls.reset(&d.c().auto_gain);
+            }
+            return;
+        };
+        let mut asked = self.perf.decks[i].gain_asked;
+        let db = self.track_gain(id, &mut asked);
+        let d = &mut self.perf.decks[i];
+        d.gain_asked = asked;
+        if d.gain_set != Some((id, db)) {
+            d.gain_set = Some((id, db));
+            e().set(&d.c().auto_gain, db2ratio(f64::from(db)));
+        }
+    }
+
+    /// GRID EDIT's Auto Gain knob of the deck (index `i`): the gain is kept with the track.
+    pub(crate) fn auto_gain_knob(&mut self, ui: &mut egui::Ui, i: usize, center: egui::Pos2, r: f32) {
+        let on = self.prefs.settings.controller.auto_gain;
+        let track = self.perf.decks[i].track.filter(|_| on && self.perf.decks[i].player.is_ready());
+        let c = self.perf.decks[i].c();
+        let db = |c: &Control| (ratio2db(c.get()) as f32).clamp(-GAIN_DB, GAIN_DB);
+        let before = db(&c.auto_gain);
+        let tip = if on { format!("Auto Gain: {before:+.1} dB, kept with the track.\nDrag up or down; double-click: back to the analysed level.") } else { "Auto Gain is off (Preferences › Controller › Mixer)".into() };
+        ui.add_enabled_ui(track.is_some(), |ui| crate::perform::knob(ui, center, r, &c.auto_gain, &tip));
+        let Some(id) = track else { return };
+        let over = ui.rect_contains_pointer(egui::Rect::from_center_size(center, egui::Vec2::splat(r * 2.0 + 4.0)));
+        let now = db(&c.auto_gain);
+        if over && ui.input(|inp| inp.pointer.button_double_clicked(egui::PointerButton::Primary)) {
+            if let Some(t) = self.lib.track_mut(id) {
+                t.auto_gain = None;
+            }
+            self.perf.decks[i].gain_set = None;
+            self.perf.decks[i].gain_unsaved = true;
+        } else if (now - before).abs() > 1e-4 {
+            if let Some(t) = self.lib.track_mut(id) {
+                t.auto_gain = Some(now);
+            }
+            self.perf.decks[i].gain_set = Some((id, now));
+            self.perf.decks[i].gain_unsaved = true;
+        }
+        if self.perf.decks[i].gain_unsaved && !ui.input(|inp| inp.pointer.primary_down()) {
+            self.perf.decks[i].gain_unsaved = false;
+            self.save();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rekordcraft_core::analysis::{self as an, Analysis};
+    use rekordcraft_core::anlz::Cue;
+    use rekordcraft_core::library::{Library, Track};
+
+    fn frame(app: &mut App, ctx: &egui::Context) {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0));
+        app.sync_controller_prefs();
+        ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| app.perf_tick(ui)).textures_delta.clear();
+    }
+
+    fn until(app: &mut App, ctx: &egui::Context, what: &str, done: impl Fn(&App) -> bool) {
+        for _ in 0..800 {
+            frame(app, ctx);
+            if done(app) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("never: {what}");
+    }
+
+    /// Three short tracks; the first has a hot cue at 0.5 s and a memory cue at 1 s.
+    fn app(dir: &std::path::Path) -> (App, egui::Context, [u32; 3]) {
+        let mut app = App::test_app();
+        app.lib = Library::open(dir).unwrap();
+        app.prefs.settings.auto_cue = Some([false; 4]);
+        let ids = [("A", -4.0), ("B", 2.0), ("C", 0.0)].map(|(name, gain)| {
+            let path = crate::audio::write_wav(dir, &format!("{name}.wav"), 44_100, &vec![0.1; 2 * 44_100 * 3]).unwrap();
+            let cues = if name == "A" { vec![Cue::point(1, 500), Cue::point(0, 1000)] } else { Vec::new() };
+            let id = app.lib.add_track(Track { path, title: name.into(), bpm: 120.0, analyzed: true, cues, ..Default::default() });
+            let a = Analysis { bpm: 120.0, duration_s: 3.0, auto_gain: Some(gain), three_band: vec![1; 9000], wave: an::WAVE, ..Default::default() };
+            app.lib.store_analysis(id, &a).unwrap();
+            id
+        });
+        (app, egui::Context::default(), ids)
+    }
+
+    /// Play deck 1, then have its track end, as the audio thread (not there in tests) says it.
+    fn play_out(app: &mut App, ctx: &egui::Context) {
+        app.perf.decks[0].player.set_playing(true);
+        frame(app, ctx);
+        let c = app.perf.decks[0].c();
+        c.end_of_track.publish(1.0);
+        c.play.publish(0.0);
+        frame(app, ctx);
+        c.end_of_track.publish(0.0);
+    }
+
+    fn done(mut app: App) {
+        app.prefs.settings.controller = Default::default();
+        app.sync_controller_prefs();
+        for i in 0..4 {
+            app.auto_gain_tick(i);
+            app.perf.decks[i].player.unload();
+            // The engine is shared by the tests: a deck left playing makes the preview refuse.
+            app.perf.decks[i].c().play.publish(0.0);
+        }
+    }
+
+    #[test]
+    fn locks_hold_only_a_playing_deck() {
+        let _guard = crate::audio::ENGINE_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, ctx, ids) = app(dir.path());
+        app.prefs.settings.controller = ControllerSettings { load_lock: true, memory_lock: true, load_first_cue: true, ..Default::default() };
+        assert!(app.perf_load(1, ids[0]));
+        until(&mut app, &ctx, "at the first cue", |a| (a.perf.decks[0].player.position_s() - 0.5).abs() < 0.01);
+        let memory = Cue::point(0, 1000);
+        app.call_memory_cue(0, &memory);
+        assert!((app.perf.decks[0].player.position_s() - 1.0).abs() < 0.01, "called while stopped");
+        app.perf.decks[0].player.seek(0.0);
+        app.perf.decks[0].player.set_playing(true);
+        app.call_memory_cue(0, &memory);
+        assert!(app.perf.decks[0].player.position_s() < 0.8, "not called while playing");
+        assert!(!app.perf_load(1, ids[1]) && app.perf.decks[0].track == Some(ids[0]));
+        // A controller's load and play: from the cue, once the track is decoded.
+        app.controller_load(2, ids[0], true);
+        until(&mut app, &ctx, "deck 2 plays", |a| a.perf.decks[1].player.is_playing());
+        assert!((app.perf.decks[1].player.position_s() - 0.5).abs() < 0.2);
+        app.prefs.settings.controller.load_lock = false;
+        assert!(app.perf_load(1, ids[1]) && app.perf.decks[0].track == Some(ids[1]));
+        done(app);
+    }
+
+    #[test]
+    fn continuous_playing_goes_through_the_list_and_stops_at_its_end() {
+        let _guard = crate::audio::ENGINE_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, ctx, ids) = app(dir.path());
+        app.prefs.settings.controller = ControllerSettings { continuous: true, load_first_cue: true, ..Default::default() };
+        let list = app.visible_tracks();
+        let (last, before) = (list[2], list[1]);
+        // The file of the middle one does not open: it is passed over.
+        std::fs::remove_file(&app.lib.track(before).unwrap().path).unwrap();
+        assert!(list.iter().all(|id| ids.contains(id)));
+        app.perf_load(1, list[0]);
+        until(&mut app, &ctx, "loaded", |a| a.perf.decks[0].player.is_ready());
+        app.search = "not this list any more".into();
+        play_out(&mut app, &ctx);
+        until(&mut app, &ctx, "the last one plays", |a| a.perf.decks[0].track == Some(last) && a.perf.decks[0].player.is_playing());
+        // The window hidden: no frames, and it goes on all the same.
+        app.prefs.settings.controller.load_first_cue = false;
+        app.perf_load(1, list[0]);
+        app.perf.decks[0].list = list.clone();
+        until(&mut app, &ctx, "loaded again", |a| a.perf.decks[0].player.is_ready());
+        app.perf.decks[0].player.set_playing(true);
+        assert!(app.continuous_hidden(true));
+        let c = app.perf.decks[0].c();
+        c.end_of_track.publish(1.0);
+        c.play.publish(0.0);
+        for _ in 0..800 {
+            if !app.continuous_hidden(true) || app.perf.decks[0].player.is_playing() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        c.end_of_track.publish(0.0);
+        assert!(app.perf.decks[0].track == Some(last) && app.perf.decks[0].player.is_playing());
+        assert!(!app.continuous_hidden(false));
+        // Stopped by hand, nothing is loaded; ended, there is no next one.
+        app.perf.decks[0].player.set_playing(false);
+        frame(&mut app, &ctx);
+        assert_eq!(app.perf.decks[0].track, Some(last));
+        play_out(&mut app, &ctx);
+        assert!(app.perf.decks[0].track == Some(last) && !app.perf.decks[0].player.is_loading());
+        done(app);
+    }
+
+    #[test]
+    fn mixer_settings_reach_the_engine_in_performance_only() {
+        let _guard = crate::audio::ENGINE_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, ctx, ids) = app(dir.path());
+        app.perf_load(1, ids[0]);
+        frame(&mut app, &ctx);
+        let (m, c) = (&e().master, app.perf.decks[0].c());
+        assert_eq!(c.auto_gain.get(), 1.0, "off at first");
+        app.prefs.settings.controller = ControllerSettings { auto_gain: true, output_level: -6, fader_curve: 2, crossfader_curve: 100, bpm_sync: true, needle_lock: true, sync_multiples: false, ..Default::default() };
+        frame(&mut app, &ctx);
+        assert!((ratio2db(c.auto_gain.get()) + 4.0).abs() < 0.01);
+        assert!((ratio2db(m.deck_level.get()) + 6.0).abs() < 0.01);
+        assert_eq!((m.fader_curve.get(), m.bpm_sync.get(), m.sync_multiples.get(), c.needle_lock.get()), (0.5, 1.0, 0.0, 1.0));
+        assert!((m.xfader_curve.get() - 1000.0).abs() < 1e-6);
+        // A gain of the track's own goes before the analysed one.
+        app.lib.track_mut(ids[0]).unwrap().auto_gain = Some(3.0);
+        frame(&mut app, &ctx);
+        assert!((ratio2db(c.auto_gain.get()) - 3.0).abs() < 0.01);
+        app.set_mode(crate::perform::Mode::Export);
+        app.sync_controller_prefs();
+        assert_eq!((c.auto_gain.get(), m.deck_level.get(), m.fader_curve.get(), m.xfader_curve.get(), m.bpm_sync.get(), m.sync_multiples.get(), c.needle_lock.get()), (1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 0.0));
+        done(app);
+    }
+
+    #[test]
+    fn the_pages_reset_their_own_settings() {
+        let mut app = App::test_app();
+        let all = ControllerSettings { load_lock: true, continuous: true, auto_gain: true, output_level: -9, ..Default::default() };
+        app.prefs.settings.controller = all.clone();
+        app.prefs_cat = 4;
+        app.prefs_tab = 0;
+        app.reset_page();
+        assert!(app.prefs.settings.controller == ControllerSettings { load_lock: false, continuous: false, ..all.clone() });
+        app.prefs.settings.controller = all.clone();
+        app.prefs_tab = 1;
+        app.reset_page();
+        assert!(app.prefs.settings.controller == ControllerSettings { auto_gain: false, output_level: 0, ..all });
+        // Settings saved before these were there.
+        assert!(serde_json::from_str::<crate::Settings>("{}").unwrap().controller == Default::default());
+    }
+}

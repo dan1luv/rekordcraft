@@ -146,7 +146,6 @@ pub enum CueChange {
 
 struct PendingLoad {
     id: u32,
-    play: bool,
     rx: Receiver<Result<crate::wave::WaveData, String>>,
 }
 
@@ -275,7 +274,7 @@ impl Player {
         self.track_id = Some(id);
         self.wave = None;
         let (tx, rx) = channel();
-        self.loading = Some(PendingLoad { id, play: false, rx });
+        self.loading = Some(PendingLoad { id, rx });
         let waves = self.waves;
         std::thread::spawn(move || {
             let mut out: Vec<f32> = Vec::new();
@@ -295,17 +294,11 @@ impl Player {
         });
     }
 
-    pub fn play_when_ready(&mut self) {
-        if let Some(load) = &mut self.loading {
-            load.play = true;
-        }
-    }
-
     /// Install a finished decode. Returns an error message if decoding failed.
     pub fn poll(&mut self) -> Option<String> {
-        let PendingLoad { id, play, rx } = self.loading.as_ref()?;
+        let PendingLoad { id, rx } = self.loading.as_ref()?;
         let msg = rx.try_recv().ok()?;
-        let (id, play) = (*id, *play);
+        let id = *id;
         self.loading = None;
         if self.track_id != Some(id) {
             return None;
@@ -318,9 +311,6 @@ impl Player {
                 self.c().track_loaded.publish(1.0);
                 self.c().playposition.publish(0.0);
                 self.wave = Some(Arc::new(w));
-                if play && self.is_ready() {
-                    self.e().set(&self.c().play, 1.0);
-                }
                 None
             }
             Err(e) => Some(e),
@@ -824,21 +814,5 @@ mod tests {
         assert!(r.is_waiting() && r.path.is_file());
         assert_eq!(r.stop().unwrap(), None);
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
-    }
-
-    #[test]
-    fn play_after_successful_decode() {
-        let _guard = crate::audio::ENGINE_TEST.lock().unwrap();
-        init_offline();
-        let mut player = Player::deck(2);
-        let (tx, rx) = channel();
-        player.track_id = Some(1);
-        player.loading = Some(PendingLoad { id: 1, play: false, rx });
-        player.play_when_ready();
-        tx.send(Ok(crate::wave::bare(Arc::new(vec![0.0; 128]), 44100))).unwrap();
-        assert!(player.poll().is_none());
-        assert!(player.is_playing());
-        // The engine is shared by the tests: a deck left playing makes the preview refuse.
-        player.controls().play.publish(0.0);
     }
 }

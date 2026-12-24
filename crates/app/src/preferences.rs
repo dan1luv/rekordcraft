@@ -4,6 +4,8 @@
 
 use eframe::egui::{self, Color32, RichText, Sense};
 
+pub(crate) mod controller;
+
 use crate::{audio, sidebar::Section, App};
 
 const CATS: [&str; 8] = ["View", "Audio", "Analysis", "DJ System", "Controller", "Keyboard", "Advanced", "Extensions"];
@@ -14,7 +16,7 @@ fn tabs_of(cat: usize) -> &'static [&'static str] {
         1 => &["Configuration", "Input/Output"],
         2 => &["Track Analysis", "CUE Analysis"],
         3 => &["General", "Category", "Sort", "Column", "My Settings", "Device", "Other"],
-        4 => &["MIDI / HID"],
+        4 => &["Deck", "Mixer", "MIDI / HID"],
         5 => &[],
         6 => &["Database", "Browse", "Recordings", "Other"],
         _ => &["STEMS"],
@@ -345,6 +347,8 @@ impl App {
             (2, 1) => self.page_cue_analysis(ui),
             (2, _) => self.page_analysis(ui),
             (3, t) => self.page_dj_system(ui, t),
+            (4, 0) => self.page_controller_deck(ui),
+            (4, 1) => self.page_controller_mixer(ui),
             (4, _) => self.page_controllers(ui),
             (5, _) => self.page_keyboard(ui),
             (6, t) => self.page_advanced(ui, t),
@@ -1163,6 +1167,11 @@ impl App {
                 s.remove_playlist_tracks = true;
                 s.auto_import_history = false;
             }
+            (4, 0) => {
+                (s.auto_cue, s.auto_cue_level, s.smart_cue, s.gate_cue) = (None, None, false, false);
+                s.controller.reset_deck();
+            }
+            (4, 1) => s.controller.reset_mixer(),
             (5, _) => s.export_keys = Default::default(),
             (7, _) => s.stems = crate::StemsSettings { enabled: s.stems.enabled, program: s.stems.program.take(), ..d.stems },
             (6, 2) => (s.recordings_folder, s.recording) = (None, Default::default()),
