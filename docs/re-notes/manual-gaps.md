@@ -193,7 +193,7 @@ One Shot.
   и микшер, и сэмплер (стр. 190).
 - **[сделано 2026-12-11] Клик по словам HIGH / MID / LOW** выключает полосу (kill), слово
   синее, указатель ручки серый, ручка не действует (стр. 167). Сверено с живым rekordbox.
-- **[нет] Automix** (стр. 166): окно со списком, Repeat / Random, способ загрузки.
+- **[есть] Automix** (стр. 166): окно со списком, сведение на деках 1 и 2, все настройки. Правила сведения — в `performance.md`.
 - **[часть] Запись** (стр. 173–175): автостарт по звуку, автостоп после 20 с тишины,
   деление по тишине, выравнивание громкости, импорт и окно тегов есть
   (`app/src/recordings.rs`). Нет Share Mix (Mixcloud/YouTube). Это необязательно.
@@ -413,7 +413,7 @@ Controller (MIDI/HID), Keyboard (только просмотр), Advanced.
   - Show Split Screen;
   - Information Window;
   - Sub Browser Window;
-  - Automix.
+  - ~~Automix.~~ Сделано.
 - **Track:** Show/Hide information; Cloud Library Sync.
 - **Playlist:** Playlist display setting; Sort Items; Collaborative; Auto Upload.
 - **Help:** User's Manual, Online support, Tutorial Videos, Update Manager — ссылки,

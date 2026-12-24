@@ -5,6 +5,7 @@
 //! Export mode keeps its own players: switching modes unloads the other mode's decks and
 //! loads this mode's tracks again.
 
+mod automix;
 mod capture;
 mod ctl_pads;
 mod groove;
@@ -13,6 +14,8 @@ mod padfx;
 mod sampler;
 mod stems;
 
+pub use automix::AutomixPrefs;
+pub(crate) use automix::rings;
 pub use capture::SamplerSettings;
 pub use groove::{capture_dir, GroovePrefs};
 
@@ -197,6 +200,7 @@ pub struct Perf {
     pub sampler: sampler::Sampler,
     groove: groove::Groove,
     capture: capture::Capture,
+    automix: automix::Automix,
     /// What the waveforms' tool column shows: 0 the zoom, 1 CAPTURE, 2 DRUM CAPTURE.
     wave_page: u8,
     /// The CROSSFADER Curve the engine was last given.
@@ -218,7 +222,7 @@ impl Default for Perf {
             .unwrap_or_else(|_| DEFAULT_KEYS.to_string());
         #[cfg(test)]
         let text = DEFAULT_KEYS.to_string();
-        Perf { decks: (1..=4).map(PerfDeck::new).collect(), focus: 1, keys: parse_keys(&text), held: Vec::new(), recorder: None, mpl: mpl::Mpl::default(), sampler: sampler::Sampler::default(), groove: groove::Groove::default(), capture: Default::default(), wave_page: 0, crossfader_curve: 0, hidden_tick: None, ctl_seen: false }
+        Perf { decks: (1..=4).map(PerfDeck::new).collect(), focus: 1, keys: parse_keys(&text), held: Vec::new(), recorder: None, mpl: mpl::Mpl::default(), sampler: sampler::Sampler::default(), groove: groove::Groove::default(), capture: Default::default(), automix: Default::default(), wave_page: 0, crossfader_curve: 0, hidden_tick: None, ctl_seen: false }
     }
 }
 
@@ -399,6 +403,7 @@ impl App {
                 }
             }
             Mode::Export => {
+                self.automix_stop();
                 release_fx_tick(&self.ctx, true);
                 self.drum_fx_off();
                 self.perf.sampler.stop_all();
@@ -857,6 +862,7 @@ impl App {
                 }
             }
         }
+        self.automix_tick();
     }
 
     /// INSTANT DOUBLES: deck `to` takes deck `from`'s playback and settings (rekordbox:
@@ -1240,6 +1246,7 @@ impl App {
         let count = self.prefs.beat_count;
         let capture = self.capture_range(i);
         let cut = self.cut_on(i);
+        let fade = self.automix_range(i);
         let d = &mut self.perf.decks[i];
         let pos = d.player.scrub_target().unwrap_or_else(|| d.player.position_s());
         let looping = d.player.loop_marks();
@@ -1274,6 +1281,9 @@ impl App {
             let px_per_s = area.width() / (d.visible_s * speed);
             let x_of = |t: f64| area.left() + area.width() * 0.5 + ((t - pos) as f32) * px_per_s;
             let p = ui.painter().with_clip_rect(area);
+            if let Some((t0, t1)) = fade {
+                automix::band(&p, Rect::from_min_max(Pos2::new(x_of(t0), area.top()), Pos2::new(x_of(t1), area.bottom())));
+            }
             if let Some((t0, t1)) = capture {
                 groove::capture_band(&p, Rect::from_min_max(Pos2::new(x_of(t0), area.top() + 2.0), Pos2::new(x_of(t1), area.bottom() - 2.0)));
             }
@@ -1371,6 +1381,7 @@ impl App {
             let id = self.perf.decks[i].track;
             let a = id.and_then(|id| self.analysis_for(id));
             let cues = id.and_then(|id| self.lib.track(id)).map(|t| t.cues.clone()).unwrap_or_default();
+            let fade = self.automix_range(i);
             let capture = self.capture_range(i);
             let cut = self.cut_on(i);
             let d = &mut self.perf.decks[i];
@@ -1385,6 +1396,10 @@ impl App {
                 None => a.clone(),
             };
             let input = waveform::vertical(ui, lane, ui.scope_id().with(("vlane", n)), drawn.as_deref(), pos, d.visible_s * k * speed, &cues, cue_point, looping, color);
+            if let Some((t0, t1)) = fade.filter(|_| d.player.is_ready()) {
+                let y_of = |t: f64| lane.center().y + (t - pos) as f32 * lane.height() / (d.visible_s * k * speed);
+                automix::band(&ui.painter().with_clip_rect(lane), Rect::from_min_max(Pos2::new(lane.left(), y_of(t0)), Pos2::new(lane.right(), y_of(t1))));
+            }
             if let Some((t0, t1)) = capture {
                 let y_of = |t: f64| lane.center().y + (t - pos) as f32 * lane.height() / (d.visible_s * k * speed);
                 groove::capture_band(&ui.painter().with_clip_rect(lane), Rect::from_min_max(Pos2::new(lane.left() + 1.0, y_of(t0)), Pos2::new(lane.right() - 1.0, y_of(t1))));
@@ -3226,8 +3241,8 @@ impl App {
         // 77 units across in every layout (rekordbox 7, measured).
         let xf = Rect::from_center_size(Pos2::new(r.center().x, xy), Vec2::new(77.0 * u, 20.0 * u));
         // Without a controller rekordbox locks the crossfader too: the track only, centred, no
-        // assign buttons, every deck back to its default side.
-        if locked {
+        // assign buttons, every deck back to its default side. Automix moves it all the same.
+        if locked && !self.automix_on() {
             hfader_track(ui.painter(), xf);
             if m.crossfader.get().abs() > 1e-9 {
                 e().controls.reset(&m.crossfader);
@@ -3605,6 +3620,7 @@ impl App {
                 match k {
                     0 => p.perf_hide_fx ^= true,
                     3 => p.perf_hide_mixer ^= true,
+                    1 if self.perf.automix.running() => self.status = "Invalid operation. MIX POINT LINK panel cannot be displayed while Automix is operating.".into(),
                     1 => p.perf_show_mpl ^= true,
                     2 => p.perf_show_sampler ^= true,
                     4 => p.perf_hide_rec ^= true,

@@ -132,6 +132,13 @@ Everything rekordcraft does, in detail. Back to the [README](../README.md).
   - **DRUM RELEASE FX**: VINYL BRAKE, ECHO or BACK SPIN on the drums alone while its name is held.
   - Settings: Eject/Load Lock (a playing slot is not replaced), titles on the slots, what DRUM CAPTURE takes and where its files go.
   - Controls for controller mappings, rekordcraft's own: `[ChannelN],drum_swap_1..8_play` and `drum_swap_1..8_gain`, `drum_swap_gain`, `drum_swap_multi`. There are no DRUM SWAP pad modes yet.
+- **Automix** (PERFORMANCE, as in rekordbox's manual, p. 166): the two rings in the strip at the right, or View › Automix, open a list that plays by itself on decks 1 and 2, each track faded into the next.
+  - Drop a playlist from the tree or tracks from a list, or use "Select as Automix playlist" and "Add tracks to Automix playlist" in their menus. Rows are reordered by dragging. The list is kept between starts; a track is in it once.
+  - Buttons: start/stop, clear (asks whether to save the list first), save as a playlist, settings.
+  - The fade starts at the last phrase, or 30 seconds before the end of a track without phrases, and takes 16 beats (8 between different genres). The next track starts at its first phrase. It is beat-synced if the tempos are within 8 %, and then goes back to its own tempo. The enlarged waveforms show the fade.
+  - A deck that is playing at the start is waited for. Stopping, or taking a track off its deck, leaves the current track playing.
+  - Settings: Repeat and Random playback, Delete played tracks from the playlist, Double click to load on deck (Alt/Option + double-click always does while Automix runs), and what starts a fade by hand: loading a track on the standby deck, starting it, or nothing.
+  - MIX POINT LINK and Continuous playback on decks 1 and 2 are off meanwhile. EXPORT mode stops it.
 - **CAPTURE** (PERFORMANCE, as in rekordbox's manual, pp. 200–202): the "<" by the zoom buttons of the enlarged waveforms, or the arrows, show the scissors. While they are on, the playing loop is blue in a white frame and can be dragged to a sampler slot. With the pads in SLICER, dragging the waveform of the range puts its eight slices into the eight slots of the half it is dropped on, and dragging one number puts that slice into one slot.
   - A loop becomes a Loop sample, a slice a Oneshot one, with the track's tempo, beats and key. It is the track's own sound, without the deck's effects, EQ or muted stems.
   - The files are WAVs in Music/rekordcraft/Capture. They are listed under Sampler › Capture in the tree, not with the collection's tracks.

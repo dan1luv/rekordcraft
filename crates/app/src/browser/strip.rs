@@ -8,6 +8,7 @@ enum PanelIcon {
     Mood,
     Info,
     Sub,
+    Automix,
 }
 
 fn panel_icon(ui: &mut egui::Ui, icon: PanelIcon, active: bool) -> egui::Response {
@@ -49,6 +50,7 @@ fn panel_icon(ui: &mut egui::Ui, icon: PanelIcon, active: bool) -> egui::Respons
             p.circle_filled(at(0.0, -3.3), 0.9, color);
             line(0.0, -1.0, 0.0, 4.0);
         }
+        PanelIcon::Automix => crate::perform::rings(p, c, 4.0, color),
         PanelIcon::Sub => {
             p.rect_stroke(box_at(-7.0, -7.0, 7.0, 7.0), 0.0, stroke, egui::StrokeKind::Inside);
             p.rect_filled(box_at(0.0, -6.0, 6.0, 6.0), 0.0, color);
@@ -82,13 +84,14 @@ impl App {
         if self.prefs.side != Some(Side::Info) && self.info_edit.is_some() {
             self.finish_info_edit();
         }
-        if let Some(side) = self.prefs.side {
+        if let Some(side) = self.prefs.side.filter(|s| *s != Side::Automix || self.performance()) {
             self.prefs.sub_browser = false;
             let (key, width, minimum) = match side {
                 Side::MyTag => ("my-tag", 292.0, 160.0),
                 Side::Related => ("related", 438.0, 285.0),
                 Side::Sampler => ("related-sub", 438.0, 285.0),
                 Side::Info => ("info", 652.0, 320.0),
+                Side::Automix => ("automix", 438.0, 320.0),
             };
             let panel = egui::Panel::right(key)
                 .resizable(true)
@@ -99,6 +102,7 @@ impl App {
                     Side::MyTag => self.my_tag_side(ui),
                     Side::Related | Side::Sampler => self.related_panel(ui),
                     Side::Info => self.info_side(ui),
+                    Side::Automix => self.automix_side_panel(ui),
                 });
             self.remember_width(ui, key, panel.response.rect.width());
         }
@@ -136,7 +140,8 @@ impl App {
             }
         });
         ui.spacing_mut().item_spacing.y = 10.0;
-        let height = 5.0 * 24.0 + 4.0 * ui.spacing().item_spacing.y;
+        let icons = if self.performance() { 6.0 } else { 5.0 };
+        let height = icons * 24.0 + (icons - 1.0) * ui.spacing().item_spacing.y;
         ui.add_space((center - height / 2.0 - ui.cursor().top()).max(0.0));
         ui.vertical_centered(|ui| {
             for (side, icon, tip) in [
@@ -153,6 +158,9 @@ impl App {
                 if panel_icon(ui, icon, active).on_hover_text(tip).clicked() {
                     self.toggle_side(side);
                 }
+            }
+            if self.performance() && panel_icon(ui, PanelIcon::Automix, self.prefs.side == Some(Side::Automix)).on_hover_text("Show/hide Automix playlist").clicked() {
+                self.toggle_side(Some(Side::Automix));
             }
         });
     }
