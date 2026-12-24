@@ -243,6 +243,15 @@ impl SingleControls {
     }
 }
 
+/// What a [`Single`] is to play: an index into [`EFFECTS`], the beat (or percentage), the level
+/// and the two knobs, the two buttons.
+pub(crate) struct Ask {
+    pub effect: usize,
+    pub step: f64,
+    pub knobs: [f64; 3],
+    pub buttons: [bool; 2],
+}
+
 /// How far apart the smoothed values are worked out, in frames.
 const CHUNK: usize = 32;
 /// The longest repeat, as rekordbox's.
@@ -438,9 +447,16 @@ impl Single {
     }
 
     pub(crate) fn run(&mut self, c: &SingleControls, slots: &[SlotControls], on: bool, io: &mut [f32], ctx: Ctx) {
-        let man = &EFFECTS[c.index()];
+        let step = EFFECTS[c.index()].steps.list().get(c.step()).copied().unwrap_or(0.5);
+        let knobs = [slots[0].meta.get(), slots[1].meta.get(), slots[2].meta.get()];
+        let buttons = [slots[1].enabled.get_bool(), slots[2].enabled.get_bool()];
+        self.play(&Ask { effect: c.index(), step, knobs, buttons }, on, io, ctx);
+    }
+
+    pub(crate) fn play(&mut self, ask: &Ask, on: bool, io: &mut [f32], ctx: Ctx) {
+        let man = &EFFECTS[ask.effect];
         self.load(man.kind);
-        let want = [slots[0].meta.get(), slots[1].meta.get(), slots[2].meta.get()];
+        let (want, step) = (ask.knobs, ask.step);
         if on && !self.was_on {
             self.restart();
             self.eased = want;
@@ -454,11 +470,10 @@ impl Single {
             return;
         }
         let over = matches!(mix(self.kind), Mix::Over | Mix::DepthOver);
-        let step = man.steps.list().get(c.step()).copied().unwrap_or(0.5);
         let most = (MOST_S * ctx.rate).min((RING_FRAMES - 8) as f64);
         let len = (step.abs() * ctx.beat).clamp(0.01 * ctx.rate, most);
         // FREEZE lasts as long as the effect is on, or it would never end.
-        let b = [slots[1].enabled.get_bool(), slots[2].enabled.get_bool() && (on || man.buttons[1] != "FREEZE")];
+        let b = [ask.buttons[0], ask.buttons[1] && (on || man.buttons[1] != "FREEZE")];
         let ease = 1.0 - (-(CHUNK as f64) / (ctx.rate * 0.015)).exp();
         let ramp_by = 1.0 - (-1.0 / (ctx.rate as f32 * 0.005)).exp();
         let mut loudest = 0f32;

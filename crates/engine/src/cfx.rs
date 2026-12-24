@@ -13,7 +13,7 @@
 use crate::control::{Behavior, Control, Registry};
 use crate::deck::DeckControls;
 use crate::dsp::Filter;
-use crate::fx::{Ctx, Kind, Slot, BUTTONS, PARAMS};
+use crate::fx::{Ctx, Kind, Slot, BUTTONS, PAD_UNITS, PARAMS};
 use std::sync::Arc;
 
 /// rekordbox's CFX, in its order (`CFX_USER_ID`, `MULTI_CFX_ID_CHn`).
@@ -43,6 +43,8 @@ pub struct CfxChannel {
 
 pub struct CfxControls {
     pub channels: Vec<CfxChannel>,
+    /// The CFX of each deck's PAD FX, beside the channel's own.
+    pub pads: Vec<CfxChannel>,
     /// PARAM, 0 to 1 (0.5 at first).
     pub param: Arc<Control>,
 }
@@ -56,7 +58,14 @@ impl CfxControls {
             let qg = format!("[QuickEffectRack1_{g}]");
             channels.push(CfxChannel { knob: r.add(&qg, "super1", Behavior::pot(0.0, 1.0), 0.5, false), enabled: r.add(&qg, "enabled", Behavior::TOGGLE, 1.0, false), kind: kind(g) });
         }
-        CfxControls { channels, param: r.add("[QuickEffectRack1]", "rekordcraft_parameter", Behavior::pot(0.0, 1.0), 0.5, false) }
+        let pads = (1..=PAD_UNITS)
+            .map(|n| {
+                let g = format!("[PadFx{n}]");
+                let qg = format!("[QuickEffectRack1_{g}]");
+                CfxChannel { knob: r.add(&qg, "super1", Behavior::pot(0.0, 1.0), 0.5, false), enabled: r.add(&qg, "enabled", Behavior::TOGGLE, 0.0, false), kind: kind(&g) }
+            })
+            .collect();
+        CfxControls { channels, pads, param: r.add("[QuickEffectRack1]", "rekordcraft_parameter", Behavior::pot(0.0, 1.0), 0.5, false) }
     }
 }
 
@@ -86,6 +95,7 @@ impl Proc {
 pub(crate) struct CfxCore {
     c: Arc<CfxControls>,
     ch: Vec<Proc>,
+    pads: Vec<Proc>,
 }
 
 /// Echo and reverb ring on this long after the knob comes back (seconds).
@@ -93,18 +103,31 @@ const TAIL_S: f64 = 6.0;
 
 impl CfxCore {
     pub(crate) fn new(c: Arc<CfxControls>) -> Self {
-        CfxCore { ch: (0..c.channels.len()).map(|_| Proc::new()).collect(), c }
+        CfxCore { ch: (0..c.channels.len()).map(|_| Proc::new()).collect(), pads: c.pads.iter().map(|_| Proc::new()).collect(), c }
     }
 
     /// Run channel `n`'s CFX on `buf`; `beat` is its frames per beat, if known.
     pub(crate) fn run(&mut self, n: usize, buf: &mut [f32], rate: u32, beat: Option<f64>) {
-        let Some(cc) = self.c.channels.get(n) else { return };
+        if let (Some(cc), Some(p)) = (self.c.channels.get(n), self.ch.get_mut(n)) {
+            p.run(cc, self.c.param.get(), buf, rate, beat);
+        }
+    }
+
+    /// Run deck `n`'s PAD FX one, PARAM in its middle.
+    pub(crate) fn pad(&mut self, n: usize, buf: &mut [f32], rate: u32, beat: Option<f64>) {
+        if let (Some(cc), Some(p)) = (self.c.pads.get(n), self.pads.get_mut(n)) {
+            p.run(cc, 0.5, buf, rate, beat);
+        }
+    }
+}
+
+impl Proc {
+    fn run(&mut self, cc: &CfxChannel, param: f64, buf: &mut [f32], rate: u32, beat: Option<f64>) {
         let knob = if cc.enabled.get_bool() { cc.knob.get() } else { 0.5 };
         let x = ((knob - 0.5) * 2.0).clamp(-1.0, 1.0);
         let kind = (cc.kind.get().round().max(0.0) as usize).min(NAMES.len() - 1);
-        let param = self.c.param.get();
         let rate_f = f64::from(rate);
-        let p = &mut self.ch[n];
+        let p = self;
         if kind != p.kind {
             p.fx.reset();
             p.kind = kind;

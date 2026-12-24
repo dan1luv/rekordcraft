@@ -11,7 +11,7 @@ mod ctl_pads;
 mod groove;
 mod mergefx;
 mod mpl;
-mod padfx;
+pub mod padfx;
 mod sampler;
 mod seqload;
 mod singlefx;
@@ -107,6 +107,7 @@ pub struct PerfDeck {
     pad_scroll: f32,
     /// PAD FX: bank 1 or 2.
     padfx_bank: u8,
+    padfx: padfx::PadFx,
     slicer: Slicer,
     censor: Censor,
     pad_mode: PadMode,
@@ -157,7 +158,7 @@ pub(crate) struct GridState {
 
 impl PerfDeck {
     fn new(n: u8) -> Self {
-        PerfDeck { player: Player::deck(n), track: None, cue_point: 0.0, visible_s: 8.0, scrub: None, jog_vel: 0.0, coast: None, clone_from: None, played_s: 0.0, recorded: false, autoplay: false, was_playing: false, list: Vec::new(), gain_set: None, gain_asked: None, gain_unsaved: false, pad_scroll: 0.0, pad_mode: PadMode::HotCue, ctl_slices: 0, ctl_held: Default::default(), padfx_bank: 1, slicer: Slicer::default(), censor: Censor::default(), key_cue: None, key_scroll: 0.0, key_edit: false, pad_page: [4, 1, 1], mem_top: 0, mem_edit: None, bpm_edit: None, bpm_notice: None, key_sync: false, manual_loop: false, grid_tab: false, grid: GridState::default(), stems: None, sounding: None }
+        PerfDeck { player: Player::deck(n), track: None, cue_point: 0.0, visible_s: 8.0, scrub: None, jog_vel: 0.0, coast: None, clone_from: None, played_s: 0.0, recorded: false, autoplay: false, was_playing: false, list: Vec::new(), gain_set: None, gain_asked: None, gain_unsaved: false, pad_scroll: 0.0, pad_mode: PadMode::HotCue, ctl_slices: 0, ctl_held: Default::default(), padfx_bank: 1, padfx: Default::default(), slicer: Slicer::default(), censor: Censor::default(), key_cue: None, key_scroll: 0.0, key_edit: false, pad_page: [4, 1, 1], mem_top: 0, mem_edit: None, bpm_edit: None, bpm_notice: None, key_sync: false, manual_loop: false, grid_tab: false, grid: GridState::default(), stems: None, sounding: None }
     }
 
     /// The range Slicer Loop keeps the deck in, to the engine when it changes.
@@ -424,6 +425,9 @@ impl App {
                 self.drum_fx_off();
                 self.perf.sampler.stop_all();
                 self.perf.sequences.clear();
+                for i in 0..self.perf.decks.len() {
+                    self.padfx_off(i);
+                }
                 for d in &mut self.perf.decks {
                     d.player.unload();
                     d.keep_in_slicer(None);
@@ -1971,7 +1975,7 @@ impl App {
                 })
                 .collect()
         };
-        for (k, b) in visible {
+        'pads: for (k, b) in visible {
             let hit = b.intersect(area);
             if hit.width() < 1.0 {
                 continue;
@@ -2071,14 +2075,18 @@ impl App {
                 PadMode::Keyboard => break 'pad (String::new(), false, PAD_BG),
                 PadMode::PadFx => {
                     // On while held, as rekordbox's.
-                    let pf = padfx::pad(self.perf.decks[i].padfx_bank, k);
+                    let bank = self.perf.decks[i].padfx_bank;
+                    if self.padfx_editing(i) {
+                        self.padfx_edit(ui, i, bank, k, b, ls);
+                        continue 'pads;
+                    }
                     let down = resp.is_pointer_button_down_on();
                     let was = ui.data(|d| d.get_temp::<bool>(pid)).unwrap_or(false);
                     if down != was {
                         ui.data_mut(|d| d.insert_temp(pid, down));
-                        padfx::set(i, c, pf, down);
+                        self.padfx_pad(i, bank, k, down);
                     }
-                    (String::new(), down, pf.color)
+                    (String::new(), self.perf.decks[i].padfx.lit(bank, k), self.pad_set(i, bank, k).info().color)
                 }
                 PadMode::Censor => {
                     if resp.clicked() && loaded {
@@ -2299,7 +2307,8 @@ impl App {
             } else if mode == PadMode::PadFx {
                 // rekordbox's PAD FX pad: the colour chip, a white R box for release FX, the
                 // name, and its beat or level on the right; brighter while held.
-                let pf = padfx::pad(self.perf.decks[i].padfx_bank, k);
+                let set = self.pad_set(i, self.perf.decks[i].padfx_bank, k);
+                let (name, release, value) = (set.info().name, set.info().group == padfx::Group::Release, padfx::set_label(&set));
                 p.rect_filled(b, 1.5, if lit { Color32::from_gray(0x34) } else if resp.hovered() { Color32::from_gray(0x1e) } else { PAD_BG });
                 let font = egui::FontId::proportional(16.0 * ls);
                 if grid4 {
@@ -2307,29 +2316,29 @@ impl App {
                     // and the beat or level under them.
                     let (ny, vy) = (b.top() + 17.0 * ls, b.top() + 49.0 * ls);
                     let mut x = b.left() + 7.0 * ls;
-                    if pf.release {
+                    if release {
                         let rb = Rect::from_min_size(Pos2::new(x, ny - 8.0 * ls), Vec2::splat(16.0 * ls));
                         p.rect_filled(rb, 1.0, Color32::WHITE);
                         p.text(rb.center(), egui::Align2::CENTER_CENTER, "R", theme::bold(13.0 * ls), Color32::BLACK);
                         x = rb.right() + 4.0 * ls;
                     }
-                    p.text(Pos2::new(x, ny), egui::Align2::LEFT_CENTER, pf.name, font.clone(), Color32::WHITE);
+                    p.text(Pos2::new(x, ny), egui::Align2::LEFT_CENTER, name, font.clone(), Color32::WHITE);
                     let chip = Rect::from_center_size(Pos2::new(b.left() + 12.0 * ls, vy), Vec2::splat(11.0 * ls));
                     p.rect_filled(chip, 0.0, fill);
-                    p.text(Pos2::new(chip.right() + 8.0 * ls, vy), egui::Align2::LEFT_CENTER, padfx::value_label(pf), font, Color32::WHITE);
+                    p.text(Pos2::new(chip.right() + 8.0 * ls, vy), egui::Align2::LEFT_CENTER, value, font, Color32::WHITE);
                     continue;
                 }
                 let chip = Rect::from_center_size(Pos2::new(b.left() + 12.0 * ls, b.center().y), Vec2::splat(11.0 * ls));
                 p.rect_filled(chip, 0.0, fill);
                 let mut x = chip.right() + 8.0 * ls;
-                if pf.release {
+                if release {
                     let rb = Rect::from_min_size(Pos2::new(x, b.center().y - 8.0 * ls), Vec2::splat(16.0 * ls));
                     p.rect_filled(rb, 1.0, Color32::WHITE);
                     p.text(rb.center(), egui::Align2::CENTER_CENTER, "R", theme::bold(13.0 * ls), Color32::BLACK);
                     x = rb.right() + 4.0 * ls;
                 }
-                p.text(Pos2::new(x, b.center().y), egui::Align2::LEFT_CENTER, pf.name, font.clone(), Color32::WHITE);
-                p.text(Pos2::new(b.right() - 10.0 * ls, b.center().y), egui::Align2::RIGHT_CENTER, padfx::value_label(pf), font, Color32::WHITE);
+                p.text(Pos2::new(x, b.center().y), egui::Align2::LEFT_CENTER, name, font.clone(), Color32::WHITE);
+                p.text(Pos2::new(b.right() - 10.0 * ls, b.center().y), egui::Align2::RIGHT_CENTER, value, font, Color32::WHITE);
             } else {
                 let hover = resp.hovered() && !lit;
                 p.rect_filled(b, 1.5, if lit { fill } else if hover { Color32::from_gray(0x1e) } else { PAD_BG });
@@ -2536,8 +2545,13 @@ impl App {
         if mode == PadMode::PadFx {
             let x = if right { pads_x1 - mode_w - 8.0 - 30.0 } else { pads_x0 + mode_w + 8.0 };
             let gear = low.r(x, dy0, x + 30.0, dy1);
-            flat(ui, gear, ui.scope_id().with("padfx-gear"), &[""], false, Look::Fill, 12.0 * ls).on_hover_text("PAD FX settings are not ready yet");
-            draw_gear(ui.painter(), gear.center(), 7.0 * ls, Color32::WHITE);
+            let editing = self.perf.decks[i].padfx.edit;
+            let gresp = flat(ui, gear, ui.scope_id().with("padfx-gear"), &[""], editing, Look::Fill, 12.0 * ls).on_hover_text("PAD FX edit mode: choose the pads' effects and set them");
+            draw_gear(ui.painter(), gear.center(), 7.0 * ls, if editing { Color32::BLACK } else { Color32::WHITE });
+            if gresp.clicked() {
+                self.padfx_off(i);
+                self.perf.decks[i].padfx.edit = !editing;
+            }
             let x0 = if right { pads_x0 } else { pads_x1 - 2.0 * 54.0 - 4.0 };
             for (n, bank) in [1u8, 2].into_iter().enumerate() {
                 let bx = x0 + n as f32 * 58.0;
@@ -3825,13 +3839,15 @@ impl App {
             return;
         }
         match kind {
-            PadKind::Fx(bank) => padfx::set(i, self.perf.decks[i].c(), padfx::pad(bank, pad.into()), down),
+            PadKind::Fx(bank) => self.padfx_pad(i, bank, pad.into(), down),
             PadKind::Screen | PadKind::ScreenShift => self.mode_pad(i, self.perf.decks[i].pad_mode, pad.into(), kind == PadKind::ScreenShift, down),
             PadKind::Mode(n) => {
                 if let Some((mode, _)) = ctl_pads::mode_numbered(n) {
                     self.mode_pad(i, mode, pad.into(), false, down);
                 }
             }
+            // PAD FX has beats where others have pages.
+            PadKind::Page(n @ (2 | 12)) if down => self.padfx_beat(i, if n == 2 { 1 } else { 2 }, pad == 0),
             PadKind::Page(n) if down => {
                 if let Some((mode, _)) = ctl_pads::mode_numbered(n) {
                     self.pad_page(i, mode, pad == 0);
@@ -4370,7 +4386,7 @@ struct ReleaseFx(Vec<(usize, f64)>);
 /// master): the deck's PAD FX unit runs the effect, and after `beats` the deck pauses.
 fn release_fx_fire(ui: &egui::Ui, unit: &rekordcraft_engine::fx::UnitControls, kind: usize, beats: f64) {
     let (_, effect, params) = RELEASE_FX[kind];
-    let pad = padfx::Pad { name: RELEASE_FX[kind].0, beat: Some(beats.min(16.0)), value: None, release: true, color: Color32::WHITE, act: padfx::Act::Fx { effect, params } };
+    let pad = padfx::Pad { name: RELEASE_FX[kind].0, beat: Some(beats.min(16.0)), release: true, act: padfx::Act::Fx { effect, params } };
     let now = ui.input(|i| i.time);
     let master = unit.routes.get(4).is_some_and(|c| c.get_bool());
     let mut fired = ui.data(|d| d.get_temp::<ReleaseFx>(egui::Id::unique("release-fx"))).unwrap_or_default();
@@ -4404,7 +4420,7 @@ fn release_fx_tick(ctx: &egui::Context, all: bool) {
         let c = e().deck(rekordcraft_engine::Channel::Deck(i as u8 + 1));
         e().set(&c.play, 0.0);
         let (name, effect, params) = RELEASE_FX[0];
-        padfx::set(i, c, &padfx::Pad { name, beat: None, value: None, release: true, color: Color32::WHITE, act: padfx::Act::Fx { effect, params } }, false);
+        padfx::set(i, c, &padfx::Pad { name, beat: None, release: true, act: padfx::Act::Fx { effect, params } }, false);
         false
     });
     ctx.request_repaint();

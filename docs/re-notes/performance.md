@@ -81,6 +81,12 @@ On/Off button for the sampler deck.»); значки `samplerSlot_btnOneShot/Loo
 
 ## PAD FX (снято с `PadFxSettings.xml`)
 
+Режим правки (`PadFxView::PadFxPad::EditComponent`), сделано 2026-12-24: меню эффекта из четырёх групп —
+BEAT FX (17: DELAY … PAN и SLIP LOOP; CHORUS и NOISE LFO в списке скрыты), SOUND COLOR FX (9), SCENE FX (9),
+RELEASE FX (3). Поля: доля 1/16 … 32; roomSize 1 … 100; pitchShift и `color` −100 … 100 (у HPF и LPF 0 … 100);
+LEVEL/DEPTH 0 … 100; HOLD (`holdType` 0 — ON, 1 — OFF). Новый эффект получает уровень или значение 50 (ROBOT 0).
+Число можно ввести, вне диапазона — остаётся прежнее. У нас доля 32 есть не у всех эффектов: часть работает до 16.
+
 `~/Library/Application Support/Pioneer/rekordbox6/PadFxSettings.xml`: `PADFXINFO_500` на деку (`deckNo`),
 режим (`modeIndex` 0 = PAD FX1, 1 = PAD FX2) и пэд (`padIndex` 0…15). Поля: `fxGroup` (0 — Beat FX,
 1 — эффект с параметром `color`, 2 — эффект с `numerator/denominator` без уровня, 3 — release FX, `holdType` 1),
@@ -107,9 +113,9 @@ ACTIVE CENSOR: левый столбец REV ROLL, TRANS 1/4, ECHO, V.BRAKE 3/4 
   включён, пока пэд нажат. Работает на отдельном блоке эффектов деки (`fx::PAD_UNITS`,
   `[EffectRack1_EffectUnit5…8]`), после фейдера и до FX1/FX2, поэтому PAD FX и Beat FX звучат вместе.
   Release FX: V.BRAKE и BACKSPIN — тормоз; ECHO — дека затухает за долю, остаётся хвост эха
-  (`rekordcraft_release`). Ближайшие замены: FILTER LFO — фейзер, SWEEP — фильтр, SPACE — реверб,
-  MT DELAY и DUB ECHO — эхо, BACKSPIN — тормоз. SLIP LOOP — ролл деки, REV ROLL — ролл задом наперёд.
-  Шестерёнка (редактор PAD FX) — «not ready yet».
+  (`rekordcraft_release`). Ближайшие замены: FILTER LFO — фейзер, MT DELAY — эхо,
+  BACKSPIN — тормоз. SLIP LOOP — ролл деки. SOUND COLOR FX пэдов — свой экземпляр CFX деки
+  (`cfx.pads`), SCENE FX и часть BEAT FX — эффекты одиночного режима (`UnitControls::pad`).
 - **SLICER**: диапазон 8/16/32/64 доли от сетки, восемь слайсов, текущий подсвечен. Нажатый пэд
   роллит свой слайс со SLIP (`rekordcraft_slice`, `rekordcraft_slice_size` в движке); по отпусканию трек
   идёт оттуда, где был бы. ◀ ▶ прыгают на диапазон, «⋯ 8 ⋯» и «1/2 ⟲»: клик — больше, правый клик —

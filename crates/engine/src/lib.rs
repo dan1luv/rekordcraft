@@ -585,6 +585,7 @@ impl Core {
             // PAD FX, on this deck alone.
             if i < NUM_DECKS {
                 let beat = d.bpm_now().filter(|b| *b > 0.0).map(|b| f64::from(rate) * 60.0 / b);
+                self.cfx.pad(i, buf, rate, beat);
                 self.fx.pad(i, buf, rate, beat);
                 let now = merge::DeckNow { beat: d.is_playing().then(|| d.beat_now()).flatten(), beat_frames: beat };
                 if self.merge.deck(i, buf, past.as_deref_mut(), now, rate) {
