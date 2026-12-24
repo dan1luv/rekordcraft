@@ -363,6 +363,7 @@ impl App {
         if m == self.prefs.mode {
             return;
         }
+        self.dual_neutral();
         self.prefs.mode = m;
         self.save_prefs();
         match m {
@@ -385,7 +386,7 @@ impl App {
                 // Back to Export's own mixer settings.
                 for n in 1..=4u8 {
                     let c = e().deck(rekordcraft_engine::Channel::Deck(n));
-                    for k in c.eq.iter().chain(&c.stem_iso).chain([&c.stem_iso_mode, &c.filter, &c.pregain, &c.volume]) {
+                    for k in c.eq.iter().chain(&c.eq_kill).chain(&c.stem_iso).chain([&c.stem_iso_mode, &c.filter, &c.pregain, &c.volume, &c.p.pitch_adjust]) {
                         e().controls.reset(k);
                     }
                     e().set(&c.pfl, 0.0);
@@ -3284,7 +3285,7 @@ impl App {
     }
 
     /// The deck's key after a key shift, in the library's notation.
-    fn shifted_key(&self, key: &str, shift: i32) -> String {
+    pub(crate) fn shifted_key(&self, key: &str, shift: i32) -> String {
         match rekordcraft_core::key::parse_key(key) {
             Some((pc, minor)) => {
                 let pc = (pc as i32 + shift).rem_euclid(12) as usize;
@@ -4785,7 +4786,7 @@ fn headphones(p: &egui::Painter, c: Pos2, r: f32, col: Color32) {
 
 /// A knob on a control's 0..1 parameter, drawn as rekordbox's: a thin ring with a white
 /// pointer. Drag up or down (Shift: finer), scroll; double-click resets.
-fn knob(ui: &mut egui::Ui, center: Pos2, r: f32, c: &Control, tip: &str) {
+pub(crate) fn knob(ui: &mut egui::Ui, center: Pos2, r: f32, c: &Control, tip: &str) {
     knob_from(ui, center, r, c, tip, None, None);
 }
 
@@ -5211,6 +5212,6 @@ fn keys_compatible(a: (usize, bool), b: (usize, bool)) -> bool {
 
 /// The KEY SYNC shift for a track in key `own` against the key `target`: the smallest one
 /// (−6…+6, up first on a tie) that makes the keys compatible.
-fn key_sync_shift(own: (usize, bool), target: (usize, bool)) -> Option<i32> {
+pub(crate) fn key_sync_shift(own: (usize, bool), target: (usize, bool)) -> Option<i32> {
     (0..=6).flat_map(|m| if m == 0 { vec![0] } else { vec![m, -m] }).find(|&s| keys_compatible(((own.0 as i32 + s).rem_euclid(12) as usize, own.1), target))
 }

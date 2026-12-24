@@ -14,6 +14,7 @@ pub mod export;
 pub mod intelligent_cue;
 pub mod key;
 pub mod library;
+pub mod loudness;
 pub mod masterdb;
 pub mod mp3;
 pub mod onelib;

@@ -64,8 +64,8 @@ fn track_menu_requires_selection(cmd: Cmd) -> bool {
     matches!(cmd, Cmd::ImportToCollection | Cmd::LockAnalysis(_) | Cmd::RelocateMissing | Cmd::AnalyzeTrack | Cmd::ReloadTag | Cmd::RemoveFromCollection | Cmd::ShowInFinder | Cmd::Relocate)
 }
 
-const LAYOUTS: [(PlayerLayout, &str); 4] =
-    [(PlayerLayout::One, "1 PLAYER"), (PlayerLayout::Two, "2 PLAYER"), (PlayerLayout::Simple, "Simple Player"), (PlayerLayout::FullBrowser, "Full Browser")];
+const LAYOUTS: [(PlayerLayout, &str); 5] =
+    [(PlayerLayout::One, "1 PLAYER"), (PlayerLayout::Two, "2 PLAYER"), (PlayerLayout::Dual, "Dual Player"), (PlayerLayout::Simple, "Simple Player"), (PlayerLayout::FullBrowser, "Full Browser")];
 
 /// The menu bar and the items whose state follows the app.
 pub struct MenuBar {
@@ -190,9 +190,6 @@ impl MenuBar {
             items.push((c.id().0.clone(), Cmd::Layout(l)));
             view.append(&c).ok()?;
             layouts.push((l, c));
-            if l == PlayerLayout::Two {
-                view.append(&MenuItem::new("Dual Player", false, None)).ok()?;
-            }
         }
         view.append(&PredefinedMenuItem::separator()).ok()?;
         let check = |items: &mut Vec<(String, Cmd)>, label: &str, cmd: Cmd| {

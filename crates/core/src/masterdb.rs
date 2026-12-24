@@ -209,6 +209,19 @@ pub(crate) fn read_conn(c: &rusqlite::Connection, share: &Path) -> Result<(RbCol
             }
         }
     }
+    // Auto Gain: a 32-bit float (a factor) in two halves.
+    let mut gains: HashMap<String, f32> = HashMap::new();
+    if has("djmdMixerParam") {
+        let mut st = c.prepare("select ContentID, GainHigh, GainLow from djmdMixerParam where coalesce(rb_local_deleted, 0) = 0 and ContentID is not null and GainHigh is not null and GainLow is not null")?;
+        let mut rows = st.query([])?;
+        while let Some(r) = rows.next()? {
+            let (high, low): (i64, i64) = (r.get(1)?, r.get(2)?);
+            let gain = f32::from_bits((high as u32 & 0xffff) << 16 | (low as u32 & 0xffff));
+            if gain.is_normal() && gain > 0.0 {
+                gains.insert(r.get(0)?, 20.0 * gain.log10());
+            }
+        }
+    }
     let mut tracks = Vec::new();
     {
         let mut st = c.prepare(
@@ -269,6 +282,7 @@ pub(crate) fn read_conn(c: &rusqlite::Connection, share: &Path) -> Result<(RbCol
                 grid,
                 cues: cues.remove(&id).unwrap_or_default(),
                 my_tags: track_tags.remove(&id).unwrap_or_default(),
+                auto_gain: gains.get(&id).copied(),
                 id,
             });
         }
@@ -375,6 +389,8 @@ mod tests {
              create table djmdCue (ContentID, InMsec, OutMsec, Kind, ActiveLoop, Comment, rb_local_deleted);
              create table djmdPlaylist (ID, ParentID, Seq, Attribute, Name, ImagePath, rb_local_deleted);
              create table djmdSongPlaylist (PlaylistID, TrackNo, ContentID, rb_local_deleted);
+             create table djmdMixerParam (ContentID, GainHigh, GainLow, rb_local_deleted);
+             insert into djmdMixerParam values ('1', 16128, 0, 0), ('2', 0, 0, 0);
              insert into djmdArtist values ('a1', 'Artist'), ('a2', 'Remixer');
              insert into djmdKey values ('k1', 'Am');
              insert into djmdColor values ('c3', 3);
@@ -404,6 +420,9 @@ mod tests {
 
         assert_eq!(rb.tracks.len(), 2, "deleted rows are left out");
         let one = rb.tracks.iter().find(|t| t.id == "1").unwrap();
+        // 0x3f000000 is 0.5; an empty one is no gain.
+        assert!((one.auto_gain.unwrap() + 6.0206).abs() < 1e-3);
+        assert_eq!(rb.tracks.iter().find(|t| t.id == "2").unwrap().auto_gain, None);
         assert_eq!((one.title.as_str(), one.artist.as_str(), one.remixer.as_str(), one.key.as_str()), ("One", "Artist", "Remixer", "Am"));
         assert_eq!((one.bpm, one.duration_s, one.rating, one.color, one.year, one.track_number), (124.5, 301.0, 4, 3, 2020, 4));
         assert_eq!(one.location, PathBuf::from("/music/one.mp3"));

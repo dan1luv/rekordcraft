@@ -50,6 +50,8 @@ pub struct RbTrack {
     pub cues: Vec<Cue>,
     /// rekordbox's My Tag ids on the track (from `master.db`; none from an XML export).
     pub my_tags: Vec<String>,
+    /// Auto gain in dB (from `master.db`; none from an XML export).
+    pub auto_gain: Option<f32>,
 }
 
 /// A My Tag category of rekordbox's library, with its tags (id, name), in rekordbox's order.
@@ -640,6 +642,8 @@ impl Library {
                 let our_cues = t.cues.clone();
                 let our_tags = crate::rbsync::TagFields::of_track(t);
                 apply(t, x);
+                // One set here stays.
+                t.auto_gain = t.auto_gain.or(x.auto_gain);
                 // Tags are synced both ways: rekordbox's as they are (empty too) when it changed
                 // them, else ours.
                 if grids_once {
@@ -1040,7 +1044,10 @@ mod tests {
         // rekordbox renames one, moves "Last" to the front and deletes the folder: the same
         // playlists here follow, by rekordbox's ids.
         rb.playlists = vec![node("p3", "Last", &["1"]), node("p1", "First renamed", &["1"])];
+        lib.track_mut(known).unwrap().auto_gain = Some(1.5);
+        (rb.tracks[0].auto_gain, rb.tracks[1].auto_gain) = (Some(-3.0), Some(-4.0));
         let r = lib.sync_rekordbox(&rb);
+        assert_eq!([known, b_id].map(|id| lib.track(id).unwrap().auto_gain), [Some(1.5), Some(-4.0)], "an auto gain set here stays");
         assert_eq!((r.added.len(), r.updated.len()), (0, 2));
         let top: Vec<(String, u32)> = lib.children(0).iter().map(|p| (p.name.clone(), p.id)).collect();
         assert_eq!(top[1], ("First renamed".to_string(), first_id), "same playlist, renamed");

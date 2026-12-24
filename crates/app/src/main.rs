@@ -272,7 +272,7 @@ pub struct Prefs {
     /// The sidebar section chosen in its strip (Collection, Playlists, Histories…).
     #[serde(default)]
     pub sidebar_section: sidebar::Section,
-    /// The player layout menu: 1 PLAYER, 2 PLAYER, SIMPLE PLAYER or FULL BROWSER.
+    /// The player layout menu: 1 PLAYER, 2 PLAYER, DUAL PLAYER, SIMPLE PLAYER or FULL BROWSER.
     #[serde(default)]
     pub player_layout: deck::PlayerLayout,
     /// EXPORT or PERFORMANCE.
@@ -1027,8 +1027,10 @@ pub struct App {
     active_no: u8,
     /// The deck in `self.deck` right now (1 or 2): the active one, or the one `with_deck` holds.
     deck_in_hand: u8,
-    /// 2 PLAYER crossfader: 0 = A, 1 = B.
+    /// 2 PLAYER and DUAL PLAYER crossfader: 0 = A, 1 = B.
     xfader: f32,
+    /// DUAL PLAYER's DUAL CONTROL: jump, CUE and play act on both players.
+    dual_control: bool,
     /// Performance mode's decks, keys and recorder.
     perf: perform::Perf,
     /// Set while Performance mode draws a deck's GRID EDIT panel (see `GridCells`).
@@ -1253,6 +1255,7 @@ impl App {
             active_no: 1,
             deck_in_hand: 1,
             xfader: 0.5,
+            dual_control: false,
             perf: perform::Perf::default(),
             grid_cells: None,
             prefs,
@@ -1724,6 +1727,17 @@ impl App {
                         self.thumbs.update(id, &a);
                         self.cache_waveform(id, Arc::new(a));
                     }
+                }
+                Msg::AutoGain(id, Ok(db)) => {
+                    if let Some(mut a) = self.lib.load_analysis(id) {
+                        a.auto_gain = Some(db);
+                        let _ = self.lib.store_analysis(id, &a);
+                        self.cache_waveform(id, Arc::new(a));
+                    }
+                }
+                Msg::AutoGain(id, Err(e)) => {
+                    let name = self.lib.track(id).map(|t| t.display_title()).unwrap_or_default();
+                    self.status = format!("Could not measure the level of {name}: {e}");
                 }
                 Msg::RelatedRead(Ok(lists)) => self.related_read(lists),
                 Msg::RelatedRead(Err(e)) => self.status = format!("Could not read rekordbox's Related Tracks lists: {e}"),

@@ -277,7 +277,7 @@ impl App {
                 self.perf_keys(key, m, pressed, repeat);
                 continue;
             }
-            let two = self.prefs.player_layout == PlayerLayout::Two;
+            let two = self.prefs.player_layout.two();
             let found = deck_key(&self.prefs.settings.export_keys, key, m, two);
             let Some((n, d)) = found else { continue };
             let held = matches!(d, DeckCmd::Cue | DeckCmd::HotCue(_));

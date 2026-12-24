@@ -72,6 +72,9 @@ pub struct Analysis {
     /// computes it; `None` in analyses made before [`WAVE`] 3.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wave_gain: Option<[u16; 3]>,
+    /// Auto gain in dB ([`crate::loudness`]); `None` in analyses made before it was measured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_gain: Option<f32>,
 }
 
 /// The current [`Analysis::timeline`].
@@ -750,6 +753,7 @@ pub fn detect_phrases(a: &Analysis) -> Option<crate::phrase::Phrases> {
 pub fn analyze_file(path: &Path, known_bpm: Option<f32>) -> Result<Analysis> {
     let mut acc: Option<Accumulator> = None;
     let mut waves = RbWaves::default();
+    let mut loudness = crate::loudness::Meter::default();
     let mut sample_rate = 44_100;
     let bit_depth = decode_file(path, |buf, channels, rate| {
         sample_rate = rate;
@@ -758,11 +762,13 @@ pub fn analyze_file(path: &Path, known_bpm: Option<f32>) -> Result<Analysis> {
             acc.push(frame.iter().sum::<f32>() / channels as f32);
         }
         waves.push(buf, channels, rate);
+        loudness.push(buf, channels, rate);
     })?;
     let acc = acc.ok_or_else(|| anyhow!("no audio decoded"))?;
     let duration_s = acc.pos as f64 / f64::from(sample_rate);
     let mut a = build(&acc, duration_s, known_bpm);
     waves.store(&mut a);
+    a.auto_gain = Some(loudness.auto_gain().unwrap_or(0.0));
     if ANALYZE_KEY.load(std::sync::atomic::Ordering::Relaxed) {
         a.key = crate::key::detect_key(&acc.key_signal, sample_rate as f32 / acc.decim as f32);
     }
