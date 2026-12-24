@@ -5,9 +5,10 @@ use rekordcraft_core::rbxml::RbCollection;
 use eframe::egui;
 use rekordcraft_core::analysis::{analyze_file, Analysis};
 use rekordcraft_core::applemusic::{edit::Edit, AmLibrary};
-use rekordcraft_core::device_update::{DeviceUpdate, TrackUpdate};
+use rekordcraft_core::device_import::ImportPlan;
+use rekordcraft_core::device_update::{DeviceUpdate, Infos, TrackUpdate};
 use rekordcraft_core::export::{export_to_device, sync_device, ExportReport, ExportRequest, SyncPlan};
-use rekordcraft_core::library::Library;
+use rekordcraft_core::library::{Library, Track};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -29,6 +30,10 @@ pub enum Msg {
     RelatedRead(Result<Vec<rekordcraft_core::related::RelatedList>, String>),
     /// What the players changed on a drive (Update Collection).
     DeviceCompared(PathBuf, Result<DeviceUpdate, String>),
+    /// A track copied from a drive (Import Playlist), by its path there.
+    DeviceTrackCopied(String, Result<Box<(Track, Analysis)>, String>),
+    /// All of them are, or it was cancelled: the playlists' pictures.
+    DeviceImported(Result<Vec<Option<Vec<u8>>>, String>),
     /// It was noted on the drive what was taken from it.
     DeviceMarked(PathBuf, Result<(), String>),
     /// Changes written into rekordbox's library, with the signature of its files after.
@@ -244,6 +249,33 @@ impl Jobs {
             let _ = tx.send(Msg::DeviceCompared(device, r));
             *running.lock().unwrap() -= 1;
             *progress.lock().unwrap() = None;
+            ctx.request_repaint();
+        });
+    }
+
+    /// Copy the tracks of an import from a drive into `dest` (see `device_import`).
+    pub fn import_from_device(&self, root: PathBuf, plan: ImportPlan, dest: PathBuf, cancel: Arc<AtomicBool>) {
+        *self.running.lock().unwrap() += 1;
+        let (tx, ctx, progress, running) = (self.tx.clone(), self.ctx.clone(), self.progress.clone(), self.running.clone());
+        std::thread::spawn(move || {
+            let r = guarded(|| {
+                let infos = Infos::read(&root);
+                let total = plan.copy.len();
+                for (done, d) in plan.copy.iter().enumerate() {
+                    if cancel.load(Ordering::Relaxed) {
+                        return Ok(Vec::new());
+                    }
+                    *progress.lock().unwrap() = Some(Progress { done, total, text: format!("Copying {}", d.meta.display_title()) });
+                    ctx.request_repaint();
+                    let r = guarded(|| rekordcraft_core::device_import::fetch(&root, d, &infos, &dest));
+                    let _ = tx.send(Msg::DeviceTrackCopied(d.device_path.clone(), r.map(Box::new)));
+                }
+                Ok(rekordcraft_core::device_import::pictures(&root, &plan.playlists))
+            });
+            // Not counted as running any more when the app acts on it (it may start analysing).
+            *progress.lock().unwrap() = None;
+            *running.lock().unwrap() -= 1;
+            let _ = tx.send(Msg::DeviceImported(r));
             ctx.request_repaint();
         });
     }

@@ -60,6 +60,8 @@ pub(crate) enum Action {
     ExportTo(PathBuf, Vec<u32>, Option<u32>),
     ReloadDevice(PathBuf),
     ImportDevicePlaylist(PathBuf, usize),
+    /// A folder of a drive's playlists; the empty path is all of them.
+    ImportDeviceFolder(PathBuf, Vec<String>),
     ImportDeviceHistory(PathBuf, Vec<usize>),
     RemoveDevicePlaylist(PathBuf, Vec<String>, String),
     HistoryToPlaylist(u32),
@@ -1256,6 +1258,13 @@ impl App {
                 ui.ctx().data_mut(|x| x.insert_persisted(pk, !p_open));
             }
             self.mark_cursor(ui, &r, TreeItem::DevToggle(k, pk));
+            r.context_menu(|ui| {
+                theme::rb_menu_style(ui);
+                if ui.add_enabled(!busy && !playlists.is_empty(), egui::Button::new("Import Folder")).on_hover_text("Every playlist of the drive, in a folder named after it").clicked() {
+                    actions.push(Action::ImportDeviceFolder(d.clone(), Vec::new()));
+                    ui.close();
+                }
+            });
             drop_export(ui, &r, &d, actions);
             if p_open {
                 if playlists.is_empty() {
@@ -1345,6 +1354,15 @@ impl App {
                 ui.ctx().data_mut(|x| x.insert_persisted(key, !open));
             }
             self.mark_cursor(ui, &r, TreeItem::DevToggle(k, key));
+            if kind == DevLists::Playlists {
+                r.context_menu(|ui| {
+                    theme::rb_menu_style(ui);
+                    if ui.add_enabled(!self.jobs.busy(), egui::Button::new("Import Folder")).clicked() {
+                        actions.push(Action::ImportDeviceFolder(d.to_path_buf(), path.clone()));
+                        ui.close();
+                    }
+                });
+            }
             if open {
                 self.device_folder(ui, (k, d), (kind, playlists), &path, depth + 1, node, actions);
             }
@@ -1363,7 +1381,7 @@ impl App {
             }
             r.context_menu(|ui| {
                 theme::rb_menu_style(ui);
-                if ui.button("Import to Playlists").clicked() {
+                if ui.add_enabled(!self.jobs.busy(), egui::Button::new("Import Playlist")).clicked() {
                     actions.push(Action::ImportDevicePlaylist(d.to_path_buf(), i));
                     ui.close();
                 }
@@ -1693,7 +1711,8 @@ impl App {
                     format!("{name}: {} problem(s): {}", c.problems.len(), c.problems.join("; "))
                 };
             }
-            Action::ImportDevicePlaylist(d, i) => self.import_device_playlist(&d, i),
+            Action::ImportDevicePlaylist(d, i) => self.import_from_device(&d, rekordcraft_core::device_import::What::Playlist(i)),
+            Action::ImportDeviceFolder(d, path) => self.import_from_device(&d, rekordcraft_core::device_import::What::Folder(&path)),
             Action::ImportDeviceHistory(d, which) => self.import_device_history(&d, &which),
             Action::RemoveDevicePlaylist(d, folder, name) => {
                 self.confirm = Some(Confirm::RemoveFromDevice { root: d, tracks: vec![], playlists: vec![(folder, name)] });

@@ -10,6 +10,7 @@ mod browser;
 mod controllers;
 mod deck;
 mod device;
+mod device_import;
 mod device_settings;
 mod device_update;
 mod diag;
@@ -485,6 +486,8 @@ pub struct Settings {
     pub rekordbox_xml: Option<PathBuf>,
     /// A custom folder for new recordings, or the default Music folder.
     pub recordings_folder: Option<PathBuf>,
+    /// Where Import Playlist copies a drive's tracks; `None` is Music/rekordcraft/Imported from Device.
+    pub device_import_folder: Option<PathBuf>,
     pub color_names: Vec<String>,
     pub tag_list_remove_on_load: bool,
     pub tag_list_clear_on_exit: bool,
@@ -558,6 +561,7 @@ impl Default for Settings {
             auto_cue_level: None,
             rekordbox_xml: None,
             recordings_folder: None,
+            device_import_folder: None,
             color_names: ["Pink", "Red", "Orange", "Yellow", "Green", "Aqua", "Blue", "Purple"].iter().map(|s| s.to_string()).collect(),
             tag_list_remove_on_load: false,
             tag_list_clear_on_exit: false,
@@ -998,6 +1002,8 @@ pub struct App {
     confirm: Option<Confirm>,
     /// The "Update Collection with USB Device" window.
     device_update: Option<device_update::UpdateWindow>,
+    /// Import Playlist / Import Folder from a drive.
+    device_import: Option<device_import::DeviceImport>,
     status: String,
     player: audio::Player,
     /// Listening from the browser's Preview column, apart from the deck.
@@ -1227,6 +1233,7 @@ impl App {
             inline_pending: None,
             confirm: None,
             device_update: None,
+            device_import: None,
             status,
             player,
             preview: audio::Player::preview(),
@@ -1682,6 +1689,8 @@ impl App {
                 }
                 Msg::ExportDone(Err(e)) => self.status = format!("Export failed: {e}"),
                 Msg::DeviceCompared(root, r) => self.device_compared(&root, r),
+                Msg::DeviceTrackCopied(path, r) => self.device_track_copied(path, r.map(|x| *x)),
+                Msg::DeviceImported(r) => self.device_imported(r),
                 Msg::DeviceMarked(root, r) => self.device_marked(&root, r),
                 Msg::AppleMusicLoaded(r) => self.am_loaded(r),
                 Msg::AppleMusicEdited(p, r) => self.am_edited(p, r),
@@ -2283,6 +2292,7 @@ impl App {
             Confirm::Restore(path) => match self.jobs.restore(&self.lib, &path, BACKUPS_KEPT) {
                 Ok(lib) => {
                     self.device_update = None;
+                    self.device_import = None;
                     self.player.unload();
                     self.other_player.unload();
                     self.deck = deck::Deck::default();
@@ -2485,6 +2495,7 @@ impl eframe::App for App {
         self.track_editor(&ctx);
         self.confirm_dialog(&ctx);
         self.device_update_window(&ctx);
+        self.device_import_window(&ctx);
         self.preferences_window(&ctx);
         self.related_window(&ctx);
         self.midi_window(&ctx);
