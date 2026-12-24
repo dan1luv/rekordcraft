@@ -204,6 +204,11 @@ impl App {
             check(ui, &mut s.loop_to_empty, "Capture the loop in an empty slot");
             note(ui, "During loop playback, by its pad on the controller or a click on the slot.");
         });
+        card(ui, "SEQUENCER", |ui| {
+            sub(ui, "Sequence Load");
+            check(ui, &mut s.sequence_play, "Load the sequence and automatically play.");
+            note(ui, "The whole sequence plays as a loop on the deck it is dropped on.");
+        });
     }
 
     pub(super) fn page_controller_effect(&mut self, ui: &mut egui::Ui) {
@@ -523,12 +528,12 @@ mod tests {
     fn the_sampler_page_draws_and_resets() {
         let _guard = crate::audio::ENGINE_TEST.lock().unwrap_or_else(|e| e.into_inner());
         let mut app = App::test_app();
-        app.prefs.settings.sampler = crate::perform::SamplerSettings { slot_lock: true, folder: Some("captures".into()), loop_to_empty: false };
+        app.prefs.settings.sampler = crate::perform::SamplerSettings { slot_lock: true, folder: Some("captures".into()), loop_to_empty: false, sequence_play: false };
         (app.prefs_cat, app.prefs_tab) = (4, 2);
         let ctx = egui::Context::default();
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 500.0));
         let out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| app.prefs_page(ui));
-        for text in ["Do not overwrite the loaded Slot", "captures", "Capture the loop in an empty slot"] {
+        for text in ["Do not overwrite the loaded Slot", "captures", "Capture the loop in an empty slot", "Load the sequence and automatically play."] {
             assert!(out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == text)), "{text}");
         }
         app.reset_page();

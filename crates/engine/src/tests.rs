@@ -968,6 +968,48 @@ fn the_sequencer_plays_back_a_recorded_slot_on_the_next_bar() {
 }
 
 #[test]
+fn a_sequence_renders_one_pass_that_loops() {
+    // 1 bar at 120 BPM: 2 s. A 0.05 s tone on beats 1 and 3, one 0.4 s long on the last eighth.
+    let slot = |slot, secs, gain| seq::SeqSlot { slot, samples: tone(secs, 440.0), rate: RATE, gain, looping: false, keylock: true, speed: 1.0 };
+    let slots = [slot(1, 0.05, 1.0), slot(4, 0.4, 0.5)];
+    // Slot 9's hit has no sample: it is left out.
+    let out = seq::render(&slots, &[(1, 0.0), (1, 2.0), (4, 3.5), (9, 1.0)], 120.0, 4.0, RATE);
+    assert_eq!(out.len(), 2 * 2 * RATE as usize);
+    let at = |a: f64, b: f64| peak(&out[(a * f64::from(RATE)) as usize * 2..(b * f64::from(RATE)) as usize * 2]);
+    assert!(at(0.0, 0.05) > 0.4 && at(1.0, 1.05) > 0.4, "{} {}", at(0.0, 0.05), at(1.0, 1.05));
+    assert!(at(0.2, 0.99) < 1e-3 && at(1.06, 1.74) < 1e-3, "silent between them");
+    let quiet = at(1.76, 2.0);
+    assert!((quiet - 0.25).abs() < 0.02, "the slot's gain: {quiet}");
+    assert!((at(0.06, 0.14) - 0.25).abs() < 0.02, "its end is heard at the start of the pass");
+    // At a tempo whose bar is not a whole number of frames, and louder than a file holds.
+    let loud = [slot(0, 0.05, 4.0)];
+    let out = seq::render(&loud, &[(0, 0.0)], 127.31, 4.0, 44_100);
+    assert_eq!(out.len() / 2, (240.0f64 / 127.31 * 44_100.0).round() as usize);
+    assert!((peak(&out) - 1.0).abs() < 1e-3);
+    assert!(peak(&out[..200]) > 0.1, "the first hit is on the first frame");
+}
+
+#[test]
+fn a_loop_just_short_of_the_end_goes_round() {
+    // SEQUENCE LOAD's file: a second, and 16 frames more.
+    let (e, mut core) = Engine::offline();
+    let secs = 1.0 + 16.5 / f64::from(RATE);
+    e.send(Channel::Deck(1), DeckCmd::Load { samples: tone(secs, 440.0), rate: RATE });
+    e.send(Channel::Deck(1), DeckCmd::Loop(Some((0.0, f64::from(RATE)))));
+    run(&mut core, 64);
+    let d = e.deck(Channel::Deck(1));
+    e.set(&d.play, 1.0);
+    run(&mut core, 5 * RATE as usize / 2);
+    assert!(d.play.get_bool() && d.loop_enabled.get_bool());
+    assert!((d.playposition.get() - 0.5).abs() < 0.01, "{}", d.playposition.get());
+    // Faster, with Master Tempo.
+    e.set(&d.keylock, 1.0);
+    e.set(&d.rate_ratio, 1.05);
+    run(&mut core, 3 * RATE as usize);
+    assert!(d.play.get_bool() && d.loop_enabled.get_bool());
+}
+
+#[test]
 fn a_sampler_master_leads_synced_decks() {
     let (e, mut core) = Engine::offline();
     load_with_grid(&e, &mut core, Channel::Deck(1), 128.0);

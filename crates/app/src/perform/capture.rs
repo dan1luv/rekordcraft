@@ -25,11 +25,13 @@ pub struct SamplerSettings {
     pub folder: Option<PathBuf>,
     /// Capture the loop in an empty slot.
     pub loop_to_empty: bool,
+    /// Load the sequence and automatically play.
+    pub sequence_play: bool,
 }
 
 impl Default for SamplerSettings {
     fn default() -> Self {
-        SamplerSettings { slot_lock: false, folder: None, loop_to_empty: true }
+        SamplerSettings { slot_lock: false, folder: None, loop_to_empty: true, sequence_play: true }
     }
 }
 
@@ -134,6 +136,17 @@ fn write(dir: &Path, names: &[String], cut: &Cut) -> Result<Vec<PathBuf>, String
         }
     }
     Ok(files)
+}
+
+/// Name what is being dragged at the pointer.
+pub(super) fn drag_label(ctx: &egui::Context, label: &str) {
+    let Some(pos) = ctx.pointer_hover_pos() else { return };
+    let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("capture-drag")));
+    let text = p.layout_no_wrap(label.into(), theme::bold(11.0), Color32::WHITE);
+    let r = Rect::from_min_size(pos + Vec2::new(12.0, 8.0), text.size() + Vec2::new(12.0, 6.0));
+    p.rect_filled(r, 3.0, BLUE);
+    p.galley(r.min + Vec2::new(6.0, 3.0), text, Color32::WHITE);
+    ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
 }
 
 /// The scissors.
@@ -249,13 +262,8 @@ impl App {
                 }
             }
         }
-        if let (Some(cut), Some(pos)) = (egui::DragAndDrop::payload::<Cut>(ctx), ctx.pointer_hover_pos()) {
-            let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("capture-drag")));
-            let text = p.layout_no_wrap(cut.label(), theme::bold(11.0), Color32::WHITE);
-            let r = Rect::from_min_size(pos + Vec2::new(12.0, 8.0), text.size() + Vec2::new(12.0, 6.0));
-            p.rect_filled(r, 3.0, BLUE);
-            p.galley(r.min + Vec2::new(6.0, 3.0), text, Color32::WHITE);
-            ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+        if let Some(cut) = egui::DragAndDrop::payload::<Cut>(ctx) {
+            drag_label(ctx, &cut.label());
         }
     }
 
