@@ -207,7 +207,7 @@ pub struct Perf {
     automix: automix::Automix,
     merge: mergefx::MergeFx,
     single: singlefx::SingleFx,
-    /// What the waveforms' tool column shows: 0 the zoom, 1 CAPTURE, 2 DRUM CAPTURE.
+    /// What the waveforms' tool column shows: 0 the zoom, 1 Matching and CAPTURE, 2 DRUM CAPTURE.
     wave_page: u8,
     /// The CROSSFADER Curve the engine was last given.
     pub(crate) crossfader_curve: u8,
@@ -1203,7 +1203,7 @@ impl App {
             let d = if up { -1.0 } else { 1.0 };
             ui.painter().line_segment([c + Vec2::new(-h, -d * h * 0.5), c + Vec2::new(0.0, d * h * 0.5)], Stroke::new(1.2, col));
             ui.painter().line_segment([c + Vec2::new(0.0, d * h * 0.5), c + Vec2::new(h, -d * h * 0.5)], Stroke::new(1.2, col));
-            if resp.on_hover_text(if pages == 3 { "Zoom / CAPTURE / DRUM CAPTURE" } else { "Zoom / CAPTURE" }).clicked() {
+            if resp.on_hover_text(if pages == 3 { "Zoom / Matching, CAPTURE / DRUM CAPTURE" } else { "Zoom / Matching, CAPTURE" }).clicked() {
                 self.perf.wave_page = (page + if up { pages - 1 } else { 1 }) % pages;
             }
         }
@@ -1213,12 +1213,17 @@ impl App {
             let resp = ui.interact(b, ui.scope_id().with("wave-side"), Sense::click());
             ui.painter().rect_filled(b, 1.0, Color32::from_gray(0x2a));
             chevron(ui.painter(), c, 2.5 * u, page == 1, if resp.hovered() { Color32::WHITE } else { DIM_TEXT });
-            if resp.on_hover_text(if page == 1 { "Zoom" } else { "CAPTURE" }).clicked() {
+            if resp.on_hover_text(if page == 1 { "Zoom" } else { "Matching, CAPTURE" }).clicked() {
                 self.perf.wave_page = u8::from(page != 1);
             }
         }
         if page == 1 {
-            self.capture_button(ui, Pos2::new(cx - 2.0 * u, r.center().y), u);
+            // Matching is for two decks only.
+            let d = if self.perf_four() { 0.0 } else { 11.0 * u };
+            if d > 0.0 {
+                self.matching_button(ui, Pos2::new(cx - 2.0 * u, r.center().y - d), u);
+            }
+            self.capture_button(ui, Pos2::new(cx - 2.0 * u, r.center().y + d), u);
             return;
         }
         if page == 2 {
@@ -1458,7 +1463,11 @@ impl App {
         // The tools.
         let (page, pages) = self.wave_page();
         if page == 1 {
-            self.capture_button(ui, at(97.6, 7.0), 0.8 * s);
+            let d = if four { 0.0 } else { 12.0 };
+            if !four {
+                self.matching_button(ui, at(97.6 - d, 7.0), 0.8 * s);
+            }
+            self.capture_button(ui, at(97.6 + d, 7.0), 0.8 * s);
         } else if page == 2 {
             let decks: Vec<_> = lanes.iter().map(|(n, x0, x1)| (*n, at(if four { (x0 + x1) / 2.0 } else if *n == 1 { 70.0 } else { 125.0 }, 7.0))).collect();
             self.capture_tools(ui, &decks, at(97.6, 7.0), s);
@@ -1503,7 +1512,7 @@ impl App {
             let col = if resp.hovered() { Color32::WHITE } else { theme::TEXT };
             ui.painter().line_segment([c + Vec2::new(-h, h * 0.5), c + Vec2::new(0.0, -h * 0.5)], Stroke::new(1.2, col));
             ui.painter().line_segment([c + Vec2::new(0.0, -h * 0.5), c + Vec2::new(h, h * 0.5)], Stroke::new(1.2, col));
-            if resp.on_hover_text(if pages == 3 { "Zoom / CAPTURE / DRUM CAPTURE" } else { "Zoom / CAPTURE" }).clicked() {
+            if resp.on_hover_text(if pages == 3 { "Zoom / Matching, CAPTURE / DRUM CAPTURE" } else { "Zoom / Matching, CAPTURE" }).clicked() {
                 self.perf.wave_page = (page + 1) % pages;
             }
         }

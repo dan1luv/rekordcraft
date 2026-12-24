@@ -21,6 +21,7 @@ mod preferences;
 mod recordings;
 mod related;
 mod jobs;
+mod matching;
 mod menubar;
 mod midi_setting;
 mod perform;
@@ -224,8 +225,6 @@ pub struct Prefs {
     pub sub_browser: bool,
     /// The sub browser beside the list rather than under it.
     pub sub_vertical: bool,
-    /// 2 PLAYER: zooming one waveform zooms the other too (the chain button between them).
-    pub zoom_link: bool,
     /// Layout menu toggles: the deck, the playlist palette, the tree, the Related Tracks panel.
     #[serde(default = "yes")]
     pub show_deck: bool,
@@ -756,7 +755,6 @@ impl Default for Prefs {
             palette_open: false,
             sub_browser: false,
             sub_vertical: false,
-            zoom_link: false,
             show_deck: true,
             show_palette: true,
             related_lists: rekordcraft_core::related::default_lists(),

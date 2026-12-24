@@ -326,7 +326,12 @@ pub(crate) fn read_conn(c: &rusqlite::Connection, share: &Path) -> Result<(RbCol
         out
     }
     let playlists = children("root", &nodes, &mut entries, &mut notes);
-    Ok((RbCollection { tracks, playlists, my_tags }, notes))
+    let mut matching = Vec::new();
+    if has("djmdRecommendLike") {
+        let mut st = c.prepare("select ContentID1, ContentID2 from djmdRecommendLike where coalesce(rb_local_deleted, 0) = 0 and ContentID1 is not null and ContentID2 is not null")?;
+        matching = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+    }
+    Ok((RbCollection { tracks, playlists, my_tags, matching }, notes))
 }
 
 /// A `djmdPlaylist` row: id, parent, place, kind, name, picture.

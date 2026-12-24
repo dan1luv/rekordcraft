@@ -12,7 +12,8 @@
 //! their names, the Active Loop) and its beat grid; a playlist's or folder's name, parent and
 //! place among its siblings; a playlist's tracks and their order; a track's tags (title,
 //! artist, album, genre, label, remixer, composer, key, year, track and disc number); the My
-//! Tag categories' names, their tags (made, renamed, moved, deleted) and each track's My Tags.
+//! Tag categories' names, their tags (made, renamed, moved, deleted) and each track's My Tags;
+//! the pairs of tracks marked as a good match.
 //!
 //! **Tags** follow rbxport's `set_field`: text and numbers go into the track's row; artist,
 //! album, genre, label, remixer and composer point at a row of `djmdArtist`, `djmdAlbum`,
@@ -20,6 +21,11 @@
 //! at `""`); the key at the `djmdKey` row of that key, made in the same way. **My Tags**:
 //! categories and tags are rows of `djmdMyTag` (a tag's id a random number from 5 up, `Seq`
 //! from 1), a track's tags rows of `djmdSongMyTag` (`TrackNo` the tag's next number).
+//!
+//! **Good matches** (the Matching button) are rows of `djmdRecommendLike`: the two tracks'
+//! ids in either order, `LikeRate` left empty, and the time the pair was made in milliseconds
+//! since 1970, its upper and lower 32 bits in `DataCreatedH` and `DataCreatedL`. Read off
+//! rekordbox's code; no row it wrote itself was at hand to compare with.
 //!
 //! **Cues** live in `djmdCue` only (rbxport writes no analysis file for them). A cue whose slot,
 //! start and end are unchanged keeps its row (and its colour); others are added or deleted.
@@ -61,7 +67,7 @@
 use anyhow::{bail, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::library::Library;
@@ -124,6 +130,14 @@ pub struct Base {
     /// Each track's My Tags, sorted.
     #[serde(default)]
     pub track_tags: BTreeMap<String, Vec<String>>,
+    /// Pairs marked as a good match, ids in order; none in a base from before they were kept.
+    #[serde(default)]
+    pub matching: Option<BTreeSet<(String, String)>>,
+}
+
+/// A pair of ids in a fixed order.
+fn pair(a: &str, b: &str) -> (String, String) {
+    (a.min(b).to_owned(), a.max(b).to_owned())
 }
 
 /// A track's tags that are synced both ways.
@@ -285,6 +299,7 @@ impl Base {
         let mut b = Base {
             information_fields: true,
             tracks: rb.tracks.iter().map(|t| (t.id.clone(), TrackFields::of_rb(t))).collect(),
+            matching: Some(rb.matching.iter().map(|(a, b)| pair(a, b)).collect()),
             cues: rb.tracks.iter().map(|t| (t.id.clone(), cue_keys(&t.cues))).collect(),
             grids: rb.tracks.iter().filter(|t| !t.grid.is_empty()).map(|t| (t.id.clone(), t.grid.clone())).collect(),
             fields: rb.tracks.iter().map(|t| (t.id.clone(), TagFields::of_rb(t))).collect(),
@@ -348,11 +363,21 @@ pub struct Wanted {
 }
 
 impl Wanted {
+    /// Good matches to add to rekordbox and to take off there. A pair with a track that is not
+    /// here stays in rekordbox.
+    fn matching_changes(&self, base: &Base) -> (Pairs, Pairs) {
+        let (ours, agreed) = (self.state.matching.clone().unwrap_or_default(), base.matching.clone().unwrap_or_default());
+        let here = |id: &String| self.state.tracks.contains_key(id);
+        let off = agreed.difference(&ours).filter(|(a, b)| here(a) && here(b)).cloned().collect();
+        (ours.difference(&agreed).cloned().collect(), off)
+    }
+
     /// Whether anything differs from `base`: there is something to write.
     pub fn differs(&self, base: &Base) -> bool {
         !self.new.is_empty()
             || !self.grids.is_empty()
             || !self.artwork.is_empty()
+            || self.matching_changes(base) != Default::default()
             || self.state.tracks.iter().any(|(k, v)| base.tracks.get(k) != Some(v))
             || self.state.cues.iter().any(|(k, v)| base.cues.get(k).is_some_and(|b| b != v))
             || self.state.playlists != base.playlists
@@ -378,6 +403,7 @@ pub fn wanted(lib: &Library) -> Wanted {
             w.state.fields.insert(rb.clone(), TagFields::of_track(t));
         }
     }
+    w.state.matching = Some(lib.matching.iter().filter_map(|(a, b)| Some(pair(content.get(a)?, content.get(b)?))).collect());
     let pushable = |p: &&crate::library::Playlist| p.smart.is_none();
     fn walk(lib: &Library, parent: u32, rb_parent: Result<String, u32>, content: &HashMap<u32, String>, w: &mut Wanted, pushable: &dyn Fn(&&crate::library::Playlist) -> bool) {
         for (index, p) in lib.children(parent).into_iter().filter(|p| pushable(p)).enumerate() {
@@ -437,6 +463,8 @@ fn sorted_ok(v: &[Result<String, u32>]) -> Vec<String> {
     s.sort();
     s
 }
+
+type Pairs = Vec<(String, String)>;
 
 /// What a write did.
 #[derive(Debug, Default)]
@@ -1048,6 +1076,37 @@ pub(crate) fn apply(conn: &mut Connection, wanted: &Wanted, base: &Base, files: 
         state.track_tags.insert(content.clone(), want);
     }
 
+    // Good matches made or taken off here.
+    let (on, off) = wanted.matching_changes(base);
+    for (a, b) in &off {
+        rows += tx.execute(
+            "UPDATE djmdRecommendLike SET rb_local_deleted = 1, rb_local_usn = ?1, updated_at = ?2
+             WHERE rb_local_deleted = 0 AND (ContentID1 = ?3 AND ContentID2 = ?4 OR ContentID1 = ?4 AND ContentID2 = ?3)",
+            params![bump(&mut usn), now, a, b],
+        )?;
+    }
+    for (a, b) in &on {
+        let missing: bool = tx.query_row(
+            "SELECT (SELECT COUNT(*) FROM djmdContent WHERE ID IN (?1, ?2) AND rb_local_deleted = 0) = 2
+                 AND NOT EXISTS (SELECT 1 FROM djmdRecommendLike WHERE rb_local_deleted = 0 AND (ContentID1 = ?1 AND ContentID2 = ?2 OR ContentID1 = ?2 AND ContentID2 = ?1))",
+            params![a, b],
+            |r| r.get(0),
+        )?;
+        if missing {
+            let made = chrono::Utc::now().timestamp_millis();
+            rows += tx.execute(
+                "INSERT INTO djmdRecommendLike (ID, ContentID1, ContentID2, LikeRate, DataCreatedH, DataCreatedL, UUID,
+                     rb_data_status, rb_local_data_status, rb_local_deleted, rb_local_synced, usn, rb_local_usn, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, NULL, ?4, ?5, ?6, 0, 0, 0, 0, NULL, ?7, ?8, ?8)",
+                params![rng.uuid4(), a, b, made >> 32, made & 0xffff_ffff, rng.uuid4(), bump(&mut usn), now],
+            )?;
+        }
+    }
+    let mut matching = base.matching.clone().unwrap_or_default();
+    matching.retain(|p| !off.contains(p));
+    matching.extend(on);
+    state.matching = Some(matching);
+
     // Beat grids edited here: the analysis files first (copied aside, then rewritten), then the
     // row; a failure puts the files back.
     let mut grids = Vec::new();
@@ -1158,10 +1217,10 @@ impl Library {
         self.rekordbox_base = Some(w.base.clone());
     }
 
-    /// Whether what the two last agreed on predates cue and grid syncing: rekordbox's
+    /// Whether what the two last agreed on predates the syncing of cues, grids or good matches: rekordbox's
     /// library should be read again before anything is written.
     pub fn rekordbox_base_stale(&self) -> bool {
-        self.rekordbox_base.as_ref().is_some_and(|b| !b.tracks.is_empty() && (b.cues.is_empty() && b.grids.is_empty() || b.fields.is_empty() || !b.information_fields))
+        self.rekordbox_base.as_ref().is_some_and(|b| !b.tracks.is_empty() && (b.cues.is_empty() && b.grids.is_empty() || b.fields.is_empty() || !b.information_fields || b.matching.is_none()))
     }
 
     /// What rekordbox should get from this library, when anything differs from what the two
@@ -1222,6 +1281,7 @@ mod tests {
              create table djmdLabel (ID, Name, {sync}); create table djmdKey (ID, ScaleName, {sync}); create table djmdColor (ID, SortKey);
              create table djmdMyTag (ID, Seq, Name, Attribute, ParentID, {sync});
              create table djmdSongMyTag (ID, MyTagID, ContentID, TrackNo, {sync});
+             create table djmdRecommendLike (ID primary key, ContentID1, ContentID2, LikeRate, DataCreatedH, DataCreatedL, {sync});
              insert into djmdColor values ('1', 1), ('2', 2), ('3', 3);
              create table djmdCue (ID, ContentID, InMsec, InFrame, InMpegFrame, InMpegAbs, OutMsec, OutFrame, OutMpegFrame, OutMpegAbs,
                  Kind, Color, ColorTableIndex, ActiveLoop, Comment, BeatLoopSize, CueMicrosec, InPointSeekInfo, OutPointSeekInfo, ContentUUID, {sync});
@@ -1663,5 +1723,74 @@ mod tests {
         assert_eq!(lib.tag_name(acid), Some("Acid"));
         assert_eq!(lib.track(a).unwrap().year, 2024, "the year made here stays");
         assert_eq!(lib.rekordbox_changes().unwrap().state.fields["1"].year, 2024);
+    }
+
+    #[test]
+    fn good_matches_go_both_ways() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = fixture(dir.path());
+        let mut lib = Library::open(&dir.path().join("lib")).unwrap();
+        lib.sync_rekordbox(&read(&c, dir.path()));
+        let [a, b] = ["1", "2"].map(|t| lib.tracks.iter().find(|x| x.title == t).unwrap().id);
+        let live = |c: &Connection| c.query_row("select count(*) from djmdRecommendLike where rb_local_deleted = 0", [], |r| r.get::<_, i64>(0)).unwrap();
+        let write = |c: &mut Connection, lib: &mut Library| {
+            let w = lib.rekordbox_changes().expect("there is something to write");
+            let written = apply(c, &w, lib.rekordbox_base.as_ref().unwrap(), None).unwrap();
+            lib.rekordbox_written(&written);
+            assert!(lib.rekordbox_changes().is_none(), "nothing left to write");
+            written.rows
+        };
+        // Marked here: a row in rekordbox, its time in two halves.
+        let before = chrono::Utc::now().timestamp_millis();
+        assert!(lib.set_matched(b, a, true) && !lib.set_matched(a, b, true));
+        assert_eq!(write(&mut c, &mut lib), 1);
+        let (x, y, rate, high, low, usn): (String, String, Option<i64>, i64, i64, i64) = c
+            .query_row("select ContentID1, ContentID2, LikeRate, DataCreatedH, DataCreatedL, rb_local_usn from djmdRecommendLike", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
+            })
+            .unwrap();
+        assert_eq!((x.as_str(), y.as_str(), rate), ("1", "2", None));
+        assert!((before..before + 60_000).contains(&(high << 32 | low)));
+        assert_eq!(usn, c.query_row("select int_1 from agentRegistry", [], |r| r.get::<_, i64>(0)).unwrap());
+        lib.sync_rekordbox(&read(&c, dir.path()));
+        assert!(lib.matched(a, b));
+        // Taken off here.
+        lib.set_matched(a, b, false);
+        write(&mut c, &mut lib);
+        assert_eq!(live(&c), 0);
+        lib.sync_rekordbox(&read(&c, dir.path()));
+        assert!(!lib.matched(a, b));
+        // Marked in rekordbox (the other way round), then taken off there.
+        c.execute_batch("insert into djmdRecommendLike (ID, ContentID1, ContentID2, rb_local_deleted) values ('x', '2', '1', 0)").unwrap();
+        lib.sync_rekordbox(&read(&c, dir.path()));
+        assert!(lib.matched(a, b) && lib.rekordbox_changes().is_none());
+        c.execute_batch("update djmdRecommendLike set rb_local_deleted = 1").unwrap();
+        lib.sync_rekordbox(&read(&c, dir.path()));
+        assert!(!lib.matched(a, b) && lib.rekordbox_changes().is_none());
+        // Marked on both sides: one row.
+        c.execute_batch("update djmdRecommendLike set rb_local_deleted = 0 where ID = 'x'").unwrap();
+        lib.set_matched(a, b, true);
+        assert_eq!(write(&mut c, &mut lib), 0);
+        assert_eq!(live(&c), 1);
+        // A track removed here takes its pairs along, but not rekordbox's; it comes back with them.
+        lib.remove_tracks(&HashSet::from([a]));
+        assert!(!lib.matched(a, b));
+        assert!(wanted(&lib).matching_changes(lib.rekordbox_base.as_ref().unwrap()).1.is_empty());
+        lib.sync_rekordbox(&read(&c, dir.path()));
+        let a = lib.tracks.iter().find(|x| x.rekordbox_id.as_deref() == Some("1")).unwrap().id;
+        assert!(lib.matched(a, b));
+    }
+
+    #[test]
+    fn a_base_from_before_good_matches_is_read_again_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = fixture(dir.path());
+        let mut lib = Library::open(&dir.path().join("lib")).unwrap();
+        lib.sync_rekordbox(&read(&c, dir.path()));
+        assert!(!lib.rekordbox_base_stale());
+        let mut old = serde_json::to_value(lib.rekordbox_base.as_ref().unwrap()).unwrap();
+        old.as_object_mut().unwrap().remove("matching");
+        lib.rekordbox_base = Some(serde_json::from_value(old).unwrap());
+        assert!(lib.rekordbox_base_stale());
     }
 }

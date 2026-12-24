@@ -203,6 +203,7 @@ impl App {
                 history: &self.lib.history,
                 today: chrono::Local::now().date_naive(),
                 semitones,
+                matching: self.lib.matches_of(base.id),
             };
             return list.criteria.find(base, tracks, &around);
         }
