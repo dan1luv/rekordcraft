@@ -207,7 +207,7 @@ impl Bindings {
 
     pub fn assign(&mut self, id: u16, key: Key, m: egui::Modifiers) -> Result<(), &'static str> {
         if m.alt || m.shift || matches!(key, Key::Tab | Key::Enter | Key::Delete | Key::Backspace | Key::Escape) {
-            return Err("Выберите другую клавишу. Shift зарезервирован для второй деки.");
+            return Err("Choose another key. Shift is reserved for the second deck.");
         }
         let combo = Combo { key, command: m.command, ctrl: m.ctrl && !m.command, shift: false };
         if (combo.command && matches!(key, Key::F | Key::A | Key::Q | Key::W | Key::V | Key::X))
@@ -216,7 +216,7 @@ impl Bindings {
             || DECK1_KEYS.iter().any(|(_, _, c, _)| Combo { shift: false, ..*c } == combo)
             || DECK_KEYS.iter().any(|(other, _, c, _)| *other != id && self.get(*other, *c) == combo)
         {
-            return Err("Комбинация уже занята.");
+            return Err("This key combination is already assigned.");
         }
         self.0.insert(id, (key.name().to_owned(), combo.command, combo.ctrl));
         Ok(())

@@ -19,13 +19,13 @@ pub(super) fn hot_cue_auto_load(ui: &mut egui::Ui, s: &mut DeviceSettings) {
 pub(super) fn tree(ui: &mut egui::Ui, s: &mut DeviceSettings) {
     ui.spacing_mut().item_spacing.y = 0.0;
     ui.add_space(20.0);
-    section(ui, "player", "Проигрыватель", 44.0, |ui| {
+    section(ui, "player", "Player", 44.0, |ui| {
         group(ui, s, "Player", "DJ SETTING");
         group(ui, s, "Player", "DISPLAY(LCD)");
         group(ui, s, "Player", "DISPLAY(INDICATOR)");
     });
     ui.add_space(2.0);
-    section(ui, "mixer", "микшера", 44.0, |ui| {
+    section(ui, "mixer", "Mixer", 44.0, |ui| {
         group(ui, s, "Mixer", "DJ SETTING");
         group(ui, s, "Mixer", "BRIGHTNESS");
     });

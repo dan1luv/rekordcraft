@@ -34,7 +34,7 @@ impl App {
             let text = if src == 1 {
                 format!("Request Catalog  ({}/200 Tracks added)", self.prefs.request_catalog.len())
             } else {
-                "Список тэгов".to_owned()
+                "Tag List".to_owned()
             };
             p.with_clip_rect(title).text(egui::pos2(bar.left() + 26.0, bar.center().y), egui::Align2::LEFT_CENTER, text, egui::FontId::proportional(14.0), egui::Color32::from_gray(0xa8));
             if src == 1 && title.width() > 385.0 {

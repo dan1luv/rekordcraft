@@ -77,7 +77,7 @@ impl App {
     fn table(&self, tracks: &[&Track]) -> String {
         let cols: Vec<Col> = std::iter::once(Col::Index).chain(self.prefs.columns.iter().copied().filter(|c| !matches!(c, Col::Index | Col::Preview))).collect();
         let row = |cells: Vec<String>| cells.iter().map(|c| c.replace(['\t', '\r', '\n'], " ")).collect::<Vec<_>>().join("\t") + "\n";
-        let mut out = row(cols.iter().map(|c| header(*c).to_owned()).collect());
+        let mut out = row(cols.iter().map(|c| c.menu_name().to_owned()).collect());
         for (i, t) in tracks.iter().enumerate() {
             out += &row(cols
                 .iter()
@@ -85,9 +85,6 @@ impl App {
                     Col::Index => (i + 1).to_string(),
                     Col::Rating => format!("{:<5}", "*".repeat(usize::from(t.rating.min(5)))),
                     Col::Bpm if t.bpm <= 0.0 => String::new(),
-                    Col::DateAdded => t.date_added.clone(),
-                    // The k is a Latin one there too.
-                    Col::Bitrate if t.bitrate > 0 => format!("{} kбит/с", t.bitrate),
                     c => c.text(t, self),
                 })
                 .collect());
@@ -118,17 +115,6 @@ impl App {
             p.track_ids = ids;
         }
         self.save();
-    }
-}
-
-/// A column's name in the text file: in full, where the list shortens it.
-fn header(c: Col) -> &'static str {
-    match c {
-        Col::Artwork => "Обложка",
-        Col::Color => "Цвет",
-        Col::Comment => "Комментарии",
-        Col::MyTag => "Свой тег",
-        c => c.menu_name(),
     }
 }
 
@@ -242,9 +228,9 @@ mod tests {
         let units: Vec<u16> = bytes[2..].as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
         let text = String::from_utf16(&units).unwrap();
         let lines: Vec<&str> = text.split('\n').collect();
-        assert_eq!(lines[0], "#\tОбложка\tНазвание дорожки\tКомментарии\tBPM\tРейтинг\tРазмер\tДата добавления\tБитрейт");
+        assert_eq!(lines[0], "#\tArtwork\tTrack Title\tComments\tBPM\tRating\tTime\tDate Added\tBitrate");
         assert_eq!(lines[1], "1\t\tДва\t\t\t     \t00:00\t\t");
-        assert_eq!(lines[2], "2\t\tOne tab\t\t126,00\t***  \t05:31\t2026-09-04\t320 kбит/с");
+        assert_eq!(lines[2], "2\t\tOne tab\t\t126.00\t***  \t05:31\t2026-09-04\t320 kbps");
         assert_eq!(lines[3..], [""]);
 
         let m3u8 = String::from_utf8(app.playlist_file(pid, Format::M3u8)).unwrap();

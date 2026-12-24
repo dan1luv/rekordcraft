@@ -148,7 +148,7 @@ impl App {
                 (Some(Side::MyTag), PanelIcon::Tag, "My Tag"),
                 (Some(Side::Related), PanelIcon::Related, "Related Tracks"),
                 (Some(Side::Sampler), PanelIcon::Mood, "Track Suggestion"),
-                (Some(Side::Info), PanelIcon::Info, "Открыть окно с информацией."),
+                (Some(Side::Info), PanelIcon::Info, "Display information window."),
                 (None, PanelIcon::Sub, "Sub browser"),
             ] {
                 let active = match side {
@@ -285,9 +285,9 @@ impl App {
             ui.set_height(27.0);
             ui.add_space(10.0);
             view_icon(ui, ViewIcon::List, false);
-            egui::ComboBox::from_id_salt("related_source").selected_text(if options.current_list { "Текущий список" } else { "Сборник" }).show_ui(ui, |ui| {
-                ui.selectable_value(&mut options.current_list, false, "Сборник");
-                ui.selectable_value(&mut options.current_list, true, "Текущий список");
+            egui::ComboBox::from_id_salt("related_source").selected_text(if options.current_list { "Current list" } else { "Collection" }).show_ui(ui, |ui| {
+                ui.selectable_value(&mut options.current_list, false, "Collection");
+                ui.selectable_value(&mut options.current_list, true, "Current list");
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_space((ui.available_width() - 115.0).clamp(0.0, 115.0));
@@ -342,7 +342,7 @@ impl App {
                 let top = rect.top() + 11.0;
                 let bottom = rect.top() + 29.0;
                 let font = egui::FontId::proportional(12.5);
-                let bpm = format_bpm(t.bpm).replace('.', ",");
+                let bpm = format_bpm(t.bpm);
                 let tempo = p.text(egui::pos2(rect.right() - 57.0, bottom), egui::Align2::RIGHT_CENTER, bpm, font.clone(), theme::TEXT);
                 p.text(egui::pos2(tempo.right() + 10.0, bottom), egui::Align2::LEFT_CENTER, self.key_display(&t.key), font.clone(), theme::TEXT);
                 let artist = rect.with_max_x(tempo.left() - 8.0);
@@ -536,7 +536,7 @@ fn related_rows_keep_artwork_and_two_lines_when_resized() {
         let (first, title_clip) = text("First");
         assert_eq!(text("Second").0.y - first.y, 40.0);
         let (artist, artist_clip) = text("Artist");
-        let (bpm, _) = text("122,70");
+        let (bpm, _) = text("122.70");
         assert!(first.x >= 40.0 && first.x == artist.x && first.y < artist.y);
         assert_eq!(artist.y, bpm.y);
         assert!(artist_clip.right() <= bpm.x && title_clip.right() > bpm.x && text("8A").0.x > bpm.x);

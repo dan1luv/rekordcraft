@@ -118,10 +118,10 @@ impl Category {
 
     pub fn name(self) -> &'static str {
         match self {
-            Category::DateAdded => "Дата добавления",
-            Category::Genre => "Жанр",
-            Category::Artist => "Исполнитель",
-            Category::Album => "Альбом",
+            Category::DateAdded => "Date Added",
+            Category::Genre => "Genre",
+            Category::Artist => "Artist",
+            Category::Album => "Album",
         }
     }
 
@@ -2670,29 +2670,47 @@ fn footer_totals(rows: &[&Track], selection: &BTreeSet<u32>) -> String {
         .filter(|t| !selected || selection.contains(&t.id))
         .fold((0, 0.0f32, 0u64), |(n, s, b), t| (n + 1, s + t.duration_s, b + t.file_size));
     let s = secs.round() as u64;
-    let prefix = if selected { "Выбрано " } else { "" };
-    let unit = match (count % 100, count % 10) {
-        (11..=14, _) => "дорожек",
-        (_, 1) => "дорожка",
-        (_, 2..=4) => "дорожки",
-        _ => "дорожек",
-    };
-    let size = format!("{:.1}", bytes as f64 / 1_048_576.0).replace('.', ",");
-    format!("{prefix}{count} {unit}, {} ч {} мин, {size} МБ", s / 3600, (s % 3600) / 60)
+    let unit = if count == 1 { "track" } else { "tracks" };
+    let suffix = if selected { " selected" } else { "" };
+    format!("{count} {unit}{suffix}, {} h {} min, {:.1} MB", s / 3600, (s % 3600) / 60, bytes as f64 / 1_048_576.0)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// The interface is in English: no Cyrillic in the code before a file's tests, comments aside.
+    #[test]
+    fn interface_text_is_english() {
+        fn check(dir: &std::path::Path, found: &mut Vec<String>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    check(&path, found);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    let text = std::fs::read_to_string(&path).unwrap();
+                    let code = text.lines().enumerate().take_while(|(_, l)| l.trim() != "#[test]");
+                    for (n, line) in code.filter(|(_, l)| !l.trim_start().starts_with("//")) {
+                        if line.chars().any(|c| ('\u{400}'..='\u{4ff}').contains(&c)) {
+                            found.push(format!("{}:{}: {}", path.display(), n + 1, line.trim()));
+                        }
+                    }
+                }
+            }
+        }
+        let mut found = Vec::new();
+        check(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut found);
+        assert!(found.is_empty(), "{}", found.join("\n"));
+    }
+
     #[test]
     fn footer_totals_for_visible_selection() {
         let a = Track { id: 1, duration_s: 3660.0, file_size: 1_048_576, ..Default::default() };
         let b = Track { id: 2, duration_s: 120.0, file_size: 2 * 1_048_576, ..Default::default() };
         let rows = [&a, &b];
-        assert_eq!(footer_totals(&rows, &BTreeSet::from([1, 3])), "Выбрано 1 дорожка, 1 ч 1 мин, 1,0 МБ");
-        assert_eq!(footer_totals(&rows, &BTreeSet::from([3])), "2 дорожки, 1 ч 3 мин, 3,0 МБ");
-        assert_eq!(footer_totals(&rows, &BTreeSet::new()), "2 дорожки, 1 ч 3 мин, 3,0 МБ");
+        assert_eq!(footer_totals(&rows, &BTreeSet::from([1, 3])), "1 track selected, 1 h 1 min, 1.0 MB");
+        assert_eq!(footer_totals(&rows, &BTreeSet::from([3])), "2 tracks, 1 h 3 min, 3.0 MB");
+        assert_eq!(footer_totals(&rows, &BTreeSet::new()), "2 tracks, 1 h 3 min, 3.0 MB");
     }
 
     #[test]

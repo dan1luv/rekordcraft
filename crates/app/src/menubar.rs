@@ -130,7 +130,7 @@ impl MenuBar {
         ])
         .ok()?;
 
-        let file = Submenu::new("Файл", true);
+        let file = Submenu::new("File", true);
         let import = Submenu::with_items(
             "Import",
             true,
@@ -172,9 +172,9 @@ impl MenuBar {
         ])
         .ok()?;
 
-        let view = Submenu::new("Просмотр", true);
+        let view = Submenu::new("View", true);
         #[cfg(target_os = "macos")]
-        view.append(&PredefinedMenuItem::fullscreen(Some("Полный экран"))).ok()?;
+        view.append(&PredefinedMenuItem::fullscreen(Some("Full Screen"))).ok()?;
         #[cfg(not(target_os = "macos"))]
         view.append(&item("Full Screen", Cmd::FullScreen, Some(Accelerator::new(None, Code::F11)))).ok()?;
         view.append(&PredefinedMenuItem::separator()).ok()?;
@@ -198,10 +198,10 @@ impl MenuBar {
             items.push((c.id().0.clone(), cmd));
             c
         };
-        let my_tag = check(&mut items, "Окно конфигурации своего тега.", Cmd::Side(Side::MyTag));
-        let related = check(&mut items, "\"Соответствующие дорожки\" на подпанели", Cmd::Side(Side::Related));
+        let my_tag = check(&mut items, "My Tag Configuration Window", Cmd::Side(Side::MyTag));
+        let related = check(&mut items, "\"Related tracks\" on Subpanel", Cmd::Side(Side::Related));
         let suggestion = check(&mut items, "\"Track Suggestion\" on Subpanel", Cmd::Side(Side::Sampler));
-        let information = check(&mut items, "Окно с информацией.", Cmd::Side(Side::Info));
+        let information = check(&mut items, "Information Window", Cmd::Side(Side::Info));
         let sub_vertical = check(&mut items, "Vertical sub-browser", Cmd::SubBrowser(true));
         let sub_horizontal = check(&mut items, "Horizontal sub-browser", Cmd::SubBrowser(false));
         let automix = check(&mut items, "Automix", Cmd::Side(Side::Automix));
@@ -216,7 +216,7 @@ impl MenuBar {
             }
             i
         };
-        let track = Submenu::new("Дорожка", true);
+        let track = Submenu::new("Track", true);
         let lock = Submenu::with_items("Analysis Lock", true, &[&item("Enable", Cmd::LockAnalysis(true), None), &item("Disable", Cmd::LockAnalysis(false), None)]).ok()?;
         let add_to = Submenu::new("Add to Playlist", true);
         let export_to = Submenu::new("Export Track", true);
@@ -247,7 +247,7 @@ impl MenuBar {
             ])
             .ok()?;
 
-        let playlist = Submenu::new("Список воспроизведения", true);
+        let playlist = Submenu::new("Playlist", true);
         let export_pl = item("Export Playlist", Cmd::ExportPlaylist, None);
         let export_txt = item("Export a playlist to a file (*.txt)", Cmd::ExportPlaylistFile(Format::Txt), None);
         let export_m3u8 = item("Export a playlist to a file for music apps (*.m3u8)", Cmd::ExportPlaylistFile(Format::M3u8), None);
@@ -271,7 +271,7 @@ impl MenuBar {
             ])
             .ok()?;
 
-        let help = Submenu::new("Помощь", true);
+        let help = Submenu::new("Help", true);
         help.append_items(&[
             &item("Keyboard Shortcuts", Cmd::Keyboard, None),
             &item("rekordcraft on GitHub", Cmd::Website, None),
