@@ -212,6 +212,23 @@ ACTIVE CENSOR: левый столбец REV ROLL, TRANS 1/4, ECHO, V.BRAKE 3/4 
 - Решено у нас без подтверждения: петля начинается со следующей доли; половинный или двойной темп, если он ближе; Lock сначала выключен; после захвата рамка гаснет; одновременно активен захват только одной деки.
 - Не выяснено: предел ручек GAIN (у нас +9 дБ); что именно делает DRUM RELEASE FX с петлёй SINGLE после отпускания.
 
+**MERGE FX (rekordbox 7).** По руководству (стр. 185–187), `MFXUnitPanel` и логике программы. С работающим MERGE FX в rekordbox не сверено.
+- Пресеты, в порядке BUILD FX / BUILD SAMPLE / RELEASE FX / DROP SAMPLE:
+  - SNARE RISER: FILTER ECHO, REPEAT SNARE9, IMPACT SNARE, –;
+  - ROLL RISER: ROLL, MOBIUS UP SAW, BOOM DOWN LIFTER1, –;
+  - JET RISER: JET ECHO, NOISE, VINYL BRAKE ECHO, NEEDLE SCRATCH NOISE;
+  - SPACE RISER: SPACE UP, MOBIUS LFO UP SAW, UP ECHO OUT, –;
+  - FILTER DROP: FILTER ECHO, NOISE, ECHO OUT, –;
+  - SPACE DROP: SPACE DOWN, –, VINYL BRAKE ECHO, –;
+  - ZIP DROP: ZIP DOWN, MOBIUS DOWN SAW, IMPACT KICK, –;
+  - ECHO DROP: BRAKE DOWN ECHO, –, VINYL BRAKE ECHO, REWIND.
+- MERGE FX1–4 сначала: SNARE RISER, SPACE RISER, SPACE DROP, ECHO DROP.
+- DROP SAMPLE звучит после отпускания через 2 доли у эхо и реверберации, через 1000 мс у VINYL BRAKE ECHO, у остальных через 720–3600 мс (таблица в `merge.rs`).
+- Ручка: в центре 0, в каждую сторону 0–100 %. REPEAT бьёт 1, 2, 4 или 8 раз на долю: до 25, 50, 75 % и выше. При отпускании ручка возвращается в центр.
+- RELEASE FX идёт и на деку, и на звук BUILD. Когда звук затих, дека останавливается (если так настроено) или возвращается её обычный звук. Hot cue во время отпускания отменяет DROP SAMPLE и остановку.
+- Панель: полоса 30 единиц, MFX1 с левого края, MFX2 с середины. Кнопки дек 18×18 на x = 64 и 84, кнопка MERGE FX 86×18 на x = 120, ручка 24×24 на x = 224.
+- Решено у нас без подтверждения: звучание самих эффектов и всех сэмплов своё; остановка деки сначала выключена; из слота сэмплера берётся не больше минуты.
+
 **Automix (rekordbox 7).** По руководству (стр. 166) и логике программы. С работающим Automix в rekordbox не сверено.
 - Играют только деки 1 и 2, они назначены на стороны A и B. Назначения и SYNC потом возвращаются. Кривая кроссфейдера на это время линейная.
 - Сведение начинается с последней фразы, без фраз — за 30 с до конца. Следующий трек стартует с первой фразы, без фраз — с точки CUE.

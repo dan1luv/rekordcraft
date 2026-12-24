@@ -314,6 +314,9 @@ pub struct Prefs {
     /// GROOVE CIRCUIT's slots, presets and choices.
     #[serde(default)]
     pub perf_groove: perform::GroovePrefs,
+    /// MERGE FX: what MERGE FX1–4 are made of, and the panel's choices.
+    #[serde(default)]
+    pub perf_merge: perform::MergePrefs,
     /// The Automix playlist and its settings.
     #[serde(default)]
     pub automix: perform::AutomixPrefs,
@@ -780,6 +783,7 @@ impl Default for Prefs {
             export_show_rec: false,
             perf_show_sampler: false,
             perf_show_mpl: false,
+            perf_merge: Default::default(),
             automix: Default::default(),
             perf_hide_groove: false,
             perf_groove: Default::default(),
@@ -2570,6 +2574,7 @@ impl eframe::App for App {
         self.related_window(&ctx);
         self.midi_window(&ctx);
         self.automix_windows(&ctx);
+        self.merge_window(&ctx);
         if !self.prefs_open {
             let before = self.prefs.settings.stems.clone();
             self.stems_window(&ctx);

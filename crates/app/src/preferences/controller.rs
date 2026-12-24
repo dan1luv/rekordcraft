@@ -35,6 +35,10 @@ pub struct ControllerSettings {
     pub crossfader_curve: u8,
     /// Output Level of the decks in dB.
     pub output_level: i8,
+    /// Enable MERGE FX.
+    pub merge_fx: bool,
+    /// Stop playing the operating deck after MERGE FX finishes.
+    pub merge_stop: bool,
 }
 
 impl Default for ControllerSettings {
@@ -51,6 +55,8 @@ impl Default for ControllerSettings {
             fader_curve: 1,
             crossfader_curve: 0,
             output_level: 0,
+            merge_fx: false,
+            merge_stop: false,
         }
     }
 }
@@ -58,7 +64,7 @@ impl Default for ControllerSettings {
 impl ControllerSettings {
     pub(super) fn reset_deck(&mut self) {
         let d = Self::default();
-        *self = ControllerSettings { auto_gain: self.auto_gain, fader_curve: self.fader_curve, crossfader_curve: self.crossfader_curve, output_level: self.output_level, ..d };
+        *self = ControllerSettings { auto_gain: self.auto_gain, fader_curve: self.fader_curve, crossfader_curve: self.crossfader_curve, output_level: self.output_level, merge_fx: self.merge_fx, merge_stop: self.merge_stop, ..d };
     }
 
     pub(super) fn reset_mixer(&mut self) {
@@ -200,6 +206,15 @@ impl App {
         });
     }
 
+    pub(super) fn page_controller_effect(&mut self, ui: &mut egui::Ui) {
+        let c = &mut self.prefs.settings.controller;
+        card(ui, "MERGE FX", |ui| {
+            check(ui, &mut c.merge_fx, "Enable MERGE FX");
+            note(ui, "Shows the MFX panel under the effects of PERFORMANCE mode.");
+            check(ui, &mut c.merge_stop, "Stop playing the operating deck after MERGE FX finishes");
+        });
+    }
+
     /// Per frame, whatever the mode: these settings in the engine for the PERFORMANCE decks, its
     /// own values for EXPORT's players.
     pub(crate) fn sync_controller_prefs(&mut self) {
@@ -210,6 +225,13 @@ impl App {
         let neutral = ControllerSettings::default();
         let c = if self.performance() { &self.prefs.settings.controller } else { &neutral };
         let m = &e().master;
+        let mfx = &e().merge;
+        if c.merge_fx && !mfx.on.get_bool() {
+            // Its samples are drawn the first time.
+            std::thread::spawn(rekordcraft_engine::merge::kit);
+        }
+        set(&mfx.on, f64::from(u8::from(c.merge_fx)));
+        set(&mfx.stop_deck, f64::from(u8::from(c.merge_stop)));
         set(&m.bpm_sync, f64::from(u8::from(c.bpm_sync)));
         set(&m.sync_multiples, f64::from(u8::from(c.sync_multiples)));
         set(&m.fader_curve, FADER_CURVES.get(usize::from(c.fader_curve)).map_or(1.0, |f| f.1));

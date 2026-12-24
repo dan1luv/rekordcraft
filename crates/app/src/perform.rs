@@ -9,12 +9,14 @@ mod automix;
 mod capture;
 mod ctl_pads;
 mod groove;
+mod mergefx;
 mod mpl;
 mod padfx;
 mod sampler;
 mod stems;
 
 pub use automix::AutomixPrefs;
+pub use mergefx::MergePrefs;
 pub(crate) use automix::rings;
 pub use capture::SamplerSettings;
 pub use groove::{capture_dir, GroovePrefs};
@@ -201,6 +203,7 @@ pub struct Perf {
     groove: groove::Groove,
     capture: capture::Capture,
     automix: automix::Automix,
+    merge: mergefx::MergeFx,
     /// What the waveforms' tool column shows: 0 the zoom, 1 CAPTURE, 2 DRUM CAPTURE.
     wave_page: u8,
     /// The CROSSFADER Curve the engine was last given.
@@ -222,7 +225,7 @@ impl Default for Perf {
             .unwrap_or_else(|_| DEFAULT_KEYS.to_string());
         #[cfg(test)]
         let text = DEFAULT_KEYS.to_string();
-        Perf { decks: (1..=4).map(PerfDeck::new).collect(), focus: 1, keys: parse_keys(&text), held: Vec::new(), recorder: None, mpl: mpl::Mpl::default(), sampler: sampler::Sampler::default(), groove: groove::Groove::default(), capture: Default::default(), automix: Default::default(), wave_page: 0, crossfader_curve: 0, hidden_tick: None, ctl_seen: false }
+        Perf { decks: (1..=4).map(PerfDeck::new).collect(), focus: 1, keys: parse_keys(&text), held: Vec::new(), recorder: None, mpl: mpl::Mpl::default(), sampler: sampler::Sampler::default(), groove: groove::Groove::default(), capture: Default::default(), automix: Default::default(), merge: Default::default(), wave_page: 0, crossfader_curve: 0, hidden_tick: None, ctl_seen: false }
     }
 }
 
@@ -758,6 +761,7 @@ impl App {
         release_fx_tick(ui.ctx(), false);
         self.perf_decks_tick(f64::from(ui.input(|i| i.stable_dt).min(0.1)));
         self.groove_tick(ui.ctx());
+        self.merge_tick(ui.ctx());
         // Instant doubles that are loaded take their source's place, now, so they play in step.
         for i in 0..4 {
             let Some(src) = self.perf.decks[i].clone_from else { continue };
@@ -1007,7 +1011,7 @@ impl App {
         let (fx_h, cfx_h, wave_h, bottom_h, mixer_w, deck_w, deck_h) = (sz.fx_h, sz.cfx_h, sz.wave_h, sz.bottom_h, sz.mixer_w, sz.deck_w, sz.deck_h);
         let rows = if four { 2.0 } else { 1.0 };
         let sampler_h = sz.sampler_h;
-        let total = fx_h + cfx_h + wave_h + deck_h * rows + bottom_h + sampler_h;
+        let total = fx_h + cfx_h + sz.mfx_h + wave_h + deck_h * rows + bottom_h + sampler_h;
         let (rect, _) = ui.allocate_exact_size(Vec2::new(w, total), Sense::hover());
         ui.painter().rect_filled(rect, 0.0, Color32::BLACK);
 
@@ -1028,8 +1032,13 @@ impl App {
             ui.push_id("perf-stem-fx", |ui| self.stem_fx_panel(ui, r, u, fx_h > 0.0));
         }
 
+        let mfx = Rect::from_min_size(Pos2::new(rect.left(), cfx.bottom()), Vec2::new(w, sz.mfx_h));
+        if sz.mfx_h > 0.0 {
+            ui.push_id("perf-mfx", |ui| self.merge_panel(ui, mfx, u));
+        }
+
         // Enlarged waveforms, one lane per deck, with the zoom tools on the left.
-        let waves = Rect::from_min_size(Pos2::new(rect.left(), cfx.bottom()), Vec2::new(w, wave_h));
+        let waves = Rect::from_min_size(Pos2::new(rect.left(), mfx.bottom()), Vec2::new(w, wave_h));
         if self.prefs.perf_show_mpl && wave_h > 0.0 {
             ui.push_id("perf-mpl", |ui| self.mpl_panel(ui, waves, u, order));
         } else if wave_h > 0.0 {
@@ -1097,7 +1106,7 @@ impl App {
     pub fn perf_height(&self, w: f32) -> f32 {
         let s = self.perf_sizes(w);
         let rows = if self.perf_four() { 2.0 } else { 1.0 };
-        s.fx_h + s.cfx_h + s.wave_h + s.deck_h * rows + s.bottom_h + s.sampler_h
+        s.fx_h + s.cfx_h + s.mfx_h + s.wave_h + s.deck_h * rows + s.bottom_h + s.sampler_h
     }
 
     /// The Performance panel's parts for a window width; hidden panels take no room, and the
@@ -1111,6 +1120,7 @@ impl App {
             return PerfSizes {
                 fx_h: 0.0,
                 cfx_h: 0.0,
+                mfx_h: 0.0,
                 wave_h: 0.0,
                 bottom_h: 0.0,
                 sampler_h: 0.0,
@@ -1124,6 +1134,7 @@ impl App {
         }
         let stem_h = if self.prefs.settings.stems.enabled { stems::ROW * u } else { 0.0 };
         let groove_h = if self.groove_on() && !self.prefs.perf_hide_groove { groove::HEIGHT * u } else { 0.0 };
+        let mfx_h = if self.prefs.settings.controller.merge_fx && !self.prefs.perf_hide_fx { mergefx::HEIGHT * u } else { 0.0 };
         if self.perf_vertical() {
             // rekordbox 7's Vertical layouts, measured at 1383 units across: no waveform band;
             // between the decks a column 193.5 units wide, the waveforms at its top and the
@@ -1132,6 +1143,7 @@ impl App {
             return PerfSizes {
                 fx_h: if self.prefs.perf_hide_fx { 0.0 } else { 40.0 * u },
                 cfx_h: 18.0 * u,
+                mfx_h,
                 wave_h: if self.prefs.perf_show_mpl { 188.0 * u } else { 0.0 },
                 bottom_h: 30.0 * u,
                 sampler_h: if self.prefs.perf_show_sampler { sampler::HEIGHT * u } else { 0.0 },
@@ -1152,6 +1164,7 @@ impl App {
         PerfSizes {
             fx_h: if self.prefs.perf_hide_fx { 0.0 } else { 40.0 * u },
             cfx_h: 18.0 * u,
+            mfx_h,
             // The MIX POINT LINK panel takes the waveforms' place and is taller.
             // rekordbox's lanes: 55 units each for two decks, 38 for four.
             wave_h: if self.prefs.perf_show_mpl { 188.0 } else if four { 152.0 } else { 110.0 } * u,
@@ -3534,6 +3547,8 @@ impl App {
 struct PerfSizes {
     fx_h: f32,
     cfx_h: f32,
+    /// MERGE FX's row; 0 when it is off or the FX panel is hidden.
+    mfx_h: f32,
     wave_h: f32,
     bottom_h: f32,
     sampler_h: f32,
