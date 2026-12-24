@@ -138,6 +138,23 @@ impl Category {
 }
 
 impl Prefs {
+    /// ACTIVE CENSOR's sections of an older version to the ones with a beat.
+    fn move_censors(&mut self) {
+        use perform::censor::Section;
+        for (id, old) in std::mem::take(&mut self.perf_censors) {
+            let new = &mut self.perf_censor.entry(id).or_default().sections;
+            if new.is_empty() {
+                for (a, b) in old {
+                    // Those of the older version could overlap.
+                    if b > a && new.last().is_none_or(|s: &Section| a >= s.end) {
+                        new.push(Section::new(a, b));
+                    }
+                }
+            }
+        }
+        self.perf_censor.retain(|_, c| !c.sections.is_empty());
+    }
+
     fn sync_phrase_display(&mut self, xml: &str) {
         // Only import a switch when rekordbox changed it since the last read.
         for (i, (name, local)) in [("showPhrase", &mut self.settings.phrase_enlarged), ("showPhraseFull", &mut self.settings.phrase_overview)].into_iter().enumerate() {
@@ -385,9 +402,12 @@ pub struct Prefs {
     /// The saved sequences, eight at most: their bars and (slot, beat) hits.
     #[serde(default)]
     pub perf_sampler_seqs: Vec<SavedSeq>,
-    /// ACTIVE CENSOR's sections per track: (in, out) in seconds.
+    /// ACTIVE CENSOR per track.
     #[serde(default)]
-    pub perf_censors: std::collections::HashMap<u32, Vec<(f64, f64)>>,
+    pub perf_censor: HashMap<u32, perform::censor::TrackCensor>,
+    /// Its sections before they had a beat: (in, out) in seconds. Moved over at the start.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub perf_censors: HashMap<u32, Vec<(f64, f64)>>,
     /// The Preferences window's settings (rekordbox's categories).
     #[serde(default)]
     pub settings: Settings,
@@ -816,6 +836,7 @@ impl Default for Prefs {
             perf_sampler_bars: 1,
             perf_sampler_pattern: 0,
             perf_sampler_seqs: Vec::new(),
+            perf_censor: Default::default(),
             perf_censors: Default::default(),
             settings: Settings::default(),
             controllers: Default::default(),
@@ -1209,6 +1230,7 @@ impl App {
             // "Delete all tracks from Tag List when exiting": done at the next start.
             prefs.tag_list.clear();
         }
+        prefs.move_censors();
         prefs.settings.apply(&cc.egui_ctx);
         let cli_paths: Vec<PathBuf> = std::env::args().skip(1).map(PathBuf::from).filter(|p| p.exists()).collect();
         let mut app = Self::from_state(cc, lib, prefs, root, status);

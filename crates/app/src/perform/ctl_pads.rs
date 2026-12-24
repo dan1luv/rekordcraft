@@ -209,7 +209,8 @@ impl App {
             PadMode::SeqCall => e().seq.play.get_bool() && usize::from(self.prefs.perf_sampler_pattern) == k,
             PadMode::Censor => match k {
                 0..4 => d.censor.fx == k,
-                4 => d.censor.pending.is_some(),
+                4 => d.censor.pending.is_some() || d.censor.adjusting_in(),
+                5 => d.censor.adjusting_out(),
                 7 => d.censor.on,
                 _ => d.ctl_held[k].is_some(),
             },

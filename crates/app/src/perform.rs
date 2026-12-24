@@ -7,6 +7,7 @@
 
 mod automix;
 mod capture;
+pub mod censor;
 mod ctl_pads;
 mod groove;
 mod mergefx;
@@ -109,7 +110,7 @@ pub struct PerfDeck {
     padfx_bank: u8,
     padfx: padfx::PadFx,
     slicer: Slicer,
-    censor: Censor,
+    censor: censor::Censor,
     pad_mode: PadMode,
     /// The SLICER pads a controller holds, a bit each.
     ctl_slices: u8,
@@ -158,7 +159,7 @@ pub(crate) struct GridState {
 
 impl PerfDeck {
     fn new(n: u8) -> Self {
-        PerfDeck { player: Player::deck(n), track: None, cue_point: 0.0, visible_s: 8.0, scrub: None, jog_vel: 0.0, coast: None, clone_from: None, played_s: 0.0, recorded: false, autoplay: false, was_playing: false, list: Vec::new(), gain_set: None, gain_asked: None, gain_unsaved: false, pad_scroll: 0.0, pad_mode: PadMode::HotCue, ctl_slices: 0, ctl_held: Default::default(), padfx_bank: 1, padfx: Default::default(), slicer: Slicer::default(), censor: Censor::default(), key_cue: None, key_scroll: 0.0, key_edit: false, pad_page: [4, 1, 1], mem_top: 0, mem_edit: None, bpm_edit: None, bpm_notice: None, key_sync: false, manual_loop: false, grid_tab: false, grid: GridState::default(), stems: None, sounding: None }
+        PerfDeck { player: Player::deck(n), track: None, cue_point: 0.0, visible_s: 8.0, scrub: None, jog_vel: 0.0, coast: None, clone_from: None, played_s: 0.0, recorded: false, autoplay: false, was_playing: false, list: Vec::new(), gain_set: None, gain_asked: None, gain_unsaved: false, pad_scroll: 0.0, pad_mode: PadMode::HotCue, ctl_slices: 0, ctl_held: Default::default(), padfx_bank: 1, padfx: Default::default(), slicer: Slicer::default(), censor: Default::default(), key_cue: None, key_scroll: 0.0, key_edit: false, pad_page: [4, 1, 1], mem_top: 0, mem_edit: None, bpm_edit: None, bpm_notice: None, key_sync: false, manual_loop: false, grid_tab: false, grid: GridState::default(), stems: None, sounding: None }
     }
 
     /// The range Slicer Loop keeps the deck in, to the engine when it changes.
@@ -1318,7 +1319,7 @@ impl App {
             &waveform::GridView { editing: false, marker: None, area: None, count, phrases: false, perf: true, at: 0.5, still: None },
             wave.as_deref(),
         );
-        // On top: ACTIVE CENSOR's sections shaded grey, and SLICER's range as a cyan band of
+        // On top: ACTIVE CENSOR's sections, and SLICER's range as a cyan band of
         // eight numbered slices (the one playing brighter), as rekordbox's.
         if d.player.is_ready() {
             let px_per_s = area.width() / (d.visible_s * speed);
@@ -1330,18 +1331,7 @@ impl App {
             if let Some((t0, t1)) = capture {
                 groove::capture_band(&p, Rect::from_min_max(Pos2::new(x_of(t0), area.top() + 2.0), Pos2::new(x_of(t1), area.bottom() - 2.0)));
             }
-            if let Some(secs) = id.and_then(|t| self.prefs.perf_censors.get(&t)) {
-                for (s0, s1) in secs {
-                    let r = Rect::from_min_max(Pos2::new(x_of(*s0), area.top()), Pos2::new(x_of(*s1), area.bottom()));
-                    if r.right() < area.left() || r.left() > area.right() {
-                        continue;
-                    }
-                    p.rect_filled(r, 0.0, Color32::from_black_alpha(120));
-                    for x in [r.left(), r.right()] {
-                        p.line_segment([Pos2::new(x, area.top()), Pos2::new(x, area.bottom())], Stroke::new(1.0, Color32::from_gray(0xa0)));
-                    }
-                }
-            }
+            d.censor.marks(id.and_then(|t| self.prefs.perf_censor.get(&t)).map_or(&[], |c| &c.sections), &p, area, &x_of);
             if let Some(cut) = &cut {
                 capture::layer(ui, n, area, cut, false, |t0, t1| Rect::from_min_max(Pos2::new(x_of(t0), area.top()), Pos2::new(x_of(t1), area.bottom())));
             } else if d.pad_mode == PadMode::Slicer {
@@ -1828,30 +1818,10 @@ impl App {
             }
             return;
         }
-        // ACTIVE CENSOR runs whatever the pads show: from an IN, for as long as the section
-        // lasts at the deck's speed, the effect plays over the track.
-        {
-            let sections = id.and_then(|t| self.prefs.perf_censors.get(&t)).cloned().unwrap_or_default();
-            let now = ui.input(|inp| inp.time);
-            let cs = self.perf.decks[i].censor;
-            let playing = self.perf.decks[i].player.is_playing();
-            let fx_pad = &padfx::CENSOR[cs.fx];
-            match cs.until {
-                Some(t) if !cs.on || !playing || now >= t => {
-                    padfx::set(i, c, fx_pad, false);
-                    self.perf.decks[i].censor.until = None;
-                }
-                Some(_) => ui.ctx().request_repaint(),
-                None if cs.on && playing && loaded => {
-                    if let Some((_, b)) = sections.iter().find(|(a, b)| pos >= *a && pos < *b) {
-                        let speed = (c.bpm.get() / c.file_bpm.get()).clamp(0.1, 4.0);
-                        let speed = if speed.is_finite() { speed } else { 1.0 };
-                        padfx::set(i, c, fx_pad, true);
-                        self.perf.decks[i].censor.until = Some(now + (b - pos) / speed);
-                    }
-                }
-                None => {}
-            }
+        // ACTIVE CENSOR runs whatever the pads show.
+        self.censor_tick(i, ui.input(|inp| inp.time));
+        if self.perf.decks[i].censor.on && self.perf.decks[i].player.is_playing() {
+            ui.ctx().request_repaint();
         }
         // Pads.
         let (pads_x0, pads_x1) = if right { (506.0, 1366.0) } else { (64.0, 925.0) };
@@ -2095,8 +2065,12 @@ impl App {
                     let cs = self.perf.decks[i].censor;
                     match k {
                         0..4 => (padfx::CENSOR[k].name.to_string(), cs.fx == k, theme::ACCENT),
-                        4 => ("IN".to_string(), cs.pending.is_some(), theme::ACCENT),
-                        5 => ("OUT".to_string(), false, theme::ACCENT),
+                        4 | 5 => {
+                            // Inside a section they move its ends.
+                            let lit = if k == 4 { cs.pending.is_some() || cs.adjusting_in() } else { cs.adjusting_out() };
+                            let adj = cs.adjusting_in() || cs.adjusting_out() || self.censor_section(i).is_some();
+                            (format!("{}{}", ["IN", "OUT"][k - 4], if adj { " ADJ" } else { "" }), lit, theme::ACCENT)
+                        }
                         6 => ("CLEAR".to_string(), false, theme::ACCENT),
                         _ => ("ON/OFF".to_string(), cs.on, theme::ACCENT),
                     }
@@ -2217,13 +2191,13 @@ impl App {
                     let font = egui::FontId::proportional(15.0 * ls);
                     let (ny, vy) = if grid4 { (b.top() + 16.0 * ls, b.bottom() - 12.0 * ls) } else { (b.center().y - 3.0 * ls, b.center().y + 4.0 * ls) };
                     p.text(Pos2::new(b.left() + 6.0 * ls, ny), egui::Align2::LEFT_CENTER, pf.name, font.clone(), Color32::WHITE);
-                    p.text(Pos2::new(b.right() - 8.0 * ls, vy), egui::Align2::RIGHT_CENTER, padfx::value_label(pf), font, Color32::WHITE);
+                    p.text(Pos2::new(b.right() - 8.0 * ls, vy), egui::Align2::RIGHT_CENTER, self.censor_beat(i, k).map_or(String::new(), padfx::beat_label), font, Color32::WHITE);
                     if lit {
                         p.rect_stroke(b, 1.5, Stroke::new(1.5, fill), egui::StrokeKind::Inside);
                     }
                 } else {
-                    // CLEAR is grey while the track has no section to clear.
-                    let none = k == 6 && self.prefs.perf_censors.get(&id.unwrap_or(0)).is_none_or(|v| v.is_empty());
+                    // CLEAR is grey while the deck is in no section.
+                    let none = k == 6 && self.censor_section(i).is_none();
                     let col = if !loaded || none { Color32::from_gray(0x5a) } else if lit { fill } else { Color32::WHITE };
                     p.text(b.center(), egui::Align2::CENTER_CENTER, &label, font, col);
                 }
@@ -2461,22 +2435,20 @@ impl App {
             let (ws, gaps) = if grid4 { ([44.0, 44.0, 39.0, 39.0], [13.0, 15.0, 5.0]) } else { ([48.0, 48.0, 30.0, 30.0], [3.0, 8.0, 3.0]) };
             let total: f32 = ws.iter().sum::<f32>() + gaps.iter().sum::<f32>();
             let mut x = if right { pads_x0 } else { pads_x1 - total };
-            let tid = id.unwrap_or(0);
             for (n, w) in ws.into_iter().enumerate() {
                 let r = low.r(x, 174.0, x + w, 202.0);
                 x += w + gaps.get(n).copied().unwrap_or(0.0);
                 let (label, tip) = match n {
                     0 => ("◀", "Go to the previous censor section"),
                     1 => ("▶", "Go to the next censor section"),
-                    2 => ("<", "The censor effect's beat is not ready yet"),
-                    _ => (">", "The censor effect's beat is not ready yet"),
+                    2 => ("<", "TRANS's or V.BRAKE's beat in this section: shorter"),
+                    _ => (">", "TRANS's or V.BRAKE's beat in this section: longer"),
                 };
                 let resp = flat(ui, r, ui.scope_id().with(("censor-row", n)), &[label], false, Look::Fill, 13.0 * ls).on_hover_text(tip);
-                if resp.clicked() && n < 2 {
-                    let v = self.prefs.perf_censors.get(&tid).cloned().unwrap_or_default();
-                    let to = if n == 0 { v.iter().rev().find(|(a, _)| *a < pos - 0.5).map(|(a, _)| *a) } else { v.iter().find(|(a, _)| *a > pos + 0.05).map(|(a, _)| *a) };
-                    if let Some(t) = to {
-                        self.perf.decks[i].player.seek(t);
+                if resp.clicked() {
+                    match n {
+                        0 | 1 => self.censor_jump(i, n == 1),
+                        _ => self.censor_step(i, n == 3),
                     }
                 }
             }
@@ -3871,48 +3843,6 @@ impl App {
         }
     }
 
-    /// ACTIVE CENSOR's pad `k` of deck `i`: the four effects, then IN, OUT, CLEAR, ON/OFF.
-    fn censor_pad(&mut self, i: usize, k: usize) {
-        let d = &self.perf.decks[i];
-        let (cs, pos, tid) = (d.censor, d.player.position_s(), d.track.unwrap_or(0));
-        match k {
-            0..4 => {
-                // The effect.
-                if cs.fx != k {
-                    if cs.until.is_some() {
-                        padfx::set(i, d.c(), &padfx::CENSOR[cs.fx], false);
-                        padfx::set(i, d.c(), &padfx::CENSOR[k], true);
-                    }
-                    self.perf.decks[i].censor.fx = k;
-                }
-            }
-            4 => self.perf.decks[i].censor.pending = Some(pos),
-            5 => {
-                if let Some(a) = cs.pending.filter(|a| pos > *a) {
-                    let v = self.prefs.perf_censors.entry(tid).or_default();
-                    v.push((a, pos));
-                    v.sort_by(|x, y| x.0.total_cmp(&y.0));
-                    self.perf.decks[i].censor.pending = None;
-                    self.save_prefs();
-                }
-            }
-            6 => {
-                // The section the deck is in, else the nearest.
-                if let Some(v) = self.prefs.perf_censors.get_mut(&tid) {
-                    let at = v.iter().position(|(a, b)| pos >= *a && pos < *b).or_else(|| {
-                        (0..v.len()).min_by(|x, y| (v[*x].0 - pos).abs().total_cmp(&(v[*y].0 - pos).abs()))
-                    });
-                    if let Some(at) = at {
-                        v.remove(at);
-                    }
-                    self.perf.decks[i].censor.pending = None;
-                    self.save_prefs();
-                }
-            }
-            _ => self.perf.decks[i].censor.on = !cs.on,
-        }
-    }
-
     /// A KEY SHIFT pad of deck `i`.
     fn key_pad(&mut self, i: usize, pad: KeyPad) {
         let d = &mut self.perf.decks[i];
@@ -4019,19 +3949,6 @@ impl Default for Slicer {
     fn default() -> Self {
         Slicer { start: None, beats: 8, roll: 0.5, looped: false, from: None, held: false, sent: None }
     }
-}
-
-/// ACTIVE CENSOR, as rekordbox's: sections of the track (IN to OUT) where, while it is on, the
-/// chosen effect replaces the sound; the track goes on where it would have been after.
-#[derive(Clone, Copy, Default)]
-struct Censor {
-    /// Which of the four effects ([`padfx::CENSOR`]).
-    fx: usize,
-    on: bool,
-    /// IN set, OUT not yet.
-    pending: Option<f64>,
-    /// While applied: when it ends (the UI's clock, seconds).
-    until: Option<f64>,
 }
 
 const SLICER_RANGES: [usize; 4] = [8, 16, 32, 64];

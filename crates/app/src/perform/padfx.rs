@@ -620,11 +620,6 @@ pub const CENSOR: [Pad; 4] = [
     release("V.BRAKE", 0.75, "Vinyl Brake", &[("Mix", 1.0)]),
 ];
 
-/// The beat on a pad's right.
-pub fn value_label(p: &Pad) -> String {
-    p.beat.map_or(String::new(), beat_label)
-}
-
 /// A beat as rekordbox writes it: 1/16 … 1/2, 3/4, then whole beats.
 pub fn beat_label(b: f64) -> String {
     if b >= 1.0 {
