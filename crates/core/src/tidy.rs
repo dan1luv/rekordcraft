@@ -141,7 +141,7 @@ impl Library {
         backup_and_rotate(self.root(), keep)
     }
 
-    /// Backups, oldest first, with the number of tracks in each.
+    /// Every folder that can be restored, with its number of tracks (see [`backups_at`]).
     pub fn backups(&self) -> Vec<(PathBuf, usize)> {
         backups_at(self.root())
     }
@@ -219,7 +219,8 @@ impl Library {
 
 /// Copy the collection stored at `root` (library.json, analyses with grid edits, artwork)
 /// into a new folder under `root/backups` named after the time, and keep the newest `keep`
-/// backups. On APFS the copies are clones and take no space until the files change.
+/// of the folders named so; other folders there are left alone. On APFS the copies are clones
+/// and take no space until the files change.
 pub fn backup_at(root: &Path, keep: usize) -> Result<PathBuf> {
     let _guard = BACKUP_LOCK.lock().map_err(|_| anyhow::anyhow!("backup lock poisoned"))?;
     backup_and_rotate(root, keep)
@@ -233,9 +234,9 @@ fn backup_and_rotate(root: &Path, keep: usize) -> Result<PathBuf> {
 
 fn create_backup_at(root: &Path) -> Result<PathBuf> {
     let dir = root.join("backups");
-    let mut stamp = chrono::Local::now().format("%Y-%m-%d %H-%M-%S").to_string();
+    let mut stamp = chrono::Local::now().format(STAMP).to_string();
     if dir.join(&stamp).exists() {
-        stamp = chrono::Local::now().format("%Y-%m-%d %H-%M-%S%.3f").to_string();
+        stamp = chrono::Local::now().format(STAMP_MS).to_string();
     }
     let dest = dir.join(&stamp);
     let tmp = dir.join(format!(".{stamp}"));
@@ -250,9 +251,9 @@ fn create_backup_at(root: &Path) -> Result<PathBuf> {
 }
 
 fn rotate_backups(root: &Path, keep: usize, protected: &[PathBuf]) {
-    let backups = backups_at(root);
+    let backups: Vec<PathBuf> = backup_folders(root).into_iter().filter(|p| is_own_backup(p)).collect();
     let mut excess = backups.len().saturating_sub(keep.max(1));
-    for (path, _) in backups {
+    for path in backups {
         if excess == 0 {
             break;
         }
@@ -267,15 +268,36 @@ fn rotate_backups(root: &Path, keep: usize, protected: &[PathBuf]) {
     }
 }
 
-/// Backups of the collection at `root`, oldest first, with the number of tracks in each.
-pub fn backups_at(root: &Path) -> Vec<(PathBuf, usize)> {
+/// Names of the folders the app backs up to; the second when the first is taken.
+const STAMP: &str = "%Y-%m-%d %H-%M-%S";
+const STAMP_MS: &str = "%Y-%m-%d %H-%M-%S%.3f";
+
+/// Whether the app named this folder, so that rotation may delete it. Parsing alone also takes
+/// names like "2026-1-2 3-4-5", so the time must format back to the same name.
+fn is_own_backup(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else { return false };
+    [STAMP, STAMP_MS]
+        .iter()
+        .any(|f| chrono::NaiveDateTime::parse_from_str(name, f).is_ok_and(|t| t.format(f).to_string() == name))
+}
+
+/// Folders under `root/backups` that hold a collection: those the app did not name first, by
+/// name, then the app's own backups, oldest first.
+fn backup_folders(root: &Path) -> Vec<PathBuf> {
     let Ok(rd) = std::fs::read_dir(root.join("backups")) else { return Vec::new() };
     let mut v: Vec<PathBuf> = rd
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| p.is_dir() && p.join("library.json").is_file() && !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')))
         .collect();
-    v.sort();
-    v.into_iter()
+    v.sort_by_cached_key(|p| (is_own_backup(p), p.clone()));
+    v
+}
+
+/// Every folder under `root/backups` that can be restored, with the number of tracks in each:
+/// folders the app did not name first, by name, then the app's own backups, oldest first.
+pub fn backups_at(root: &Path) -> Vec<(PathBuf, usize)> {
+    backup_folders(root)
+        .into_iter()
         .map(|p| {
             let n = std::fs::read(p.join("library.json"))
                 .ok()
@@ -286,9 +308,10 @@ pub fn backups_at(root: &Path) -> Vec<(PathBuf, usize)> {
         .collect()
 }
 
-/// When the newest backup of the collection at `root` was made.
+/// When the app last backed up the collection at `root`; folders it did not name do not count.
 pub fn last_backup(root: &Path) -> Option<std::time::SystemTime> {
-    backups_at(root).last().and_then(|(p, _)| std::fs::metadata(p).ok()?.modified().ok())
+    let newest = backup_folders(root).pop().filter(|p| is_own_backup(p))?;
+    std::fs::metadata(newest).ok()?.modified().ok()
 }
 
 /// Folders of the library root that a backup holds.
@@ -451,5 +474,48 @@ mod tests {
             back.backup(3).unwrap();
         }
         assert_eq!(back.backups().len(), 3);
+    }
+
+    /// A folder under `root/backups` holding an empty collection.
+    fn put_backup(root: &Path, name: &str) -> PathBuf {
+        let dir = root.join("backups").join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("library.json"), serde_json::to_vec(&Library::default()).unwrap()).unwrap();
+        dir
+    }
+
+    #[test]
+    fn rotation_leaves_folders_the_app_did_not_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        Library::open(root).unwrap().save().unwrap();
+        let mut others: Vec<PathBuf> = (0..10).map(|n| put_backup(root, &format!("before-x-{n}"))).collect();
+        // Names that only resemble the app's.
+        others.push(put_backup(root, "2000-01-01 00-00-00 copy"));
+        others.push(put_backup(root, "2000-1-1 0-0-0"));
+
+        let new = backup_at(root, 10).unwrap();
+        assert!(new.is_dir(), "the new backup was deleted");
+        assert!(others.iter().all(|p| p.is_dir()), "a folder the app did not make was deleted");
+
+        // The app's own backups are still limited, with and without milliseconds in the name.
+        let old = [put_backup(root, "2000-01-01 00-00-00"), put_backup(root, "2000-01-01 00-00-00.123")];
+        let newest = backup_at(root, 2).unwrap();
+        assert!(old.iter().all(|p| !p.exists()));
+        assert!(others.iter().all(|p| p.is_dir()));
+        // Every folder is still listed, the app's own last.
+        let listed: Vec<PathBuf> = backups_at(root).into_iter().map(|(p, _)| p).collect();
+        assert_eq!(listed.len(), others.len() + 2);
+        assert_eq!(listed[others.len()..], [new, newest]);
+    }
+
+    #[test]
+    fn last_backup_ignores_folders_the_app_did_not_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        put_backup(root, "before-x");
+        assert!(last_backup(root).is_none());
+        put_backup(root, "2000-01-01 00-00-00");
+        assert!(last_backup(root).is_some());
     }
 }
