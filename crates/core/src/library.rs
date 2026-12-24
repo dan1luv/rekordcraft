@@ -80,6 +80,10 @@ pub struct Track {
     /// rekordbox's Track Type: a normal track, or a Oneshot / Loop sample.
     #[serde(default, skip_serializing_if = "TrackType::is_normal")]
     pub track_type: TrackType,
+    /// Auto gain in dB set by hand (DUAL PLAYER's A-GAIN) or brought in from rekordbox's
+    /// library; `None`: the analysis's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_gain: Option<f32>,
 }
 
 /// rekordbox's Track Type (track list > right click > Track Type). A sample loaded into a

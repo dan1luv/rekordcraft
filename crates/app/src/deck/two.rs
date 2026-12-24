@@ -1,7 +1,8 @@
 //! The 2 PLAYER layout as rekordbox draws it: player A on top (title, overview, controls),
 //! one enlarged waveform in the middle with A above the centre line and B below it, player B
 //! at the bottom (controls, overview, title). CUE / PLAY of both players and a vertical
-//! crossfader on the left, each player's cue list on the right.
+//! crossfader on the left, each player's cue list on the right. DUAL PLAYER is the same with
+//! more on the left and in the titles (see `dual`).
 //!
 //! Places are measured from rekordbox screenshots (points from the panel's corners).
 
@@ -10,7 +11,7 @@ use crate::waveform::{GridView, Half};
 
 /// Panel height, left column, right column, zoom column.
 const H: f32 = 410.0;
-const LW: f32 = 76.0;
+pub(super) const LW: f32 = 76.0;
 const SW: f32 = 208.0;
 const OV_H: f32 = 33.0;
 const ROW_H: f32 = 25.0;
@@ -18,26 +19,26 @@ const ROW_H: f32 = 25.0;
 const DETAIL: (f32, f32) = (135.0, 275.0);
 
 const PANEL: Color32 = Color32::from_rgb(0x1e, 0x1e, 0x1e);
-const BOX: Color32 = Color32::from_rgb(0x28, 0x28, 0x28);
-const BLUE: Color32 = Color32::from_rgb(0x14, 0x73, 0xe9);
+pub(super) const BOX: Color32 = Color32::from_rgb(0x28, 0x28, 0x28);
+pub(super) const BLUE: Color32 = Color32::from_rgb(0x14, 0x73, 0xe9);
 
 /// Where one player's parts sit (y from the panel top).
-struct Place {
-    art_y: f32,
-    title_y: f32,
-    info_y: f32,
-    sync_y: f32,
-    master_y: f32,
-    ov_y: f32,
-    row_y: f32,
-    cue_y: f32,
-    play_y: f32,
+pub(super) struct Place {
+    pub(super) art_y: f32,
+    pub(super) title_y: f32,
+    pub(super) info_y: f32,
+    pub(super) sync_y: f32,
+    pub(super) master_y: f32,
+    pub(super) ov_y: f32,
+    pub(super) row_y: f32,
+    pub(super) cue_y: f32,
+    pub(super) play_y: f32,
     /// The cue list on the right: first row top, tabs centre.
-    list_y: f32,
-    tabs_y: f32,
+    pub(super) list_y: f32,
+    pub(super) tabs_y: f32,
 }
 
-const PLACE_A: Place = Place {
+pub(super) const PLACE_A: Place = Place {
     art_y: 6.0,
     title_y: 15.0,
     info_y: 34.0,
@@ -51,7 +52,7 @@ const PLACE_A: Place = Place {
     tabs_y: 186.0,
 };
 
-const PLACE_B: Place = Place {
+pub(super) const PLACE_B: Place = Place {
     art_y: 362.0,
     title_y: 375.0,
     info_y: 394.0,
@@ -136,7 +137,7 @@ fn draw_row_icon(p: &egui::Painter, r: egui::Rect, icon: RowIcon, c: Color32) {
 }
 
 /// A dark box button of the control row with a text label.
-fn text_box(ui: &mut egui::Ui, rect: egui::Rect, id: &str, label: &str, fill: Color32, enabled: bool) -> egui::Response {
+pub(super) fn text_box(ui: &mut egui::Ui, rect: egui::Rect, id: &str, label: &str, fill: Color32, enabled: bool) -> egui::Response {
     let r = row_box(ui, rect, id, fill, enabled);
     let c = if enabled { Color32::WHITE } else { Color32::from_gray(0x60) };
     ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, label, theme::bold(9.5), c);
@@ -160,17 +161,19 @@ fn icon_box(ui: &mut egui::Ui, rect: egui::Rect, id: &str, icon: RowIcon, fill: 
 }
 
 impl App {
-    /// The engine's crossfader follows the one on screen (2 PLAYER only; centred otherwise, so
-    /// one deck plays at full level). Deck 1 is on its left, deck 2 on its right.
+    /// The engine's crossfader follows the one on screen (2 PLAYER and DUAL PLAYER
+    /// only; centred otherwise, so one deck plays at full level). Deck 1 is on its left, deck 2 on its right.
     pub fn apply_gains(&self) {
-        let two = self.prefs.player_layout == PlayerLayout::Two;
+        let two = self.prefs.player_layout.two();
         crate::audio::set_crossfader(if two { self.xfader } else { 0.5 });
     }
 
     pub fn two_player(&mut self, ui: &mut egui::Ui) {
         let w = ui.available_width();
         let (rect, _) = ui.allocate_exact_size(Vec2::new(w, H), egui::Sense::hover());
-        let center = egui::Rect::from_min_max(egui::pos2(rect.left() + LW, rect.top()), egui::pos2(rect.right() - SW, rect.bottom()));
+        let dual = self.prefs.player_layout == PlayerLayout::Dual;
+        let left = if dual { LW + dual::MIXER_W } else { LW };
+        let center = egui::Rect::from_min_max(egui::pos2(rect.left() + left, rect.top()), egui::pos2(rect.right() - SW, rect.bottom()));
         {
             let p = ui.painter();
             p.rect_filled(rect, 0.0, Color32::BLACK);
@@ -179,12 +182,28 @@ impl App {
             // The seam between the two cue lists.
             let y = rect.top() + 205.0;
             p.line_segment([egui::pos2(center.right(), y), egui::pos2(rect.right(), y)], egui::Stroke::new(2.0, Color32::from_gray(0x0a)));
+            if dual {
+                let x = rect.left() + LW;
+                p.line_segment([egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())], egui::Stroke::new(2.0, Color32::BLACK));
+            }
         }
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
         let ui = &mut child;
         for n in [1u8, 2] {
-            let place = if n == 1 { &PLACE_A } else { &PLACE_B };
-            ui.push_id(("two", n), |ui| self.with_deck(n, |s| s.two_deck(ui, rect, center, n, place)));
+            let place = match (dual, n) {
+                (false, 1) => &PLACE_A,
+                (false, _) => &PLACE_B,
+                (true, 1) => &dual::PLACE_A,
+                (true, _) => &dual::PLACE_B,
+            };
+            let press = ui.push_id(("two", n), |ui| self.with_deck(n, |s| s.two_deck(ui, rect, center, n, place))).inner;
+            if let Some(press) = press {
+                self.player_pressed(n, press);
+            }
+        }
+        if dual {
+            self.dual_key_sync();
+            self.dual_control_button(ui, rect);
         }
         self.two_zoom(ui, rect, center);
         self.crossfader(ui, rect);
@@ -254,7 +273,7 @@ impl App {
 
     /// The vertical crossfader between A (top) and B (bottom); double-click centres it.
     fn crossfader(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
-        let x = rect.left() + 38.0;
+        let x = if self.prefs.player_layout == PlayerLayout::Dual { rect.left() + LW + dual::MIXER_W / 2.0 } else { rect.left() + 38.0 };
         let (top, bottom) = (rect.top() + 180.0, rect.top() + 234.0);
         let p = ui.painter();
         p.text(egui::pos2(x, rect.top() + 166.0), egui::Align2::CENTER_CENTER, "A", egui::FontId::proportional(9.0), Color32::from_gray(0xb0));
@@ -276,8 +295,13 @@ impl App {
         r.on_hover_text("Crossfader: drag towards A or B, double-click to centre");
     }
 
-    /// One player of the 2 PLAYER layout (the one in `self.deck` / `self.player`).
-    fn two_deck(&mut self, ui: &mut egui::Ui, rect: egui::Rect, center: egui::Rect, n: u8, pl: &Place) {
+    /// One player of the 2 PLAYER or DUAL PLAYER layout (the one in `self.deck` /
+    /// `self.player`). Returns the button pressed on its left: with DUAL CONTROL it is for
+    /// both players.
+    fn two_deck(&mut self, ui: &mut egui::Ui, rect: egui::Rect, center: egui::Rect, n: u8, pl: &Place) -> Option<dual::Press> {
+        let dual = self.prefs.player_layout == PlayerLayout::Dual;
+        let mut press = None;
+        let round = if dual { 34.0 } else { 40.0 };
         // BEAT SYNC: follow the MASTER player's tempo.
         if self.deck.sync && !self.deck.tempo_master && self.other_deck.tempo_master {
             let own = self.deck.track_id.and_then(|id| self.lib.track(id)).map(|t| f64::from(t.bpm)).unwrap_or(0.0);
@@ -298,18 +322,21 @@ impl App {
         let held_cue = matches!(self.deck.hold, Some(Hold::Cue { .. }));
         let at_cue = (v.pos - self.deck.cue_point).abs() < 0.03;
         let lit = v.loaded && (!v.playing && at_cue || held_cue);
-        let cue_rect = egui::Rect::from_center_size(egui::pos2(rect.left() + LW / 2.0, top + pl.cue_y), Vec2::new(LW, 40.0));
+        let cue_rect = egui::Rect::from_center_size(egui::pos2(rect.left() + LW / 2.0, top + pl.cue_y), Vec2::new(LW, round));
         let mut c = ui.new_child(egui::UiBuilder::new().max_rect(cue_rect));
-        let r = round_button_sized(&mut c, 40.0, v.loaded, theme::CUE, lit, RoundLabel::Text("CUE"));
+        let r = round_button_sized(&mut c, round, v.loaded, theme::CUE, lit, RoundLabel::Text("CUE"));
         if v.loaded && pressed(ui, &r) && self.deck.hold.is_none() {
-            self.cue_pressed(v.pos, v.playing);
+            press = Some(dual::Press::Cue);
         }
         let playing = v.playing && !held_cue;
-        let play_rect = egui::Rect::from_center_size(egui::pos2(rect.left() + LW / 2.0, top + pl.play_y), Vec2::new(LW, 40.0));
+        let play_rect = egui::Rect::from_center_size(egui::pos2(rect.left() + LW / 2.0, top + pl.play_y), Vec2::new(LW, round));
         let mut c = ui.new_child(egui::UiBuilder::new().max_rect(play_rect));
-        let r = round_button_sized(&mut c, 40.0, v.loaded, theme::PLAY, playing, RoundLabel::PlayPause(playing));
+        let r = round_button_sized(&mut c, round, v.loaded, theme::PLAY, playing, RoundLabel::PlayPause(playing));
         if v.loaded && r.clicked() {
-            self.toggle_play();
+            press = Some(dual::Press::Play);
+        }
+        if dual {
+            press = self.dual_left(ui, rect, n, &v).or(press);
         }
 
         // --- Header: artwork, title, times, key, BPM, BEAT SYNC / MASTER ---------------------
@@ -327,16 +354,19 @@ impl App {
             }
         }
         self.eject_button(ui, art, &v);
-        if let Some(t) = &v.track {
+        if dual {
+            self.dual_title(ui, center, top + pl.title_y, top + pl.info_y, &v);
+        } else if let Some(t) = &v.track {
             let clip = egui::Rect::from_min_max(egui::pos2(cl + 52.0, top + pl.title_y - 12.0), egui::pos2(cr - 90.0, top + pl.title_y + 12.0));
             ui.painter().with_clip_rect(clip).text(egui::pos2(cl + 52.0, top + pl.title_y), egui::Align2::LEFT_CENTER, t.display_title(), theme::bold(16.0), Color32::WHITE);
         }
         let iy = top + pl.info_y;
         let p = ui.painter();
-        for off in [376.0, 237.0, 180.0] {
+        for off in [376.0, 237.0, 180.0].into_iter().filter(|_| !dual) {
             p.rect_filled(egui::Rect::from_center_size(egui::pos2(cr - off, iy), Vec2::new(1.0, 15.0)), 0.0, Color32::from_gray(0x62));
         }
-        if v.track.is_some() {
+        if dual {
+        } else if v.track.is_some() {
             let bpm = v.analysis.as_ref().map(|a| a.bpm_at(v.pos * 1000.0)).or(v.track.as_ref().map(|t| t.bpm)).unwrap_or(0.0) * self.deck.tempo as f32;
             let key = v.track.as_ref().map(|t| self.key_display(&t.key)).unwrap_or_default();
             let f = egui::FontId::proportional(13.0);
@@ -421,6 +451,7 @@ impl App {
             &v,
             &CueListStyle { row_h: 16.0, tab_h: 16.0, font: 11.0, margin: 7.0, tab_fill: Color32::BLACK },
         );
+        press
     }
 
     /// Seek so this player's beat phase matches the other player's (BEAT SYNC on).
@@ -446,7 +477,8 @@ impl App {
         self.player.seek((b0 + frac * (b1 - b0)) / 1000.0);
     }
 
-    /// The control row: beat jump, cue, MEMORY, loops, tempo, pitch bend, MT / RST / Q.
+    /// The control row: beat jump and cue (DUAL PLAYER: the beat grid), MEMORY, loops, tempo,
+    /// pitch bend, MT / RST / Q.
     fn two_row(&mut self, ui: &mut egui::Ui, center: egui::Rect, y: f32, v: &View, enabled: bool) {
         let cl = center.left();
         let cr = center.right();
@@ -456,22 +488,21 @@ impl App {
         let atr = |x0: f32, x1: f32| egui::Rect::from_min_max(egui::pos2(cr - x0, cy - 8.5), egui::pos2(cr - x1, cy + 8.5));
         let pos = v.pos;
 
-        // Beat jump by the jump size, and back to the cue point.
-        let jump = self.beat_period() * f64::from(self.deck.jump_beats);
-        if icon_box(ui, at(8.0, 47.0), "jb-back", RowIcon::JumpBack, Some(BOX), enabled)
-            .on_hover_text(format!("Beat jump back {}", fmt_jump(self.deck.jump_beats)))
-            .clicked()
-        {
-            self.player.seek((pos - jump).max(0.0));
-        }
-        if icon_box(ui, at(51.0, 81.0), "to-cue", RowIcon::CueMark, Some(BOX), enabled).on_hover_text("Back to the cue point").clicked() {
-            self.player.seek(self.deck.cue_point);
-        }
-        if icon_box(ui, at(85.5, 125.0), "jb-fwd", RowIcon::JumpFwd, Some(BOX), enabled)
-            .on_hover_text(format!("Beat jump forward {}", fmt_jump(self.deck.jump_beats)))
-            .clicked()
-        {
-            self.player.seek((pos + jump).min(v.dur));
+        let dual = self.prefs.player_layout == PlayerLayout::Dual;
+        if dual {
+            // The beat grid; the beat jump is on the left.
+            let can_edit = enabled && !self.grid_locked();
+            if icon_box(ui, at(8.0, 47.0), "grid-left", RowIcon::JumpBack, Some(BOX), can_edit).on_hover_text("Shift the beat grid to the left").clicked() {
+                self.grid_op(pos, |s, k, _| an::shift_sections(s, k, -5.0));
+            }
+            if icon_box(ui, at(51.0, 81.0), "grid-down", RowIcon::CueMark, Some(BOX), can_edit).on_hover_text("Move the first beat of the grid to the current position").clicked() {
+                self.grid_op(pos, |s, k, t| an::set_downbeat(s, k, t));
+            }
+            if icon_box(ui, at(85.5, 125.0), "grid-right", RowIcon::JumpFwd, Some(BOX), can_edit).on_hover_text("Shift the beat grid to the right").clicked() {
+                self.grid_op(pos, |s, k, _| an::shift_sections(s, k, 5.0));
+            }
+        } else {
+            self.jump_buttons(ui, &at, v, enabled);
         }
         if text_box(ui, at(149.0, 219.0), "two-mem", "MEMORY", BOX, enabled).on_hover_text("Add a memory cue (or memory loop) here").clicked() {
             self.add_memory_cue();
@@ -597,8 +628,12 @@ impl App {
 
         // MT, RST (tempo back to the track's own), Q.
         let mt = atr(196.0, 136.0);
-        let r = text_box(ui, mt, "two-mt", "MT", if self.deck.master_tempo { BLUE } else { BOX }, true).on_hover_text("Master Tempo");
-        if r.clicked() {
+        if dual && self.dual_shift() != 0 {
+            // With the key shifted, KEY RESET takes MT's place, as in Performance.
+            if text_box(ui, mt, "key-reset", "KEY RESET", BOX, true).on_hover_text("Back to the track's own key").clicked() {
+                self.dual_shift_key(None);
+            }
+        } else if text_box(ui, mt, "two-mt", "MT", if self.deck.master_tempo { BLUE } else { BOX }, true).on_hover_text("Master Tempo").clicked() {
             self.deck.master_tempo = !self.deck.master_tempo;
         }
         if text_box(ui, atr(132.0, 72.0), "tempo-rst", "RST", BOX, true).on_hover_text("Tempo back to the track's own BPM").clicked() {
@@ -608,6 +643,27 @@ impl App {
         let q = atr(48.0, 9.0);
         if text_box(ui, q, "two-q", "Q", if self.deck.quantize { BLUE } else { BOX }, true).on_hover_text("Quantize").clicked() {
             self.deck.quantize = !self.deck.quantize;
+        }
+    }
+
+    /// 2 PLAYER's first buttons: beat jump by the jump size, and back to the cue point.
+    fn jump_buttons(&mut self, ui: &mut egui::Ui, at: &dyn Fn(f32, f32) -> egui::Rect, v: &View, enabled: bool) {
+        let pos = v.pos;
+        let jump = self.beat_period() * f64::from(self.deck.jump_beats);
+        if icon_box(ui, at(8.0, 47.0), "jb-back", RowIcon::JumpBack, Some(BOX), enabled)
+            .on_hover_text(format!("Beat jump back {}", fmt_jump(self.deck.jump_beats)))
+            .clicked()
+        {
+            self.player.seek((pos - jump).max(0.0));
+        }
+        if icon_box(ui, at(51.0, 81.0), "to-cue", RowIcon::CueMark, Some(BOX), enabled).on_hover_text("Back to the cue point").clicked() {
+            self.player.seek(self.deck.cue_point);
+        }
+        if icon_box(ui, at(85.5, 125.0), "jb-fwd", RowIcon::JumpFwd, Some(BOX), enabled)
+            .on_hover_text(format!("Beat jump forward {}", fmt_jump(self.deck.jump_beats)))
+            .clicked()
+        {
+            self.player.seek((pos + jump).min(v.dur));
         }
     }
 
@@ -773,7 +829,7 @@ impl App {
 
     /// The master player: in 2 PLAYER the one marked MASTER (A when neither is), else A.
     pub fn master_no(&self) -> u8 {
-        if self.prefs.player_layout == PlayerLayout::Two && self.deck_no(2).tempo_master && !self.deck_no(1).tempo_master {
+        if self.prefs.player_layout.two() && self.deck_no(2).tempo_master && !self.deck_no(1).tempo_master {
             2
         } else {
             1
@@ -788,7 +844,7 @@ impl App {
         }
         let n = match self.prefs.traffic {
             0 => self.master_no(),
-            2 if self.prefs.player_layout == PlayerLayout::Two => 2,
+            2 if self.prefs.player_layout.two() => 2,
             _ => 1,
         };
         self.deck_no(n).track_id.and_then(|id| self.lib.track(id))
@@ -806,7 +862,7 @@ impl App {
     pub fn player_target(&mut self, ui: &mut egui::Ui) {
         let perf = self.performance();
         let decks = self.perf.decks.len() as u8;
-        let two = self.prefs.player_layout == PlayerLayout::Two;
+        let two = self.prefs.player_layout.two();
         let current = if perf {
             if self.prefs.perf_traffic > decks { 0 } else { self.prefs.perf_traffic }
         } else if self.prefs.traffic == 2 && !two {

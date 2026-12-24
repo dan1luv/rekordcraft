@@ -21,6 +21,8 @@ pub enum Msg {
     /// 3-band waveforms (detail, preview) computed for an existing analysis.
     /// Waveforms recomputed for an older analysis (3-band and detail fields filled).
     ThreeBand(u32, Result<Analysis, String>),
+    /// The auto gain (dB) of a track analysed before it was measured.
+    AutoGain(u32, Result<f32, String>),
     /// The Music library, read on a thread.
     AppleMusicLoaded(Result<AmLibrary, String>),
     /// A Music playlist edit finished: its tracks as Music now has them.
@@ -208,6 +210,16 @@ impl Jobs {
             let mut a = Analysis { phrases: Some(rekordcraft_core::phrase::Phrases { mood: rekordcraft_core::phrase::Mood::High, phrases: Vec::new(), end_beat: 0 }), ..Default::default() };
             let r = guarded(|| rekordcraft_core::analysis::fill_three_band(&path, &mut a).map(|_| a));
             let _ = tx.send(Msg::ThreeBand(id, r));
+            ctx.request_repaint();
+        });
+    }
+
+    /// Measure the auto gain of a track whose analysis predates it.
+    pub fn auto_gain(&self, id: u32, path: PathBuf) {
+        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        std::thread::spawn(move || {
+            let r = guarded(|| rekordcraft_core::loudness::auto_gain(&path));
+            let _ = tx.send(Msg::AutoGain(id, r));
             ctx.request_repaint();
         });
     }

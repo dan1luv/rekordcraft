@@ -9,6 +9,7 @@ use rekordcraft_core::phrase::{Kind, Mood, Phrase, Phrases};
 use std::sync::Arc;
 
 pub mod keys;
+mod dual;
 mod two;
 pub use two::deck_letter;
 use two::CueListStyle;
@@ -88,6 +89,14 @@ pub struct Deck {
     pub key_hold: bool,
     /// A cue of a hot cue bank list to play from as soon as its track is loaded.
     pub call: Option<Cue>,
+    /// DUAL PLAYER: the track and auto gain (dB) the volume was last set from.
+    gain_set: Option<(u32, f32)>,
+    /// DUAL PLAYER: A-GAIN is being turned; saved when it is let go.
+    gain_unsaved: bool,
+    /// DUAL PLAYER: the track whose auto gain is being measured (or could not be).
+    gain_asked: Option<u32>,
+    /// DUAL PLAYER: KEY SYNC (one switch: the same on both players).
+    key_sync: bool,
 }
 
 /// Tabs of the panel right of the deck.
@@ -134,6 +143,10 @@ impl Default for Deck {
             last_loop: None,
             key_hold: false,
             call: None,
+            gain_set: None,
+            gain_unsaved: false,
+            gain_asked: None,
+            key_sync: false,
         }
     }
 }
@@ -144,15 +157,22 @@ pub enum PlayerLayout {
     #[default]
     One,
     Two,
+    Dual,
     Simple,
     FullBrowser,
 }
 
 impl PlayerLayout {
+    /// Both players are on screen (2 PLAYER, DUAL PLAYER).
+    pub fn two(self) -> bool {
+        matches!(self, PlayerLayout::Two | PlayerLayout::Dual)
+    }
+
     fn label(self) -> &'static str {
         match self {
             PlayerLayout::One => "1 PLAYER",
             PlayerLayout::Two => "2 PLAYER",
+            PlayerLayout::Dual => "DUAL PLAYER",
             PlayerLayout::Simple => "SIMPLE PLAYER",
             PlayerLayout::FullBrowser => "FULL BROWSER",
         }
@@ -174,6 +194,13 @@ fn layout_icon(p: &egui::Painter, c: egui::Pos2, l: PlayerLayout, color: Color32
         PlayerLayout::Two => {
             boxed(egui::Rect::from_center_size(c - Vec2::new(0.0, 4.0), Vec2::new(18.0, 7.0)), true);
             boxed(egui::Rect::from_center_size(c + Vec2::new(0.0, 4.5), Vec2::new(18.0, 7.0)), true);
+        }
+        // Two players, one half over the other.
+        PlayerLayout::Dual => {
+            let back = egui::Rect::from_min_size(c + Vec2::new(-9.0, -6.5), Vec2::new(13.0, 9.0));
+            let front = egui::Rect::from_min_size(c + Vec2::new(-4.0, -2.5), Vec2::new(13.0, 9.0));
+            p.line(vec![egui::pos2(front.left(), back.bottom()), back.left_bottom(), back.left_top(), back.right_top(), egui::pos2(back.right(), front.top())], st);
+            boxed(front, false);
         }
         PlayerLayout::Simple => boxed(egui::Rect::from_center_size(c, Vec2::new(18.0, 8.0)), false),
         PlayerLayout::FullBrowser => {
@@ -201,11 +228,7 @@ pub fn player_layout_menu(ui: &mut egui::Ui, current: PlayerLayout) -> Option<Pl
         .frame(egui::Frame::new().fill(Color32::from_gray(0x1e)).stroke(egui::Stroke::new(1.0, Color32::from_gray(0x80))).inner_margin(egui::Margin::symmetric(0, 4)))
         .show(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            for l in [PlayerLayout::One, PlayerLayout::Two, PlayerLayout::Simple, PlayerLayout::FullBrowser] {
-                if l == PlayerLayout::Simple {
-                    let (disabled, _) = ui.allocate_exact_size(Vec2::new(207.0, 26.0), egui::Sense::hover());
-                    ui.painter().text(disabled.left_center() + Vec2::new(74.0, 0.0), egui::Align2::LEFT_CENTER, "DUAL PLAYER", egui::FontId::proportional(13.0), theme::DIM);
-                }
+            for l in [PlayerLayout::One, PlayerLayout::Two, PlayerLayout::Dual, PlayerLayout::Simple, PlayerLayout::FullBrowser] {
                 let (r, row) = ui.allocate_exact_size(Vec2::new(207.0, 26.0), egui::Sense::click());
                 let p = ui.painter();
                 let selected = l == current;
@@ -283,12 +306,12 @@ impl App {
     }
 
     /// The decks a track's "Load" menu offers, as rekordbox: Deck 1–2 (or 1–4) in
-    /// Performance, Player A and B in 2 PLAYER, else Player A. `None`: the focused deck.
+    /// Performance, Player A and B in 2 PLAYER and DUAL PLAYER, else Player A. `None`: the focused deck.
     pub fn load_targets(&self) -> Vec<(Option<u8>, String)> {
         if self.performance() {
             let last = if self.perf_four() { 4u8 } else { 2 };
             (1..=last).map(|n| (Some(n), format!("Deck {n}"))).collect()
-        } else if self.prefs.player_layout == PlayerLayout::Two {
+        } else if self.prefs.player_layout.two() {
             [1u8, 2].into_iter().map(|n| (Some(n), format!("Player {}", deck_letter(n)))).collect()
         } else {
             vec![(None, "Player A".to_string())]
@@ -761,7 +784,10 @@ impl App {
     }
 
     pub fn set_player_layout(&mut self, l: PlayerLayout) {
-        if l != PlayerLayout::Two {
+        if l != self.prefs.player_layout {
+            self.dual_neutral();
+        }
+        if !l.two() {
             // One deck on screen: deck 1, and deck 2 stops.
             self.activate_deck(1);
             self.other_player.set_playing(false);
@@ -772,7 +798,7 @@ impl App {
     /// The deck panel for the chosen layout.
     pub fn decks(&mut self, ui: &mut egui::Ui) {
         match self.prefs.player_layout {
-            PlayerLayout::Two => self.two_player(ui),
+            PlayerLayout::Two | PlayerLayout::Dual => self.two_player(ui),
             PlayerLayout::Simple => {
                 let rect = ui.push_id(("deck", 1u8), |ui| self.simple_deck(ui)).response.rect;
                 self.deck_drop(ui, rect, 1);
@@ -955,18 +981,7 @@ impl App {
         }
         // Beat jump size: the size with a ⌄ under it; a menu of sizes.
         let size_r = at(11.0, 97.0, 57.0, 26.0);
-        let resp = row_box(ui, size_r, "jump-size", Color32::from_gray(0x28), true).on_hover_text("Change the number of beats to jump");
-        let p = ui.painter();
-        p.text(size_r.center() - Vec2::new(0.0, 5.0), egui::Align2::CENTER_CENTER, fmt_jump(self.deck.jump_beats), theme::bold(9.0), Color32::WHITE);
-        p.text(size_r.center() + Vec2::new(0.0, 6.0), egui::Align2::CENTER_CENTER, "⌄", egui::FontId::proportional(11.0), Color32::WHITE);
-        egui::Popup::menu(&resp).show(|ui| {
-            for b in [1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0] {
-                if ui.selectable_label(self.deck.jump_beats == b, fmt_jump(b)).clicked() {
-                    self.deck.jump_beats = b;
-                    ui.close();
-                }
-            }
-        });
+        self.jump_size(ui, size_r);
 
         // CUE (CDJ behaviour) and PLAY as round buttons.
         let held_cue = matches!(self.deck.hold, Some(Hold::Cue { .. }));
@@ -985,6 +1000,22 @@ impl App {
         if v.loaded && r.clicked() {
             self.toggle_play();
         }
+    }
+
+    /// The beat jump size in a box; a click opens the menu of sizes.
+    fn jump_size(&mut self, ui: &mut egui::Ui, size_r: egui::Rect) {
+        let resp = row_box(ui, size_r, "jump-size", Color32::from_gray(0x28), true).on_hover_text("Change the number of beats to jump");
+        let p = ui.painter();
+        p.text(size_r.center() - Vec2::new(0.0, 5.0), egui::Align2::CENTER_CENTER, fmt_jump(self.deck.jump_beats), theme::bold(9.0), Color32::WHITE);
+        p.text(size_r.center() + Vec2::new(0.0, 6.0), egui::Align2::CENTER_CENTER, "⌄", egui::FontId::proportional(11.0), Color32::WHITE);
+        egui::Popup::menu(&resp).show(|ui| {
+            for b in [1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0] {
+                if ui.selectable_label(self.deck.jump_beats == b, fmt_jump(b)).clicked() {
+                    self.deck.jump_beats = b;
+                    ui.close();
+                }
+            }
+        });
     }
 
     /// Previous / next track of the list into the deck.
@@ -1176,7 +1207,7 @@ impl App {
             }
             DetailInput::Zoom(f) => {
                 self.deck.visible_s = (self.deck.visible_s * f).clamp(1.0, 64.0);
-                if self.prefs.zoom_link && self.prefs.player_layout == PlayerLayout::Two {
+                if self.prefs.zoom_link && self.prefs.player_layout.two() {
                     self.other_deck.visible_s = self.deck.visible_s;
                 }
             }

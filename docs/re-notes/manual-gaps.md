@@ -266,9 +266,13 @@ One Shot.
 
 ## 8. EXPORT-режим (стр. 60–120)
 
-- **[нет] Раскладка DUAL PLAYER** (стр. 61, 66, 116–117): DUAL CONTROL, AUTO GAIN,
-  3 BAND EQ, KEY SYNC / сдвиг ключа / сброс на каждом плеере.
-- **[проверить] 2 PLAYER** (стр. 63, рисунок). Слева у плеера круглые CUE и ▶,
+- **[есть] Раскладка DUAL PLAYER** (стр. 61, 66, 116–117): DUAL CONTROL, AUTO GAIN,
+  3 BAND EQ, KEY SYNC / сдвиг ключа / сброс на каждом плеере. Места взяты с рисунка в
+  руководстве, с живым rekordbox не сверялись.
+  AUTO GAIN: `djmdMixerParam.GainHigh/GainLow` — две половины float32 (множитель), он
+  доводит трек до −10 LUFS (BS.1770). Ручное значение в базу rekordbox не пишется.
+- **[проверить] 2 PLAYER** (стр. 63, 76). Первые три кнопки строки по руководству двигают
+  сетку, у нас это бит-джамп и возврат к CUE. Слева у плеера круглые CUE и ▶,
   вертикальный кроссфейдер A/B. В строке плеера:
   - кнопки сетки и MEMORY;
   - AT / MT, «< 8 >» — бит-джамп;
@@ -410,7 +414,6 @@ Controller (MIDI/HID), Keyboard (только просмотр), Advanced.
   Import My Tag in Intelligent Playlists from ver. 5.
 - **View:**
   - Skin;
-  - Dual Player;
   - 2/4 Deck Horizontal/Vertical и Browse (PERFORMANCE);
   - Show/Hide Pad and Platter;
   - Show Split Screen;
