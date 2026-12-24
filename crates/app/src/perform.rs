@@ -82,6 +82,17 @@ pub struct PerfDeck {
     coast: Option<f64>,
     played_s: f64,
     recorded: bool,
+    /// Play the track once it is loaded and on its cue point.
+    pub(crate) autoplay: bool,
+    /// Continuous Playing: whether the deck played at the last frame, and the list its track
+    /// was loaded from.
+    pub(crate) was_playing: bool,
+    pub(crate) list: Vec<u32>,
+    /// The Auto Gain set for the track, the track whose level is being measured, and a gain
+    /// turned by hand that is not saved yet.
+    pub(crate) gain_set: Option<(u32, f32)>,
+    pub(crate) gain_asked: Option<u32>,
+    pub(crate) gain_unsaved: bool,
     /// The pads' sideways scroll, in columns of four (0 shows A–H, 2 shows I–P).
     pad_scroll: f32,
     /// PAD FX: bank 1 or 2.
@@ -136,7 +147,7 @@ pub(crate) struct GridState {
 
 impl PerfDeck {
     fn new(n: u8) -> Self {
-        PerfDeck { player: Player::deck(n), track: None, cue_point: 0.0, visible_s: 8.0, scrub: None, jog_vel: 0.0, coast: None, clone_from: None, played_s: 0.0, recorded: false, pad_scroll: 0.0, pad_mode: PadMode::HotCue, ctl_slices: 0, ctl_held: Default::default(), padfx_bank: 1, slicer: Slicer::default(), censor: Censor::default(), key_cue: None, key_scroll: 0.0, key_edit: false, pad_page: [4, 1, 1], mem_top: 0, mem_edit: None, bpm_edit: None, bpm_notice: None, key_sync: false, manual_loop: false, grid_tab: false, grid: GridState::default(), stems: None, sounding: None }
+        PerfDeck { player: Player::deck(n), track: None, cue_point: 0.0, visible_s: 8.0, scrub: None, jog_vel: 0.0, coast: None, clone_from: None, played_s: 0.0, recorded: false, autoplay: false, was_playing: false, list: Vec::new(), gain_set: None, gain_asked: None, gain_unsaved: false, pad_scroll: 0.0, pad_mode: PadMode::HotCue, ctl_slices: 0, ctl_held: Default::default(), padfx_bank: 1, slicer: Slicer::default(), censor: Censor::default(), key_cue: None, key_scroll: 0.0, key_edit: false, pad_page: [4, 1, 1], mem_top: 0, mem_edit: None, bpm_edit: None, bpm_notice: None, key_sync: false, manual_loop: false, grid_tab: false, grid: GridState::default(), stems: None, sounding: None }
     }
 
     fn reset_for_track(&mut self, id: u32) {
@@ -151,6 +162,8 @@ impl PerfDeck {
         self.scrub = None;
         self.played_s = 0.0;
         self.recorded = false;
+        self.autoplay = false;
+        self.was_playing = false;
     }
 
     pub(crate) fn c(&self) -> &'static DeckControls {
@@ -181,6 +194,10 @@ pub struct Perf {
     pub mpl: mpl::Mpl,
     pub sampler: sampler::Sampler,
     groove: groove::Groove,
+    /// The CROSSFADER Curve the engine was last given.
+    pub(crate) crossfader_curve: u8,
+    /// When the decks were last looked after with the window hidden.
+    pub(crate) hidden_tick: Option<std::time::Instant>,
     /// A controller has been connected since rekordcraft started: PAD Mode's Auto then shows
     /// the PAD Display, and keeps it when the controller goes, as rekordbox does.
     pub ctl_seen: bool,
@@ -196,7 +213,7 @@ impl Default for Perf {
             .unwrap_or_else(|_| DEFAULT_KEYS.to_string());
         #[cfg(test)]
         let text = DEFAULT_KEYS.to_string();
-        Perf { decks: (1..=4).map(PerfDeck::new).collect(), focus: 1, keys: parse_keys(&text), held: Vec::new(), recorder: None, mpl: mpl::Mpl::default(), sampler: sampler::Sampler::default(), groove: groove::Groove::default(), ctl_seen: false }
+        Perf { decks: (1..=4).map(PerfDeck::new).collect(), focus: 1, keys: parse_keys(&text), held: Vec::new(), recorder: None, mpl: mpl::Mpl::default(), sampler: sampler::Sampler::default(), groove: groove::Groove::default(), crossfader_curve: 0, hidden_tick: None, ctl_seen: false }
     }
 }
 
@@ -382,11 +399,12 @@ impl App {
                 self.perf.sampler.stop_all();
                 for d in &mut self.perf.decks {
                     d.player.unload();
+                    d.gain_set = None;
                 }
                 // Back to Export's own mixer settings.
                 for n in 1..=4u8 {
                     let c = e().deck(rekordcraft_engine::Channel::Deck(n));
-                    for k in c.eq.iter().chain(&c.eq_kill).chain(&c.stem_iso).chain([&c.stem_iso_mode, &c.filter, &c.pregain, &c.volume, &c.p.pitch_adjust]) {
+                    for k in c.eq.iter().chain(&c.eq_kill).chain(&c.stem_iso).chain([&c.stem_iso_mode, &c.filter, &c.pregain, &c.auto_gain, &c.volume, &c.p.pitch_adjust]) {
                         e().controls.reset(k);
                     }
                     e().set(&c.pfl, 0.0);
@@ -518,7 +536,11 @@ impl App {
 
     /// CALL: the memory cue becomes the cue point and the deck goes there; a memory loop is
     /// set and plays.
-    fn call_memory_cue(&mut self, i: usize, cue: &Cue) {
+    pub(crate) fn call_memory_cue(&mut self, i: usize, cue: &Cue) {
+        if self.prefs.settings.controller.memory_lock && self.perf.decks[i].player.is_playing() {
+            self.status = "Memory Cue Call Lock is on (Preferences › Controller › Deck).".into();
+            return;
+        }
         let d = &mut self.perf.decks[i];
         let t = f64::from(cue.time_ms) / 1000.0;
         d.cue_point = t;
@@ -643,12 +665,20 @@ impl App {
     }
 
     /// Load a track into Performance deck `n` (1–4).
-    pub fn perf_load(&mut self, n: u8, id: u32) {
+    /// Load a track into deck `n`; false when it cannot be: not in the library, or the deck
+    /// plays and Eject/Load Lock is on.
+    pub fn perf_load(&mut self, n: u8, id: u32) -> bool {
         self.list_focus = false;
-        let Some(t) = self.lib.track(id) else { return };
+        let Some(t) = self.lib.track(id) else { return false };
         let path = t.path.clone();
         let analyzed = t.analyzed;
         let i = usize::from(n.clamp(1, 4) - 1);
+        let p = &self.perf.decks[i].player;
+        if self.prefs.settings.controller.load_lock && p.is_ready() && p.is_playing() {
+            self.status = format!("Deck {n} is playing and Eject/Load Lock is on (Preferences › Controller › Deck).");
+            return false;
+        }
+        let list = if self.prefs.settings.controller.continuous { self.visible_tracks() } else { Vec::new() };
         let ctx = self.ctx.clone();
         let a = self.analysis_for(id);
         let cue = self.auto_cue_point(n, id, a.as_deref());
@@ -658,6 +688,7 @@ impl App {
         d.player.load(id, path.clone(), ctx);
         d.reset_for_track(id);
         d.cue_point = cue;
+        d.list = list;
         if self.prefs.settings.stems.reset {
             for m in &d.c().stem_mute {
                 e().set(m, 0.0);
@@ -668,6 +699,7 @@ impl App {
         } else if a.as_ref().is_some_and(|a| a.three_band.is_empty() || a.wave < rekordcraft_core::analysis::WAVE) {
             self.jobs.three_band(id, path);
         }
+        true
     }
 
     /// A track dropped on deck `n`'s enlarged waveform lane loads into that deck.
@@ -709,17 +741,41 @@ impl App {
         }
     }
 
-    /// Per frame, for each deck: finished loads, the grid and cues to the engine, cue
-    /// changes back to the library, play history.
-    fn perf_tick(&mut self, ui: &egui::Ui) {
+    /// Per frame: the sampler, MIX POINT LINK, the decks, instant doubles.
+    pub(crate) fn perf_tick(&mut self, ui: &egui::Ui) {
         self.sampler_tick(ui.ctx());
         self.mpl_tick(ui.ctx());
         release_fx_tick(ui.ctx(), false);
-        let dt = f64::from(ui.input(|i| i.stable_dt).min(0.1));
+        self.perf_decks_tick(f64::from(ui.input(|i| i.stable_dt).min(0.1)));
+        self.groove_tick(ui.ctx());
+        // Instant doubles that are loaded take their source's place, now, so they play in step.
+        for i in 0..4 {
+            let Some(src) = self.perf.decks[i].clone_from else { continue };
+            if !self.perf.decks[i].player.is_ready() {
+                continue;
+            }
+            self.perf.decks[i].clone_from = None;
+            if self.perf.decks[src].track != self.perf.decks[i].track {
+                continue;
+            }
+            self.copy_deck_state(src, i);
+        }
+        self.update_recording_status();
+    }
+
+    /// For each deck: finished loads, the grid and cues to the engine, cue changes back to the
+    /// library, play history (`dt`: seconds since the last time).
+    pub(crate) fn perf_decks_tick(&mut self, dt: f64) {
         for i in 0..4 {
             if let Some(err) = self.perf.decks[i].player.poll() {
                 self.status = format!("Could not play track: {err}");
+                // Continuous Playing goes past a file that does not open.
+                if std::mem::take(&mut self.perf.decks[i].autoplay) && self.prefs.settings.controller.continuous {
+                    self.play_next(i);
+                }
             }
+            self.continuous_tick(i);
+            self.auto_gain_tick(i);
             self.stems_tick(i);
             let Some(id) = self.perf.decks[i].track else { continue };
             let a = self.analysis_for(id);
@@ -778,6 +834,10 @@ impl App {
             d.cue_point.to_bits().hash(&mut h);
             let cue_point = d.cue_point;
             d.player.set_cues(h.finish(), cue_point, || cues);
+            if d.autoplay && d.player.is_ready() {
+                d.autoplay = false;
+                d.player.set_playing(true);
+            }
             // History: played for a while.
             if d.player.is_playing() {
                 d.played_s += dt;
@@ -792,20 +852,6 @@ impl App {
                 }
             }
         }
-        self.groove_tick(ui.ctx());
-        // Instant doubles that are loaded take their source's place, now, so they play in step.
-        for i in 0..4 {
-            let Some(src) = self.perf.decks[i].clone_from else { continue };
-            if !self.perf.decks[i].player.is_ready() {
-                continue;
-            }
-            self.perf.decks[i].clone_from = None;
-            if self.perf.decks[src].track != self.perf.decks[i].track {
-                continue;
-            }
-            self.copy_deck_state(src, i);
-        }
-        self.update_recording_status();
     }
 
     /// INSTANT DOUBLES: deck `to` takes deck `from`'s playback and settings (rekordbox:
@@ -1594,7 +1640,7 @@ impl App {
                 p.text(head.p(1243.0, y), egui::Align2::CENTER_CENTER, if shift == 0 { "±0".to_string() } else { format!("{shift:+}") }, theme::bold(17.0 * hs), Color32::WHITE);
             }
         }
-        if flat(ui, head.r(1300.0, 14.0, 1374.0, 53.0), ui.scope_id().with("beatsync"), &["BEAT", "SYNC"], c.p.sync_enabled.get_bool(), Look::Fill, 14.0 * hs).clicked() {
+        if flat(ui, head.r(1300.0, 14.0, 1374.0, 53.0), ui.scope_id().with("beatsync"), &[if self.prefs.settings.controller.bpm_sync { "BPM" } else { "BEAT" }, "SYNC"], c.p.sync_enabled.get_bool(), Look::Fill, 14.0 * hs).clicked() {
             press(&c.p.sync_enabled, true);
         }
         let leader = c.p.sync_mode.get() >= 2.0;
@@ -1630,7 +1676,8 @@ impl App {
             let looping = d.player.loop_marks();
             let wave = d.player.wave.clone().filter(|_| d.player.track_id == id);
             let mut cu = ui.new_child(egui::UiBuilder::new().max_rect(ov));
-            if let Some(t) = waveform::overview(&mut cu, ov.size(), a.as_deref(), pos, &cues, looping, color, wave.as_deref()) {
+            let locked = self.prefs.settings.controller.needle_lock && d.player.is_playing();
+            if let Some(t) = waveform::overview(&mut cu, ov.size(), a.as_deref(), pos, &cues, looping, color, wave.as_deref()).filter(|_| !locked) {
                 // Seeking a playing deck by hand is a jump, as on a CDJ's touch strip.
                 d.player.seek(t);
             }
@@ -2677,13 +2724,9 @@ impl App {
         let p = ui.painter();
         p.rect_filled(br, 2.0, Color32::from_gray(0x2a));
         p.text(br.center(), egui::Align2::CENTER_CENTER, bars, theme::bold(13.0 * ls), Color32::WHITE);
-        // rekordbox's knob under it.
+        // Auto Gain under it, while Preferences › Controller › Mixer has it on.
         let kr = cells.rect(0.0, 1.0, 0);
-        let kc = kr.center();
-        let p = ui.painter();
-        p.circle_stroke(kc, kr.height() * 0.32, Stroke::new(3.0 * ls, Color32::from_gray(0x33)));
-        p.line_segment([kc + Vec2::new(-0.3, -1.0) * kr.height() * 0.22, kc + Vec2::new(-0.3, -1.0) * kr.height() * 0.40], Stroke::new(2.5 * ls, Color32::WHITE));
-        ui.interact(kr, ui.scope_id().with("grid-knob"), Sense::hover()).on_hover_text("Not ready yet");
+        self.auto_gain_knob(ui, i, kr.center(), kr.height() * 0.38);
         // PLAY, small, as the panel has it.
         let pc = cells.rect(0.0, 2.0, 0).center();
         let pr = cells.row * 0.42;

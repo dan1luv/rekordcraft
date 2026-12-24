@@ -361,24 +361,17 @@ Controller (MIDI/HID), Keyboard (только просмотр), Advanced.
   - Write the value to the ID3 tag (ключ);
   - Analysis Process (Performance / Power saving);
   - вкладка CUE Analysis — **[есть]**.
-- **Controller > Deck:**
-  - Eject/Load Lock;
-  - Needle Lock;
-  - Memory Cue Call Lock;
-  - Load Setting (старт с ближайшей Memory/Hot Cue);
-  - Auto Cue и Auto Cue Level;
+- **[есть] Controller > Deck** (стр. 233–234): Eject/Load Lock, Needle Lock, Memory Cue Call Lock,
+  Load Setting, Auto Cue и Level, Continuous Playing, Sync Type BEAT / BPM, «sync with double/half
+  BPM», Smart Cue и Gate Cue. Нет:
+  - Load Method (только для DDJ-RZ);
   - Vinyl Speed Adjust (Touch/Brake, Release/Start);
-  - JOG Rotation Speed;
-  - Continuous Playing;
-  - Sync Type BEAT / BPM и «sync with double/half BPM»;
-  - Smart Cue и Gate Cue;
-  - длина AUTO BEAT LOOP.
-- **Controller > Mixer:**
-  - Auto Gain;
+  - JOG Rotation Speed и возврат на CUE после вращения джога;
+  - длины AUTO BEAT LOOP для кнопки контроллера.
+- **[есть] Controller > Mixer** (стр. 235): Auto Gain с ручкой в GRID EDIT, Channel Fader Curve,
+  CROSSFADER Curve, Output Level (−21 дБ…NONE). Форма кривых своя, с rekordbox не сверена. Нет:
   - EQ / ISOLATOR и EQ Type (DJM-900NXS / NXS2);
-  - Channel Fader Curve;
-  - CROSSFADER Curve;
-  - Output Level (−21…+9 дБ).
+  - Output Level до +9 дБ (режим микшера External, которого у нас нет).
 - **Controller > Effect:**
   - RELEASE FX Unit Number;
   - Apply RELEASE FX on CFX;

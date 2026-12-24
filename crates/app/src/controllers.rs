@@ -311,9 +311,8 @@ impl App {
         if n == 0 || n > if self.perf_four() { 4 } else { 2 } {
             return;
         }
-        self.perf_load(n, id);
-        if play {
-            self.perf.decks[usize::from(n - 1)].player.play_when_ready();
+        if self.perf_load(n, id) && play {
+            self.perf.decks[usize::from(n - 1)].autoplay = true;
         }
     }
 
@@ -328,8 +327,7 @@ impl App {
         let Some(id) = self.perf.decks[src].track else { return };
         // rekordbox turns KEY SYNC off for every deck.
         self.set_key_sync(false);
-        self.perf_load(n, id);
-        if self.perf.decks[i].track == Some(id) {
+        if self.perf_load(n, id) {
             self.perf.decks[i].clone_from = Some(src);
         }
     }
@@ -478,34 +476,8 @@ impl App {
         true
     }
 
-    /// Preferences › Controller.
+    /// Preferences › Controller › MIDI / HID.
     pub fn page_controllers(&mut self, ui: &mut egui::Ui) {
-        // Controller › Deck › Auto Cue, as rekordbox has it; it follows rekordbox's own
-        // setting until one is chosen here.
-        let mut on = [1u8, 2, 3, 4].map(|n| self.auto_cue_setting(n).0);
-        let mut level = self.auto_cue_setting(1).1;
-        let (on0, level0) = (on, level);
-        super::preferences::card(ui, "Auto Cue", |ui| {
-            ui.label(RichText::new("When a track is loaded, the cue point is set where the sound starts (or at the first memory cue with MEMORY); off, it is the start of the track. Until changed here, rekordbox's own setting is used.").size(12.0).color(Color32::from_gray(0xa8)));
-            ui.horizontal(|ui| {
-                for (i, o) in on.iter_mut().enumerate() {
-                    ui.checkbox(o, format!("Deck {}", i + 1));
-                }
-            });
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Auto Cue Level");
-                for (i, db) in rekordcraft_core::rbbrowse::AUTO_CUE_LEVELS.iter().enumerate() {
-                    ui.radio_value(&mut level, i as u8, format!("{db}dB"));
-                }
-                ui.radio_value(&mut level, rekordcraft_core::rbbrowse::AUTO_CUE_MEMORY, "MEMORY");
-            });
-        });
-        if on != on0 {
-            self.prefs.settings.auto_cue = Some(on);
-        }
-        if level != level0 {
-            self.prefs.settings.auto_cue_level = Some(level);
-        }
         let Some(m) = &self.ctl.manager else {
             super::preferences::card(ui, "Controllers", |ui| {
                 ui.label(RichText::new("Controllers start with Performance mode.").color(Color32::from_gray(0xc8)));

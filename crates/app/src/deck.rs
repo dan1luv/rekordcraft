@@ -9,7 +9,7 @@ use rekordcraft_core::phrase::{Kind, Mood, Phrase, Phrases};
 use std::sync::Arc;
 
 pub mod keys;
-mod dual;
+pub(crate) mod dual;
 mod two;
 pub use two::deck_letter;
 use two::CueListStyle;
@@ -322,7 +322,9 @@ impl App {
     pub fn load_to(&mut self, n: Option<u8>, id: u32) {
         match n {
             None => self.load_into_deck(id),
-            Some(n) if self.performance() => self.perf_load(n, id),
+            Some(n) if self.performance() => {
+                self.perf_load(n, id);
+            }
             Some(n) => self.with_deck(n, |s| s.load_into_deck(id)),
         }
     }
@@ -739,6 +741,12 @@ impl App {
     /// start of the track; on at MEMORY, the memory cue nearest the start (else the start);
     /// on at a level, where the sound first gets louder than it.
     pub(crate) fn auto_cue_point(&self, n: u8, id: u32, a: Option<&rekordcraft_core::analysis::Analysis>) -> f64 {
+        // Load Setting goes before Auto Cue.
+        if self.performance() && self.prefs.settings.controller.load_first_cue {
+            if let Some(ms) = self.lib.track(id).and_then(|t| t.cues.iter().map(|c| c.time_ms).min()) {
+                return f64::from(ms) / 1000.0;
+            }
+        }
         let (on, level) = self.auto_cue_setting(n);
         if !on {
             // EXPORT opens imported beat grids at the first beat, even if it is

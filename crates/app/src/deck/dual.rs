@@ -19,7 +19,7 @@ const JUMP_Y: [f32; 2] = [52.0, 227.0];
 const MIXER_Y: [[f32; 4]; 2] = [[52.0, 70.0, 90.0, 110.0], [262.0, 280.0, 300.0, 320.0]];
 
 /// The knob's range either way, in dB.
-const GAIN_DB: f32 = 12.0;
+pub(crate) const GAIN_DB: f32 = 12.0;
 
 /// A button on the left of a player.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -157,19 +157,27 @@ impl App {
     /// controller's trim moves it from there). A track analysed before gains were is measured.
     fn apply_auto_gain(&mut self) {
         let Some(id) = self.deck.track_id else { return };
-        let analysis = self.analysis_for(id);
-        let own = self.lib.track(id).and_then(|t| t.auto_gain);
-        if own.is_none() && self.deck.gain_asked != Some(id) && analysis.as_ref().is_some_and(|a| a.auto_gain.is_none()) {
-            self.deck.gain_asked = Some(id);
-            if let Some(path) = self.lib.track(id).map(|t| t.path.clone()) {
-                self.jobs.auto_gain(id, path);
-            }
-        }
-        let db = own.or(analysis.and_then(|a| a.auto_gain)).unwrap_or(0.0).clamp(-GAIN_DB, GAIN_DB);
+        let mut asked = self.deck.gain_asked;
+        let db = self.track_gain(id, &mut asked);
+        self.deck.gain_asked = asked;
         if self.deck.gain_set != Some((id, db)) {
             self.deck.gain_set = Some((id, db));
             e().set(&self.player.controls().pregain, db2ratio(f64::from(db)));
         }
+    }
+
+    /// A track's auto gain in dB: its own, else the analysed one. One analysed before gains were
+    /// is measured, once per loading (`asked`), and is at 0 meanwhile.
+    pub(crate) fn track_gain(&mut self, id: u32, asked: &mut Option<u32>) -> f32 {
+        let analysis = self.analysis_for(id);
+        let own = self.lib.track(id).and_then(|t| t.auto_gain);
+        if own.is_none() && *asked != Some(id) && analysis.as_ref().is_some_and(|a| a.auto_gain.is_none()) {
+            *asked = Some(id);
+            if let Some(path) = self.lib.track(id).map(|t| t.path.clone()) {
+                self.jobs.auto_gain(id, path);
+            }
+        }
+        own.or(analysis.and_then(|a| a.auto_gain)).unwrap_or(0.0).clamp(-GAIN_DB, GAIN_DB)
     }
 
     /// Leaving DUAL PLAYER (or EXPORT from it): the players' level, EQ and key as they were, so
