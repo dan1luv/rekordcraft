@@ -764,7 +764,7 @@ mod tests {
         let pad: Vec<&'static Function> = learn::FUNCTIONS.iter().filter(|f| f.tab == Tab::Pad).collect();
         let mut menus: Vec<&str> = pad.iter().map(|f| f.menu).collect();
         menus.dedup();
-        assert_eq!(menus, ["HotCue", "MemoryCue", "PadFX", "Slicer", "BeatJump", "BeatLoop", "ActiveCensor", "KeyShift", "Keyboard", "STEMS", "Pads of the mode on screen"]);
+        assert_eq!(menus, ["HotCue", "MemoryCue", "PadFX", "Slicer", "BeatJump", "BeatLoop", "ActiveCensor", "KeyShift", "Keyboard", "SampleScratch", "STEMS", "Pads of the mode on screen"]);
         let of = |m: &str| pad.iter().copied().filter(|f| f.menu == m).collect::<Vec<_>>();
         let stems: Vec<_> = of("STEMS").iter().map(|f| f.label.as_str()).collect();
         let part = |fx: &str| ["Inst", "Bass", "Vocal", "Drums"].map(|p| format!("ActiveStem {fx}{p}"));
@@ -773,6 +773,7 @@ mod tests {
         assert_eq!(runs("HotCue"), ["HotCue1–8", "HotCue9–16", "HotCue1–8 Delete", "HotCue9–16 Delete"]);
         assert_eq!(runs("PadFX"), ["PadFX1 Pad1–8", "PadFX2 Pad1–8"]);
         assert_eq!(runs("Pads of the mode on screen"), ["Screen Pad1–8", "Screen Pad1–8 Shift"]);
+        assert_eq!(runs("SampleScratch"), ["SampleScratch Pad1–8", "SampleScratch Eject Pad1–8"]);
         assert!(runs("STEMS").is_empty());
     }
 

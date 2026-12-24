@@ -260,7 +260,8 @@ impl App {
         // Automix loads its two decks itself.
         let on = on && !(i < 2 && self.automix_on());
         let d = &self.perf.decks[i];
-        if on && stopped && d.player.is_ready() && d.c().end_of_track.get_bool() {
+        // A sample put there by a pad is not one of a list.
+        if on && stopped && !d.scratch.on_deck() && d.player.is_ready() && d.c().end_of_track.get_bool() {
             self.play_next(i);
         }
     }

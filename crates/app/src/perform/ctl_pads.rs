@@ -12,6 +12,7 @@ pub(super) enum Release {
     /// PAD FX: the bank and the pad.
     Fx(u8, usize),
     Slice,
+    Scratch,
     /// Only lit while held.
     Nothing,
 }
@@ -51,6 +52,7 @@ impl App {
                 Release::Control(c) => press(&c, false),
                 Release::Fx(bank, k) => self.padfx_pad(i, bank, k, false),
                 Release::Slice => self.controller_pad(i as u8 + 1, PadKind::Slicer, k as u8, false),
+                Release::Scratch => self.scratch_release(i, k),
                 Release::Nothing => {}
             }
         }
@@ -124,6 +126,10 @@ impl App {
             PadMode::Censor if loaded => self.censor_pad(i, k),
             PadMode::Censor => {}
             PadMode::Stems => self.stem_pad(i, k),
+            PadMode::Scratch => {
+                self.scratch_pad(i, k, shift);
+                hold = Release::Scratch;
+            }
             PadMode::MemoryCue => {
                 let cue = self.memory_cues(i).get(d.mem_top + k).cloned();
                 if let Some(cue) = cue.filter(|_| loaded) {
@@ -215,6 +221,7 @@ impl App {
                 _ => d.ctl_held[k].is_some(),
             },
             PadMode::Stems => self.part_lit(i, k),
+            PadMode::Scratch => self.scratch_lit(i, k),
             PadMode::MemoryCue => d.track.and_then(|id| self.lib.track(id)).is_some_and(|t| t.cues.iter().filter(|c| c.hot_cue == 0).count() > d.mem_top + k),
             PadMode::PadFx => d.padfx.lit(d.padfx_bank, k),
             PadMode::BeatJump | PadMode::Keyboard | PadMode::Slicer => d.ctl_held[k].is_some(),
@@ -228,6 +235,7 @@ impl App {
         match d.pad_mode {
             PadMode::PadFx if d.padfx_bank == 2 => 12,
             PadMode::Slicer if d.slicer.looped => SLICER_LOOP,
+            PadMode::Scratch => SCRATCH,
             _ => at,
         }
     }
@@ -258,15 +266,18 @@ impl App {
     }
 }
 
-/// The pad mode with a number of `AppAction::PadMode`, and its PAD FX bank.
+/// SAMPLE SCRATCH, which the menu on screen does not have.
+const SCRATCH: u8 = 14;
 /// SLICER with its loop on, as a controller's SLICER LOOP.
 pub(super) const SLICER_LOOP: u8 = 13;
 
+/// The pad mode with a number of `AppAction::PadMode`, and its PAD FX bank.
 pub(super) fn mode_numbered(n: u8) -> Option<(PadMode, Option<u8>)> {
     let (at, bank) = match n {
         2 => (2, Some(1)),
         12 => (2, Some(2)),
         SLICER_LOOP => (3, None),
+        SCRATCH => return Some((PadMode::Scratch, None)),
         m => (m, None),
     };
     PAD_MENU.get(usize::from(at).wrapping_sub(1)).map(|m| (m.1, bank))

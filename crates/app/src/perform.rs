@@ -14,6 +14,7 @@ mod mergefx;
 mod mpl;
 pub mod padfx;
 mod sampler;
+mod scratch;
 mod seqload;
 mod singlefx;
 mod stems;
@@ -111,6 +112,7 @@ pub struct PerfDeck {
     padfx: padfx::PadFx,
     slicer: Slicer,
     censor: censor::Censor,
+    pub(crate) scratch: scratch::Scratch,
     pad_mode: PadMode,
     /// The SLICER pads a controller holds, a bit each.
     ctl_slices: u8,
@@ -159,7 +161,7 @@ pub(crate) struct GridState {
 
 impl PerfDeck {
     fn new(n: u8) -> Self {
-        PerfDeck { player: Player::deck(n), track: None, cue_point: 0.0, visible_s: 8.0, scrub: None, jog_vel: 0.0, coast: None, clone_from: None, played_s: 0.0, recorded: false, autoplay: false, was_playing: false, list: Vec::new(), gain_set: None, gain_asked: None, gain_unsaved: false, pad_scroll: 0.0, pad_mode: PadMode::HotCue, ctl_slices: 0, ctl_held: Default::default(), padfx_bank: 1, padfx: Default::default(), slicer: Slicer::default(), censor: Default::default(), key_cue: None, key_scroll: 0.0, key_edit: false, pad_page: [4, 1, 1], mem_top: 0, mem_edit: None, bpm_edit: None, bpm_notice: None, key_sync: false, manual_loop: false, grid_tab: false, grid: GridState::default(), stems: None, sounding: None }
+        PerfDeck { player: Player::deck(n), track: None, cue_point: 0.0, visible_s: 8.0, scrub: None, jog_vel: 0.0, coast: None, clone_from: None, played_s: 0.0, recorded: false, autoplay: false, was_playing: false, list: Vec::new(), gain_set: None, gain_asked: None, gain_unsaved: false, pad_scroll: 0.0, pad_mode: PadMode::HotCue, ctl_slices: 0, ctl_held: Default::default(), padfx_bank: 1, padfx: Default::default(), slicer: Slicer::default(), censor: Default::default(), scratch: Default::default(), key_cue: None, key_scroll: 0.0, key_edit: false, pad_page: [4, 1, 1], mem_top: 0, mem_edit: None, bpm_edit: None, bpm_notice: None, key_sync: false, manual_loop: false, grid_tab: false, grid: GridState::default(), stems: None, sounding: None }
     }
 
     /// The range Slicer Loop keeps the deck in, to the engine when it changes.
@@ -184,6 +186,7 @@ impl PerfDeck {
         self.recorded = false;
         self.autoplay = false;
         self.was_playing = false;
+        self.scratch = Default::default();
     }
 
     pub(crate) fn c(&self) -> &'static DeckControls {
@@ -706,9 +709,7 @@ impl App {
         let path = t.path.clone();
         let analyzed = t.analyzed;
         let i = usize::from(n.clamp(1, 4) - 1);
-        let p = &self.perf.decks[i].player;
-        if self.prefs.settings.controller.load_lock && p.is_ready() && p.is_playing() {
-            self.status = format!("Deck {n} is playing and Eject/Load Lock is on (Preferences › Controller › Deck).");
+        if self.load_locked(i as u8 + 1) {
             return false;
         }
         let list = if self.prefs.settings.controller.continuous { self.visible_tracks() } else { Vec::new() };
@@ -733,6 +734,16 @@ impl App {
             self.jobs.three_band(id, path);
         }
         true
+    }
+
+    /// Whether deck `n` (from 1) keeps its track: Eject/Load Lock, while it plays.
+    fn load_locked(&mut self, n: u8) -> bool {
+        let p = &self.perf.decks[usize::from(n) - 1].player;
+        let locked = self.prefs.settings.controller.load_lock && p.is_ready() && p.is_playing();
+        if locked {
+            self.status = format!("Deck {n} is playing and Eject/Load Lock is on (Preferences › Controller › Deck).");
+        }
+        locked
     }
 
     /// A track dropped on deck `n`'s enlarged waveform lane loads into that deck.
@@ -875,6 +886,8 @@ impl App {
                 d.autoplay = false;
                 d.player.set_playing(true);
             }
+            self.scratch_tick(i);
+            let d = &mut self.perf.decks[i];
             // History: played for a while.
             if d.player.is_playing() {
                 d.played_s += dt;
@@ -1888,7 +1901,7 @@ impl App {
             }
         }
         let cols = pad_cols(mode);
-        let scroll = if matches!(mode, PadMode::Slicer | PadMode::SeqCall | PadMode::Censor | PadMode::Stems) { 0.0 } else { self.perf.decks[i].pad_scroll.min(cols as f32 - 2.0) };
+        let scroll = if matches!(mode, PadMode::Slicer | PadMode::SeqCall | PadMode::Censor | PadMode::Stems | PadMode::Scratch) { 0.0 } else { self.perf.decks[i].pad_scroll.min(cols as f32 - 2.0) };
         let first = scroll.floor() as usize;
         // SLICER: the beats in seconds, the range's first beat and the slice playing now.
         let beat_s: Vec<f64> = if mode == PadMode::Slicer { a.as_ref().map(|a| a.beats.iter().map(|b| f64::from(b.time_ms) / 1000.0).collect()).unwrap_or_default() } else { Vec::new() };
@@ -1903,7 +1916,7 @@ impl App {
         };
         // Hot cue names (their comments), for HOT CUE's pads.
         let names: Vec<String> = (1..=16u32).map(|n| track.as_ref().and_then(|t| t.cues.iter().find(|c| c.hot_cue == n)).map(|c| c.comment.clone()).unwrap_or_default()).collect();
-        let fixed8 = matches!(mode, PadMode::Slicer | PadMode::SeqCall | PadMode::Censor | PadMode::Stems);
+        let fixed8 = matches!(mode, PadMode::Slicer | PadMode::SeqCall | PadMode::Censor | PadMode::Stems | PadMode::Scratch);
         let pages = self.perf.decks[i].pad_page;
         // The pads shown, each with its index in the mode's table and its place.
         let visible: Vec<(usize, Rect)> = if !pad_mode {
@@ -2090,6 +2103,25 @@ impl App {
                     let label = if saved { format!("SEQUENCE {}", k + 1) } else { String::new() };
                     (label, playing, theme::ACCENT)
                 }
+                PadMode::Scratch => {
+                    // The slots' samples: a press puts one on the deck, with SHIFT takes it off.
+                    let down = resp.is_pointer_button_down_on();
+                    let was = ui.data(|d| d.get_temp::<bool>(pid)).unwrap_or(false);
+                    if down != was {
+                        ui.data_mut(|d| d.insert_temp(pid, down));
+                        if down {
+                            self.scratch_pad(i, k, shift_key);
+                        } else {
+                            self.scratch_release(i, k);
+                        }
+                    }
+                    let slot = App::scratch_slot(i, k);
+                    let title = self.slot_track(slot).and_then(|id| self.lib.track(id)).map(|t| t.title.clone()).unwrap_or_default();
+                    if !title.is_empty() {
+                        resp.clone().on_hover_text(&title);
+                    }
+                    break 'pad (title, self.scratch_lit(i, k), self.slot_color(slot));
+                }
                 PadMode::Stems => {
                     // The parts on their pads; the second four choose the parts for the effects.
                     let (part, name, color) = stems::PARTS[k % 4];
@@ -2251,6 +2283,18 @@ impl App {
                     let bars = if sq.bars <= 1 { "1Bar".to_string() } else { format!("{}Bars", sq.bars) };
                     p.text(Pos2::new(b.right() - 10.0 * ls, b.center().y), egui::Align2::RIGHT_CENTER, bars, font, Color32::from_gray(0xa0));
                 }
+            } else if mode == PadMode::Scratch {
+                // The slot's colour and number, and its sample's title; framed while on the deck.
+                p.rect_filled(b, 1.5, if resp.hovered() && !label.is_empty() { Color32::from_gray(0x1e) } else { PAD_BG });
+                if lit {
+                    p.rect_stroke(b, 1.5, Stroke::new(1.5, theme::ACCENT), egui::StrokeKind::Inside);
+                }
+                let on = !label.is_empty();
+                let chip = Rect::from_center_size(Pos2::new(b.left() + 16.0 * ls, b.center().y), Vec2::splat(20.0 * ls));
+                p.rect_filled(chip, 2.0, if on { fill } else { Color32::from_gray(0x2a) });
+                p.text(chip.center(), egui::Align2::CENTER_CENTER, (App::scratch_slot(i, k) + 1).to_string(), theme::bold(12.0 * ls), if on { Color32::BLACK } else { Color32::from_gray(0x5a) });
+                let clip = Rect::from_min_max(Pos2::new(chip.right() + 6.0 * ls, b.top()), b.right_bottom() - Vec2::new(4.0 * ls, 0.0)).intersect(p.clip_rect());
+                p.with_clip_rect(clip).text(Pos2::new(chip.right() + 6.0 * ls, b.center().y), egui::Align2::LEFT_CENTER, &label, egui::FontId::proportional(16.0 * ls), if lit { theme::ACCENT } else { Color32::WHITE });
             } else if mode == PadMode::Stems {
                 // A STEMS pad: the part's colour chip and its name at the left; blue and framed
                 // while the part sounds.
@@ -2349,7 +2393,7 @@ impl App {
         } else if grid4 {
             // HOT CUE, BEAT LOOP and PAD FX: a thin bar at the right of the pads, two rows of
             // the four long; a click or a drag moves them there.
-            if !matches!(mode, PadMode::MemoryCue | PadMode::Slicer | PadMode::SeqCall | PadMode::Censor | PadMode::Stems) {
+            if !matches!(mode, PadMode::MemoryCue | PadMode::Slicer | PadMode::SeqCall | PadMode::Censor | PadMode::Stems | PadMode::Scratch) {
                 let bar = low.r(pads_x1 - 5.0, 18.0, pads_x1 - 1.0, 163.0);
                 let max = cols as f32 - 2.0;
                 let h = bar.height() * 2.0 / cols as f32;
@@ -2361,7 +2405,7 @@ impl App {
                     self.perf.decks[i].pad_scroll = f * max;
                 }
             }
-        } else if one_list && !keys && !matches!(mode, PadMode::MemoryCue | PadMode::Slicer | PadMode::SeqCall | PadMode::Censor | PadMode::Stems) {
+        } else if one_list && !keys && !matches!(mode, PadMode::MemoryCue | PadMode::Slicer | PadMode::SeqCall | PadMode::Censor | PadMode::Stems | PadMode::Scratch) {
             // 2Deck Vertical: a thin bar beside the pads (on the jog's side), eight rows long.
             let (bx0, bx1) = if right { (pads_x0 - 6.0, pads_x0 - 2.0) } else { (pads_x1 + 2.0, pads_x1 + 6.0) };
             let bar = low.r(bx0, row0, bx1, row0 + 8.0 * row_dy - (row_dy - row_h));
@@ -2374,7 +2418,7 @@ impl App {
                 let f = ((pt.y - bar.top() - h / 2.0) / (bar.height() - h)).clamp(0.0, 1.0);
                 self.perf.decks[i].pad_scroll = f * max;
             }
-        } else if !matches!(mode, PadMode::MemoryCue | PadMode::Slicer | PadMode::SeqCall | PadMode::Censor | PadMode::Stems) {
+        } else if !matches!(mode, PadMode::MemoryCue | PadMode::Slicer | PadMode::SeqCall | PadMode::Censor | PadMode::Stems | PadMode::Scratch) {
             // The page bar under the pads: A–H or I–P.
             let bar = low.r(pads_x0, 158.0, pads_x1, 162.0);
             let p = ui.painter();
@@ -3722,6 +3766,8 @@ pub enum PadMode {
     SeqCall,
     Censor,
     Stems,
+    /// A controller's only: not in the menu.
+    Scratch,
 }
 
 /// rekordbox's pad mode menu, in its order.
@@ -3813,9 +3859,9 @@ impl App {
         match kind {
             PadKind::Fx(bank) => self.padfx_pad(i, bank, pad.into(), down),
             PadKind::Screen | PadKind::ScreenShift => self.mode_pad(i, self.perf.decks[i].pad_mode, pad.into(), kind == PadKind::ScreenShift, down),
-            PadKind::Mode(n) => {
+            PadKind::Mode(n) | PadKind::ModeShift(n) => {
                 if let Some((mode, _)) = ctl_pads::mode_numbered(n) {
-                    self.mode_pad(i, mode, pad.into(), false, down);
+                    self.mode_pad(i, mode, pad.into(), kind == PadKind::ModeShift(n), down);
                 }
             }
             // PAD FX has beats where others have pages.
@@ -3906,6 +3952,7 @@ impl PadMode {
             PadMode::SeqCall => "SEQ. CALL",
             PadMode::Censor => "ACT. CENSR",
             PadMode::Stems => "STEMS",
+            PadMode::Scratch => "SP.SCRATCH",
         }
     }
 }

@@ -17,8 +17,8 @@ const PUSH: Behavior = Behavior::BUTTON;
 const TOGGLE: Behavior = Behavior::TOGGLE;
 const POWER: Behavior = Behavior::Button { mode: ButtonMode::PowerWindow, states: 2 };
 
-/// The pad modes (KEYBOARD, KEY SHIFT, ACTIVE CENSOR) whose pads have controls of their own.
-pub const MODE_PADS: [u8; 3] = [6, 7, 9];
+/// The pad modes (KEYBOARD, KEY SHIFT, ACTIVE CENSOR, SAMPLE SCRATCH) whose pads have controls of their own.
+pub const MODE_PADS: [u8; 4] = [6, 7, 9, 14];
 
 /// What a controller's pad does, in the pad modes that are the app's.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -38,6 +38,8 @@ pub enum PadKind {
     StemFx,
     /// What the pad does in pad mode `n` (as `AppAction::PadMode`), whichever is on screen.
     Mode(u8),
+    /// The same with SHIFT.
+    ModeShift(u8),
     /// Pad mode `n`'s pages: pad 0 the next, 1 the one before. In PAD FX the beat of the held pads:
     /// 0 longer, 1 shorter.
     Page(u8),
@@ -72,7 +74,7 @@ pub enum AppAction {
     /// The controller's pads went to another mode; the deck's pads on screen follow. 1–11 are
     /// the pad mode menu's entries in its order (1 HOT CUE, 2 PAD FX 1, 3 SLICER, 4 BEAT JUMP,
     /// 5 BEAT LOOP, 6 KEYBOARD, 7 KEY SHIFT, 8 SEQ. CALL, 9 ACT. CENSR, 10 STEMS, 11 MEMORY
-    /// CUE), 12 is PAD FX 2, 13 is SLICER LOOP.
+    /// CUE), 12 is PAD FX 2, 13 is SLICER LOOP, 14 SAMPLE SCRATCH.
     PadMode { group: String, mode: u8 },
     /// A pad (0–7) pressed or let go.
     Pad { group: String, kind: PadKind, pad: u8, down: bool },
@@ -171,6 +173,9 @@ impl Surface {
                     for k in 0..8 {
                         s.app_control(reg, g, &format!("rekordcraft_mode_{mode}_pad_{}", k + 1), PUSH, AppKind::Pad(PadKind::Mode(mode), k));
                     }
+                }
+                for k in 0..8 {
+                    s.app_control(reg, g, &format!("rekordcraft_mode_14_pad_{}_shift", k + 1), PUSH, AppKind::Pad(PadKind::ModeShift(14), k));
                 }
                 for mode in [2, 4, 6, 7, 12] {
                     for (k, item) in ["next", "back"].into_iter().enumerate() {
@@ -428,7 +433,7 @@ fn app_action(kind: AppKind, group: &str, v: f64) -> Option<AppAction> {
         AppKind::Recording if pressed => AppAction::ToggleRecording,
         AppKind::Maximize => AppAction::MaximizeLibrary(pressed),
         AppKind::Clone if steps > 0 => AppAction::Clone { group: group.to_string(), from: steps.min(255) as u8 },
-        AppKind::PadMode if (1..=13).contains(&steps) => AppAction::PadMode { group: group.to_string(), mode: steps as u8 },
+        AppKind::PadMode if (1..=14).contains(&steps) => AppAction::PadMode { group: group.to_string(), mode: steps as u8 },
         AppKind::Pad(kind, pad) => AppAction::Pad { group: group.to_string(), kind, pad, down: pressed },
         AppKind::SequenceLoad if pressed => AppAction::SequenceLoad { group: group.to_string() },
         AppKind::Sort if steps != 0 => AppAction::SortColumn(steps),

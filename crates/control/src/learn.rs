@@ -482,6 +482,14 @@ fn pad_functions(l: &mut List) {
         }
         page(l, name, number);
     }
+    l.at(Tab::Pad, "SampleScratch");
+    l.mode("SampleScratch", 14.0, "SAMPLE SCRATCH");
+    for k in 1..=8 {
+        mode_pad(l, "SampleScratch", format!("SampleScratch Pad{k}"), 14, k);
+    }
+    for k in 1..=8 {
+        l.pad(format!("PAD{k}_SampleScratch+Shift"), format!("SampleScratch Eject Pad{k}"), format!("rekordcraft_mode_14_pad_{k}_shift"), Some(format!("rekordcraft_mode_14_pad_{k}_lit")), String::new());
+    }
     l.at(Tab::Pad, "STEMS");
     l.mode("Stems", 10.0, "STEMS");
     let parts = [("Inst", 2), ("Bass", 3), ("Vocal", 1), ("Drums", 4)];
