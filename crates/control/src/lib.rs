@@ -304,7 +304,7 @@ mod tests {
         assert!(!s.take_sent().contains(&vec![0x91, 0x1B, 0x7F]));
         std::thread::sleep(std::time::Duration::from_millis(1100));
         s.tick();
-        for (no, mode) in [(0x1B, 1), (0x1E, 2), (0x20, 3), (0x69, 4), (0x6B, 12), (0x6D, 3), (0x6F, 8)] {
+        for (no, mode) in [(0x1B, 1), (0x1E, 2), (0x20, 3), (0x69, 4), (0x6B, 12), (0x6D, 13), (0x6F, 8)] {
             press(&mut s, 0x91, no);
             assert_eq!(s.take_sent(), [vec![0x91, no, 0x7F]], "{no:02x}");
             assert_eq!(surface.take_app_actions(), [AppAction::PadMode { group: "[Channel2]".into(), mode }], "{no:02x}");

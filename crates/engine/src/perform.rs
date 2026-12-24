@@ -458,7 +458,7 @@ impl Deck {
         let on = p.slip_enabled.get_bool() || self.perf.slip_temp;
         let slipping = on && (self.looping().is_some() || p.scratch2_enable.get_bool() || self.c.reverse.get_bool() || self.perf.slip_temp);
         let last = std::mem::replace(&mut self.perf.slip_moved, moved);
-        let shadow = self.perf.slip_pos.map(|s| s + last);
+        let shadow = self.perf.slip_pos.map(|s| self.in_range(s + last));
         self.perf.slip_pos = match (on, shadow) {
             (true, Some(s)) if slipping => Some(s),
             (_, Some(s)) if self.perf.was_slipping => {

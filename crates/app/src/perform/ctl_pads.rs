@@ -220,10 +220,14 @@ impl App {
     }
 
     /// The pad mode on screen as the controllers number it (`AppAction::PadMode`).
-    fn pad_mode_number(&self, i: usize) -> u8 {
+    pub(crate) fn pad_mode_number(&self, i: usize) -> u8 {
         let d = &self.perf.decks[i];
         let at = PAD_MENU.iter().position(|m| m.1 == d.pad_mode).map_or(0, |p| p as u8 + 1);
-        if at == 2 && d.padfx_bank == 2 { 12 } else { at }
+        match d.pad_mode {
+            PadMode::PadFx if d.padfx_bank == 2 => 12,
+            PadMode::Slicer if d.slicer.looped => SLICER_LOOP,
+            _ => at,
+        }
     }
 
     /// Tell the controllers what is lit.
@@ -253,10 +257,14 @@ impl App {
 }
 
 /// The pad mode with a number of `AppAction::PadMode`, and its PAD FX bank.
+/// SLICER with its loop on, as a controller's SLICER LOOP.
+pub(super) const SLICER_LOOP: u8 = 13;
+
 pub(super) fn mode_numbered(n: u8) -> Option<(PadMode, Option<u8>)> {
     let (at, bank) = match n {
         2 => (2, Some(1)),
         12 => (2, Some(2)),
+        SLICER_LOOP => (3, None),
         m => (m, None),
     };
     PAD_MENU.get(usize::from(at).wrapping_sub(1)).map(|m| (m.1, bank))

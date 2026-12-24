@@ -467,6 +467,46 @@ mod tests {
         done(app);
     }
 
+    /// SLICER's range follows the playhead, counted from where SLICER was chosen; Slicer Loop
+    /// keeps it, and ◀ ▶ move it with the track.
+    #[test]
+    fn slicers_range_starts_at_the_playhead_and_stays_in_slicer_loop() {
+        let _guard = crate::audio::ENGINE_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _ctx, _) = app(dir.path());
+        let beats: Vec<f64> = (0..40).map(|i| f64::from(i) * 0.5).collect();
+        let at = |app: &mut App, beat: f64| {
+            // The engine of the tests does not run: the position is as published.
+            let p = &app.perf.decks[0].player;
+            p.controls().playposition.publish(beat * 0.5 / p.duration_s());
+            app.slicer_tick(0);
+            let s = app.perf.decks[0].slicer;
+            (s.start.unwrap(), s.sent)
+        };
+        let len = app.perf.decks[0].player.duration_s();
+        assert!(len > 5.5, "{len}");
+        app.perf.decks[0].pad_mode = PadMode::Slicer;
+        assert_eq!(at(&mut app, 1.2), (1, None), "from the playhead's beat");
+        assert_eq!(at(&mut app, 8.9), (1, None));
+        assert_eq!(at(&mut app, 9.1), (9, None), "the next range");
+        assert_eq!(at(&mut app, 2.0), (1, None), "back again");
+        app.set_slicer_loop(0, true);
+        assert_eq!(at(&mut app, 2.0), (1, Some((0.5, 4.5))));
+        assert_eq!(at(&mut app, 10.0), (1, Some((0.5, 4.5))), "it stays");
+        at(&mut app, 2.0);
+        app.shift_slicer(0, true, &beats);
+        assert_eq!((app.perf.decks[0].slicer.start, app.perf.decks[0].slicer.sent.map(|s| s.0)), (Some(9), Some(4.5)));
+        assert!((app.perf.decks[0].player.position_s() - 5.0).abs() < 0.01, "the track goes with it");
+        app.shift_slicer(0, false, &beats);
+        assert_eq!(app.perf.decks[0].slicer.start, Some(1));
+        // Another pad mode ends it.
+        app.perf.decks[0].pad_mode = PadMode::HotCue;
+        app.slicer_tick(0);
+        assert_eq!(app.perf.decks[0].slicer.sent, None);
+        app.perf.decks[0].player.controls().playposition.publish(0.0);
+        done(app);
+    }
+
     #[test]
     fn slices_go_to_the_eight_slots_of_a_half_and_a_number_to_one() {
         let _guard = crate::audio::ENGINE_TEST.lock().unwrap_or_else(|e| e.into_inner());

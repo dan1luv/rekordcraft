@@ -221,7 +221,7 @@ PioneerDDJSB2.vinylButton = function(channel, control, value, status, group) {
 // CALL 6F). SAMPLER (22) leaves the screen as it is, there too.
 // The controller waits for the program: it lights the button and switches its pads only when
 // the press is sent back to it.
-PioneerDDJSB2.screenPadModes = {0x1B: 1, 0x1E: 2, 0x20: 3, 0x69: 4, 0x6B: 12, 0x6D: 3, 0x6F: 8};
+PioneerDDJSB2.screenPadModes = {0x1B: 1, 0x1E: 2, 0x20: 3, 0x69: 4, 0x6B: 12, 0x6D: 13, 0x6F: 8};
 PioneerDDJSB2.padModeButton = function(channel, control, value, status, group) {
     if (!value || PioneerDDJSB2.startingUp) {
         return;

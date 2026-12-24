@@ -160,6 +160,14 @@ impl PerfDeck {
         PerfDeck { player: Player::deck(n), track: None, cue_point: 0.0, visible_s: 8.0, scrub: None, jog_vel: 0.0, coast: None, clone_from: None, played_s: 0.0, recorded: false, autoplay: false, was_playing: false, list: Vec::new(), gain_set: None, gain_asked: None, gain_unsaved: false, pad_scroll: 0.0, pad_mode: PadMode::HotCue, ctl_slices: 0, ctl_held: Default::default(), padfx_bank: 1, slicer: Slicer::default(), censor: Censor::default(), key_cue: None, key_scroll: 0.0, key_edit: false, pad_page: [4, 1, 1], mem_top: 0, mem_edit: None, bpm_edit: None, bpm_notice: None, key_sync: false, manual_loop: false, grid_tab: false, grid: GridState::default(), stems: None, sounding: None }
     }
 
+    /// The range Slicer Loop keeps the deck in, to the engine when it changes.
+    fn keep_in_slicer(&mut self, range: Option<(f64, f64)>) {
+        if self.slicer.sent != range {
+            self.slicer.sent = range;
+            self.player.set_range(range);
+        }
+    }
+
     fn reset_for_track(&mut self, id: u32) {
         if self.track != Some(id) {
             self.grid = GridState { metronome: self.grid.metronome, ..Default::default() };
@@ -418,6 +426,7 @@ impl App {
                 self.perf.sequences.clear();
                 for d in &mut self.perf.decks {
                     d.player.unload();
+                    d.keep_in_slicer(None);
                     d.gain_set = None;
                 }
                 // Back to Export's own mixer settings.
@@ -799,6 +808,7 @@ impl App {
             self.continuous_tick(i);
             self.auto_gain_tick(i);
             self.stems_tick(i);
+            self.slicer_tick(i);
             let Some(id) = self.perf.decks[i].track else { continue };
             let a = self.analysis_for(id);
             let d = &mut self.perf.decks[i];
@@ -890,10 +900,11 @@ impl App {
         e().set(&b.loop_end, a.loop_end.get());
         e().set(&b.loop_enabled, a.loop_enabled.get());
         self.perf.decks[to].player.set_playing(self.perf.decks[from].player.is_playing());
-        let (mode, page) = (self.perf.decks[from].pad_mode, self.perf.decks[from].pad_page);
+        let (mode, page, slicer) = (self.perf.decks[from].pad_mode, self.perf.decks[from].pad_page, self.perf.decks[from].slicer);
         let d = &mut self.perf.decks[to];
         d.pad_mode = mode;
         d.pad_page = page;
+        d.slicer = Slicer { from: None, start: None, sent: d.slicer.sent, held: false, ..slicer };
     }
 
     fn update_recording_status(&mut self) {
@@ -1905,17 +1916,11 @@ impl App {
         let cols = pad_cols(mode);
         let scroll = if matches!(mode, PadMode::Slicer | PadMode::SeqCall | PadMode::Censor | PadMode::Stems) { 0.0 } else { self.perf.decks[i].pad_scroll.min(cols as f32 - 2.0) };
         let first = scroll.floor() as usize;
-        // SLICER: the beats in seconds, the range's first beat (it follows the playhead from one
-        // range to the next) and the slice playing now.
+        // SLICER: the beats in seconds, the range's first beat and the slice playing now.
         let beat_s: Vec<f64> = if mode == PadMode::Slicer { a.as_ref().map(|a| a.beats.iter().map(|b| f64::from(b.time_ms) / 1000.0).collect()).unwrap_or_default() } else { Vec::new() };
         let slicer_now = if mode == PadMode::Slicer && loaded && beat_s.len() > 8 {
-            let sl = &mut self.perf.decks[i].slicer;
+            let sl = &self.perf.decks[i].slicer;
             let at = beat_s.partition_point(|b| *b <= pos).saturating_sub(1);
-            let held = ui.data(|d| d.get_temp::<bool>(ui.scope_id().with("slice-held"))).unwrap_or(false);
-            match sl.start {
-                Some(st) if held || (st..st + sl.beats).contains(&at) => {}
-                _ => sl.start = Some(at / sl.beats * sl.beats),
-            }
             let st = sl.start.unwrap_or(0);
             let per = sl.beats / 8;
             Some((st, per, (at >= st).then(|| (at - st) / per).filter(|k| *k < 8)))
@@ -2126,7 +2131,7 @@ impl App {
                     let was = ui.data(|d| d.get_temp::<bool>(pid)).unwrap_or(false);
                     if down != was {
                         ui.data_mut(|d| d.insert_temp(pid, down));
-                        ui.data_mut(|d| d.insert_temp(ui.scope_id().with("slice-held"), down || held != 0));
+                        self.perf.decks[i].slicer.held = down || held != 0;
                         if down {
                             let t = beat_s.get(st + k * per).copied().unwrap_or(0.0);
                             let size = per as f64 * self.perf.decks[i].slicer.roll;
@@ -2481,13 +2486,13 @@ impl App {
                 let id = ui.scope_id().with(("slicer", n));
                 let range = format!("‹⋯ {} ⋯›", sl.beats);
                 let (label, tip): (&str, &str) = match n {
-                    0 => ("", "Slicer Loop is not ready yet"),
-                    1 => ("◀", "Jump back by the slicer range"),
-                    2 => ("▶", "Jump on by the slicer range"),
+                    0 => ("", "Slicer Loop: at the end of the range the track goes back to its beginning"),
+                    1 => ("◀", "Shift the range back by its length, the track with it"),
+                    2 => ("▶", "Shift the range on by its length, the track with it"),
                     3 => (&range, "The slicer range in beats: click for longer, right-click for shorter"),
                     _ => ("", "The slice roll's length: click for longer, right-click for shorter"),
                 };
-                let resp = flat(ui, r, id, &[label], false, Look::Fill, 13.0 * ls).on_hover_text(tip);
+                let resp = flat(ui, r, id, &[label], n == 0 && sl.looped, Look::Fill, 13.0 * ls).on_hover_text(tip);
                 // The loop icons and the roll's "‹ 1/2 ⮐›", drawn as rekordbox's.
                 let p = ui.painter();
                 if n == 0 {
@@ -2507,17 +2512,13 @@ impl App {
                 }
                 let up = resp.clicked();
                 let down = resp.secondary_clicked();
+                if up && n == 0 {
+                    self.set_slicer_loop(i as u8, !sl.looped);
+                } else if up && n < 3 {
+                    self.shift_slicer(i, n == 2, &beat_s);
+                }
                 let d = &mut self.perf.decks[i].slicer;
                 match n {
-                    // The track jumps by the range, and the range with it.
-                    1 | 2 if up => {
-                        let at = beat_s.partition_point(|b| *b <= pos).saturating_sub(1);
-                        let to = if n == 1 { at.checked_sub(d.beats) } else { Some(at + d.beats).filter(|t| *t < beat_s.len()) };
-                        if let (Some(to), Some(from)) = (to, beat_s.get(at)) {
-                            d.start = None;
-                            self.perf.decks[i].player.seek(beat_s[to] + (pos - from));
-                        }
-                    }
                     3 if up || down => {
                         let k = SLICER_RANGES.iter().position(|v| *v == d.beats).unwrap_or(0);
                         d.beats = SLICER_RANGES[if up { (k + 1).min(3) } else { k.saturating_sub(1) }];
@@ -3761,6 +3762,60 @@ impl App {
         d.pad_mode = m;
         d.padfx_bank = bank.unwrap_or(d.padfx_bank);
         d.grid_tab = false;
+        if m == PadMode::Slicer {
+            self.set_slicer_loop(n - 1, mode == ctl_pads::SLICER_LOOP);
+        }
+    }
+
+    /// Slicer Loop on or off; on, it ends a playing loop, as rekordbox's.
+    fn set_slicer_loop(&mut self, i: u8, on: bool) {
+        let d = &mut self.perf.decks[usize::from(i)];
+        d.slicer.looped = on;
+        if on && d.player.looping().is_some() {
+            d.player.set_loop(None);
+        }
+    }
+
+    /// SLICER's range follows the playhead from one to the next, or keeps the deck in it.
+    fn slicer_tick(&mut self, i: usize) {
+        let d = &self.perf.decks[i];
+        let on = d.pad_mode == PadMode::Slicer && self.performance() && d.player.is_ready();
+        let id = d.track.filter(|_| on);
+        let a = id.and_then(|id| self.analysis_for(id)).filter(|a| a.beats.len() > 8);
+        let d = &mut self.perf.decks[i];
+        let (Some(id), Some(a)) = (id, a) else {
+            (d.slicer.start, d.slicer.from, d.slicer.held) = (None, None, false);
+            return d.keep_in_slicer(None);
+        };
+        let beats: Vec<f64> = a.beats.iter().map(|b| f64::from(b.time_ms) / 1000.0).collect();
+        let pos = d.player.position_s();
+        let at = beats.partition_point(|b| *b <= pos).saturating_sub(1);
+        let sl = &mut d.slicer;
+        if sl.from.is_none_or(|f| f.0 != id) {
+            (sl.start, sl.from) = (None, Some((id, at)));
+        }
+        // Stopped by a slice pad held, the range waits; in Slicer Loop it stays for good.
+        if sl.start.is_none_or(|st| !(sl.held || sl.looped || (st..st + sl.beats).contains(&at))) {
+            sl.start = Some(sl.range_at(at));
+        }
+        let range = sl.seconds(&beats).filter(|_| sl.looped);
+        d.keep_in_slicer(range);
+    }
+
+    /// Move SLICER's range by its length, and the track with it.
+    fn shift_slicer(&mut self, i: usize, on: bool, beats: &[f64]) {
+        let d = &mut self.perf.decks[i];
+        let pos = d.player.position_s();
+        let at = beats.partition_point(|b| *b <= pos).saturating_sub(1);
+        let to = if on { (at + d.slicer.beats).min(beats.len().saturating_sub(2)) } else { at.saturating_sub(d.slicer.beats) };
+        if to == at || at >= beats.len() {
+            return;
+        }
+        d.slicer.start = Some(d.slicer.range_at(to));
+        // The engine takes the new range first, or it would keep the track in the old one.
+        let range = d.slicer.seconds(beats).filter(|_| d.slicer.looped);
+        d.keep_in_slicer(range);
+        d.player.seek(beats[to] + (pos - beats[at]).max(0.0));
     }
 
     /// A controller's pad of deck `n` in one of the app's own pad modes.
@@ -3919,11 +3974,34 @@ struct Slicer {
     beats: usize,
     /// The roll's length, a part of a slice.
     roll: f64,
+    /// Slicer Loop: the track stays in the range.
+    looped: bool,
+    /// The beat the ranges are counted from: where the playhead was when SLICER was chosen for
+    /// this track.
+    from: Option<(u32, usize)>,
+    /// A slice pad is held: the range stays.
+    held: bool,
+    /// The range the engine keeps the deck in, in seconds.
+    sent: Option<(f64, f64)>,
+}
+
+impl Slicer {
+    /// The range beat `at` is in.
+    fn range_at(&self, at: usize) -> usize {
+        let from = self.from.map_or(0, |f| f.1);
+        (at as i64 - (at as i64 - from as i64).rem_euclid(self.beats as i64)).max(0) as usize
+    }
+
+    /// The range from `start` in seconds, as far as the grid goes.
+    fn seconds(&self, beats: &[f64]) -> Option<(f64, f64)> {
+        let a = self.start?;
+        Some((*beats.get(a)?, *beats.get((a + self.beats).min(beats.len() - 1))?)).filter(|(a, b)| b > a)
+    }
 }
 
 impl Default for Slicer {
     fn default() -> Self {
-        Slicer { start: None, beats: 8, roll: 0.5 }
+        Slicer { start: None, beats: 8, roll: 0.5, looped: false, from: None, held: false, sent: None }
     }
 }
 
