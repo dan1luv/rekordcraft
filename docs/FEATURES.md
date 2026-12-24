@@ -157,6 +157,10 @@ Everything rekordcraft does, in detail. Back to the [README](../README.md).
   - The files are WAVs in Music/rekordcraft/Capture. They are listed under Sampler › Capture in the tree, not with the collection's tracks.
   - During loop playback a pad of an empty sampler slot on the controller, or a click on the slot, captures the loop of the deck in focus (else of another playing one).
   - Preferences › Controller › Sampler: Do not overwrite the loaded Slot (for tracks too), the files' folder, and whether empty slots capture. The bank for slicer captures cannot be chosen: they go to the bank shown.
+- **Sampler start point and metronome** (PERFORMANCE, as in rekordbox's manual, pp. 140, 191 and 195):
+  - ←| and |→ in a slot's EDIT move where its sample starts, for One Shot and Gate slots: a millisecond a click, and on while held (after a second, 100 ms per second). It is kept per slot of each bank and counts for clicks, pads, the sequencer and SEQUENCE LOAD; another track in the slot starts at its beginning.
+  - The metronome button right of ERASE clicks on the sequencer's beats, or on the playing deck's while the sequencer stands. The bars next to it are its volume, the same three levels as in GRID EDIT. The clicks go to the master, so a recording has them too.
+  - PATTERN has < and >, and × (under the pointer) deletes the saved sequence.
 - **SEQUENCE LOAD** (PERFORMANCE, as in rekordbox's manual, p. 196): the sampler's sequencer (the row with REC, SAVE and PATTERN) can be dragged onto a deck or its enlarged waveform. The sequence is a track there, "PATTERN 7(1)", with the sampler's tempo as its grid.
   - While the sequence plays or records, the deck loads it as the marker reaches the right edge, with all that was recorded until then. A stopped one loads at once; rekordbox needs it played through first.
   - It sounds as the slots are set at that moment, without the muted ones, the sampler's fader and its effects.

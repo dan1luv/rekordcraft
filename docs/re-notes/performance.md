@@ -74,7 +74,7 @@ error. Beat Sync is not available in Oneshot mode.»); GAIN слота и BPM с
 («Only available for Oneshot mode»), /2, x2. Подсказки — строки `Play mode (Oneshot):`, `Play mode (Loop):`,
 `Gate mode:`, `Master Tempo:`, `Slot Sync:`, `Adjustment of playback start point:`, `Sampler Quantize:` («Quantize
 On/Off button for the sampler deck.»); значки `samplerSlot_btnOneShot/Loop/GateMode_on/off.svg`.
-В rekordcraft: всё это, кроме сдвига старта («not ready yet»); цвет кнопки слота — правым кликом (Reset и палитра 4 × 4). Loop — управление `repeat` деки
+В rekordcraft: всё это; цвет кнопки слота — правым кликом (Reset и палитра 4 × 4). Loop — управление `repeat` деки
 (в конце дорожки дальше с начала). Q — `[SamplerSequencer] quantize`: слот стартует на следующей доле
 секвенсора, если он играет, иначе ведущей (или играющей) деки; блок движка режется на этой доле, так что
 старт точен до кадра; без играющей доли — сразу. Тот же Q квантует запись секвенсора.

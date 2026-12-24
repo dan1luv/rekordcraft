@@ -362,6 +362,9 @@ pub struct Prefs {
     /// Each slot's GAIN (linear, 1 = 0 dB), per slot of the four banks.
     #[serde(default)]
     pub perf_sampler_slot_gain: Vec<f32>,
+    /// Each slot's start point in milliseconds, per slot of the four banks.
+    #[serde(default)]
+    pub perf_sampler_start: Vec<u32>,
     /// Each slot's colour (0 = rekordbox's purple, 1–16 its palette), per slot of the four banks.
     #[serde(default)]
     pub perf_sampler_color: Vec<u8>,
@@ -802,6 +805,7 @@ impl Default for Prefs {
             perf_sampler_mt_off: 0,
             perf_sampler_bpm_shift: Vec::new(),
             perf_sampler_slot_gain: Vec::new(),
+            perf_sampler_start: Vec::new(),
             perf_sampler_color: Vec::new(),
             perf_sampler_q: false,
             perf_sampler_master: false,

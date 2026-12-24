@@ -122,7 +122,7 @@ impl App {
             .filter_map(|k| {
                 let p = &self.perf.sampler.players[usize::from(k)];
                 let (w, c) = (p.wave.as_ref()?, p.controls());
-                Some(SeqSlot { slot: k, samples: w.samples.clone(), rate: w.rate, gain: c.pregain.get(), looping: c.repeat.get_bool(), keylock: c.keylock.get_bool(), speed: c.rate_ratio.get() })
+                Some(SeqSlot { slot: k, samples: w.samples.clone(), rate: w.rate, gain: c.pregain.get(), start: c.start_point.get(), looping: c.repeat.get_bool(), keylock: c.keylock.get_bool(), speed: c.rate_ratio.get() })
             })
             .collect();
         hits.retain(|h| slots.iter().any(|s| s.slot == h.0));

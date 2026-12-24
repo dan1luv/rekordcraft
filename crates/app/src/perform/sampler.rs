@@ -52,8 +52,8 @@ pub struct Sampler {
     start_when_loaded: u16,
     /// The bank whose slot gains the GAIN knobs show.
     gain_bank: Option<u8>,
-    /// A slot gain changed and is not saved yet (saved once the knob is let go).
-    gain_dirty: bool,
+    /// A slot's gain or start point changed and is not saved yet (saved once the mouse is up).
+    unsaved: bool,
 }
 
 impl Sampler {
@@ -66,6 +66,7 @@ impl Sampler {
         e().set(&e().seq.play, 0.0);
         e().set(&e().seq.rec, 0.0);
         e().set(&e().seq.master, 0.0);
+        e().set(&e().seq.metronome, 0.0);
         self.start_when_loaded = 0;
         for player in &mut self.players {
             player.unload();
@@ -75,7 +76,7 @@ impl Sampler {
 
 impl Default for Sampler {
     fn default() -> Self {
-        Sampler { players: (1..=SLOTS as u8).map(Player::sampler).collect(), pattern: Vec::new(), changed: false, sent: false, mode: SlotMode::Play, edit: None, start_when_loaded: 0, gain_bank: None, gain_dirty: false }
+        Sampler { players: (1..=SLOTS as u8).map(Player::sampler).collect(), pattern: Vec::new(), changed: false, sent: false, mode: SlotMode::Play, edit: None, start_when_loaded: 0, gain_bank: None, unsaved: false }
     }
 }
 
@@ -157,6 +158,12 @@ impl App {
         if self.prefs.perf_sampler.len() < SLOTS * BANKS {
             self.prefs.perf_sampler.resize(SLOTS * BANKS, 0);
         }
+        // Another track starts at its beginning.
+        if self.prefs.perf_sampler[i] != id.unwrap_or(0) {
+            if let Some(s) = self.prefs.perf_sampler_start.get_mut(i) {
+                *s = 0;
+            }
+        }
         self.prefs.perf_sampler[i] = id.unwrap_or(0);
         self.save_prefs();
     }
@@ -212,7 +219,7 @@ impl App {
                     self.prefs.perf_sampler_slot_gain.resize(SLOTS * BANKS, 1.0);
                 }
                 self.prefs.perf_sampler_slot_gain[i] = g as f32;
-                self.perf.sampler.gain_dirty = true;
+                self.perf.sampler.unsaved = true;
             }
             // A sample of another bank still playing keeps its gain until it ends.
             let pl = &self.perf.sampler.players[k];
@@ -225,10 +232,39 @@ impl App {
                 e().set(&c.pregain, want);
             }
         }
-        if self.perf.sampler.gain_dirty && !pointer_down {
-            self.perf.sampler.gain_dirty = false;
+        if self.perf.sampler.unsaved && !pointer_down {
+            self.perf.sampler.unsaved = false;
             self.save_prefs();
         }
+    }
+
+    /// A slot's start point in milliseconds (One Shot only, as rekordbox's).
+    fn slot_start(&self, k: usize) -> u32 {
+        if self.slot_loop(k) {
+            return 0;
+        }
+        self.prefs.perf_sampler_start.get(usize::from(self.prefs.perf_sampler_bank) * SLOTS + k).copied().unwrap_or(0)
+    }
+
+    /// Move a slot's start point by `ms`; it stays inside the sample.
+    fn move_slot_start(&mut self, k: usize, forward: bool, ms: u32) {
+        let pl = &self.perf.sampler.players[k];
+        if self.slot_loop(k) || !pl.is_ready() || pl.track_id != self.slot_track(k) {
+            return;
+        }
+        let i = usize::from(self.prefs.perf_sampler_bank) * SLOTS + k;
+        if self.prefs.perf_sampler_start.len() < SLOTS * BANKS {
+            self.prefs.perf_sampler_start.resize(SLOTS * BANKS, 0);
+        }
+        let at = &mut self.prefs.perf_sampler_start[i];
+        let last = ((pl.duration_s() * 1000.0).ceil() as u32).saturating_sub(1);
+        *at = if forward { (*at + ms).min(last) } else { at.saturating_sub(ms) };
+        let at = f64::from(*at) / 1000.0;
+        // Stopped, it shows where it will start.
+        if !pl.is_playing() {
+            pl.seek(at);
+        }
+        self.perf.sampler.unsaved = true;
     }
 
     /// The slot BPM's /2 and x2 steps.
@@ -336,6 +372,8 @@ impl App {
             let looping = self.slot_loop(k);
             let synced = self.slot_sync(k) && looping;
             let mt = self.slot_mt(k);
+            // Another bank's sample playing on keeps its own.
+            let (start, own) = (f64::from(self.slot_start(k)), self.slot_track(k) == Some(id));
             let shift = 2f64.powi(i32::from(self.bpm_shift(k)));
             let pl = &mut self.perf.sampler.players[k];
             if !pl.is_ready() {
@@ -346,6 +384,9 @@ impl App {
                 pl.set_grid(sig, a.grid_bpm(), || a.beats.iter().map(|b| (f64::from(b.time_ms) / 1000.0, b.number == 1)).collect());
             }
             let c = pl.controls();
+            if own && c.start_point.get() != start {
+                e().set(&c.start_point, start);
+            }
             let file = c.file_bpm.get() * shift;
             let speed = if synced && file > 0.0 { bpm / file } else { 1.0 };
             pl.set_speed(speed);
@@ -503,7 +544,7 @@ impl App {
         let x0 = cx + 50.0 * u;
         let red = Color32::from_rgb(0xe0, 0x30, 0x30);
         // SEQUENCE LOAD: the sequencer dragged onto a deck. Its buttons lie over this.
-        let whole = Rect::from_min_max(Pos2::new(x0 - 12.0 * u, by - 7.0 * u), Pos2::new(x0 + 388.0 * u, by + 7.0 * u));
+        let whole = Rect::from_min_max(Pos2::new(x0 - 12.0 * u, by - 7.0 * u), Pos2::new(x0 + 428.0 * u, by + 7.0 * u));
         let drag = ui.interact(whole, ui.scope_id().with("sequencer-drag"), Sense::drag());
         drag.dnd_set_drag_payload(DragSequence);
         if egui::DragAndDrop::has_payload_of_type::<DragSequence>(ui.ctx()) {
@@ -536,15 +577,32 @@ impl App {
             let saved = self.saved_seq().is_some() && !self.perf.sampler.changed;
             let col = if saved { Color32::WHITE } else { Color32::from_gray(0x70) };
             let x = x0 + 115.0 * u;
+            let area = Rect::from_center_size(Pos2::new(x, by), Vec2::new(74.0 * u, 11.0 * u));
+            ui.painter().rect_filled(area, 1.0, Color32::BLACK);
+            let mut go = None;
+            for (dx, label, to) in [(-32.0, "<", n + PATTERNS as u8 - 1), (32.0, ">", n + 1)] {
+                if text_btn(ui, x + dx * u, 9.0, label, None, "Select sequence to Rec/Play") {
+                    go = Some(to % PATTERNS as u8);
+                }
+            }
             if text_btn(ui, x, 44.0, &format!("PATTERN {}", n + 1), Some(col), "Select sequence to Rec/Play (gray: not saved; red circle: temporarily recorded)") {
+                go = Some((n + 1) % PATTERNS as u8);
+            }
+            // The saved sequence's ×, under the pointer.
+            let over = self.saved_seq().is_some() && !egui::DragAndDrop::has_any_payload(ui.ctx()) && ui.rect_contains_pointer(area);
+            let delete = over && text_btn(ui, x + 23.0 * u, 8.0, "×", None, "Delete the saved sequence");
+            if go.is_some() || delete {
                 if playing || recording {
                     self.status = "Invalid operation. Not available during sequencer playback/recording.".into();
-                } else {
-                    self.load_pattern((n + 1) % PATTERNS as u8);
+                } else if delete {
+                    self.prefs.perf_sampler_seqs[usize::from(n)] = crate::SavedSeq::default();
+                    self.load_pattern(n);
+                } else if let Some(to) = go {
+                    self.load_pattern(to);
                 }
             }
             if self.perf.sampler.changed && !self.perf.sampler.pattern.is_empty() {
-                ui.painter().circle_filled(Pos2::new(x - 25.0 * u, by), 2.0 * u, red);
+                ui.painter().circle_filled(Pos2::new(x - 24.0 * u, by), 2.0 * u, red);
             }
         }
         // The length, and the position marker moving along it while the sequence plays.
@@ -573,6 +631,26 @@ impl App {
             let on = self.perf.sampler.mode == mode;
             if text_btn(ui, x0 + (dx - 30.0) * u, 28.0, label, on.then_some(theme::ACCENT), tip) {
                 self.perf.sampler.mode = if on { SlotMode::Play } else { mode };
+            }
+        }
+        // The metronome and its volume, the one of GRID EDIT.
+        {
+            let icon = |ui: &mut egui::Ui, dx: f32, name: &str, icon: crate::deck::GridIcon, lit: bool| {
+                let b = Rect::from_center_size(Pos2::new(x0 + dx * u, by), Vec2::new(14.0 * u, 11.0 * u));
+                let resp = ui.interact(b, ui.scope_id().with(name), Sense::click());
+                crate::deck::draw_grid_icon(ui.painter(), b, icon, if lit || resp.hovered() { Color32::WHITE } else { dim });
+                resp
+            };
+            let on = q.metronome.get_bool();
+            if icon(ui, 398.0, "sampler-metronome", crate::deck::GridIcon::Metronome, on).on_hover_text("Metronome On/Off: clicks on the sequence's beats, or on the playing deck's").clicked() {
+                e().set(&q.metronome, if on { 0.0 } else { 1.0 });
+            }
+            let level = self.prefs.settings.click_level.min(2);
+            let tip = format!("Metronome volume: {}", ["Small", "Middle", "Large"][usize::from(level)]);
+            if icon(ui, 416.0, "sampler-metronome-volume", crate::deck::GridIcon::MetronomeVolume(level), false).on_hover_text(tip).clicked() {
+                self.prefs.settings.click_level = (level + 1) % 3;
+                crate::audio::CLICK_LEVEL.store(self.prefs.settings.click_level, std::sync::atomic::Ordering::Relaxed);
+                self.save_prefs();
             }
         }
         if self.perf.sampler.players.iter().any(|p| p.is_playing()) {
@@ -862,10 +940,33 @@ impl App {
         }
         let bpm = self.slot_bpm(k);
         ui.painter().text(Pos2::new(r.left() + r.width() * 0.67, r.top() + r.height() * 0.5), egui::Align2::CENTER_CENTER, if bpm > 0.0 { format!("{bpm:.2}") } else { "--.--".into() }, egui::FontId::proportional(11.0 * u), Color32::from_gray(0xc8));
-        // The start point (One Shot only; not ready yet) and the BPM halved or doubled.
-        for (k2, (x0, x1, right)) in [(0.18, 0.32, false), (0.34, 0.48, true)].into_iter().enumerate() {
-            let tip = "Adjustment of playback start point (not ready yet): Adjusts playback start position of sample audio (Only available for Oneshot mode).";
-            button(ui, at(x0, x1, 0.85), if k2 == 0 { "start-back" } else { "start-fwd" }, false, !looping, tip, &|p, c, col| start_icon(p, c, u * 0.8, right, col));
+        // The start point (One Shot only), a millisecond a click and on while held, and the BPM
+        // halved or doubled.
+        for (x0, x1, forward, name) in [(0.18, 0.32, false, "start-back"), (0.34, 0.48, true, "start-fwd")] {
+            let tip = format!("Adjustment of playback start point: Adjusts playback start position of sample audio (Only available for Oneshot mode).\nNow: {} ms", self.slot_start(k));
+            button(ui, at(x0, x1, 0.85), name, false, !looping, &tip, &|p, c, col| start_icon(p, c, u * 0.8, forward, col));
+            let id = ui.scope_id().with(name);
+            let held = ui.ctx().read_response(id).is_some_and(|r| r.is_pointer_button_down_on());
+            let next = id.with("next");
+            if !held {
+                ui.data_mut(|d| d.remove::<f64>(next));
+                continue;
+            }
+            let now = ui.input(|i| i.time);
+            // As rekordbox's: on after a second, a step every 10 ms.
+            let (ms, due) = match ui.data(|d| d.get_temp::<f64>(next)) {
+                None => (1, now + 1.0),
+                Some(t) if now >= t => {
+                    let n = ((now - t) / 0.01).floor() + 1.0;
+                    (n as u32, t + n * 0.01)
+                }
+                Some(t) => (0, t),
+            };
+            if ms > 0 {
+                self.move_slot_start(k, forward, ms);
+                ui.data_mut(|d| d.insert_temp(next, due));
+            }
+            ui.ctx().request_repaint();
         }
         if button(ui, at(0.51, 0.65, 0.85), "half", false, true, "Halve BPM.", &text("/2")) {
             self.set_bpm_shift(k, self.bpm_shift(k) - 1);
@@ -972,6 +1073,31 @@ mod tests {
         assert!(!loop_after_load(TrackType::OneShot, true));
         assert!(loop_after_load(TrackType::Normal, true));
         assert!(!loop_after_load(TrackType::Normal, false));
+    }
+
+    #[test]
+    fn a_new_track_and_a_loop_start_at_the_beginning() {
+        let mut app = crate::App::test_app();
+        app.prefs.perf_sampler_bank = 1;
+        app.set_slot_track(2, Some(7));
+        app.prefs.perf_sampler_start = vec![0; SLOTS * BANKS];
+        app.prefs.perf_sampler_start[SLOTS + 2] = 40;
+        assert_eq!(app.slot_start(2), 40);
+        // One Shot only: a Loop slot plays all of its sample.
+        app.prefs.perf_sampler_loop |= app.bit(2);
+        assert_eq!(app.slot_start(2), 0);
+        app.prefs.perf_sampler_loop = 0;
+        // Per bank, and kept when the same track goes in again.
+        app.prefs.perf_sampler_bank = 0;
+        assert_eq!(app.slot_start(2), 0);
+        app.prefs.perf_sampler_bank = 1;
+        app.set_slot_track(2, Some(7));
+        assert_eq!(app.slot_start(2), 40);
+        app.set_slot_track(2, Some(8));
+        assert_eq!(app.slot_start(2), 0);
+        // Nothing loaded: the buttons do nothing.
+        app.move_slot_start(2, true, 1);
+        assert_eq!(app.slot_start(2), 0);
     }
 
     #[test]

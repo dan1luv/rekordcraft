@@ -970,7 +970,7 @@ fn the_sequencer_plays_back_a_recorded_slot_on_the_next_bar() {
 #[test]
 fn a_sequence_renders_one_pass_that_loops() {
     // 1 bar at 120 BPM: 2 s. A 0.05 s tone on beats 1 and 3, one 0.4 s long on the last eighth.
-    let slot = |slot, secs, gain| seq::SeqSlot { slot, samples: tone(secs, 440.0), rate: RATE, gain, looping: false, keylock: true, speed: 1.0 };
+    let slot = |slot, secs, gain| seq::SeqSlot { slot, samples: tone(secs, 440.0), rate: RATE, gain, start: 0.0, looping: false, keylock: true, speed: 1.0 };
     let slots = [slot(1, 0.05, 1.0), slot(4, 0.4, 0.5)];
     // Slot 9's hit has no sample: it is left out.
     let out = seq::render(&slots, &[(1, 0.0), (1, 2.0), (4, 3.5), (9, 1.0)], 120.0, 4.0, RATE);
@@ -987,6 +987,89 @@ fn a_sequence_renders_one_pass_that_loops() {
     assert_eq!(out.len() / 2, (240.0f64 / 127.31 * 44_100.0).round() as usize);
     assert!((peak(&out) - 1.0).abs() < 1e-3);
     assert!(peak(&out[..200]) > 0.1, "the first hit is on the first frame");
+}
+
+#[test]
+fn a_sample_starts_at_its_start_point() {
+    let (e, mut core) = Engine::offline();
+    let ch = Channel::Sampler(1);
+    e.send(ch, DeckCmd::Load { samples: tone(1.0, 440.0), rate: RATE });
+    run(&mut core, 64);
+    let s = e.deck(ch);
+    e.set(&s.start_point, 250.0);
+    e.set(&s.start_play, 1.0);
+    e.set(&s.start_play, 0.0);
+    run(&mut core, RATE as usize / 10);
+    assert!((secs(&e, ch) - 0.35).abs() < 0.005, "{}", secs(&e, ch));
+    // Past the sample's end (a shorter one was loaded): it does not run off.
+    e.set(&s.start_point, 5000.0);
+    e.set(&s.start_play, 1.0);
+    e.set(&s.start_play, 0.0);
+    run(&mut core, 64);
+    assert!(secs(&e, ch) <= 1.0);
+    // In a sequence's file too: a 0.5 s tone from 0.4 s sounds for 0.1 s.
+    let slot = seq::SeqSlot { slot: 0, samples: tone(0.5, 440.0), rate: RATE, gain: 1.0, start: 400.0, looping: false, keylock: true, speed: 1.0 };
+    let out = seq::render(&[slot], &[(0, 0.0)], 120.0, 4.0, RATE);
+    let at = |a: f64, b: f64| peak(&out[(a * f64::from(RATE)) as usize * 2..(b * f64::from(RATE)) as usize * 2]);
+    assert!(at(0.0, 0.09) > 0.4 && at(0.12, 1.9) < 1e-3, "{} {}", at(0.0, 0.09), at(0.12, 1.9));
+}
+
+/// The clicks in `out`: when each starts, in seconds, and its energy (two in one place have more).
+fn clicks(out: &[f32]) -> Vec<(f64, f32)> {
+    let (mut found, mut quiet) = (Vec::<(f64, f32)>::new(), usize::MAX);
+    for (i, f) in out.chunks_exact(2).enumerate() {
+        if f[0].abs() > 0.02 {
+            if quiet > RATE as usize / 20 {
+                found.push((i as f64 / f64::from(RATE), 0.0));
+            }
+            quiet = 0;
+        } else {
+            quiet = quiet.saturating_add(1);
+        }
+        if let Some(l) = found.last_mut() {
+            l.1 += f[0] * f[0];
+        }
+    }
+    found
+}
+
+#[test]
+fn the_samplers_metronome_clicks_once_a_beat() {
+    let (e, mut core) = Engine::offline();
+    // Nothing plays: no clicks.
+    e.set(&e.seq.metronome, 1.0);
+    assert!(clicks(&run_blocks(&mut core, RATE as usize)).is_empty());
+    // One bar at 120 BPM, gone round twice: a click every half second and none doubled where
+    // the pattern starts over.
+    e.set(&e.seq.bpm, 120.0);
+    e.set(&e.seq.bars, 1.0);
+    e.set(&e.seq.play, 1.0);
+    let hits = clicks(&run_blocks(&mut core, RATE as usize * 4 - 2000));
+    assert_eq!(hits.len(), 8, "{hits:?}");
+    let single = hits[0].1;
+    for (i, (t, energy)) in hits.iter().enumerate() {
+        assert!((t - i as f64 * 0.5).abs() < 0.003, "click {i} at {t}");
+        assert!((energy / single - 1.0).abs() < 0.1, "click {i} is doubled: {hits:?}");
+    }
+    e.set(&e.seq.play, 0.0);
+    run(&mut core, RATE as usize / 5);
+    // The sequencer stopped, a deck plays: on the deck's beats, in its loop too.
+    let ch = Channel::Deck(1);
+    load_with_grid(&e, &mut core, ch, 120.0);
+    let d = e.deck(ch);
+    e.set(&d.pregain, 0.0);
+    e.send(ch, DeckCmd::Loop(Some((0.0, f64::from(RATE)))));
+    e.set(&d.play, 1.0);
+    let hits = clicks(&run_blocks(&mut core, RATE as usize * 4 - 2000));
+    assert_eq!(hits.len(), 8, "{hits:?}");
+    for w in hits.windows(2) {
+        assert!((w[1].0 - w[0].0 - 0.5).abs() < 0.003, "{hits:?}");
+        assert!((w[1].1 / single - 1.0).abs() < 0.1, "a doubled click: {hits:?}");
+    }
+    // Off: silent.
+    e.set(&e.seq.metronome, 0.0);
+    run(&mut core, RATE as usize / 5);
+    assert!(clicks(&run_blocks(&mut core, RATE as usize)).is_empty());
 }
 
 #[test]
