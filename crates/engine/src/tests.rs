@@ -1783,3 +1783,146 @@ fn bpm_sync_leaves_the_beat_and_multiples_can_be_off() {
     run(&mut core, 64);
     assert!((c.bpm.get() - 128.0).abs() < 1e-6, "bpm {}", c.bpm.get());
 }
+
+/// A track of short clicks, one per beat, with its grid; the deck keeps its key (Master Tempo).
+fn load_clicks(e: &Engine, core: &mut Core, ch: Channel, bpm: f64) {
+    let beat = 60.0 / bpm * f64::from(RATE);
+    let mut v = vec![0.0; RATE as usize * 40];
+    let beats: Vec<(f64, bool)> = (0..).map(|k| f64::from(k) * beat).take_while(|at| at + 400.0 < v.len() as f64 / 2.0).enumerate().map(|(k, at)| (at, k % 4 == 0)).collect();
+    for (at, _) in &beats {
+        for k in 0..200 {
+            let i = (at.round() as usize + k) * 2;
+            v[i] = 0.5 * (k as f32 * 0.4).sin();
+            v[i + 1] = v[i];
+        }
+    }
+    e.send(ch, DeckCmd::Load { samples: Arc::new(v), rate: RATE });
+    e.send(ch, DeckCmd::Beats(Arc::new(beats)));
+    e.deck(ch).file_bpm.publish(bpm);
+    e.set(&e.deck(ch).keylock, 1.0);
+    run(core, 64);
+}
+
+/// Run on and find the clicks: how far from the beat each is heard, in milliseconds of output,
+/// by the deck's published beat.
+fn clicks_off(e: &Engine, core: &mut Core, ch: Channel, frames: usize) -> Vec<f64> {
+    let d = e.deck(ch);
+    let mut out = Vec::new();
+    let mut quiet = 0;
+    let mut done = 0;
+    while done < frames {
+        let from = d.p.beat_distance.get();
+        for (i, f) in run(core, 256).chunks_exact(2).enumerate() {
+            quiet += 1;
+            if f[0].abs() > 0.15 {
+                if quiet > 4000 {
+                    let b = from + i as f64 / f64::from(RATE) * d.bpm.get() / 60.0;
+                    out.push((b - b.round()) * 60_000.0 / d.bpm.get());
+                }
+                quiet = 0;
+            }
+        }
+        done += 256;
+    }
+    out
+}
+
+#[test]
+fn the_position_is_what_is_heard_with_master_tempo() {
+    for ratio in [1.0, 0.94, 1.06, 1.3] {
+        let (e, mut core) = Engine::offline();
+        let ch = Channel::Deck(1);
+        load_clicks(&e, &mut core, ch, 120.0);
+        let d = e.deck(ch);
+        e.set(&d.rate_ratio, ratio);
+        e.set(&d.play, 1.0);
+        // From the very start, where the track begins with a click.
+        let off = clicks_off(&e, &mut core, ch, RATE as usize * 3);
+        assert!(off.len() >= 5 && off.iter().all(|ms| ms.abs() < 4.0), "{ratio}: {off:?}");
+        // Another tempo while it plays, and Master Tempo off and on: no jump.
+        for (keylock, to) in [(1.0, ratio * 0.95), (0.0, ratio * 0.95), (1.0, ratio * 0.95), (1.0, 1.0), (1.0, 1.05)] {
+            let before = secs(&e, ch);
+            e.set(&d.keylock, keylock);
+            e.set(&d.rate_ratio, to);
+            run(&mut core, 256);
+            let moved = secs(&e, ch) - before;
+            assert!((moved - 256.0 / f64::from(RATE) * to).abs() < 0.003, "{ratio} → {to}: moved {moved}");
+            run_blocks(&mut core, RATE as usize / 4);
+            let off = clicks_off(&e, &mut core, ch, RATE as usize);
+            assert!(!off.is_empty() && off.iter().all(|ms| ms.abs() < 4.0), "{ratio} → {to}, {keylock}: {off:?}");
+        }
+    }
+}
+
+#[test]
+fn synced_decks_are_heard_together_with_master_tempo() {
+    // Which deck is stretched: the follower, the leader, both.
+    for (own, leader_ratio) in [(124.0, 1.0), (120.0, 1.05), (124.0, 1.05), (120.0, 1.0)] {
+        // Each deck alone is heard on its own beat, and the beats agree.
+        for heard in 1..=2u8 {
+            let (e, mut core) = Engine::offline();
+            load_clicks(&e, &mut core, Channel::Deck(1), 120.0);
+            load_clicks(&e, &mut core, Channel::Deck(2), own);
+            let (a, b) = (e.deck(Channel::Deck(1)), e.deck(Channel::Deck(2)));
+            e.set(&a.rate_ratio, leader_ratio);
+            e.set(&[b, a][usize::from(heard) - 1].volume, 0.0);
+            e.set(&a.p.sync_leader, 1.0);
+            e.set(&a.play, 1.0);
+            run_blocks(&mut core, 30_000);
+            e.set(&b.playposition, 0.06);
+            e.set(&b.p.sync_enabled, 1.0);
+            e.set(&b.play, 1.0);
+            run_blocks(&mut core, RATE as usize / 2);
+            let gap = |a: f64, b: f64| ((a - b + 0.5).rem_euclid(1.0) - 0.5).abs() * 500.0;
+            for _ in 0..3 {
+                let off = clicks_off(&e, &mut core, Channel::Deck(heard), RATE as usize);
+                assert!(!off.is_empty() && off.iter().all(|ms| ms.abs() < 4.0), "{own} at {leader_ratio}, deck {heard}: {off:?}");
+                let apart = gap(a.p.beat_distance.get(), b.p.beat_distance.get());
+                assert!(apart < 3.0, "{own} at {leader_ratio}: {apart} ms apart");
+            }
+        }
+    }
+}
+
+#[test]
+fn loops_and_jumps_keep_their_place_with_master_tempo() {
+    let (e, mut core) = Engine::offline();
+    let ch = Channel::Deck(1);
+    load_clicks(&e, &mut core, ch, 120.0);
+    let d = e.deck(ch);
+    e.set(&d.rate_ratio, 1.05);
+    e.set(&d.play, 1.0);
+    run_blocks(&mut core, RATE as usize * 2);
+    let beat = f64::from(RATE) / 2.0;
+    // Loops down to shorter than the stretcher's latency: the position stays inside.
+    for beats in [2.0, 1.0, 0.125] {
+        let a = (secs(&e, ch) * 2.0).floor() * beat;
+        e.send(ch, DeckCmd::Loop(Some((a, a + beats * beat))));
+        for _ in 0..200 {
+            run(&mut core, 245);
+            let at = secs(&e, ch) * f64::from(RATE);
+            assert!(at >= a - 1.0 && at <= a + beats * beat + 1.0, "{beats}: {at} outside {a}");
+        }
+        if beats >= 1.0 {
+            let off = clicks_off(&e, &mut core, ch, RATE as usize * 2);
+            assert!(off.len() >= 3 && off.iter().all(|ms| ms.abs() < 4.0), "{beats}: {off:?}");
+        }
+        // Left just before its end, after the stretcher has read round it.
+        while secs(&e, ch) * f64::from(RATE) < a + beats * beat - 700.0 {
+            run(&mut core, 64);
+        }
+        e.send(ch, DeckCmd::Loop(None));
+        run_blocks(&mut core, 6_000);
+        assert!(secs(&e, ch) * f64::from(RATE) > a + beats * beat, "{beats}: goes on");
+        let off = clicks_off(&e, &mut core, ch, RATE as usize);
+        assert!(!off.is_empty() && off.iter().all(|ms| ms.abs() < 4.0), "{beats}, left: {off:?}");
+    }
+    // A beat jump goes from what is heard.
+    let before = secs(&e, ch);
+    e.set(e.controls.find("[Channel1]", "beatjump_4_forward").as_deref().unwrap(), 1.0);
+    run(&mut core, 64);
+    let moved = secs(&e, ch) - before;
+    assert!((moved - 2.0).abs() < 0.003, "{moved}");
+    let off = clicks_off(&e, &mut core, ch, RATE as usize);
+    assert!(!off.is_empty() && off.iter().all(|ms| ms.abs() < 4.0), "jumped: {off:?}");
+}
