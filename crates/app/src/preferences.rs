@@ -245,6 +245,7 @@ impl App {
         });
         if !open {
             self.prefs_open = false;
+            self.perf.keys.ask_no_more();
         }
         if serde_json::to_string(&self.prefs).unwrap_or_default() != before {
             self.prefs.settings.apply(&self.ctx);
@@ -277,7 +278,7 @@ impl App {
             let body_h = r.available_height() - 40.0;
             let assigning_key = egui::ScrollArea::vertical().id_salt("prefs-page").max_height(body_h).auto_shrink([false, false]).show(&mut r, |ui| {
                 ui.spacing_mut().item_spacing.y = 6.0;
-                let assigning_key = self.prefs_cat == 5 && ui.data(|d| d.get_temp::<u16>(ui.make_persistent_id("assign-player-key")).is_some());
+                let assigning_key = self.prefs_cat == 5 && (self.perf.keys.asking() || ui.data(|d| d.get_temp::<u16>(ui.make_persistent_id("assign-player-key")).is_some()));
                 self.prefs_page(ui);
                 assigning_key
             }).inner;
@@ -352,6 +353,7 @@ impl App {
             (4, 2) => self.page_controller_sampler(ui),
             (4, 3) => self.page_controller_effect(ui),
             (4, _) => self.page_controllers(ui),
+            (5, _) if self.performance() => self.page_perf_keys(ui),
             (5, _) => self.page_keyboard(ui),
             (6, t) => self.page_advanced(ui, t),
             _ => self.page_stems(ui),
@@ -1098,6 +1100,7 @@ impl App {
     fn reset_page(&mut self) {
         let d = crate::Settings::default();
         let s = &mut self.prefs.settings;
+        let performance = self.prefs.mode == crate::perform::Mode::Performance;
         match (self.prefs_cat, self.prefs_tab) {
             (0, 0) => {
                 s.tooltips = d.tooltips;
@@ -1176,6 +1179,7 @@ impl App {
             (4, 1) => s.controller.reset_mixer(),
             (4, 2) => s.sampler = Default::default(),
             (4, 3) => (s.controller.merge_fx, s.controller.merge_stop) = (false, false),
+            (5, _) if performance => s.perf_keys.reset(),
             (5, _) => s.export_keys = Default::default(),
             (7, _) => s.stems = crate::StemsSettings { enabled: s.stems.enabled, program: s.stems.program.take(), ..d.stems },
             (6, 2) => (s.recordings_folder, s.recording) = (None, Default::default()),

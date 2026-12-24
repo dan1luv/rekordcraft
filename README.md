@@ -89,7 +89,7 @@ Not done yet:
 - **Testing on a real CDJ/XDJ** — the next step. The place of the waveform divisions setting in `MYSETTING2.DAT` comes from a public description and has not been seen on a player.
 - The tag-to-track row of `exportExt.pdb` (table 4) is a guess: the reference export has none. Tag categories and tags match byte for byte.
 - No Sync Manager or LINK export.
-- Performance mode is new and has had little testing with real controllers. Still missing: FLAC recording, a keyboard editor, hot cue colours from the library, and some of rekordbox's effects. The plan is in [docs/PERFORMANCE.md](docs/PERFORMANCE.md) (in Russian).
+- Performance mode is new and has had little testing with real controllers. Still missing: FLAC recording, hot cue colours from the library, and some of rekordbox's effects. The plan is in [docs/PERFORMANCE.md](docs/PERFORMANCE.md) (in Russian).
 
 What is left to match rekordbox's look and behaviour is tracked in [docs/rekordbox-diff.md](docs/rekordbox-diff.md) (in Russian).
 

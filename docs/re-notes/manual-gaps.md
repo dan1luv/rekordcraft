@@ -93,7 +93,7 @@ BEAT JUMP (FINE…128, окно из четырёх, сдвиг на одно з
   Внизу ◀ ▶ бита («not ready yet» у нас). На волне участки затенены серым, с флажками
   (стр. 203). Затенение сделано.
 - **[есть] SAMPLE SCRATCH** (стр. 206, сделано 2026-12-24): с контроллера, через MIDI setting.
-  Горячих клавиш нет.
+  Клавиши — в Preferences › Keyboard (Pad mode - Sample Scratch, Pad A–H).
 - **[нет] Режимы пэдов, которых нет вовсе:** DRUM-режимы GROOVE CIRCUIT (сама панель есть).
 
 ## 3. PERFORMANCE: большая волна (стр. 142)
@@ -200,8 +200,8 @@ One Shot.
 - **[сделано 2026-12-11] Блокировка микшера без контроллера:** rekordbox без подключённого
   контроллера гасит микшер (ручки без указателей, нет CUE и ручек фейдеров, MIX/LEVEL
   тусклые). У нас так же, значения сбрасываются в исходные.
-- **[нет] Микшер:** у сэмплера фейдер громкости и CUE в панели микшера, когда открыты
-  и микшер, и сэмплер (стр. 190).
+- **[есть] Микшер:** GAIN, CUE и фейдер громкости сэмплера — в центре его панели (стр. 190). У нас
+  они видны и без микшера.
 - **[сделано 2026-12-11] Клик по словам HIGH / MID / LOW** выключает полосу (kill), слово
   синее, указатель ручки серый, ручка не действует (стр. 167). Сверено с живым rekordbox.
 - **[есть] Automix** (стр. 166): окно со списком, сведение на деках 1 и 2, все настройки. Правила сведения — в `performance.md`.
@@ -334,7 +334,7 @@ One Shot.
 ## 9. Preferences (стр. 223–244)
 
 Есть у нас: View (Display Type, Layout, Color), Audio, Analysis, DJ System,
-Controller (MIDI/HID), Keyboard (только просмотр), Advanced.
+Controller (MIDI/HID), Keyboard, Advanced.
 
 Нет:
 - **View > Display Type:**
@@ -403,7 +403,10 @@ Controller (MIDI/HID), Keyboard (только просмотр), Advanced.
   - QUANTIZE: HOT CUE, LOOP / SAMPLER(LOOP), REVERSE, SEQUENCER;
   - Setting «All Decks» для Q;
   - Ableton Link (Start Stop Sync, окно).
-- **Keyboard:** переназначение клавиш, наборы для Deck 1–4.
+- **[есть] Keyboard** (стр. 238, сделано 2026-12-24): в PERFORMANCE — наборы клавиш, переназначение,
+  функции Deck 1–4, режимы пэдов и Pad A–H. Клавиши по умолчанию — «Performance 1» rekordbox.
+  У rekordbox пресеты правятся и копируются, но не удаляются и не переименовываются — так и у нас.
+  Нет: «Performance 2», «Traktor», чтение файлов `.mappings`, Tempo (large), крупный сдвиг сетки.
 - **Advanced:**
   - Database: iTunes, Convert Grouping→Label;
   - Browse: Display speed, Drop-down menu по удержанию, Library Protection, Edit Library;

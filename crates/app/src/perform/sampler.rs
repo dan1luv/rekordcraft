@@ -557,10 +557,7 @@ impl App {
             }
         }
         if text_btn(ui, x0 + 20.0 * u, 14.0, "▶", playing.then_some(theme::ACCENT), "Play Sampler sequence") {
-            e().set(&q.play, if playing { 0.0 } else { 1.0 });
-            if playing {
-                e().set(&q.rec, 0.0);
-            }
+            self.play_sequence();
         }
         if text_btn(ui, x0 + 60.0 * u, 26.0, "SAVE", None, "Save Sampler sequence") {
             let n = usize::from(self.prefs.perf_sampler_pattern);
@@ -860,28 +857,57 @@ impl App {
             self.perf.sampler.players[k].set_playing(false);
             self.set_slot_track(k, None);
         } else if id.is_some() {
-            let c = self.perf.sampler.players[k].controls();
             // Shift as held now or as the button came up, whichever the frame saw.
             let shift = ui.input(|i| i.modifiers.shift || i.events.iter().any(|ev| matches!(ev, egui::Event::PointerButton { pressed: false, modifiers, .. } if modifiers.shift)));
-            if background {
-                // Playing the slot in the shown bank stops the background sample; the shown
-                // bank's track then loads and starts.
-                press(&c.stop, true);
-                press(&c.stop, false);
-                self.perf.sampler.players[k].set_playing(false);
-                if !shift {
-                    self.perf.sampler.start_when_loaded |= 1 << k;
-                }
-            } else if shift {
-                press(&c.stop, true);
-                press(&c.stop, false);
-            } else if ready {
-                press(&c.start_play, true);
-                press(&c.start_play, false);
-            }
+            self.slot_press(k, shift);
         } else {
             self.capture_loop(k);
         }
+    }
+
+    /// Start slot `k` of the bank shown, or stop it.
+    pub(super) fn slot_press(&mut self, k: usize, stop: bool) {
+        let id = self.slot_track(k);
+        let pl = &self.perf.sampler.players[k];
+        let own = pl.track_id == id;
+        let c = pl.controls();
+        if !own && pl.is_playing() {
+            // Playing the slot in the shown bank stops the background sample; the shown
+            // bank's track then loads and starts.
+            press(&c.stop, true);
+            press(&c.stop, false);
+            self.perf.sampler.players[k].set_playing(false);
+            if !stop && id.is_some() {
+                self.perf.sampler.start_when_loaded |= 1 << k;
+            }
+        } else if stop {
+            press(&c.stop, true);
+            press(&c.stop, false);
+        } else if id.is_some() && own && pl.is_ready() {
+            press(&c.start_play, true);
+            press(&c.start_play, false);
+        }
+    }
+
+    /// Play or stop the sequence; stopping ends its recording too.
+    pub(super) fn play_sequence(&mut self) {
+        let q = &e().seq;
+        let playing = q.play.get_bool();
+        e().set(&q.play, if playing { 0.0 } else { 1.0 });
+        if playing {
+            e().set(&q.rec, 0.0);
+        }
+    }
+
+    /// The next or the previous pattern, not while one plays or is recorded.
+    pub(super) fn step_pattern(&mut self, next: bool) {
+        let q = &e().seq;
+        if q.play.get_bool() || q.rec.get_bool() {
+            self.status = "Invalid operation. Not available during sequencer playback/recording.".into();
+            return;
+        }
+        let n = self.prefs.perf_sampler_pattern + if next { 1 } else { PATTERNS as u8 - 1 };
+        self.load_pattern(n % PATTERNS as u8);
     }
 
     /// The slot editor (rekordbox's EDIT): One Shot / Loop / Gate, MT, SYNC; GAIN and the

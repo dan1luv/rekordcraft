@@ -175,12 +175,12 @@ crates/app       egui: режимы Export и Performance
   - всё рисуется прямо из контролов движка, поэтому экран, клавиатура и контроллер показывают одно и то же;
   - загрузка двойным кликом в выбранную деку, перетаскиванием на деку, из меню Load (Deck 1–4)
     и клавишами (Shift+← / Shift+→);
-  - клавиатура: раскладка Mixxx по умолчанию (`assets/keyboard.cfg`, формат Mixxx).
-    Её можно заменить своим `keyboard.cfg` в папке данных rekordcraft.
+  - клавиатура: набор «Performance 1» rekordbox по умолчанию (`assets/keyboard-performance1.cfg`),
+    набор Mixxx на выбор (`assets/keyboard.cfg`); клавиши меняются в Preferences › Keyboard.
     Клавиши берутся по месту на клавиатуре, поэтому работают и в русской раскладке;
-  - запись микса: кнопка REC, Cmd+R или `[Recording],toggle_recording`.
+  - запись микса: кнопка REC, Control+Return или `[Recording],toggle_recording`.
     Пишется WAV 24 бит в Music/rekordcraft/Recordings.
-- Осталось: FX сверху (этап 6), пэды сэмплера (этап 7), запись во FLAC, редактор клавиш в Preferences,
+- Осталось: FX сверху (этап 6), пэды сэмплера (этап 7), запись во FLAC,
   перетаскивание дорожки за волну на деке, цвета hot cue из библиотеки.
 - Переключатель Export / Performance, как в rekordbox.
 - Раскладки 2 и 4 деки:
