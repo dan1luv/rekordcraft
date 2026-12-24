@@ -1,0 +1,1168 @@
+//! Performance mode's keyboard: the key mappings (rekordbox's Preferences › Keyboard), what the
+//! keys do, and the page that changes them.
+//!
+//! A key is put on a control by its Mixxx name, `[group]item`. Items named `rekordcraft_…` on a
+//! deck, and those of `[App]` and `[Sequencer]`, are the app's own and are run here.
+
+use super::*;
+use egui::{Key, Modifiers};
+use rekordcraft_core::analysis as an;
+use serde::{Deserialize, Serialize};
+use std::sync::LazyLock;
+
+const MAC: bool = cfg!(target_os = "macos");
+
+/// A key with the modifiers held.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Combo {
+    pub key: Key,
+    pub shift: bool,
+    /// The Control key.
+    pub ctrl: bool,
+    pub alt: bool,
+    /// Cmd, on a Mac only.
+    pub cmd: bool,
+}
+
+impl Combo {
+    pub fn new(key: Key, m: Modifiers) -> Combo {
+        // Off a Mac `command` is the Control key.
+        let cmd = MAC && (m.mac_cmd || (m.command && !m.ctrl));
+        Combo { key, shift: m.shift, ctrl: m.ctrl || (!MAC && m.command), alt: m.alt, cmd }
+    }
+
+    /// As in a mapping's text.
+    fn spec(&self) -> String {
+        let mods = [(self.ctrl, "Control+"), (self.cmd, "Ctrl+"), (self.alt, "Alt+"), (self.shift, "Shift+")];
+        let mut s: String = mods.iter().filter(|m| m.0).map(|m| m.1).collect();
+        s.push_str(self.key.name());
+        s
+    }
+
+    /// As on a key cap.
+    pub fn label(&self) -> String {
+        let mods = if MAC {
+            [(self.ctrl, "⌃"), (self.alt, "⌥"), (self.shift, "⇧"), (self.cmd, "⌘")]
+        } else {
+            [(self.ctrl, "Ctrl+"), (self.alt, "Alt+"), (self.shift, "Shift+"), (self.cmd, "")]
+        };
+        let mut s: String = mods.iter().filter(|m| m.0).map(|m| m.1).collect();
+        s.push_str(match self.key {
+            Key::Enter => "Return",
+            Key::Quote => "'",
+            Key::Backtick => "`",
+            k => k.symbol_or_name(),
+        });
+        s
+    }
+
+    /// Keys the lists use for themselves cannot be taken without a modifier.
+    fn allowed(&self) -> bool {
+        self.ctrl || self.alt || self.cmd || !matches!(self.key, Key::Escape | Key::Tab | Key::Enter | Key::Delete | Key::Backspace | Key::ArrowUp | Key::ArrowDown)
+    }
+}
+
+/// One key of a mapping.
+#[derive(Clone, Debug, PartialEq)]
+pub struct KeyBind {
+    pub combo: Combo,
+    pub group: String,
+    pub item: String,
+}
+
+/// Parse a keyboard mapping in Mixxx's `.kbd.cfg` format.
+pub fn parse_keys(text: &str) -> Vec<KeyBind> {
+    let mut group = String::new();
+    let mut out: Vec<KeyBind> = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with("//") || line.starts_with('#') {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            group = line.to_string();
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        let (Some(item), Some(spec)) = (parts.next(), parts.next()) else { continue };
+        if let Some(combo) = parse_combo(spec) {
+            out.push(KeyBind { combo, group: group.clone(), item: item.to_string() });
+        }
+    }
+    out
+}
+
+fn to_text(keys: &[KeyBind]) -> String {
+    let mut s = String::new();
+    let mut group = "";
+    for k in keys {
+        if k.group != group {
+            group = &k.group;
+            s.push_str(&format!("{}{group}\n", if s.is_empty() { "" } else { "\n" }));
+        }
+        s.push_str(&format!("{} {}\n", k.item, k.combo.spec()));
+    }
+    s
+}
+
+/// `Shift+d`, `Ctrl+Shift+O`, `F1`, `Shift+!` (a US keyboard's Shift+1).
+fn parse_combo(spec: &str) -> Option<Combo> {
+    let (mods, name) = match spec.rfind('+') {
+        // "+" alone, or a combo ending in "++".
+        Some(i) if i + 1 == spec.len() => (&spec[..spec.len().saturating_sub(2)], "+"),
+        Some(i) => (&spec[..i], &spec[i + 1..]),
+        None => ("", spec),
+    };
+    let mut b = Combo { key: Key::A, shift: false, ctrl: false, alt: false, cmd: false };
+    for m in mods.split('+').filter(|m| !m.is_empty()) {
+        match m.to_ascii_lowercase().as_str() {
+            "shift" => b.shift = true,
+            "control" => b.ctrl = true,
+            "ctrl" | "meta" | "cmd" if MAC => b.cmd = true,
+            "ctrl" | "meta" | "cmd" => b.ctrl = true,
+            "alt" => b.alt = true,
+            _ => return None,
+        }
+    }
+    use egui::Key as K;
+    let mut chars = name.chars();
+    let key = match (chars.next(), chars.next()) {
+        (Some(c), None) => {
+            // Symbols typed with Shift on a US keyboard are their unshifted key with Shift.
+            const SHIFTED: &[(char, K)] = &[
+                ('!', K::Num1), ('@', K::Num2), ('#', K::Num3), ('$', K::Num4), ('%', K::Num5), ('^', K::Num6), ('&', K::Num7),
+                ('*', K::Num8), ('(', K::Num9), (')', K::Num0), ('_', K::Minus), ('+', K::Equals), (':', K::Semicolon),
+                ('"', K::Quote), ('<', K::Comma), ('>', K::Period), ('?', K::Slash), ('~', K::Backtick), ('{', K::OpenBracket),
+                ('}', K::CloseBracket), ('|', K::Backslash),
+            ];
+            const PLAIN: &[(char, K)] = &[
+                (';', K::Semicolon), (',', K::Comma), ('.', K::Period), ('/', K::Slash), ('`', K::Backtick), ('-', K::Minus),
+                ('=', K::Equals), ('[', K::OpenBracket), (']', K::CloseBracket), ('\'', K::Quote), ('\\', K::Backslash),
+            ];
+            if let Some((_, k)) = SHIFTED.iter().find(|(s, _)| *s == c) {
+                b.shift = true;
+                *k
+            } else if let Some((_, k)) = PLAIN.iter().find(|(s, _)| *s == c) {
+                *k
+            } else if c.is_ascii_alphanumeric() {
+                K::from_name(&c.to_ascii_uppercase().to_string())?
+            } else {
+                return None;
+            }
+        }
+        _ => match name.to_ascii_lowercase().as_str() {
+            "left" => K::ArrowLeft,
+            "right" => K::ArrowRight,
+            "up" => K::ArrowUp,
+            "down" => K::ArrowDown,
+            "return" | "enter" => K::Enter,
+            "esc" | "escape" => K::Escape,
+            "pgup" | "pageup" => K::PageUp,
+            "pgdown" | "pagedown" => K::PageDown,
+            _ => K::from_name(name)?,
+        },
+    };
+    b.key = key;
+    Some(b)
+}
+
+/// A mapping by its name, as text.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct KeyMap {
+    pub name: String,
+    pub keys: String,
+}
+
+/// The mapping in use, the user's own ones and the presets the user changed.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct KeyMaps {
+    /// Empty: the default one.
+    current: String,
+    own: Vec<KeyMap>,
+}
+
+/// The mappings that are always there, the default one first.
+static PRESETS: LazyLock<Vec<KeyMap>> = LazyLock::new(|| {
+    let map = |name: &str, keys: &str| KeyMap { name: name.into(), keys: keys.into() };
+    #[allow(unused_mut)]
+    let mut all = vec![
+        map("Performance 1 (Preset)", include_str!("../../../../assets/keyboard-performance1.cfg")),
+        map("Mixxx (Preset)", include_str!("../../../../assets/keyboard.cfg")),
+        map("None (Preset)", ""),
+    ];
+    // The mapping written by hand before Preferences could change one stays in use.
+    #[cfg(not(test))]
+    if let Ok(text) = std::fs::read_to_string(rekordcraft_core::library::Library::default_root().join("keyboard.cfg")) {
+        all.insert(0, map("keyboard.cfg", &text));
+    }
+    all
+});
+
+fn preset(name: &str) -> Option<&'static KeyMap> {
+    PRESETS.iter().find(|p| p.name == name)
+}
+
+impl KeyMaps {
+    fn names(&self) -> Vec<String> {
+        PRESETS.iter().map(|p| &p.name).chain(self.own.iter().map(|m| &m.name).filter(|n| preset(n).is_none())).cloned().collect()
+    }
+
+    fn has(&self, name: &str) -> bool {
+        self.names().iter().any(|n| n == name)
+    }
+
+    pub fn current(&self) -> &str {
+        if self.has(&self.current) { &self.current } else { &PRESETS[0].name }
+    }
+
+    fn text(&self) -> &str {
+        let name = self.current();
+        self.own.iter().find(|m| m.name == name).or(preset(name)).map_or("", |m| &m.keys)
+    }
+
+    fn set_text(&mut self, keys: String) {
+        let name = self.current().to_string();
+        match self.own.iter_mut().find(|m| m.name == name) {
+            Some(m) => m.keys = keys,
+            None => self.own.push(KeyMap { name, keys }),
+        }
+    }
+
+    /// Put `combo` on a control, in place of `old` if given; what had it loses it.
+    fn assign(&mut self, group: &str, item: &str, old: Option<Combo>, combo: Combo) {
+        let mut keys = parse_keys(self.text());
+        let new = KeyBind { combo, group: group.into(), item: item.into() };
+        let at = keys.iter().position(|b| Some(b.combo) == old && b.group == group && b.item == item);
+        if let Some(at) = at {
+            keys[at] = new.clone();
+        } else {
+            // Next to its group's others, for the text to stay in order.
+            let end = keys.iter().rposition(|b| b.group == group).map_or(keys.len(), |i| i + 1);
+            keys.insert(end, new.clone());
+        }
+        keys.retain(|b| b.combo != combo || *b == new);
+        keys.dedup();
+        self.set_text(to_text(&keys));
+    }
+
+    fn remove(&mut self, bind: &KeyBind) {
+        let mut keys = parse_keys(self.text());
+        keys.retain(|b| b != bind);
+        self.set_text(to_text(&keys));
+    }
+
+    /// A new mapping, in use from now on. False when there is one of that name.
+    fn add(&mut self, name: &str, keys: String) -> bool {
+        let name = name.trim();
+        if name.is_empty() || self.has(name) {
+            return false;
+        }
+        self.own.push(KeyMap { name: name.into(), keys });
+        self.current = name.into();
+        true
+    }
+
+    fn rename(&mut self, to: &str) -> bool {
+        let (from, to) = (self.current().to_string(), to.trim());
+        if to == from {
+            return true;
+        }
+        if to.is_empty() || self.has(to) || preset(&from).is_some() {
+            return false;
+        }
+        for m in self.own.iter_mut().filter(|m| m.name == from) {
+            m.name = to.into();
+        }
+        self.current = to.into();
+        true
+    }
+
+    fn delete(&mut self) {
+        let name = self.current().to_string();
+        if preset(&name).is_none() {
+            self.own.retain(|m| m.name != name);
+            self.current.clear();
+        }
+    }
+
+    /// The preset in use as it came; with one of the user's in use, back to the default one.
+    pub fn reset(&mut self) {
+        let name = self.current().to_string();
+        if preset(&name).is_some() {
+            self.own.retain(|m| m.name != name);
+        } else {
+            self.current.clear();
+        }
+    }
+}
+
+/// What a held key lets go of when it comes up.
+enum Held {
+    Control(Arc<Control>),
+    /// A deck's pad.
+    Pad(u8, u8),
+    /// A sampler slot in gate mode.
+    Slot(usize),
+}
+
+/// The keys in use, those held, and what the Preferences page is asking.
+#[derive(Default)]
+pub(crate) struct Keys {
+    binds: Vec<KeyBind>,
+    /// The mappings `binds` was read from.
+    from: Option<KeyMaps>,
+    held: Vec<(Key, Held)>,
+    ask: Option<Ask>,
+}
+
+/// A question open on the Keyboard page.
+enum Ask {
+    /// A key for the control, in place of the one given; then the taken key it was.
+    Key { group: String, item: String, old: Option<Combo>, taken: Option<(Combo, String)>, refused: bool },
+    /// A name for a copy of the mapping in use, or a new one for it.
+    Name { copy: bool, text: String, refused: bool },
+    Delete,
+}
+
+impl Keys {
+    /// The page waits for a key or a name: Escape is its own.
+    pub(crate) fn asking(&self) -> bool {
+        self.ask.is_some()
+    }
+
+    pub(crate) fn ask_no_more(&mut self) {
+        self.ask = None;
+    }
+}
+
+/// A function a key can be put on.
+struct Function {
+    name: String,
+    group: String,
+    item: String,
+}
+
+/// The functions by category, named as in rekordbox where it has them.
+static FUNCTIONS: LazyLock<Vec<(String, Vec<Function>)>> = LazyLock::new(functions);
+
+const PAD_MODES: [(&str, u8); 14] = [
+    ("Hot Cue", 1), ("Pad FX 1", 2), ("Pad FX 2", 12), ("Slicer", 3), ("Slicer Loop", 13), ("Beat Jump", 4), ("Beat Loop", 5),
+    ("Keyboard", 6), ("Key Shift", 7), ("Sequence Call", 8), ("Active Censor", 9), ("Stems", 10), ("Memory Cue", 11), ("Sample Scratch", 14),
+];
+
+/// A beat count as rekordbox writes it.
+fn beats_name(b: f64) -> String {
+    if b < 1.0 { format!("1/{}", 1.0 / b) } else { b.to_string() }
+}
+
+fn functions() -> Vec<(String, Vec<Function>)> {
+    let mut all: Vec<(String, Vec<Function>)> = Vec::new();
+    let list = |group: &str, items: &[(&str, &str)]| -> Vec<Function> {
+        items.iter().map(|(name, item)| Function { name: name.to_string(), group: group.into(), item: item.to_string() }).collect()
+    };
+    all.push(("All Decks".into(), list("[App]", &[
+        ("Zoom In", "zoom_in"), ("Zoom Out", "zoom_out"), ("Reset Zoom", "zoom_reset"),
+        ("Toggle the layout (decks and browse screen)", "toggle_layout"),
+        ("2 Deck Horizontal", "layout_2h"), ("4 Deck Horizontal", "layout_4h"), ("2 Deck Vertical", "layout_2v"), ("4 Deck Vertical", "layout_4v"),
+    ])));
+    for n in 1..=4 {
+        all.push((format!("Deck {n}"), deck_functions(n)));
+    }
+    let mut fx = Vec::new();
+    for u in 1..=2 {
+        for k in 1..=3 {
+            fx.extend(list(&format!("[EffectRack1_EffectUnit{u}_Effect{k}]"), &[(&format!("FX{u}-{k} On/Off"), "enabled"), (&format!("FX{u}-{k} Next Effect"), "next_effect"), (&format!("FX{u}-{k} Previous Effect"), "prev_effect")]));
+        }
+        for d in 1..=4 {
+            fx.extend(list(&format!("[EffectRack1_EffectUnit{u}]"), &[(&format!("FX{u} Assign Deck {d}"), &format!("group_[Channel{d}]_enable"))]));
+        }
+    }
+    all.push(("FX".into(), fx));
+    let mut mixer = Vec::new();
+    for n in 1..=4 {
+        mixer.extend(list(&format!("[Channel{n}]"), &[(&format!("Headphone CUE {n}"), "pfl")]));
+        mixer.extend(list(&format!("[EqualizerRack1_[Channel{n}]_Effect1]"), &[
+            (&format!("EQ LOW Kill {n}"), "button_parameter1"), (&format!("EQ MID Kill {n}"), "button_parameter2"), (&format!("EQ HIGH Kill {n}"), "button_parameter3"),
+        ]));
+        mixer.extend(list(&format!("[QuickEffectRack1_[Channel{n}]]"), &[(&format!("Sound Color FX {n} On/Off"), "enabled")]));
+    }
+    mixer.extend(list("[Master]", &[
+        ("Crossfader Left", "crossfader_down"), ("Crossfader Right", "crossfader_up"),
+        ("Crossfader Left (small)", "crossfader_down_small"), ("Crossfader Right (small)", "crossfader_up_small"),
+    ]));
+    all.push(("Mixer".into(), mixer));
+    let mut sampler = Vec::new();
+    for (name, item) in [("Playback slot", "rekordcraft_play"), ("Pause slot", "rekordcraft_stop")] {
+        for k in 1..=16 {
+            sampler.extend(list(&format!("[Sampler{k}]"), &[(&format!("{name} {k}"), item)]));
+        }
+    }
+    for b in 1..=4 {
+        sampler.extend(list("[App]", &[(&format!("Select Sampler Bank {b}"), &format!("sampler_bank_{b}"))]));
+    }
+    sampler.extend(list("[Sequencer]", &[("Play Sequence", "play"), ("Previous Sequence", "previous"), ("Next Sequence", "next")]));
+    all.push(("Sampler".into(), sampler));
+    all.push(("Recording".into(), list("[Recording]", &[("Start/Stop Recording", "toggle_recording")])));
+    let mut browse = list("[App]", &[("Search for tracks in Collections", "search_collection"), ("Search for tracks in the track list", "search_list")]);
+    for n in 1..=4 {
+        browse.extend(list(&format!("[Channel{n}]"), &[(&format!("Load track to Deck {n}"), "LoadSelectedTrack")]));
+    }
+    for n in 1..=4 {
+        browse.extend(list(&format!("[Channel{n}]"), &[(&format!("Instant Doubles Deck {n}"), "rekordcraft_instant_double")]));
+    }
+    browse.extend(list("[App]", &[
+        ("Undo track load", "undo_load"), ("Find the last loaded track", "find_loaded"), ("Create New Playlist", "new_playlist"),
+        ("Switch to Tag List", "tag_list"), ("Information Window", "information"), ("Display in bold", "bold"),
+    ]));
+    browse.extend(list("[PreviewDeck1]", &[("Preview: Play", "LoadSelectedTrackAndPlay"), ("Preview: Play/Stop", "start_stop"), ("Preview: Forward", "fwd"), ("Preview: Back", "back")]));
+    all.push(("Browse".into(), browse));
+    all
+}
+
+fn deck_functions(n: u8) -> Vec<Function> {
+    let group = format!("[Channel{n}]");
+    let mut out = Vec::new();
+    let mut add = |name: String, item: String| out.push(Function { name, group: group.clone(), item });
+    let some = |add: &mut dyn FnMut(String, String), items: &[(&str, &str)]| {
+        for (name, item) in items {
+            add(name.to_string(), item.to_string());
+        }
+    };
+    some(&mut add, &[
+        ("Play / Pause", "play"), ("Cue", "cue_default"), ("Set the cue point", "cue_set"), ("Return to the cue point and pause", "cue_gotoandstop"),
+        ("Return to the beginning of the track", "start"), ("Forward", "fwd"), ("Backward", "back"),
+        ("Next Track", "rekordcraft_next_track"), ("Previous Track", "rekordcraft_prev_track"), ("Eject", "eject"),
+        ("Quantize", "quantize"), ("Slip", "slip_enabled"), ("Slip Reverse", "reverseroll"), ("Reverse", "reverse"),
+        ("Beat Sync", "sync_enabled"), ("Beat Sync Master", "rekordcraft_sync_master"), ("Master Tempo", "keylock"),
+        ("Tempo Reset", "rate_set_zero"), ("Tempo Range", "rekordcraft_tempo_range"),
+        ("Increase Tempo (small)", "rate_perm_up_small"), ("Increase Tempo (medium)", "rate_perm_up"),
+        ("Decrease Tempo (small)", "rate_perm_down_small"), ("Decrease Tempo (medium)", "rate_perm_down"),
+        ("Pitch Bend +", "rate_temp_up"), ("Pitch Bend -", "rate_temp_down"), ("Pitch Bend + (small)", "rate_temp_up_small"), ("Pitch Bend - (small)", "rate_temp_down_small"),
+        ("Semitone Up", "rekordcraft_key_up"), ("Semitone Down", "rekordcraft_key_down"), ("Key Reset", "rekordcraft_key_reset"), ("Key Sync", "rekordcraft_key_sync"),
+        ("Set Memory Cue", "rekordcraft_memory_3"), ("Delete Memory Cue", "rekordcraft_memory_4"),
+        ("Call Next Memory Cue", "rekordcraft_memory_1"), ("Call Previous Memory Cue", "rekordcraft_memory_2"),
+    ]);
+    for k in 1..=10 {
+        add(format!("Memory Cue {k}"), format!("rekordcraft_memory_call_{k}"));
+    }
+    for (name, item) in [("Set", "activate"), ("Clear", "clear")] {
+        for k in 1..=16u8 {
+            add(format!("{name} Hot Cue {}", char::from(b'A' + k - 1)), format!("hotcue_{k}_{item}"));
+        }
+    }
+    some(&mut add, &[
+        ("Loop In", "loop_in"), ("Loop Out", "loop_out"), ("Reloop / Exit", "reloop_toggle"), ("Return to the loop and pause", "reloop_andstop"),
+        ("Go to Loop In", "loop_in_goto"), ("Go to Loop Out", "loop_out_goto"), ("Loop /2", "loop_halve"), ("Loop x2", "loop_double"),
+        ("Auto Beat Loop ON/OFF", "beatloop_toggle"), ("Auto Beat Loop", "beatloop_activate"), ("Auto Beat Loop while held (Slip)", "beatlooproll_activate"),
+    ]);
+    for b in BEAT_SIZES {
+        add(format!("{} Beat Loop", beats_name(b)), format!("beatloop_{b}_toggle"));
+    }
+    for (name, side) in [("Forward", "forward"), ("Backward", "backward")] {
+        for b in [0.5, 1.0, 2.0, 4.0, 8.0, 16.0] {
+            add(format!("{name} {} beat{}", beats_name(b), if b > 1.0 { "s" } else { "" }), format!("beatjump_{b}_{side}"));
+        }
+        add(format!("{name} 8 bars"), format!("beatjump_32_{side}"));
+        add(format!("{name} by the Beat Jump size"), format!("beatjump_{side}"));
+    }
+    some(&mut add, &[
+        ("Metronome", "rekordcraft_metronome"), ("Metronome Volume", "rekordcraft_metronome_volume"),
+        ("Shift Beatgrid to the center", "rekordcraft_grid_center"), ("Fine Shift Beatgrid right", "rekordcraft_grid_right"), ("Fine Shift Beatgrid left", "rekordcraft_grid_left"),
+        ("Expand beat intervals", "rekordcraft_grid_widen"), ("Shrink beat intervals", "rekordcraft_grid_narrow"),
+        ("Show GRID Panel", "rekordcraft_grid_panel"), ("Show PAD Panel", "rekordcraft_pad_panel"),
+    ]);
+    for (name, mode) in PAD_MODES {
+        add(format!("Pad mode - {name}"), format!("rekordcraft_pad_mode_{mode}"));
+    }
+    for k in 1..=8u8 {
+        add(format!("Pad {}", char::from(b'A' + k - 1)), format!("rekordcraft_pad_{k}"));
+    }
+    some(&mut add, &[("Parameter 1 <-", "rekordcraft_page_back"), ("Parameter 1 ->", "rekordcraft_page_next")]);
+    for (name, k) in [("INST", 2), ("VOCAL", 1), ("DRUMS", 4), ("BASS(4Stems)", 3)] {
+        add(format!("Active Stem {name}"), format!("rekordcraft_active_part_{k}"));
+    }
+    out
+}
+
+fn name_of(group: &str, item: &str) -> String {
+    FUNCTIONS
+        .iter()
+        .find_map(|(cat, all)| all.iter().find(|f| f.group == group && f.item == item).map(|f| if cat.starts_with("Deck") { format!("{cat}: {}", f.name) } else { f.name.clone() }))
+        .unwrap_or_else(|| format!("{group} {item}"))
+}
+
+/// Number `k` of an item named `prefix` and a number.
+fn numbered(item: &str, prefix: &str) -> Option<u8> {
+    item.strip_prefix(prefix)?.parse().ok()
+}
+
+impl App {
+    fn read_keys(&mut self) {
+        let maps = &self.prefs.settings.perf_keys;
+        if self.perf.keys.from.as_ref() != Some(maps) {
+            self.perf.keys.binds = parse_keys(maps.text());
+            self.perf.keys.from = Some(maps.clone());
+        }
+    }
+
+    /// Performance mode's keys. Returns whether a key was used.
+    pub fn perf_keys(&mut self, key: Key, m: Modifiers, pressed: bool, repeat: bool) -> bool {
+        if !pressed {
+            // The modifiers may already be up.
+            let held = std::mem::take(&mut self.perf.keys.held);
+            let (up, still): (Vec<_>, Vec<_>) = held.into_iter().partition(|(k, _)| *k == key);
+            self.perf.keys.held = still;
+            let used = !up.is_empty();
+            for (_, h) in up {
+                match h {
+                    Held::Control(c) => press(&c, false),
+                    Held::Pad(n, k) => self.controller_pad(n, PadKind::Screen, k, false),
+                    Held::Slot(k) => self.slot_press(k, true),
+                }
+            }
+            return used;
+        }
+        self.read_keys();
+        let combo = Combo::new(key, m);
+        let Some(b) = self.perf.keys.binds.iter().find(|b| b.combo == combo).cloned() else { return false };
+        if !repeat {
+            if let Some(h) = self.run_key(&b.group, &b.item) {
+                self.perf.keys.held.push((key, h));
+            }
+        }
+        true
+    }
+
+    /// Run a function; what is to be let go with the key comes back.
+    fn run_key(&mut self, group: &str, item: &str) -> Option<Held> {
+        let deck = channel_no(group);
+        // Decks 3 and 4 off the screen do nothing.
+        if deck.is_some_and(|n| n > 2 && !self.perf_four()) {
+            return None;
+        }
+        match (item, deck) {
+            ("LoadSelectedTrack" | "LoadSelectedTrackAndPlay", Some(n)) => {
+                if let Some(id) = self.selected_track() {
+                    self.controller_load(n, id, item == "LoadSelectedTrackAndPlay");
+                }
+                return None;
+            }
+            ("LoadSelectedTrack" | "LoadSelectedTrackAndPlay", None) if group == "[PreviewDeck1]" => {
+                if let Some(id) = self.selected_track() {
+                    self.load_preview(id, item == "LoadSelectedTrackAndPlay");
+                }
+                return None;
+            }
+            ("toggle_recording", _) if group == "[Recording]" => {
+                self.toggle_recording();
+                return None;
+            }
+            (_, Some(n)) if item.starts_with("rekordcraft_") => return self.run_deck_key(n, item),
+            _ => {}
+        }
+        if let Some(k) = group.strip_prefix("[Sampler").and_then(|g| g.strip_suffix(']')).and_then(|k| k.parse::<usize>().ok()).filter(|k| (1..=16).contains(k)) {
+            match item {
+                "rekordcraft_play" => {
+                    self.slot_press(k - 1, false);
+                    return self.slot_gate(k - 1).then_some(Held::Slot(k - 1));
+                }
+                "rekordcraft_stop" => {
+                    self.slot_press(k - 1, true);
+                    return None;
+                }
+                _ => {}
+            }
+        }
+        match group {
+            "[App]" => self.run_app_key(item),
+            "[Sequencer]" => match item {
+                "play" => self.play_sequence(),
+                "previous" => self.step_pattern(false),
+                "next" => self.step_pattern(true),
+                _ => {}
+            },
+            _ => {
+                // A knob's steps first: a controller's surface has controls of those names, which
+                // only controllers work.
+                let pot = pot_action(group, item).filter(|(c, _)| matches!(c.behavior, Behavior::Pot { .. } | Behavior::AudioTaper { .. }));
+                if let Some((c, f)) = pot {
+                    f(&c);
+                } else if let Some(c) = e().controls.find(group, item) {
+                    press(&c, true);
+                    return Some(Held::Control(c));
+                } else if let Some((c, f)) = pot_action(group, item) {
+                    f(&c);
+                }
+            }
+        }
+        None
+    }
+
+    fn run_app_key(&mut self, item: &str) {
+        match item {
+            "zoom_in" => self.zoom_waves(0.5),
+            "zoom_out" => self.zoom_waves(2.0),
+            "zoom_reset" => self.zoom_waves(0.0),
+            "toggle_layout" => {
+                self.prefs.perf_browse = !self.prefs.perf_browse;
+                self.save_prefs();
+            }
+            "layout_2h" => self.set_perf_layout(false, false),
+            "layout_4h" => self.set_perf_layout(true, false),
+            "layout_2v" => self.set_perf_layout(false, true),
+            "layout_4v" => self.set_perf_layout(true, true),
+            "search_collection" => {
+                self.set_view(crate::View::Collection);
+                self.focus_search = true;
+            }
+            "search_list" => self.focus_search = true,
+            "undo_load" => {
+                if let Some((n, id)) = self.perf.replaced {
+                    self.perf_load(n, id);
+                }
+            }
+            "find_loaded" => {
+                if let Some(id) = self.perf.last_loaded {
+                    self.show_in_list(id);
+                }
+            }
+            "new_playlist" => {
+                let parent = self.open_folder();
+                let ctx = self.ctx.clone();
+                self.sidebar_action(&ctx, crate::sidebar::Action::NewNode { parent, folder: false });
+            }
+            "tag_list" => self.set_view(crate::View::TagList),
+            "information" => self.toggle_side(Some(crate::browser::Side::Info)),
+            "bold" => {
+                self.prefs.settings.list_bold = !self.prefs.settings.list_bold;
+                self.prefs.settings.apply(&self.ctx);
+                self.save_prefs();
+            }
+            _ => {
+                if let Some(b) = numbered(item, "sampler_bank_").filter(|b| (1..=4).contains(b)) {
+                    self.prefs.perf_sampler_bank = b - 1;
+                    self.save_prefs();
+                }
+            }
+        }
+    }
+
+    /// Select track `id` in the list, in the collection if the open list lacks it.
+    fn show_in_list(&mut self, id: u32) {
+        if !self.visible_tracks().contains(&id) {
+            self.set_view(crate::View::Collection);
+        }
+        self.list_scroll = self.visible_tracks().iter().position(|r| *r == id);
+        self.selection = [id].into_iter().collect();
+        self.anchor = Some(id);
+    }
+
+    fn run_deck_key(&mut self, n: u8, item: &str) -> Option<Held> {
+        let i = usize::from(n - 1);
+        let c = self.perf.decks[i].c();
+        match item {
+            "rekordcraft_sequence_load" => self.sequence_load(n),
+            "rekordcraft_next_track" | "rekordcraft_prev_track" => {
+                let rows = self.visible_tracks();
+                let to = match self.perf.decks[i].track.and_then(|id| rows.iter().position(|r| *r == id)) {
+                    Some(k) if item == "rekordcraft_next_track" => rows.get(k + 1),
+                    Some(k) => k.checked_sub(1).and_then(|k| rows.get(k)),
+                    None => rows.first(),
+                };
+                if let Some(id) = to.copied().filter(|id| self.perf_load(n, *id)) {
+                    self.selection = [id].into_iter().collect();
+                    self.anchor = Some(id);
+                }
+            }
+            "rekordcraft_instant_double" => {
+                // The sync master's track if it can be, else that of a deck that plays.
+                let decks = if self.perf_four() { 4 } else { 2 };
+                let mut from: Vec<u8> = (1..=decks).filter(|d| *d != n && self.perf.decks[usize::from(*d) - 1].player.is_ready()).collect();
+                let rank = |d: &u8| {
+                    let d = &self.perf.decks[usize::from(*d) - 1];
+                    (!d.c().p.sync_leader.get_bool(), !d.player.is_playing())
+                };
+                from.sort_by_key(rank);
+                if let Some(from) = from.first() {
+                    self.instant_double(n, *from);
+                }
+            }
+            "rekordcraft_sync_master" => e().set(&c.p.sync_leader, if c.p.sync_leader.get_bool() { 0.0 } else { 1.0 }),
+            "rekordcraft_tempo_range" => next_range(c),
+            "rekordcraft_key_up" => self.key_pad(i, KeyPad::Up),
+            "rekordcraft_key_down" => self.key_pad(i, KeyPad::Down),
+            "rekordcraft_key_reset" => self.key_pad(i, KeyPad::Reset),
+            "rekordcraft_key_sync" => self.key_pad(i, KeyPad::Sync),
+            "rekordcraft_metronome" => self.perf.decks[i].grid.metronome ^= true,
+            "rekordcraft_metronome_volume" => {
+                let s = &mut self.prefs.settings;
+                s.click_level = (s.click_level.min(2) + 1) % 3;
+                audio::CLICK_LEVEL.store(s.click_level, std::sync::atomic::Ordering::Relaxed);
+                self.save_prefs();
+            }
+            "rekordcraft_grid_center" => self.key_grid(i, |s, k, t| an::set_downbeat(s, k, t)),
+            "rekordcraft_grid_right" => self.key_grid(i, |s, k, _| an::shift_sections(s, k, 5.0)),
+            "rekordcraft_grid_left" => self.key_grid(i, |s, k, _| an::shift_sections(s, k, -5.0)),
+            "rekordcraft_grid_widen" | "rekordcraft_grid_narrow" => {
+                let by = if item.ends_with("widen") { -0.01 } else { 0.01 };
+                self.key_grid(i, |s, k, t| {
+                    let bpm = s[k].bpm + by;
+                    an::set_section_bpm(s, k, t, bpm)
+                });
+            }
+            "rekordcraft_grid_panel" => self.perf.decks[i].grid_tab = true,
+            "rekordcraft_pad_panel" => self.perf.decks[i].grid_tab = false,
+            "rekordcraft_page_next" | "rekordcraft_page_back" => {
+                let next = item.ends_with("next");
+                let d = &self.perf.decks[i];
+                match (d.pad_mode, d.padfx_bank) {
+                    (PadMode::PadFx, bank) => self.padfx_beat(i, bank, next),
+                    (mode, _) => self.pad_page(i, mode, next),
+                }
+            }
+            _ => {
+                if let Some(mode) = numbered(item, "rekordcraft_pad_mode_") {
+                    self.controller_pad_mode(n, mode);
+                } else if let Some(k) = numbered(item, "rekordcraft_pad_").filter(|k| (1..=8).contains(k)) {
+                    self.controller_pad(n, PadKind::Screen, k - 1, true);
+                    return Some(Held::Pad(n, k - 1));
+                } else if let Some(k) = numbered(item, "rekordcraft_memory_call_").filter(|k| *k > 0) {
+                    if let Some(cue) = self.memory_cues(i).get(usize::from(k) - 1).cloned().filter(|_| self.perf.decks[i].player.is_ready()) {
+                        self.call_memory_cue(i, &cue);
+                    }
+                } else if let Some(k) = numbered(item, "rekordcraft_memory_").filter(|k| (1..=4).contains(k)) {
+                    self.memory_pad(i, k - 1);
+                } else if let Some(k) = numbered(item, "rekordcraft_active_part_").filter(|k| (1..=4).contains(k)) {
+                    self.stem_pad(i, usize::from(k) - 1);
+                }
+            }
+        }
+        None
+    }
+
+    /// An edit of deck `i`'s beat grid, as GRID EDIT's buttons make it.
+    fn key_grid(&mut self, i: usize, op: impl FnOnce(&mut Vec<an::GridSection>, usize, f64)) {
+        let d = &self.perf.decks[i];
+        let pos = d.player.position_s();
+        if !d.player.is_ready() || d.track.is_none_or(|id| self.analysis_for(id).is_none()) {
+            return;
+        }
+        self.swap_grid_state(i);
+        if !self.grid_locked() {
+            self.grid_op(pos, op);
+        }
+        self.swap_grid_state(i);
+    }
+
+    /// Preferences › Keyboard in PERFORMANCE mode: the mapping in use and its keys.
+    pub(crate) fn page_perf_keys(&mut self, ui: &mut egui::Ui) {
+        self.take_key(ui);
+        self.key_map_row(ui);
+        self.read_keys();
+        let binds = self.perf.keys.binds.clone();
+        egui::Frame::new().fill(Color32::from_gray(0x10)).inner_margin(12).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            for (cat, functions) in FUNCTIONS.iter() {
+                egui::CollapsingHeader::new(egui::RichText::new(cat).strong().color(Color32::WHITE)).id_salt(("key-category", cat)).show(ui, |ui| {
+                    for f in functions {
+                        self.key_row(ui, f, &binds);
+                    }
+                });
+            }
+        });
+    }
+
+    /// The key pressed while the page asks for one.
+    fn take_key(&mut self, ui: &egui::Ui) {
+        let Some(Ask::Key { group, item, old, taken, refused }) = &mut self.perf.keys.ask else { return };
+        let Some((key, m)) = ui.input(|i| {
+            i.events.iter().find_map(|ev| match ev {
+                egui::Event::Key { key, physical_key, modifiers, pressed: true, repeat: false } => Some((physical_key.unwrap_or(*key), *modifiers)),
+                _ => None,
+            })
+        }) else {
+            return;
+        };
+        let combo = Combo::new(key, m);
+        if key == Key::Escape && m.is_none() {
+            self.perf.keys.ask = None;
+            return;
+        }
+        *refused = !combo.allowed();
+        *taken = None;
+        if *refused {
+            return;
+        }
+        let maps = &mut self.prefs.settings.perf_keys;
+        match parse_keys(maps.text()).iter().find(|b| b.combo == combo && !(b.group == *group && b.item == *item)) {
+            Some(b) => *taken = Some((combo, name_of(&b.group, &b.item))),
+            None => {
+                maps.assign(group, item, *old, combo);
+                self.perf.keys.ask = None;
+            }
+        }
+    }
+
+    /// A function with its keys: a click on one changes or removes it, + adds one.
+    fn key_row(&mut self, ui: &mut egui::Ui, f: &Function, binds: &[KeyBind]) {
+        let mut ask = None;
+        ui.push_id((&f.group, &f.item), |ui| {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(&f.name).color(Color32::from_gray(0xd0)));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("+").on_hover_text("Adds a new key-mapping").clicked() {
+                        ask = Some(None);
+                    }
+                    for b in binds.iter().rev().filter(|b| b.group == f.group && b.item == f.item) {
+                        ui.menu_button(egui::RichText::new(b.combo.label()).color(Color32::WHITE), |ui| {
+                            if ui.button("Change this key-mapping").clicked() {
+                                ask = Some(Some(b.combo));
+                                ui.close();
+                            }
+                            if ui.button("Remove this key-mapping").clicked() {
+                                self.prefs.settings.perf_keys.remove(b);
+                                ui.close();
+                            }
+                        });
+                    }
+                });
+            });
+        });
+        if let Some(old) = ask {
+            self.perf.keys.ask = Some(Ask::Key { group: f.group.clone(), item: f.item.clone(), old, taken: None, refused: false });
+        }
+        let Some(Ask::Key { group, item, old, taken, refused }) = &self.perf.keys.ask else { return };
+        if *group != f.group || *item != f.item {
+            return;
+        }
+        let (mut close, mut assign) = (false, None);
+        ui.horizontal(|ui| {
+            ui.add_space(20.0);
+            let text = match taken {
+                Some((combo, name)) => format!("{} is already assigned to \"{name}\". Re-assign it?", combo.label()),
+                None if *refused => "This key needs ⌘, Ctrl or Alt with it. Press another one, or Esc to cancel.".into(),
+                None => "Please press a key combination now… (Esc: cancel)".to_string(),
+            };
+            ui.label(egui::RichText::new(text).color(theme::ACCENT));
+            if let Some((combo, _)) = taken {
+                if ui.button("Re-assign").clicked() {
+                    assign = Some((group.clone(), item.clone(), *old, *combo));
+                }
+            }
+            close = ui.button("Cancel").clicked();
+        });
+        if let Some((group, item, old, combo)) = assign {
+            self.prefs.settings.perf_keys.assign(&group, &item, old, combo);
+            close = true;
+        }
+        if close {
+            self.perf.keys.ask = None;
+        }
+    }
+
+    /// The mapping in use, and what can be done with it: the presets can be changed and copied,
+    /// but not renamed or deleted.
+    fn key_map_row(&mut self, ui: &mut egui::Ui) {
+        let maps = &mut self.prefs.settings.perf_keys;
+        let now = maps.current().to_string();
+        let own = preset(&now).is_none();
+        ui.horizontal(|ui| {
+            ui.label("Key Mappings");
+            egui::ComboBox::from_id_salt("key-mapping").width(220.0).selected_text(&now).show_ui(ui, |ui| {
+                for name in maps.names() {
+                    if ui.selectable_label(name == now, &name).clicked() {
+                        maps.current = name;
+                        self.perf.keys.ask = None;
+                    }
+                }
+            });
+            if ui.button("Copy").on_hover_text("Copy Key Mapping").clicked() {
+                self.perf.keys.ask = Some(Ask::Name { copy: true, text: now.replace(" (Preset)", " (Copy)"), refused: false });
+            }
+            if ui.add_enabled(own, egui::Button::new("Rename")).on_hover_text("Rename Key Mapping").clicked() {
+                self.perf.keys.ask = Some(Ask::Name { copy: false, text: now.clone(), refused: false });
+            }
+            if ui.add_enabled(own, egui::Button::new("Delete")).on_hover_text("Delete Key Mapping").clicked() {
+                self.perf.keys.ask = Some(Ask::Delete);
+            }
+            if ui.button("Import").on_hover_text("Import Key Mapping").clicked() {
+                if let Some(f) = rfd::FileDialog::new().add_filter("Key mapping", &["cfg"]).pick_file() {
+                    self.status = import(maps, &f);
+                }
+            }
+            if ui.button("Export").on_hover_text("Export Key Mapping").clicked() {
+                if let Some(f) = rfd::FileDialog::new().add_filter("Key mapping", &["cfg"]).set_file_name(format!("{now}.cfg")).save_file() {
+                    self.status = match std::fs::write(&f, maps.text()) {
+                        Ok(()) => format!("Key mapping saved to {}", f.display()),
+                        Err(err) => format!("Export Key Mapping failed: {err}"),
+                    };
+                }
+            }
+        });
+        let mut done = false;
+        match &mut self.perf.keys.ask {
+            Some(Ask::Name { copy, text, refused }) => {
+                ui.horizontal(|ui| {
+                    ui.label(if *copy { "New Key Mapping Name:" } else { "Enter new key mapping name." });
+                    let r = ui.add(egui::TextEdit::singleline(text).desired_width(220.0));
+                    if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
+                        done = true;
+                    } else if ui.button("OK").clicked() || (r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))) {
+                        done = if *copy {
+                            let keys = maps.text().to_string();
+                            maps.add(text, keys)
+                        } else {
+                            maps.rename(text)
+                        };
+                        *refused = !done;
+                    }
+                    done |= ui.button("Cancel").clicked();
+                    if *refused {
+                        ui.colored_label(Color32::LIGHT_RED, "Another name is needed: this one is empty or taken.");
+                    }
+                });
+            }
+            Some(Ask::Delete) => {
+                ui.horizontal(|ui| {
+                    ui.label(format!("Are you sure you want to delete the [{now}]?"));
+                    if ui.button("Delete").clicked() {
+                        maps.delete();
+                        done = true;
+                    }
+                    done |= ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(Key::Escape));
+                });
+            }
+            _ => {}
+        }
+        if done {
+            self.perf.keys.ask = None;
+        }
+    }
+}
+
+/// Take in a mapping file; what to tell the user comes back.
+fn import(maps: &mut KeyMaps, file: &std::path::Path) -> String {
+    let text = match std::fs::read_to_string(file) {
+        Ok(t) => t,
+        Err(err) => return format!("Import Key Mapping failed: {err}"),
+    };
+    let keys = parse_keys(&text);
+    if keys.is_empty() {
+        return "Import Key Mapping failed: there are no keys in the file.".into();
+    }
+    let stem = file.file_stem().map_or("Key mapping".into(), |s| s.to_string_lossy().trim().to_string());
+    let name = (1..).map(|k| if k == 1 { stem.clone() } else { format!("{stem} {k}") }).find(|n| !maps.has(n) && !n.is_empty()).unwrap_or_default();
+    maps.add(&name, to_text(&keys));
+    format!("Key mapping \"{name}\" imported: {} keys", keys.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn keys(preset: usize) -> Vec<KeyBind> {
+        parse_keys(&PRESETS[preset].keys)
+    }
+
+    fn find(keys: &[KeyBind], group: &str, item: &str) -> Combo {
+        keys.iter().find(|b| b.group == group && b.item == item).unwrap_or_else(|| panic!("{group} {item}")).combo
+    }
+
+    const PLAIN: Combo = Combo { key: Key::A, shift: false, ctrl: false, alt: false, cmd: false };
+
+    #[test]
+    fn the_presets_parse() {
+        let k = keys(0);
+        assert_eq!(find(&k, "[Channel1]", "play"), Combo { key: Key::Z, ..PLAIN });
+        assert_eq!(find(&k, "[Channel2]", "hotcue_3_clear"), Combo { key: Key::Num8, shift: true, ctrl: true, ..PLAIN });
+        assert_eq!(find(&k, "[Channel2]", "loop_double"), Combo { key: Key::Semicolon, shift: true, ..PLAIN });
+        assert_eq!(find(&k, "[Recording]", "toggle_recording"), Combo { key: Key::Enter, ctrl: true, ..PLAIN });
+        assert_eq!(find(&k, "[App]", "zoom_reset"), Combo { key: Key::Equals, shift: true, ..PLAIN });
+        let k = keys(1);
+        assert_eq!(find(&k, "[Channel2]", "cue_default"), Combo { key: Key::Semicolon, ..PLAIN });
+        // Shift+@ is Shift and the 2 key.
+        assert_eq!(find(&k, "[Channel1]", "loop_in_goto"), Combo { key: Key::Num2, shift: true, ..PLAIN });
+        assert_eq!(find(&k, "[Recording]", "toggle_recording"), Combo { key: Key::R, cmd: MAC, ctrl: !MAC, ..PLAIN });
+        for (p, text) in PRESETS.iter().enumerate() {
+            let lines = text.keys.lines().filter(|l| !l.trim().is_empty() && !l.starts_with(['/', '['])).count();
+            let k = keys(p);
+            assert_eq!(k.len(), lines, "every line of {} is a key", text.name);
+            for (i, a) in k.iter().enumerate() {
+                assert!(a.combo.allowed(), "{a:?}");
+                // Off a Mac, Ctrl and Control are one key.
+                assert!(k[i + 1..].iter().all(|b| a.combo != b.combo), "{a:?} is on two functions");
+            }
+            assert_eq!(parse_keys(&to_text(&k)), k, "written and read back");
+        }
+    }
+
+    #[test]
+    fn every_key_is_written_and_read_back() {
+        for key in Key::ALL {
+            for (shift, ctrl, alt) in [(false, false, false), (true, true, true)] {
+                let c = Combo { key: *key, shift, ctrl, alt, cmd: false };
+                assert_eq!(parse_combo(&c.spec()), Some(c), "{}", c.spec());
+            }
+        }
+    }
+
+    #[test]
+    fn every_key_and_function_does_something() {
+        let (engine, _core) = rekordcraft_engine::Engine::offline();
+        let listed: Vec<&Function> = FUNCTIONS.iter().flat_map(|c| &c.1).collect();
+        for (i, f) in listed.iter().enumerate() {
+            assert!(!listed[i + 1..].iter().any(|g| g.group == f.group && g.item == f.item), "{} {} is listed twice", f.group, f.item);
+            let app = f.group == "[App]" || f.group == "[Sequencer]" || f.item.starts_with("rekordcraft_") || f.item.starts_with("LoadSelected") || f.item == "toggle_recording";
+            let base = ["_up_small", "_down_small", "_up", "_down", "_set_zero"].iter().find_map(|s| f.item.strip_suffix(s)).unwrap_or(&f.item);
+            assert!(app || engine.controls.find(&f.group, &f.item).is_some() || engine.controls.find(&f.group, base).is_some(), "{} {}", f.group, f.item);
+        }
+        for b in keys(0).iter().chain(&keys(1)) {
+            assert!(listed.iter().any(|f| f.group == b.group && f.item == b.item), "{} {} cannot be changed", b.group, b.item);
+        }
+    }
+
+    #[test]
+    fn mappings_are_changed_copied_renamed_and_deleted() {
+        let mut m = KeyMaps::default();
+        let z = Combo { key: Key::Z, ..PLAIN };
+        let f5 = Combo { key: Key::F5, ..PLAIN };
+        let on = |m: &KeyMaps, c: Combo| parse_keys(m.text()).into_iter().filter(|b| b.combo == c).map(|b| b.group + &b.item).collect::<Vec<_>>();
+        // Changed, added, and taken from another function.
+        m.assign("[Channel1]", "play", Some(z), f5);
+        assert_eq!((on(&m, z).len(), on(&m, f5)), (0, vec!["[Channel1]play".to_string()]));
+        m.assign("[Channel1]", "play", None, z);
+        assert_eq!((on(&m, z).len(), on(&m, f5).len()), (1, 1));
+        m.assign("[Channel3]", "play", None, z);
+        assert_eq!(on(&m, z), ["[Channel3]play"]);
+        // A key put where the function has it already.
+        m.assign("[Channel3]", "play", None, z);
+        assert_eq!(on(&m, z).len(), 1);
+        m.remove(&KeyBind { combo: z, group: "[Channel3]".into(), item: "play".into() });
+        assert!(on(&m, z).is_empty());
+        // A preset is neither renamed nor deleted, only copied.
+        assert!(!m.rename("Mine"));
+        m.delete();
+        assert_eq!(m.current(), "Performance 1 (Preset)");
+        let text = m.text().to_string();
+        assert!(!m.add("Mixxx (Preset)", text.clone()) && !m.add("  ", text.clone()) && m.add("Mine", text));
+        assert_eq!(m.current(), "Mine");
+        assert_eq!(on(&m, f5).len(), 1, "a copy of the changed keys");
+        assert!(m.rename("Club") && !m.rename("None (Preset)"));
+        assert_eq!(m.current(), "Club");
+        // Kept over a restart.
+        let back: KeyMaps = serde_json::from_str(&serde_json::to_string(&m).unwrap()).unwrap();
+        assert_eq!(back, m);
+        // Reset leaves the user's mapping, and brings a preset back.
+        m.reset();
+        assert!(m.has("Club") && m.current() == "Performance 1 (Preset)" && on(&m, f5).len() == 1);
+        m.reset();
+        assert_eq!(on(&m, z), ["[Channel1]play"]);
+        m.current = "Club".into();
+        m.delete();
+        assert!(!m.has("Club"));
+    }
+
+    fn key(key: Key, pressed: bool, modifiers: Modifiers) -> egui::Event {
+        egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers }
+    }
+
+    fn send(app: &mut App, events: Vec<egui::Event>) -> usize {
+        let ctx = egui::Context::default();
+        let mut left = 0;
+        let out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+            app.handle_shortcuts(ui.ctx());
+            left = ui.input(|i| i.events.len());
+        });
+        drop(out);
+        left
+    }
+
+    #[test]
+    fn keys_work_the_deck_and_its_pads() {
+        let _guard = crate::audio::ENGINE_TEST.lock().unwrap();
+        let mut app = App::test_app();
+        app.prefs.mode = Mode::Performance;
+        let c = app.perf.decks[0].c();
+        for x in [&c.p.sync_leader, &c.pfl, &c.p.slip_enabled] {
+            e().set(x, 0.0);
+        }
+        let none = Modifiers::NONE;
+        // CUE is held with the key, and let go though Shift came down meanwhile.
+        assert_eq!(send(&mut app, vec![key(Key::A, true, none)]), 0, "nobody else gets the key");
+        assert!(c.cue_default.get_bool());
+        send(&mut app, vec![key(Key::A, false, Modifiers::SHIFT)]);
+        assert!(!c.cue_default.get_bool());
+        // A pad mode and a pad, on keys of the user's.
+        let maps = &mut app.prefs.settings.perf_keys;
+        maps.assign("[Channel1]", "rekordcraft_pad_mode_14", None, Combo { key: Key::F5, ..PLAIN });
+        maps.assign("[Channel1]", "rekordcraft_pad_mode_1", None, Combo { key: Key::F6, ..PLAIN });
+        maps.assign("[Channel1]", "rekordcraft_pad_2", None, Combo { key: Key::F7, ..PLAIN });
+        maps.assign("[Channel3]", "rekordcraft_pad_mode_4", None, Combo { key: Key::F8, ..PLAIN });
+        send(&mut app, vec![key(Key::F5, true, none)]);
+        assert!(app.perf.decks[0].pad_mode == PadMode::Scratch);
+        send(&mut app, vec![key(Key::F6, true, none), key(Key::F7, true, none)]);
+        let hot = &c.p.hotcues[1].activate;
+        assert!(app.perf.decks[0].pad_mode == PadMode::HotCue && hot.get_bool());
+        send(&mut app, vec![key(Key::F7, false, none)]);
+        assert!(!hot.get_bool());
+        // Deck 3 only while it is on the screen.
+        let before = app.perf.decks[2].pad_mode;
+        send(&mut app, vec![key(Key::F8, true, none)]);
+        assert!(app.perf.decks[2].pad_mode == before);
+        app.prefs.perf_four = true;
+        send(&mut app, vec![key(Key::F8, true, none)]);
+        assert!(app.perf.decks[2].pad_mode == PadMode::BeatJump);
+        // The app's own.
+        send(&mut app, vec![key(Key::Q, true, Modifiers::SHIFT)]);
+        assert!(c.p.sync_leader.get_bool());
+        send(&mut app, vec![key(Key::Space, true, none)]);
+        assert!(app.perf_browse());
+        send(&mut app, vec![key(Key::Space, true, none)]);
+        assert!(!app.perf_browse());
+        // With no keys, none is used.
+        app.prefs.settings.perf_keys.current = "None (Preset)".into();
+        assert_eq!(send(&mut app, vec![key(Key::A, true, none)]), 1);
+        assert!(!c.cue_default.get_bool());
+        e().set(&c.p.sync_leader, 0.0);
+    }
+
+    #[test]
+    fn a_knob_steps_though_a_controller_surface_has_its_buttons() {
+        let _guard = crate::audio::ENGINE_TEST.lock().unwrap();
+        let mut app = App::test_app();
+        let c = e().controls.find("[Master]", "crossfader").unwrap();
+        e().set(&c, 0.0);
+        e().controls.add("[Master]", "crossfader_up", Behavior::Button { mode: ButtonMode::Push, states: 2 }, 0.0, false);
+        app.run_key("[Master]", "crossfader_up");
+        assert!(c.get() > 0.0);
+        e().set(&c, 0.0);
+    }
+
+    #[test]
+    fn the_page_asks_before_it_takes_a_key_from_another_function() {
+        let _guard = crate::audio::ENGINE_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let mut app = App::test_app();
+        let ctx = egui::Context::default();
+        let frame = |app: &mut App, events| {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(700.0, 900.0))), events, ..Default::default() };
+            drop(ctx.run_ui(input, |ui| app.page_perf_keys(ui)));
+        };
+        let ask = |old| Some(Ask::Key { group: "[Channel1]".into(), item: "play".into(), old, taken: None, refused: false });
+        let play = |app: &App| parse_keys(app.prefs.settings.perf_keys.text()).iter().filter(|b| b.group == "[Channel1]" && b.item == "play").map(|b| b.combo.key).collect::<Vec<_>>();
+        app.perf.keys.ask = ask(Some(Combo { key: Key::Z, ..PLAIN }));
+        frame(&mut app, vec![key(Key::A, true, Modifiers::NONE)]);
+        assert!(matches!(&app.perf.keys.ask, Some(Ask::Key { taken: Some((_, name)), .. }) if name == "Deck 1: Cue"));
+        frame(&mut app, vec![key(Key::Enter, true, Modifiers::NONE)]);
+        assert!(matches!(&app.perf.keys.ask, Some(Ask::Key { taken: None, refused: true, .. })));
+        assert_eq!(play(&app), [Key::Z], "nothing changed yet");
+        frame(&mut app, vec![key(Key::F5, true, Modifiers::NONE)]);
+        assert!(!app.perf.keys.asking());
+        assert_eq!(play(&app), [Key::F5]);
+        app.perf.keys.ask = ask(None);
+        frame(&mut app, vec![key(Key::Escape, true, Modifiers::NONE)]);
+        assert!(!app.perf.keys.asking());
+        assert_eq!(play(&app), [Key::F5]);
+    }
+}

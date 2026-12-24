@@ -433,6 +433,7 @@ pub struct Settings {
     // View › Display Type
     pub tooltips: bool,
     pub export_keys: deck::keys::Bindings,
+    pub perf_keys: perform::keymap::KeyMaps,
     /// The track list's text size and whether it is bold.
     pub list_font: f32,
     pub list_bold: bool,
@@ -553,6 +554,7 @@ impl Default for Settings {
         Settings {
             tooltips: true,
             export_keys: Default::default(),
+            perf_keys: Default::default(),
             list_font: 14.5,
             list_bold: false,
             line_spacing: 0.0,

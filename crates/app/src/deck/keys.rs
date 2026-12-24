@@ -263,18 +263,22 @@ impl App {
                 continue;
             }
 
+            if self.performance() && self.perf_keys(key, m, pressed, repeat) {
+                // Only the mapping has it: ⌃Return does not also load the selected track.
+                ctx.input_mut(|i| i.events.retain(|x| *x != e));
+                continue;
+            }
             if pressed && !repeat {
                 if let Some((_, _, _, a)) = APP_KEYS.iter().find(|(_, _, c, _)| hit(c, m.shift)) {
                     self.run_app_cmd(ctx, *a);
                     continue;
                 }
-                if let Some((_, _, _, d)) = DECK1_KEYS.iter().find(|(_, _, c, _)| hit(c, m.shift)) {
+                if let Some((_, _, _, d)) = DECK1_KEYS.iter().find(|(_, _, c, _)| hit(c, m.shift) && !self.performance()) {
                     self.with_deck(1, |s| s.run_deck_cmd(*d, true));
                     continue;
                 }
             }
             if self.performance() {
-                self.perf_keys(key, m, pressed, repeat);
                 continue;
             }
             let two = self.prefs.player_layout.two();

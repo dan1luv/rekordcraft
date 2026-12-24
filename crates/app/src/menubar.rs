@@ -406,7 +406,7 @@ impl App {
     }
 
     /// The open folder of the playlist tree, or the one the open playlist is in (0 = root).
-    fn open_folder(&self) -> u32 {
+    pub(crate) fn open_folder(&self) -> u32 {
         match self.view {
             View::Playlist(id) => self.lib.playlists.iter().find(|p| p.id == id).map_or(0, |p| if p.is_folder { p.id } else { p.parent }),
             _ => 0,

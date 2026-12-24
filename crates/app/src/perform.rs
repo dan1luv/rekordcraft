@@ -10,6 +10,7 @@ mod capture;
 pub mod censor;
 mod ctl_pads;
 mod groove;
+pub mod keymap;
 mod mergefx;
 mod mpl;
 pub mod padfx;
@@ -194,24 +195,14 @@ impl PerfDeck {
     }
 }
 
-/// One key of the keyboard mapping.
-#[derive(Clone, Debug, PartialEq)]
-pub struct KeyBind {
-    pub key: egui::Key,
-    pub shift: bool,
-    pub ctrl: bool,
-    pub alt: bool,
-    pub group: String,
-    pub item: String,
-}
-
 pub struct Perf {
     pub decks: Vec<PerfDeck>,
     /// The deck a double-click in the browser loads into (1–4).
     pub focus: u8,
-    pub keys: Vec<KeyBind>,
-    /// Keys held down, with what they hold, to let go when the key comes up.
-    held: Vec<(egui::Key, Arc<Control>)>,
+    pub(crate) keys: keymap::Keys,
+    /// The track loaded last, and the deck and track it replaced (Undo Track Load).
+    last_loaded: Option<u32>,
+    replaced: Option<(u8, u32)>,
     pub recorder: Option<audio::Recorder>,
     /// MIX POINT LINK's points and state.
     pub mpl: mpl::Mpl,
@@ -233,99 +224,10 @@ pub struct Perf {
     pub ctl_seen: bool,
 }
 
-/// The built-in keyboard mapping (see the file's header).
-const DEFAULT_KEYS: &str = include_str!("../../../assets/keyboard.cfg");
-
 impl Default for Perf {
     fn default() -> Self {
-        #[cfg(not(test))]
-        let text = std::fs::read_to_string(rekordcraft_core::library::Library::default_root().join("keyboard.cfg"))
-            .unwrap_or_else(|_| DEFAULT_KEYS.to_string());
-        #[cfg(test)]
-        let text = DEFAULT_KEYS.to_string();
-        Perf { decks: (1..=4).map(PerfDeck::new).collect(), focus: 1, keys: parse_keys(&text), held: Vec::new(), recorder: None, mpl: mpl::Mpl::default(), sampler: sampler::Sampler::default(), groove: groove::Groove::default(), capture: Default::default(), sequences: Default::default(), automix: Default::default(), merge: Default::default(), single: Default::default(), wave_page: 0, crossfader_curve: 0, hidden_tick: None, ctl_seen: false }
+        Perf { decks: (1..=4).map(PerfDeck::new).collect(), focus: 1, keys: Default::default(), last_loaded: None, replaced: None, recorder: None, mpl: mpl::Mpl::default(), sampler: sampler::Sampler::default(), groove: groove::Groove::default(), capture: Default::default(), sequences: Default::default(), automix: Default::default(), merge: Default::default(), single: Default::default(), wave_page: 0, crossfader_curve: 0, hidden_tick: None, ctl_seen: false }
     }
-}
-
-/// Parse a keyboard mapping in Mixxx's `.kbd.cfg` format.
-pub fn parse_keys(text: &str) -> Vec<KeyBind> {
-    let mut group = String::new();
-    let mut out = Vec::new();
-    for line in text.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with("//") || line.starts_with('#') {
-            continue;
-        }
-        if line.starts_with('[') && line.ends_with(']') {
-            group = line.to_string();
-            continue;
-        }
-        let mut parts = line.split_whitespace();
-        let (Some(item), Some(spec)) = (parts.next(), parts.next()) else { continue };
-        if let Some(b) = parse_combo(spec) {
-            out.push(KeyBind { group: group.clone(), item: item.to_string(), ..b });
-        }
-    }
-    out
-}
-
-/// `Shift+d`, `Ctrl+Shift+O`, `F1`, `Shift+!` (a US keyboard's Shift+1).
-fn parse_combo(spec: &str) -> Option<KeyBind> {
-    let (mods, name) = match spec.rfind('+') {
-        // "+" alone, or a combo ending in "++".
-        Some(i) if i + 1 == spec.len() => (&spec[..spec.len().saturating_sub(2)], "+"),
-        Some(i) => (&spec[..i], &spec[i + 1..]),
-        None => ("", spec),
-    };
-    let mut b = KeyBind { key: egui::Key::A, shift: false, ctrl: false, alt: false, group: String::new(), item: String::new() };
-    for m in mods.split('+').filter(|m| !m.is_empty()) {
-        match m.to_ascii_lowercase().as_str() {
-            "shift" => b.shift = true,
-            "ctrl" | "meta" | "cmd" => b.ctrl = true,
-            "alt" => b.alt = true,
-            _ => return None,
-        }
-    }
-    use egui::Key as K;
-    let mut chars = name.chars();
-    let key = match (chars.next(), chars.next()) {
-        (Some(c), None) => {
-            // Symbols typed with Shift on a US keyboard are their unshifted key with Shift.
-            const SHIFTED: &[(char, K)] = &[
-                ('!', K::Num1), ('@', K::Num2), ('#', K::Num3), ('$', K::Num4), ('%', K::Num5), ('^', K::Num6), ('&', K::Num7),
-                ('*', K::Num8), ('(', K::Num9), (')', K::Num0), ('_', K::Minus), ('+', K::Equals), (':', K::Semicolon),
-                ('"', K::Quote), ('<', K::Comma), ('>', K::Period), ('?', K::Slash), ('~', K::Backtick), ('{', K::OpenBracket),
-                ('}', K::CloseBracket), ('|', K::Backslash),
-            ];
-            const PLAIN: &[(char, K)] = &[
-                (';', K::Semicolon), (',', K::Comma), ('.', K::Period), ('/', K::Slash), ('`', K::Backtick), ('-', K::Minus),
-                ('=', K::Equals), ('[', K::OpenBracket), (']', K::CloseBracket), ('\'', K::Quote), ('\\', K::Backslash),
-            ];
-            if let Some((_, k)) = SHIFTED.iter().find(|(s, _)| *s == c) {
-                b.shift = true;
-                *k
-            } else if let Some((_, k)) = PLAIN.iter().find(|(s, _)| *s == c) {
-                *k
-            } else if c.is_ascii_alphanumeric() {
-                K::from_name(&c.to_ascii_uppercase().to_string())?
-            } else {
-                return None;
-            }
-        }
-        _ => match name.to_ascii_lowercase().as_str() {
-            "left" => K::ArrowLeft,
-            "right" => K::ArrowRight,
-            "up" => K::ArrowUp,
-            "down" => K::ArrowDown,
-            "return" | "enter" => K::Enter,
-            "esc" | "escape" => K::Escape,
-            "pgup" | "pageup" => K::PageUp,
-            "pgdown" | "pagedown" => K::PageDown,
-            _ => K::from_name(name)?,
-        },
-    };
-    b.key = key;
-    Some(b)
 }
 
 fn e() -> &'static rekordcraft_engine::Engine {
@@ -378,6 +280,13 @@ fn pot_action(group: &str, item: &str) -> Option<PotAction> {
         return Some((c, Box::new(|c: &Control| e().set(c, if c.get() != 0.0 { 0.0 } else { 1.0 }))));
     }
     None
+}
+
+/// TEMPO RANGE: ±6 → ±10 → ±16 → WIDE.
+fn next_range(c: &DeckControls) {
+    const RANGES: [f64; 4] = [0.06, 0.10, 0.16, 1.0];
+    let k = RANGES.iter().position(|x| (x - c.rate_range.get()).abs() < 1e-3).map_or(0, |k| (k + 1) % RANGES.len());
+    e().set(&c.rate_range, RANGES[k]);
 }
 
 /// Deck number of `[ChannelN]`.
@@ -720,6 +629,10 @@ impl App {
         // Loading over a playing deck replaces its track, as in rekordbox.
         d.coast = None;
         d.player.load(id, path.clone(), ctx);
+        if d.track != Some(id) {
+            self.perf.last_loaded = Some(id);
+            self.perf.replaced = d.track.map(|t| (i as u8 + 1, t));
+        }
         d.reset_for_track(id);
         d.cue_point = cue;
         d.list = list;
@@ -985,50 +898,11 @@ impl App {
         self.anchor.filter(|a| self.selection.contains(a)).or_else(|| self.selection.iter().next().copied())
     }
 
-    /// Performance mode's keys (see `assets/keyboard.cfg`). Returns whether a key was used.
-    pub fn perf_keys(&mut self, key: egui::Key, m: egui::Modifiers, pressed: bool, repeat: bool) -> bool {
-        if !pressed {
-            let mut used = false;
-            self.perf.held.retain(|(k, c)| {
-                if *k == key {
-                    press(c, false);
-                    used = true;
-                    false
-                } else {
-                    true
-                }
-            });
-            return used;
+    /// Zoom all enlarged waveforms: the seconds shown times `factor`; 0 resets them.
+    fn zoom_waves(&mut self, factor: f32) {
+        for d in &mut self.perf.decks {
+            d.visible_s = if factor == 0.0 { 8.0 } else { (d.visible_s * factor).clamp(1.0, 64.0) };
         }
-        let Some(b) = self.perf.keys.iter().find(|b| b.key == key && b.shift == m.shift && b.ctrl == m.command && b.alt == m.alt).cloned() else {
-            return false;
-        };
-        if repeat {
-            return true;
-        }
-        match (b.item.as_str(), channel_no(&b.group), b.group.as_str()) {
-            ("LoadSelectedTrack" | "LoadSelectedTrackAndPlay", Some(n), _) => {
-                if let Some(id) = self.selected_track() {
-                    self.controller_load(n, id, b.item == "LoadSelectedTrackAndPlay");
-                }
-            }
-            ("LoadSelectedTrack" | "LoadSelectedTrackAndPlay", None, "[PreviewDeck1]") => {
-                if let Some(id) = self.selected_track() {
-                    self.load_preview(id, b.item == "LoadSelectedTrackAndPlay");
-                }
-            }
-            ("rekordcraft_sequence_load", Some(n), _) => self.sequence_load(n),
-            ("toggle_recording", _, "[Recording]") => self.toggle_recording(),
-            (item, _, group) => {
-                if let Some(c) = e().controls.find(group, item) {
-                    press(&c, true);
-                    self.perf.held.push((key, c));
-                } else if let Some((c, f)) = pot_action(group, item) {
-                    f(&c);
-                }
-            }
-        }
-        true
     }
 
     /// The Performance panel, laid out as rekordbox's 2Deck / 4Deck Horizontal: the CFX row,
@@ -1287,9 +1161,7 @@ impl App {
                 }
             }
             if resp.clicked() {
-                for d in &mut self.perf.decks {
-                    d.visible_s = if factor == 0.0 { 8.0 } else { (d.visible_s * factor).clamp(1.0, 64.0) };
-                }
+                self.zoom_waves(factor);
             }
         }
     }
@@ -1516,9 +1388,7 @@ impl App {
                 }
             }
             if resp.clicked() {
-                for d in &mut self.perf.decks {
-                    d.visible_s = if factor == 0.0 { 8.0 } else { (d.visible_s * factor).clamp(1.0, 64.0) };
-                }
+                self.zoom_waves(factor);
             }
         }
         for (x, right) in [(8.5, false), (187.0, true)] {
@@ -3182,9 +3052,7 @@ impl App {
         let rr = p.text(Pos2::new(x + pw, ty), egui::Align2::LEFT_CENTER, range_t, f, if loaded { range_color(range) } else { dim });
         let hit = rr.expand(4.0 * s);
         if ui.interact(hit, ui.scope_id().with("range"), Sense::click()).on_hover_text("Tempo range").clicked() {
-            const RANGES: [f64; 4] = [0.06, 0.10, 0.16, 1.0];
-            let k = RANGES.iter().position(|x| (x - range).abs() < 1e-3).map(|k| (k + 1) % RANGES.len()).unwrap_or(0);
-            e().set(&c.rate_range, RANGES[k]);
+            next_range(c);
         }
         // With the pointer over it, as rekordbox: the "BPM" label, − / + to change the tempo
         // (held: repeating) by a step that follows the range, 0.02 % at ±6, 0.04 % at ±10 and
@@ -3578,18 +3446,22 @@ impl App {
             }
         });
         if let Some((four, vertical)) = pick {
-            self.prefs.perf_browse = false;
-            self.prefs.perf_vertical = vertical;
-            if !four {
-                // Decks 3 and 4 leave the screen: they stop.
-                for d in &self.perf.decks[2..] {
-                    d.player.set_playing(false);
-                }
-                self.perf.focus = self.perf.focus.min(2);
-            }
-            self.prefs.perf_four = four;
-            self.save_prefs();
+            self.set_perf_layout(four, vertical);
         }
+    }
+
+    fn set_perf_layout(&mut self, four: bool, vertical: bool) {
+        self.prefs.perf_browse = false;
+        self.prefs.perf_vertical = vertical;
+        if !four {
+            // Decks 3 and 4 leave the screen: they stop.
+            for d in &self.perf.decks[2..] {
+                d.player.set_playing(false);
+            }
+            self.perf.focus = self.perf.focus.min(2);
+        }
+        self.prefs.perf_four = four;
+        self.save_prefs();
     }
 }
 
@@ -5252,48 +5124,6 @@ mod tests {
         assert!(d.grid.undo.is_empty() && d.grid.redo.is_empty());
         assert!(d.grid.marker.is_none() && d.grid.taps.is_empty());
         assert!(d.grid.metronome);
-    }
-
-    #[test]
-    fn mixxx_keyboard_mapping_parses() {
-        let keys = parse_keys(DEFAULT_KEYS);
-        let find = |g: &str, i: &str| keys.iter().find(|b| b.group == g && b.item == i).cloned();
-        let play = find("[Channel1]", "play").unwrap();
-        assert_eq!((play.key, play.shift), (egui::Key::D, false));
-        let cue2 = find("[Channel2]", "cue_default").unwrap();
-        assert_eq!(cue2.key, egui::Key::Semicolon);
-        // Shift+! is Shift and the 1 key.
-        let tap = find("[Channel1]", "bpm_tap").unwrap();
-        assert_eq!((tap.key, tap.shift), (egui::Key::Num1, true));
-        let clear = find("[Channel2]", "hotcue_2_clear").unwrap();
-        assert_eq!((clear.key, clear.shift), (egui::Key::Comma, true));
-        let load = find("[Channel1]", "LoadSelectedTrack").unwrap();
-        assert_eq!((load.key, load.shift), (egui::Key::ArrowLeft, true));
-        let rec = find("[Recording]", "toggle_recording").unwrap();
-        assert!(rec.ctrl);
-        assert!(find("[Master]", "crossfader_up").is_some());
-        // No key does two things.
-        for (i, a) in keys.iter().enumerate() {
-            for b in &keys[i + 1..] {
-                assert!(!(a.key == b.key && a.shift == b.shift && a.ctrl == b.ctrl && a.alt == b.alt), "{a:?} and {b:?}");
-            }
-        }
-    }
-
-    #[test]
-    fn every_mapped_control_exists() {
-        // Each mapped control is one the engine has (or a knob action on one), or one the
-        // app handles itself.
-        let (engine, _core) = rekordcraft_engine::Engine::offline();
-        let app = ["LoadSelectedTrack", "LoadSelectedTrackAndPlay", "toggle_recording", "bpm_tap", "loop_in_goto", "loop_out_goto"];
-        for b in parse_keys(DEFAULT_KEYS) {
-            if app.contains(&b.item.as_str()) {
-                continue;
-            }
-            let base = ["_up_small", "_down_small", "_up", "_down"].iter().find_map(|s| b.item.strip_suffix(s)).unwrap_or(&b.item);
-            let known = engine.controls.find(&b.group, &b.item).is_some() || engine.controls.find(&b.group, base).is_some();
-            assert!(known, "{} {}", b.group, b.item);
-        }
     }
 }
 
