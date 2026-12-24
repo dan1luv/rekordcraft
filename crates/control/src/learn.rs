@@ -528,6 +528,20 @@ fn fx_functions(l: &mut List) {
             l.add(&format!("FX{u}Assign{ch}"), &format!("FX{u} AssignDeck{ch}"), Kind::Button, (g, item), on(g, item), &format!("FX{u} on deck {ch}"));
         }
     }
+    for u in 1..=2 {
+        l.at(Tab::Fx, if u == 1 { "MFX1" } else { "MFX2" });
+        let g = &format!("[MergeFx{u}]");
+        let id = format!("MFX{u}");
+        l.knob(&format!("{id}Parameter"), &format!("{id} Parameter"), (g, "super1"), "MERGE FX parameter");
+        l.add(&format!("{id}On"), &format!("{id} On"), Kind::Button, (g, "enabled"), on(g, "enabled"), "MERGE FX On/Off");
+        for deck in [u, u + 2] {
+            l.add(&format!("{id}AssignDeck{deck}"), &format!("{id} AssignDeck{deck}"), Kind::Button, (g, &format!("assign_deck{deck}")), Light::None, &format!("MERGE FX on deck {deck}"));
+        }
+        for (name, label, item, about) in [("SelectNext", "Select Next", "type_next", "Next MERGE FX type"), ("SelectBack", "Select Back", "type_prev", "Previous MERGE FX type"), ("Cancel", "Cancel", "cancel", "Ends MERGE FX without its release")] {
+            l.add(&format!("{id}{name}"), &format!("{id} {label}"), Kind::Button, (g, item), Light::None, about);
+        }
+    }
+    l.knob("MFXSampleVolume", "MFX Sample Volume", ("[MergeFx]", "volume"), "Volume of MERGE FX's samples");
     l.at(Tab::Fx, "CFX");
     for ch in 1..=4 {
         l.knob(&format!("CFXParameterCH{ch}"), &format!("CFX ParameterCH{ch}"), (&format!("[QuickEffectRack1_[Channel{ch}]]"), "super1"), "Sound Color FX");

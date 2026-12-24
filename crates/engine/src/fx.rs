@@ -552,7 +552,7 @@ fn sat(x: f32) -> f32 {
 
 /// Unchanged within ±1, softly held under ±2 beyond: keeps feedback from running away.
 #[inline]
-fn limit(x: f32) -> f32 {
+pub(crate) fn limit(x: f32) -> f32 {
     if x.abs() <= 1.0 {
         x
     } else {
@@ -628,6 +628,16 @@ impl Slot {
     /// Back to silence, as when an effect is loaded.
     pub(crate) fn reset(&mut self) {
         self.ring.clear();
+        self.clear();
+    }
+
+    /// Start over without emptying the delay memory, which takes too long while sound plays.
+    pub(crate) fn restart(&mut self) {
+        self.clear();
+        self.start();
+    }
+
+    fn clear(&mut self) {
         self.reverb.clear();
         self.pitch.reset();
         for b in &mut self.biquads {

@@ -253,6 +253,11 @@ impl Deck {
         self.notify(Notice::HotCue { n: i as u8 + 1, at: None });
     }
 
+    /// Whether event `id` jumps to a hot cue that is set.
+    pub(crate) fn plays_hotcue(&self, id: ControlId) -> bool {
+        matches!(find_hotcue(&self.c.p, id), Some((i, role)) if !matches!(role, Role::Set | Role::Clear) && self.hotcue(i).is_some())
+    }
+
     /// Jump to a hot cue; a saved loop becomes the active loop.
     fn hotcue_goto(&mut self, i: usize) -> bool {
         let Some((a, b)) = self.hotcue(i) else { return false };

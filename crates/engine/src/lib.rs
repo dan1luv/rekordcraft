@@ -16,6 +16,7 @@ pub mod control;
 pub mod deck;
 pub mod dsp;
 pub mod fx;
+pub mod merge;
 mod output;
 pub mod perform;
 pub mod seq;
@@ -191,6 +192,8 @@ pub fn xfade_gains(pos: f64, transform: f64, calibration: f64, constant_power: b
 struct Shared {
     cmds: ArrayQueue<(usize, DeckCmd)>,
     seq_cmds: ArrayQueue<seq::SeqCmd>,
+    /// MERGE FX's clips: which MERGE FX, its part, the sound.
+    clips: ArrayQueue<(usize, usize, Option<merge::Clip>)>,
     trash: ArrayQueue<Garbage>,
     /// Share of each buffer's time spent rendering it (f32 bits, smoothed).
     load: AtomicU32,
@@ -247,6 +250,7 @@ pub struct Core {
     leader: Option<usize>,
     fx: fx::FxCore,
     cfx: cfx::CfxCore,
+    merge: merge::MergeCore,
     /// The sampler players not routed to an effect unit, summed for the sampler's CFX.
     sampler_bus: Vec<f32>,
     seq: seq::SeqCore,
@@ -442,6 +446,7 @@ impl Core {
                 let switching = matches!(cmd, DeckCmd::Load { .. } | DeckCmd::Unload);
                 d.command(cmd, &mut trash);
                 if switching {
+                    self.merge.deck_moved(i, true);
                     while shared.notices[i].pop().is_some() {}
                     shared.pending_tracks[i].fetch_sub(1, std::sync::atomic::Ordering::Release);
                 }
@@ -449,6 +454,11 @@ impl Core {
         }
         while let Some(cmd) = self.shared.seq_cmds.pop() {
             self.seq.command(cmd, &mut |p| trash(Garbage::Pattern(p)));
+        }
+        while let Some((t, part, clip)) = self.shared.clips.pop() {
+            if let Some((s, _)) = self.merge.clip(t, part, clip) {
+                trash(Garbage::Samples(s));
+            }
         }
         let sampler0 = NUM_DECKS + NUM_PREVIEW;
         while let Some((id, v)) = self.reg.pop_event() {
@@ -474,11 +484,16 @@ impl Core {
                 if i >= sampler0 && id == d.c.stop.id && v > 0.5 {
                     self.q_pending &= !(1 << (i - sampler0));
                 }
+                if i < NUM_DECKS && v > 0.5 && d.plays_hotcue(id) {
+                    self.merge.deck_moved(i, false);
+                }
                 d.event(id, v);
             } else if self.fx.owns(id) {
                 self.fx.event(id, v);
             } else if id == self.master.xfader_curve.id {
                 self.master.xfader_calibration.publish(xfade_power_calibration(v));
+            } else {
+                self.merge.event(id, v);
             }
         }
     }
@@ -561,6 +576,10 @@ impl Core {
             if i < NUM_DECKS {
                 let beat = d.bpm_now().filter(|b| *b > 0.0).map(|b| f64::from(rate) * 60.0 / b);
                 self.fx.pad(i, buf, rate, beat);
+                let now = merge::DeckNow { beat: d.is_playing().then(|| d.beat_now()).flatten(), beat_frames: beat };
+                if self.merge.deck(i, buf, past.as_deref_mut(), now, rate) {
+                    d.set_playing(false);
+                }
             }
             if let Some(past) = past.as_deref() {
                 if !std::mem::replace(&mut any_past, true) {
@@ -606,6 +625,7 @@ impl Core {
         for (o, s) in mix.iter_mut().zip(sampler_bus.iter()) {
             *o += s;
         }
+        self.merge.mix(mix, rate);
         self.fx.master(mix, rate, lead);
         self.cfx.run(cfx::MASTER, mix, rate, lead);
         if any_past {
@@ -747,6 +767,8 @@ pub struct Engine {
     pub fx: Arc<fx::FxControls>,
     /// SOUND COLOR FX: each channel's effect and knob, and PARAM.
     pub cfx: Arc<cfx::CfxControls>,
+    /// MERGE FX: its two units and what MERGE FX1–4 are made of.
+    pub merge: Arc<merge::MergeControls>,
     /// The sampler deck's sequencer.
     pub seq: Arc<seq::SeqControls>,
     seq_recorded: Arc<ArrayQueue<(u8, f64)>>,
@@ -803,11 +825,13 @@ impl Engine {
         }
         let fxc = Arc::new(fx::FxControls::new(&reg));
         let cfxc = Arc::new(cfx::CfxControls::new(&reg, &decks[..NUM_DECKS]));
+        let mergec = Arc::new(merge::MergeControls::new(&reg));
         let seqc = Arc::new(seq::SeqControls::new(&reg));
         let seq_recorded = Arc::new(ArrayQueue::new(seq::MAX_HITS));
         let shared = Arc::new(Shared {
             cmds: ArrayQueue::new(1024),
             seq_cmds: ArrayQueue::new(64),
+            clips: ArrayQueue::new(64),
             trash: ArrayQueue::new(1024),
             load: AtomicU32::new(0),
             main_pair: AtomicU8::new(0),
@@ -846,11 +870,12 @@ impl Engine {
             q_pending: 0,
             fx: fx::FxCore::new(fxc.clone()),
             cfx: cfx::CfxCore::new(cfxc.clone()),
+            merge: merge::MergeCore::new(mergec.clone()),
             sampler_bus: vec![0.0; MAX_FRAMES * 2],
             seq: seq::SeqCore::new(seqc.clone(), seq_recorded.clone()),
         };
         let stretched = decks.iter().map(|_| AtomicBool::new(false)).collect();
-        let engine = Engine { controls: reg, master, decks, fx: fxc, cfx: cfxc, seq: seqc, seq_recorded, shared, output: Mutex::new(None), mirror_out: Mutex::new(None), core: Mutex::new(None), error: Mutex::new(None), stretched };
+        let engine = Engine { controls: reg, master, decks, fx: fxc, cfx: cfxc, merge: mergec, seq: seqc, seq_recorded, shared, output: Mutex::new(None), mirror_out: Mutex::new(None), core: Mutex::new(None), error: Mutex::new(None), stretched };
         (engine, core)
     }
 
@@ -950,6 +975,12 @@ impl Engine {
         if self.shared.cmds.push((i, cmd)).is_err() && switching {
             self.shared.pending_tracks[i].fetch_sub(1, Relaxed);
         }
+    }
+
+    /// The sound MERGE FX `t` (from 0) repeats (part 0, REPEAT SAMPLE) or drops (part 1,
+    /// SAMPLER).
+    pub fn set_merge_clip(&self, t: usize, part: usize, clip: Option<merge::Clip>) {
+        let _ = self.shared.clips.push((t, part, clip));
     }
 
     /// Tell the sequencer something (a pattern, an erase).

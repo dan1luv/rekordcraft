@@ -130,8 +130,8 @@ BEAT JUMP (FINE…128, окно из четырёх, сдвиг на одно з
   BACK SPIN звучит торможением (своего эффекта нет), как на пэдах PAD FX.
 - **[часть] CFX:** нет USER-банка, параметра, CFX на мастере и настроек
   («not ready yet»). Нет режима multi (свой эффект на канал).
-- **[нет] MERGE FX** (стр. 185–187): панель MFX, BUILD FX / BUILD SAMPLE / RELEASE FX /
-  DROP SAMPLE, замок.
+- **[есть] MERGE FX** (стр. 185–187): панель MFX, окно настроек с пресетами и замком, функции MIDI.
+  Звуки свои. Нет LET'S GO (голос). Подробности — в `performance.md`.
 - **[есть] STEM FX:** кнопки INST / VOCAL / DRUMS справа от FX2 (стр. 122).
 - **[есть] Выбор деки S** (сэмплер) **и M** (мастер), сверено с rekordbox 7: назначения
   складываются (1, 2 и S горят вместе), S — эффект на сэмплер (`group_[Sampler]_enable`).
@@ -376,7 +376,7 @@ Controller (MIDI/HID), Keyboard (только просмотр), Advanced.
 - **Controller > Effect:**
   - RELEASE FX Unit Number;
   - Apply RELEASE FX on CFX;
-  - Enable MERGE FX.
+  - Enable MERGE FX и остановка деки после него — **[есть]**.
 - **Controller > Sampler:**
   - число сэмплеров;
   - «Do not overwrite the loaded Slot» — **[есть]**;
