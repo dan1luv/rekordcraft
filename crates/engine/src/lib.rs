@@ -255,6 +255,7 @@ pub struct Core {
     /// The sampler players not routed to an effect unit, summed for the sampler's CFX.
     sampler_bus: Vec<f32>,
     seq: seq::SeqCore,
+    clicker: seq::Clicker,
     /// Sampler slots pressed with the sampler's Q on, waiting for the next beat (bit per slot).
     q_pending: u32,
 }
@@ -537,6 +538,14 @@ impl Core {
         let sampler0 = NUM_DECKS + NUM_PREVIEW;
         let sampler_bus = &mut self.sampler_bus[..frames * 2];
         sampler_bus.fill(0.0);
+        // The sampler's metronome goes to the master, past the decks' effects.
+        let clicks = if !self.seq.c.metronome.get_bool() {
+            None
+        } else if let Some(b) = self.seq.place() {
+            Some((b, self.seq.c.bpm.get(), None))
+        } else {
+            beat_deck(&self.decks, self.leader).and_then(|d| Some((self.decks[d].beat_now()?, self.decks[d].bpm_now()?, Some(d))))
+        };
         // The sequencer starts its slots before they render.
         let decks = &mut self.decks;
         self.seq.advance(frames, rate, |slot| {
@@ -627,6 +636,8 @@ impl Core {
             *o += s;
         }
         self.merge.mix(mix, rate);
+        let click_deck = clicks.and_then(|c| c.2);
+        self.clicker.run(mix, rate, clicks.map(|c| (c.0, c.1)), |b| click_deck.map_or(b as i64 % 4 == 0, |d| b >= 0.0 && decks[d].downbeat(b as usize)), click);
         self.fx.master(mix, rate, lead);
         self.cfx.run(cfx::MASTER, mix, rate, lead);
         if any_past {
@@ -726,14 +737,19 @@ fn follow_tempo(d: &Deck, leader_bpm: f64, multiples: bool) {
     d.c.rate.publish(d.c.rate_dir.get() * (ratio - 1.0) / range);
 }
 
+/// The playing deck whose beat the sampler takes: the sync leader, else the first with a grid.
+fn beat_deck(decks: &[Deck], leader: Option<usize>) -> Option<usize> {
+    let n = NUM_DECKS.min(decks.len());
+    leader.filter(|&l| l < n && decks[l].is_playing()).or_else(|| (0..n).find(|&i| decks[i].is_playing() && decks[i].bpm_now().is_some()))
+}
+
 /// The beat the sampler's Q waits for: the sequencer's while it plays, else the sync leader's
 /// (or a playing deck's) while it plays: (beat index, BPM).
 fn q_beat(seq: &seq::SeqCore, decks: &[Deck], leader: Option<usize>) -> Option<(f64, f64)> {
     if let Some(b) = seq.beat() {
         return Some((b, seq.c.bpm.get()));
     }
-    let n = NUM_DECKS.min(decks.len());
-    let d = leader.filter(|&l| l < n && decks[l].is_playing()).or_else(|| (0..n).find(|&i| decks[i].is_playing() && decks[i].bpm_now().is_some()))?;
+    let d = beat_deck(decks, leader)?;
     Some((decks[d].beat_now()?, decks[d].bpm_now()?))
 }
 
@@ -874,6 +890,7 @@ impl Engine {
             merge: merge::MergeCore::new(mergec.clone()),
             sampler_bus: vec![0.0; MAX_FRAMES * 2],
             seq: seq::SeqCore::new(seqc.clone(), seq_recorded.clone()),
+            clicker: seq::Clicker::default(),
         };
         let stretched = decks.iter().map(|_| AtomicBool::new(false)).collect();
         let engine = Engine { controls: reg, master, decks, fx: fxc, cfx: cfxc, merge: mergec, seq: seqc, seq_recorded, shared, output: Mutex::new(None), mirror_out: Mutex::new(None), core: Mutex::new(None), error: Mutex::new(None), stretched };

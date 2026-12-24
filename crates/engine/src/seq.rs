@@ -33,6 +33,8 @@ pub struct SeqControls {
     pub mute: Arc<Control>,
     /// The sampler deck leads the decks' sync.
     pub master: Arc<Control>,
+    /// The metronome, on the sequence's beats, or a playing deck's while it does not play.
+    pub metronome: Arc<Control>,
     /// Where the pattern is, in beats from its start.
     pub beat: Arc<Control>,
 }
@@ -49,6 +51,7 @@ impl SeqControls {
             quantize: ev("quantize", Behavior::TOGGLE, 1.0),
             mute: ev("mute", Behavior::Plain, 0.0),
             master: ev("master", Behavior::TOGGLE, 0.0),
+            metronome: ev("metronome", Behavior::TOGGLE, 0.0),
             beat: r.add(g, "beat", Behavior::Plain, 0.0, false),
         }
     }
@@ -66,6 +69,60 @@ pub enum SeqCmd {
     Pattern(Arc<Vec<(u8, f64)>>),
     /// Forget a slot's hits.
     Erase(u8),
+}
+
+/// The sampler's metronome: a click on each beat as it goes by.
+#[derive(Default)]
+pub(crate) struct Clicker {
+    /// The beat last clicked, and the position last seen.
+    last: Option<(f64, f64)>,
+    /// Beats gone by since the last click.
+    since: f64,
+    /// The click sounding: phase, pitch in Hz, level.
+    sound: Option<(f32, f32, f32)>,
+}
+
+impl Clicker {
+    /// Add the clicks to `out`. `now` is where the beats are at its start (in beats) and their
+    /// tempo; `down` tells whether a beat is a bar's first; `click` is the pitch of those and of
+    /// the others, and the level.
+    pub fn run(&mut self, out: &mut [f32], rate: u32, now: Option<(f64, f64)>, down: impl Fn(f64) -> bool, (hi, lo, gain): (f32, f32, f32)) {
+        let rate = rate.max(1);
+        if now.is_none() {
+            self.last = None;
+            self.since = f64::INFINITY;
+        }
+        let step = now.map_or(0.0, |(_, bpm)| bpm / 60.0 / f64::from(rate));
+        let turn = std::f32::consts::TAU / rate as f32;
+        let decay = (-1.0 / (rate as f32 * 0.012)).exp();
+        for (i, o) in out.chunks_exact_mut(2).enumerate() {
+            if let Some((from, _)) = now {
+                let at = from + i as f64 * step;
+                let beat = at.floor();
+                // On a beat, not somewhere after it (started or moved there); again on the same
+                // one when a loop came back to it.
+                let new = self.last.is_none_or(|(last, before)| beat != last || at < before - 0.5);
+                self.since += step;
+                if new && at - beat < 0.02 {
+                    // A loop's end that falls inside a block was clicked already as the next
+                    // beat: its start is the same moment.
+                    if self.since > 0.2 {
+                        self.sound = Some((0.0, if down(beat) { hi } else { lo }, gain));
+                        self.since = 0.0;
+                    }
+                    self.last = Some((beat, at));
+                } else if let Some(l) = &mut self.last {
+                    l.1 = at;
+                }
+            }
+            if let Some((phase, hz, g)) = self.sound {
+                let v = phase.sin() * g;
+                o[0] += v;
+                o[1] += v;
+                self.sound = (g > 0.002).then_some((phase + hz * turn, hz, g * decay));
+            }
+        }
+    }
 }
 
 /// The audio-thread half.
@@ -108,6 +165,11 @@ impl SeqCore {
     /// The position as a fraction of a beat, while it plays (for sync).
     pub fn beat(&self) -> Option<f64> {
         self.playing().then(|| self.pos.rem_euclid(1.0))
+    }
+
+    /// The position in beats from the pattern's start, while it plays.
+    pub fn place(&self) -> Option<f64> {
+        self.playing().then_some(self.pos)
     }
 
     /// A slot was played: while recording, it goes into the pattern.
@@ -190,6 +252,8 @@ pub struct SeqSlot {
     pub samples: Arc<Vec<f32>>,
     pub rate: u32,
     pub gain: f64,
+    /// Where it starts, in milliseconds.
+    pub start: f64,
     /// Loop, not One Shot.
     pub looping: bool,
     /// Master Tempo, for a slot whose `speed` is not 1.
@@ -208,7 +272,7 @@ pub fn render(slots: &[SeqSlot], hits: &[(u8, f64)], bpm: f64, beats: f64, rate:
         let ch = crate::Channel::Sampler(s.slot + 1);
         engine.send(ch, crate::deck::DeckCmd::Load { samples: s.samples.clone(), rate: s.rate });
         let c = engine.deck(ch);
-        for (c, v) in [(&c.pregain, s.gain), (&c.repeat, f64::from(u8::from(s.looping))), (&c.keylock, f64::from(u8::from(s.keylock))), (&c.rate_ratio, s.speed)] {
+        for (c, v) in [(&c.pregain, s.gain), (&c.start_point, s.start), (&c.repeat, f64::from(u8::from(s.looping))), (&c.keylock, f64::from(u8::from(s.keylock))), (&c.rate_ratio, s.speed)] {
             engine.set(c, v);
         }
     }

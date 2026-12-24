@@ -55,6 +55,8 @@ pub struct DeckControls {
     pub start: Arc<Control>,
     pub end: Arc<Control>,
     pub start_play: Arc<Control>,
+    /// Where the start is, in milliseconds into the file (a sampler slot's start point).
+    pub start_point: Arc<Control>,
     pub start_stop: Arc<Control>,
     pub stop: Arc<Control>,
     pub eject: Arc<Control>,
@@ -193,6 +195,7 @@ impl DeckControls {
             start: btn("start"),
             end: btn("end"),
             start_play: btn("start_play"),
+            start_point: ev("rekordcraft_start_point", Behavior::Plain, 0.0),
             start_stop: btn("start_stop"),
             stop: btn("stop"),
             eject: btn("eject"),
@@ -496,6 +499,11 @@ impl Deck {
     pub(crate) fn bpm_now(&self) -> Option<f64> {
         let file = self.c.file_bpm.get();
         (self.loaded() && file > 0.0 && self.beats.len() >= 2).then(|| file * self.c.rate_ratio.get())
+    }
+
+    /// Whether beat `i` of the grid is a bar's first.
+    pub(crate) fn downbeat(&self, i: usize) -> bool {
+        self.beats.get(i).is_some_and(|b| b.1)
     }
 
     /// The position as a fractional beat index.
@@ -825,7 +833,7 @@ impl Deck {
                 }
             }
         } else if (id == c.start.id || id == c.start_play.id || id == c.start_stop.id) && on {
-            self.pos = 0.0;
+            self.pos = (c.start_point.get().max(0.0) / 1000.0 * f64::from(self.rate)).min((max - 1.0).max(0.0));
             if id == c.start_play.id {
                 self.playing = self.loaded();
             } else if id == c.start_stop.id {
