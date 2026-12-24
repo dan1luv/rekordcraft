@@ -847,8 +847,20 @@ fn pad_mode_follows_the_controller() {
     assert_eq!(go(12), ("PAD FX", 2));
     assert_eq!(go(4), ("BEAT JUMP", 2));
     assert_eq!(go(2), ("PAD FX", 1));
-    assert_eq!(go(13), ("PAD FX", 1));
+    assert_eq!(go(14), ("PAD FX", 1));
     assert_eq!(app.pad_mode_label(0), ("HOT CUE", 1));
+}
+
+/// SLICER LOOP shows SLICER with its loop on, SLICER with it off.
+#[test]
+fn slicer_loop_follows_the_controller() {
+    let _guard = crate::audio::ENGINE_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    let mut app = crate::App::test_app();
+    for mode in [13, 3, 13, 1] {
+        app.controller_action(AppAction::PadMode { group: "[Channel2]".into(), mode });
+        assert_eq!(app.pad_mode_number(1), mode);
+        assert_eq!(app.pad_mode_label(1).0, if mode == 1 { "HOT CUE" } else { "SLICER" });
+    }
 }
 
 /// A controller's PAD FX pad holds its effect; SLICER pads are held until the last is let go.

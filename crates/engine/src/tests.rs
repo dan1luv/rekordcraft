@@ -1073,6 +1073,52 @@ fn the_samplers_metronome_clicks_once_a_beat() {
 }
 
 #[test]
+fn slicer_loop_keeps_the_deck_in_its_range() {
+    for keylock in [false, true] {
+        let (e, mut core) = Engine::offline();
+        let ch = Channel::Deck(1);
+        load_with_grid(&e, &mut core, ch, 120.0);
+        let d = e.deck(ch);
+        if keylock {
+            e.set(&d.keylock, 1.0);
+            e.set(&d.rate_ratio, 1.02);
+        }
+        let speed = if keylock { 1.02 } else { 1.0 };
+        let r = f64::from(RATE);
+        // Beats 4 to 12: 2 s to 6 s.
+        e.send(ch, DeckCmd::Seek(2.0 * r));
+        e.send(ch, DeckCmd::Range(Some((2.0 * r, 6.0 * r))));
+        e.set(&d.play, 1.0);
+        for i in 1..=60 {
+            run(&mut core, RATE as usize / 5);
+            let at = secs(&e, ch);
+            let want = 2.0 + (f64::from(i) * 0.2 * speed) % 4.0;
+            let off = (at - want + 2.0).rem_euclid(4.0) - 2.0;
+            assert!((2.0..=6.001).contains(&at) && off.abs() < 0.05, "keylock {keylock}: {at} instead of {want}");
+        }
+        assert_eq!(d.loop_enabled.get(), 0.0, "not a loop of the track");
+        // Moved out of the range, it is back in it, as far from its beginning.
+        e.send(ch, DeckCmd::Seek(9.0 * r));
+        run(&mut core, 64);
+        assert!((secs(&e, ch) - 5.0).abs() < 0.02, "{}", secs(&e, ch));
+        // A slice held over the range's end: let go, the track is where it would have been.
+        e.set(&d.p.slice_size, 0.5);
+        e.set(&d.p.slice, 3.0 * r);
+        run(&mut core, RATE as usize * 3 / 2);
+        assert!((3.0..3.26).contains(&secs(&e, ch)), "{}", secs(&e, ch));
+        e.set(&d.p.slice, -1.0);
+        run(&mut core, 64);
+        let want = 2.0 + (3.0 + 1.5 * speed) % 4.0;
+        assert!((secs(&e, ch) - want).abs() < 0.05, "keylock {keylock}: {} instead of {want}", secs(&e, ch));
+        // Let go of, it plays on past the end.
+        e.send(ch, DeckCmd::Seek(5.9 * r));
+        e.send(ch, DeckCmd::Range(None));
+        run(&mut core, RATE as usize / 2);
+        assert!(secs(&e, ch) > 6.2);
+    }
+}
+
+#[test]
 fn a_loop_just_short_of_the_end_goes_round() {
     // SEQUENCE LOAD's file: a second, and 16 frames more.
     let (e, mut core) = Engine::offline();

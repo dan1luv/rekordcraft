@@ -71,7 +71,7 @@ pub enum AppAction {
     /// The controller's pads went to another mode; the deck's pads on screen follow. 1–11 are
     /// the pad mode menu's entries in its order (1 HOT CUE, 2 PAD FX 1, 3 SLICER, 4 BEAT JUMP,
     /// 5 BEAT LOOP, 6 KEYBOARD, 7 KEY SHIFT, 8 SEQ. CALL, 9 ACT. CENSR, 10 STEMS, 11 MEMORY
-    /// CUE), 12 is PAD FX 2.
+    /// CUE), 12 is PAD FX 2, 13 is SLICER LOOP.
     PadMode { group: String, mode: u8 },
     /// A pad (0–7) pressed or let go.
     Pad { group: String, kind: PadKind, pad: u8, down: bool },
@@ -427,7 +427,7 @@ fn app_action(kind: AppKind, group: &str, v: f64) -> Option<AppAction> {
         AppKind::Recording if pressed => AppAction::ToggleRecording,
         AppKind::Maximize => AppAction::MaximizeLibrary(pressed),
         AppKind::Clone if steps > 0 => AppAction::Clone { group: group.to_string(), from: steps.min(255) as u8 },
-        AppKind::PadMode if (1..=12).contains(&steps) => AppAction::PadMode { group: group.to_string(), mode: steps as u8 },
+        AppKind::PadMode if (1..=13).contains(&steps) => AppAction::PadMode { group: group.to_string(), mode: steps as u8 },
         AppKind::Pad(kind, pad) => AppAction::Pad { group: group.to_string(), kind, pad, down: pressed },
         AppKind::SequenceLoad if pressed => AppAction::SequenceLoad { group: group.to_string() },
         AppKind::Sort if steps != 0 => AppAction::SortColumn(steps),

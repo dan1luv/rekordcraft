@@ -449,6 +449,7 @@ fn pad_functions(l: &mut List) {
     }
     l.at(Tab::Pad, "Slicer");
     l.mode("Slicer", 3.0, "SLICER");
+    l.mode("SlicerLoop", 13.0, "SLICER LOOP");
     for k in 1..=8 {
         l.pad(format!("PAD{k}_Slicer"), format!("Slicer Pad{k}"), format!("rekordcraft_slicer_pad_{k}"), None, "SLICER, while the deck shows SLICER".into());
     }

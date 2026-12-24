@@ -475,6 +475,12 @@ impl Player {
         })
     }
 
+    /// Keep the deck in a range (Slicer Loop), or let it go on.
+    pub fn set_range(&self, range_s: Option<(f64, f64)>) {
+        let r = f64::from(self.rate);
+        self.send(DeckCmd::Range(range_s.map(|(a, b)| (a * r, b * r))));
+    }
+
     pub fn set_loop(&self, range_s: Option<(f64, f64)>) {
         let r = f64::from(self.rate);
         let l = range_s.filter(|(a, b)| b > a).map(|(a, b)| (a * r, b * r));

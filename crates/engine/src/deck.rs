@@ -325,6 +325,9 @@ pub enum DeckCmd {
     Metronome(Arc<Vec<(f64, bool)>>),
     /// A loop in source frames, or none.
     Loop(Option<(f64, f64)>),
+    /// SLICER's loop mode: the range the deck stays in, or none. It is no loop of the track: the
+    /// loop controls do not show it, and a loop inside it comes first.
+    Range(Option<(f64, f64)>),
     /// A keylock stretcher for a new output sample rate.
     Stretch(Stretch),
     /// The same for the parts that go past the effects.
@@ -355,6 +358,8 @@ pub struct Deck {
     pos: f64,
     pub(crate) playing: bool,
     looping: Option<(f64, f64)>,
+    /// See [`DeckCmd::Range`].
+    range: Option<(f64, f64)>,
     scrub: Option<Scrub>,
     beats: Arc<Vec<(f64, bool)>>,
     clicks: Arc<Vec<(f64, bool)>>,
@@ -436,6 +441,7 @@ impl Deck {
             pos: 0.0,
             playing: false,
             looping: None,
+            range: None,
             scrub: None,
             beats: Arc::new(Vec::new()),
             clicks: Arc::new(Vec::new()),
@@ -604,6 +610,7 @@ impl Deck {
                 self.click = None;
             }
             DeckCmd::Loop(l) => self.set_loop(l, l.is_some()),
+            DeckCmd::Range(r) => self.range = r.filter(|(a, b)| *b > *a + 1.0),
             // Parts of another track are of no use.
             DeckCmd::Stems(Some(st)) if st.frames() != self.frames() => trash(Garbage::Stems(st)),
             DeckCmd::Stems(st) => self.set_stems(st, trash),
@@ -713,6 +720,20 @@ impl Deck {
             if self.pos < a - 1.0 || self.pos > b + 1.0 {
                 self.set_loop(None, false);
             }
+        }
+    }
+
+    /// Where playback turns round: the loop, else SLICER's range.
+    fn turn(&self) -> Option<(f64, f64)> {
+        self.looping.or(self.range)
+    }
+
+    /// A position outside SLICER's range, taken into it at the same distance from its edge, as
+    /// rekordbox does.
+    pub(crate) fn in_range(&self, pos: f64) -> f64 {
+        match self.range {
+            Some((a, b)) if pos < a - 1.0 || pos >= b => a + (pos - a).rem_euclid(b - a),
+            _ => pos,
         }
     }
 
@@ -1198,6 +1219,9 @@ impl Deck {
         let manual = self.manual_speed(self.playing);
         let normal = if self.playing { step * self.c.rate_ratio.get() * n as f64 } else { 0.0 };
         self.slip_tick(normal);
+        if self.looping.is_none() {
+            self.pos = self.in_range(self.pos);
+        }
         let speed = match manual {
             Some(s) => s,
             None if self.playing => self.speed(),
@@ -1226,7 +1250,7 @@ impl Deck {
         let click_step = std::f32::consts::TAU / out_rate as f32;
         let click_decay = (-1.0 / (out_rate as f32 * 0.012)).exp();
         for (o, q) in out.chunks_exact_mut(2).zip(past.chunks_exact_mut(2)) {
-            if let Some((a, b)) = self.looping {
+            if let Some((a, b)) = self.turn() {
                 if step > 0.0 && self.pos >= b {
                     self.pos = a + (self.pos - b) % (b - a);
                     next_click = clicks.partition_point(|(f0, _)| *f0 < self.pos);
@@ -1294,7 +1318,7 @@ impl Deck {
 
     /// A position played past the loop's end, or the track's when it repeats, is back inside.
     fn wrapped(&self, mut pos: f64) -> f64 {
-        if let Some((a, b)) = self.looping {
+        if let Some((a, b)) = self.turn() {
             if pos >= b {
                 pos = a + (pos - b) % (b - a);
             }
@@ -1313,7 +1337,7 @@ impl Deck {
         let off = (self.wrapped(read) - self.wrapped(self.pos + ahead).min(end)).abs();
         let near = |d: f64| d.abs() <= 2.0 * step + 1.0;
         // One of the two may be just before the turn, the other just after.
-        near(off) || self.looping.is_some_and(|(a, b)| near(off - (b - a))) || (self.c.repeat.get_bool() && near(off - end))
+        near(off) || self.turn().is_some_and(|(a, b)| near(off - (b - a))) || (self.c.repeat.get_bool() && near(off - end))
     }
 
     /// Read `count` frames of the track into the stretcher's input, looping as playback does,
@@ -1457,13 +1481,13 @@ impl Deck {
             Some((a, b)) if b > a && pos >= b => a + (pos - b) % (b - a),
             _ => pos,
         };
-        let mut pos = wrap(heard, self.looping);
+        let mut pos = wrap(heard, self.turn());
         let mut next_click = clicks.partition_point(|(f, _)| *f < pos);
         let (hi, lo, cgain) = click;
         let click_step = std::f32::consts::TAU / out_rate as f32;
         let click_decay = (-1.0 / (out_rate as f32 * 0.012)).exp();
         for o in out.chunks_exact_mut(2) {
-            let wrapped = wrap(pos, self.looping);
+            let wrapped = wrap(pos, self.turn());
             if wrapped < pos {
                 pos = wrapped;
                 next_click = clicks.partition_point(|(f, _)| *f < pos);
