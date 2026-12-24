@@ -78,6 +78,8 @@ pub enum AppAction {
     /// Sort the track list by a Mixxx column id (1 artist, 2 title, 15 BPM…); the same column
     /// again flips the order.
     SortColumn(i32),
+    /// The sampler's sequence onto a deck.
+    SequenceLoad { group: String },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -120,6 +122,7 @@ enum AppKind {
     PadMode,
     Pad(PadKind, u8),
     Sort,
+    SequenceLoad,
 }
 
 /// Writes that need more than a stored value, noted as they happen so none is lost between
@@ -157,6 +160,7 @@ impl Surface {
             s.app_control(reg, g, "CloneFromDeck", Behavior::Plain, AppKind::Clone);
             if g.starts_with("[Channel") {
                 s.app_control(reg, g, "rekordcraft_pad_mode", Behavior::Plain, AppKind::PadMode);
+                s.app_control(reg, g, "rekordcraft_sequence_load", PUSH, AppKind::SequenceLoad);
                 register_lights(reg, g);
                 for k in 0..8 {
                     s.app_control(reg, g, &format!("rekordcraft_pad_{}", k + 1), PUSH, AppKind::Pad(PadKind::Screen, k));
@@ -425,6 +429,7 @@ fn app_action(kind: AppKind, group: &str, v: f64) -> Option<AppAction> {
         AppKind::Clone if steps > 0 => AppAction::Clone { group: group.to_string(), from: steps.min(255) as u8 },
         AppKind::PadMode if (1..=12).contains(&steps) => AppAction::PadMode { group: group.to_string(), mode: steps as u8 },
         AppKind::Pad(kind, pad) => AppAction::Pad { group: group.to_string(), kind, pad, down: pressed },
+        AppKind::SequenceLoad if pressed => AppAction::SequenceLoad { group: group.to_string() },
         AppKind::Sort if steps != 0 => AppAction::SortColumn(steps),
         _ => return None,
     })

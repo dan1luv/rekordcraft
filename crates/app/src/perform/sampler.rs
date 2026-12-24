@@ -10,6 +10,7 @@
 //! editor (EDIT); the sampler's Q starts slots on the next beat.
 
 use super::capture::Cut;
+use super::seqload::DragSequence;
 use super::{e, flat, knob_from, press, vfader, Look, DECK_BG};
 use crate::audio::Player;
 use crate::{theme, App};
@@ -56,6 +57,11 @@ pub struct Sampler {
 }
 
 impl Sampler {
+    /// The sequence the engine plays: (slot, beat) hits.
+    pub(super) fn pattern(&self) -> &[(u8, f64)] {
+        &self.pattern
+    }
+
     pub(super) fn stop_all(&mut self) {
         e().set(&e().seq.play, 0.0);
         e().set(&e().seq.rec, 0.0);
@@ -77,7 +83,7 @@ impl Default for Sampler {
 const BARS: [u8; 3] = [1, 2, 4];
 
 /// Saved sequences at most ("Up to eight sequences can be saved").
-const PATTERNS: usize = 8;
+pub(super) const PATTERNS: usize = 8;
 
 /// The controls every slot shares follow slot 1's: the panel's CUE and fader set those.
 fn shared() -> &'static rekordcraft_engine::deck::DeckControls {
@@ -351,6 +357,7 @@ impl App {
             }
         }
         self.sequencer_tick();
+        self.sequence_load_tick(ctx);
         self.sync_slot_gains(ctx.input(|i| i.pointer.any_down()));
         let s = shared();
         for n in 2..=SLOTS as u8 {
@@ -495,6 +502,13 @@ impl App {
         let (playing, recording) = (q.play.get_bool(), q.rec.get_bool());
         let x0 = cx + 50.0 * u;
         let red = Color32::from_rgb(0xe0, 0x30, 0x30);
+        // SEQUENCE LOAD: the sequencer dragged onto a deck. Its buttons lie over this.
+        let whole = Rect::from_min_max(Pos2::new(x0 - 12.0 * u, by - 7.0 * u), Pos2::new(x0 + 388.0 * u, by + 7.0 * u));
+        let drag = ui.interact(whole, ui.scope_id().with("sequencer-drag"), Sense::drag());
+        drag.dnd_set_drag_payload(DragSequence);
+        if egui::DragAndDrop::has_payload_of_type::<DragSequence>(ui.ctx()) {
+            super::capture::drag_label(ui.ctx(), &format!("PATTERN {}", self.prefs.perf_sampler_pattern + 1));
+        }
         if text_btn(ui, x0, 14.0, "●", recording.then_some(red), "Rec Sampler Sequence") {
             e().set(&q.rec, if recording { 0.0 } else { 1.0 });
             if !recording && !playing {

@@ -409,15 +409,22 @@ impl Player {
     /// The beat grid (seconds, `true` = downbeat), for beat loops, beat jumps, quantize and
     /// `beat_active`. Built and sent only when `sig` (a digest of the grid) changed.
     pub fn set_grid(&mut self, sig: (usize, u64), bpm: f64, beats: impl FnOnce() -> Vec<(f64, bool)>) {
-        if !self.is_ready() || self.grid_sig == Some(sig) {
+        if !self.is_ready() {
+            return;
+        }
+        // The file's tempo: the grid's own (`Analysis::grid_bpm`). Every time, for a file so
+        // short that it loads within one audio buffer: the engine clears the tempo as it takes
+        // the unloading of the track before, after this was first told.
+        if self.c().file_bpm.get() != bpm {
+            self.c().file_bpm.publish(bpm);
+        }
+        if self.grid_sig == Some(sig) {
             return;
         }
         self.grid_sig = Some(sig);
         let beats_s = beats();
         let r = f64::from(self.rate);
         self.send(DeckCmd::Beats(Arc::new(beats_s.iter().map(|(t, d)| (t * r, *d)).collect())));
-        // The file's tempo: the grid's own (`Analysis::grid_bpm`).
-        self.c().file_bpm.publish(bpm);
     }
 
     /// Publish the track's hot cues (number, start s, loop end s) and the cue point (s) to the

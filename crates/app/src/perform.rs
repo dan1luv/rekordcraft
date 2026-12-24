@@ -13,6 +13,7 @@ mod mergefx;
 mod mpl;
 mod padfx;
 mod sampler;
+mod seqload;
 mod singlefx;
 mod stems;
 
@@ -204,6 +205,7 @@ pub struct Perf {
     pub sampler: sampler::Sampler,
     groove: groove::Groove,
     capture: capture::Capture,
+    sequences: seqload::SeqLoads,
     automix: automix::Automix,
     merge: mergefx::MergeFx,
     single: singlefx::SingleFx,
@@ -228,7 +230,7 @@ impl Default for Perf {
             .unwrap_or_else(|_| DEFAULT_KEYS.to_string());
         #[cfg(test)]
         let text = DEFAULT_KEYS.to_string();
-        Perf { decks: (1..=4).map(PerfDeck::new).collect(), focus: 1, keys: parse_keys(&text), held: Vec::new(), recorder: None, mpl: mpl::Mpl::default(), sampler: sampler::Sampler::default(), groove: groove::Groove::default(), capture: Default::default(), automix: Default::default(), merge: Default::default(), single: Default::default(), wave_page: 0, crossfader_curve: 0, hidden_tick: None, ctl_seen: false }
+        Perf { decks: (1..=4).map(PerfDeck::new).collect(), focus: 1, keys: parse_keys(&text), held: Vec::new(), recorder: None, mpl: mpl::Mpl::default(), sampler: sampler::Sampler::default(), groove: groove::Groove::default(), capture: Default::default(), sequences: Default::default(), automix: Default::default(), merge: Default::default(), single: Default::default(), wave_page: 0, crossfader_curve: 0, hidden_tick: None, ctl_seen: false }
     }
 }
 
@@ -413,6 +415,7 @@ impl App {
                 release_fx_tick(&self.ctx, true);
                 self.drum_fx_off();
                 self.perf.sampler.stop_all();
+                self.perf.sequences.clear();
                 for d in &mut self.perf.decks {
                     d.player.unload();
                     d.gain_set = None;
@@ -720,6 +723,7 @@ impl App {
 
     /// A track dropped on deck `n`'s enlarged waveform lane loads into that deck.
     fn perf_lane_drop(&mut self, ui: &mut egui::Ui, lane: Rect, n: u8) {
+        self.sequence_drop(ui, lane, n);
         let over = ui.input(|i| i.pointer.hover_pos().is_some_and(|p| lane.contains(p)));
         if !over || !crate::dragging_loadable(ui.ctx()) {
             return;
@@ -984,6 +988,7 @@ impl App {
                     self.load_preview(id, b.item == "LoadSelectedTrackAndPlay");
                 }
             }
+            ("rekordcraft_sequence_load", Some(n), _) => self.sequence_load(n),
             ("toggle_recording", _, "[Recording]") => self.toggle_recording(),
             (item, _, group) => {
                 if let Some(c) = e().controls.find(group, item) {
@@ -1075,6 +1080,7 @@ impl App {
             let r = Rect::from_min_size(Pos2::new(x, y), Vec2::new(deck_w, deck_h));
             let (r, groove) = r.split_top_bottom_at_y(r.bottom() - sz.groove_h);
             ui.push_id(("perf-deck", n), |ui| self.perf_deck(ui, r, n, sz.stem_h));
+            self.sequence_drop(ui, r, n);
             if sz.groove_h > 0.0 {
                 ui.push_id(("perf-groove", n), |ui| self.groove_panel(ui, groove, usize::from(n - 1)));
             }

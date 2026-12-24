@@ -266,3 +266,16 @@ fn a_file_of_our_own_comes_back_the_same() {
     r.user.rows.pop();
     assert_eq!(back, r.user);
 }
+
+#[test]
+fn a_button_loads_the_sequence_to_its_deck() {
+    let mut r = rig(Some("Pioneer DDJ-RB"));
+    r.put("SequenceLoad", 2, 0x9B33);
+    r.send(0x9B33, 127);
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    r.s.tick();
+    r.surface.take_app_actions();
+    r.send(0x9B33, 127);
+    r.send(0x9B33, 0);
+    assert_eq!(r.surface.take_app_actions(), [AppAction::SequenceLoad { group: "[Channel2]".into() }]);
+}

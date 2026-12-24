@@ -562,6 +562,7 @@ fn sampler_functions(l: &mut List) {
         }
     }
     l.at(Tab::Sampler, "Sequence");
+    l.button("SequenceLoad", "SequenceLoad", "rekordcraft_sequence_load", "", "Load the sequence to Deck");
     l.mode("SequenceCall", 8.0, "SEQUENCE CALL");
     for (suffix, name, item) in [("", "Play", "call"), ("+Shift", "Stop", "stop")] {
         for k in 1..=8 {

@@ -180,3 +180,61 @@ impl SeqCore {
         self.c.beat.publish(self.pos);
     }
 }
+
+/// A sampler slot as a rendered sequence hears it ([`render`]).
+#[derive(Clone)]
+pub struct SeqSlot {
+    /// The slot's number, from 0.
+    pub slot: u8,
+    /// Stereo, interleaved, at `rate`.
+    pub samples: Arc<Vec<f32>>,
+    pub rate: u32,
+    pub gain: f64,
+    /// Loop, not One Shot.
+    pub looping: bool,
+    /// Master Tempo, for a slot whose `speed` is not 1.
+    pub keylock: bool,
+    pub speed: f64,
+}
+
+/// One pass of a sequence of `beats` beats as stereo samples at `rate`, for a deck (SEQUENCE
+/// LOAD). An engine of its own plays it, so it sounds as the sampler does (without the sampler's
+/// fader and effects), and plays it once before the pass that is kept: what rings on past the
+/// end is then heard at the start, and the pass loops without a seam. Not for the audio thread.
+pub fn render(slots: &[SeqSlot], hits: &[(u8, f64)], bpm: f64, beats: f64, rate: u32) -> Vec<f32> {
+    let frames = (beats * 60.0 / bpm.max(1.0) * f64::from(rate)).round().max(1.0) as usize;
+    let (engine, mut core) = crate::Engine::offline();
+    for s in slots {
+        let ch = crate::Channel::Sampler(s.slot + 1);
+        engine.send(ch, crate::deck::DeckCmd::Load { samples: s.samples.clone(), rate: s.rate });
+        let c = engine.deck(ch);
+        for (c, v) in [(&c.pregain, s.gain), (&c.repeat, f64::from(u8::from(s.looping))), (&c.keylock, f64::from(u8::from(s.keylock))), (&c.rate_ratio, s.speed)] {
+            engine.set(c, v);
+        }
+    }
+    let q = &engine.seq;
+    // A pass is a whole number of frames.
+    engine.set(&q.bpm, beats * 60.0 * f64::from(rate) / frames as f64);
+    engine.set(&q.bars, beats / 4.0);
+    engine.send_seq(SeqCmd::Pattern(Arc::new(hits.iter().filter(|h| slots.iter().any(|s| s.slot == h.0)).copied().collect())));
+    engine.set_record_source(5);
+    let (mut buf, mut out) = (vec![0.0; 2 * 4096], Vec::with_capacity(frames));
+    engine.set(&q.play, 1.0);
+    for pass in 0..2 {
+        engine.set_recording(pass == 1);
+        let mut left = frames;
+        while left > 0 {
+            let n = left.min(4096);
+            core.process(&mut buf[..2 * n], 2, rate);
+            engine.take_recorded(&mut out);
+            left -= n;
+        }
+    }
+    let mut out = out.concat();
+    // Turned down if it would clip in a file; the live mix has a limiter for that.
+    let peak = out.iter().fold(0f32, |m, x| m.max(x.abs()));
+    if peak > 1.0 {
+        out.iter_mut().for_each(|x| *x /= peak);
+    }
+    out
+}
