@@ -843,7 +843,7 @@ impl App {
                             if let Some(path) = crate::device_settings::choose_image() {
                                 match crate::device_settings::import(&path) {
                                     Ok(_) => st.jog_image_source = Some(path),
-                                    Err(error) => self.status = format!("Ошибка импорта. {error:#}"),
+                                    Err(error) => self.status = format!("Import failed. {error:#}"),
                                 }
                             }
                         }
@@ -855,7 +855,7 @@ impl App {
                 });
             }
             1..=4 | 6 => {
-                ui.label("Настройки для новых носителей. Существующие настройки устройства сохраняются.");
+                ui.label("Settings for new drives. A drive that has its own settings keeps them.");
                 ui.add_space(8.0);
                 ui.push_id(("dj-template", tab), |ui| {
                     crate::device_settings::edit_defaults(ui, tab, &mut self.prefs.settings);
@@ -907,7 +907,7 @@ impl App {
         .map(|(a, b)| (a.to_string(), b.to_string()))
         .collect();
         let groups = [("Player 1", player1), ("Application", app), ("Browse", browse)];
-        ui.label(RichText::new("Нажмите сочетание для замены. Shift управляет второй декой, Esc отменяет ввод.").size(11.5).color(Color32::from_gray(0x90)));
+        ui.label(RichText::new("Click a shortcut to change it. Shift controls the second deck, Esc cancels.").size(11.5).color(Color32::from_gray(0x90)));
         egui::ScrollArea::vertical().show(ui, |ui| {
             egui::Frame::new().fill(Color32::from_gray(0x10)).inner_margin(12).show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -918,7 +918,7 @@ impl App {
                         ui.add_space(22.0);
                         ui.label(name);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let text = if editing == Some(id) { "Нажмите клавишу…".into() } else { format!("{combo}   ⇧{combo}") };
+                            let text = if editing == Some(id) { "Press a key…".into() } else { format!("{combo}   ⇧{combo}") };
                             if ui.button(text).clicked() {
                                 editing = Some(id);
                             }

@@ -10,12 +10,12 @@ use rekordcraft_core::{
 use std::path::Path;
 
 const TABS: [&str; 6] = [
-    "Основные",
-    "Категория",
-    "Сортировка",
-    "Колонка",
-    "Цвет",
-    "Мои настройки",
+    "General",
+    "Category",
+    "Sort",
+    "Column",
+    "Color",
+    "My Settings",
 ];
 const BLUE: Color32 = Color32::from_rgb(20, 115, 230);
 const DARK: Color32 = Color32::from_gray(30);
@@ -112,9 +112,9 @@ impl App {
             Err(e) => {
                 ui.colored_label(
                     ui.visuals().error_fg_color,
-                    format!("Не удалось прочитать настройки. {e:#}"),
+                    format!("Could not read the settings. {e:#}"),
                 );
-                reload = ui.button("Повторить").clicked();
+                reload = ui.button("Try again").clicked();
             }
         });
         if reload {
@@ -216,7 +216,7 @@ impl Editor {
                 Ok(Err(e)) => {
                     self.settings.clone_from(&self.original);
                     self.texture = None;
-                    self.message = format!("Изменение не сохранено. {e:#}");
+                    self.message = format!("The change was not saved. {e:#}");
                     self.saving = None;
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {
@@ -250,14 +250,14 @@ impl Editor {
 
     fn basic(&mut self, ui: &mut Ui, space: Option<(u64, u64)>) {
         let s = &mut self.settings;
-        caption(ui, "Имя устройства");
+        caption(ui, "Device Name");
         ui.add(
             egui::TextEdit::singleline(&mut s.menu.name)
                 .desired_width(650.)
                 .char_limit(64),
         );
         ui.add_space(5.);
-        caption(ui, "Цвет фона :");
+        caption(ui, "Background Color :");
         let background = |v: u8| {
             if v == 0 {
                 "Default Color"
@@ -274,7 +274,7 @@ impl Editor {
         radio(
             ui,
             s,
-            "Цвет формы волны",
+            "Waveform color",
             10,
             &[("BLUE", 1), ("RGB", 3), ("3Band", 4)],
         );
@@ -295,9 +295,9 @@ impl Editor {
         radio(
             ui,
             s,
-            "Тип Обзора формы волны",
+            "Type of the Overview Waveform",
             9,
-            &[("Половина формы сигнала", 1), ("Полная форма сигнала", 2)],
+            &[("Half Waveform", 1), ("Full Waveform", 2)],
         );
         radio(
             ui,
@@ -352,7 +352,7 @@ impl Editor {
                 ui.spacing_mut().item_spacing.y = 0.;
                 let copy = jog_action(ui, 0, "Copy from [Preferences]", self.source.is_some())
                     .on_disabled_hover_text(
-                        "Выберите изображение в Preferences → DJ System → General",
+                        "Choose an image in Preferences → DJ System → General",
                     )
                     .clicked();
                 let pick = jog_action(ui, 1, "Import image file", true).clicked();
@@ -371,7 +371,7 @@ impl Editor {
                             self.texture = None;
                             self.message.clear();
                         }
-                        Err(e) => self.message = format!("Ошибка импорта. {e:#}"),
+                        Err(e) => self.message = format!("Import failed. {e:#}"),
                     }
                 }
                 if jog_action(ui, 2, "Delete image", s.image.is_some()).clicked() {
@@ -384,7 +384,7 @@ impl Editor {
         if let Some((total, free)) = space {
             ui.add_space(300.);
             ui.spacing_mut().item_spacing.y = 0.;
-            for (title, n) in [("Ёмкость", total), ("Доступно", free)] {
+            for (title, n) in [("Total Space", total), ("Available Space", free)] {
                 let (r, _) = ui.allocate_exact_size(egui::vec2(656., 25.), egui::Sense::hover());
                 let p = ui.painter();
                 let line = egui::Stroke::new(1., Color32::from_gray(49));
@@ -392,12 +392,12 @@ impl Editor {
                 p.hline(r.x_range(), r.bottom(), line);
                 p.vline(r.left() + 155., r.shrink(3.).y_range(), line);
                 let (v, unit) = if n < 1 << 30 {
-                    (n as f64 / 1048576., "МБ")
+                    (n as f64 / 1048576., "MB")
                 } else {
-                    (n as f64 / 1073741824., "ГБ")
+                    (n as f64 / 1073741824., "GB")
                 };
                 let num = format!("{v:.1}");
-                let value = format!("{} {unit}", num.trim_end_matches(".0").replace('.', ","));
+                let value = format!("{} {unit}", num.trim_end_matches(".0"));
                 for (offset, text, color) in [
                     (0., title, Color32::GRAY),
                     (162., value.as_str(), Color32::WHITE),
@@ -416,7 +416,7 @@ impl Editor {
     }
 
     fn colors(&mut self, ui: &mut Ui) {
-        caption(ui, "Настроить цветовые комментарии");
+        caption(ui, "Customize Color Comments");
         ui.spacing_mut().item_spacing.y = 5.;
         // The text box starts two points below the top of its 22-point row.
         ui.spacing_mut().interact_size.y = 20.;
@@ -443,9 +443,9 @@ impl Editor {
     }
 
     fn column(&mut self, ui: &mut Ui) {
-        caption(ui, "Настройка по умолчанию для 2-ой колонки на CDJ/XDJ");
+        caption(ui, "Default setting for the 2nd column on CDJ/XDJ");
         ui.add_space(5.);
-        ui.label("Выберите тип информации, отображаемой рядом с названием композиции на CDJ/XDJ");
+        ui.label("Select item which is shown next to track name on CDJ/XDJ");
         let (rule, _) = ui.allocate_exact_size(egui::vec2(ui.available_width().min(656.), 7.), egui::Sense::hover());
         ui.painter().hline(
             rule.x_range(),
@@ -458,7 +458,7 @@ impl Editor {
         let name = options
             .iter()
             .find(|x| Some(x.0) == *selected)
-            .map_or("Не указан", |x| x.1);
+            .map_or("Not Specified", |x| x.1);
         let response = selector("sub-column", 260., name).show_ui(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.;
             ui.spacing_mut().interact_size.y = 24.;
@@ -466,7 +466,7 @@ impl Editor {
             for (id, label) in options
                 .into_iter()
                 .map(|(i, l)| (Some(i), l))
-                .chain([(None, "Не указан")])
+                .chain([(None, "Not Specified")])
             {
                 if crate::theme::menu_tick(ui, id == *selected, true, label) {
                     *selected = id;
@@ -476,7 +476,7 @@ impl Editor {
         });
         response
             .response
-            .on_hover_text("Информация рядом с названием дорожки");
+            .on_hover_text("Information next to the track name");
     }
 
     fn lists(&mut self, ui: &mut Ui, sort: bool) {
@@ -508,9 +508,9 @@ impl Editor {
                 list_caption(
                     ui,
                     if sort {
-                        "Недоступные опции сортировки"
+                        "Inactive Sort Options"
                     } else {
-                        "Неактивные категории"
+                        "Inactive Categories"
                     },
                 );
                 list(ui, &off, selected, |_| false, 266., width);
@@ -537,9 +537,9 @@ impl Editor {
                 list_caption(
                     ui,
                     if sort {
-                        "Активные опции сортировки"
+                        "Active Sort Options"
                     } else {
-                        "Активные категории"
+                        "Active Categories"
                     },
                 );
                 list(ui, &on, selected, fixed, 227., width);
@@ -548,7 +548,7 @@ impl Editor {
                     ui.add_space(((width - 196.) / 2.).max(0.));
                     ui.spacing_mut().item_spacing.x = 6.;
                     let index = active.iter().position(|id| Some(*id) == *selected);
-                    for (title, delta) in [("Вверх", -1), ("Вниз", 1)] {
+                    for (title, delta) in [("Up", -1), ("Down", 1)] {
                         let pair = index
                             .and_then(|i| i.checked_add_signed(delta).map(|j| (i, j)))
                             .filter(|(_, j)| *j < active.len());
@@ -826,7 +826,7 @@ pub(super) fn choose_image() -> Option<std::path::PathBuf> {
 pub(super) fn import(path: &Path) -> anyhow::Result<Vec<u8>> {
     anyhow::ensure!(
         path.metadata()?.len() <= jog::MAX_SOURCE_BYTES,
-        "Файл больше 32 МБ"
+        "The file is larger than 32 MB"
     );
     jog::prepare(&std::fs::read(path)?)
 }
@@ -868,12 +868,12 @@ fn six_tabs_save_edits_immediately_but_navigation_does_not_write() {
             .collect::<std::collections::HashMap<_, _>>()
     };
     let mut texts = frame(vec![]);
-    assert!((texts["Waveform Current Position"].y - texts["Цвет формы волны"].y - 54.).abs() < 1.);
-    assert!(!texts.contains_key("Сохранить"));
+    assert!((texts["Waveform Current Position"].y - texts["Waveform color"].y - 54.).abs() < 1.);
+    assert!(!texts.contains_key("Save"));
     assert!(texts.contains_key("Default Color"));
     let mut click = |label: &str| {
         let pos = if label == "→" {
-            texts["Категория"] + egui::vec2(179., 152.)
+            texts["Category"] + egui::vec2(179., 152.)
         } else {
             texts[label]
         };
@@ -896,15 +896,15 @@ fn six_tabs_save_edits_immediately_but_navigation_does_not_write() {
         texts.clone()
     };
     for (tab, expected) in TABS.into_iter().zip([
-        "Имя устройства",
-        "Активные категории",
-        "Активные опции сортировки",
-        "Не указан",
+        "Device Name",
+        "Active Categories",
+        "Active Sort Options",
+        "Not Specified",
         "Pink",
-        "Проигрыватель",
+        "Player",
     ]) {
         let shown = click(tab);
-        if tab == "Мои настройки" {
+        if tab == "My Settings" {
             assert!(!shown.contains_key("DJ SETTING"));
         }
         assert!(
@@ -914,13 +914,13 @@ fn six_tabs_save_edits_immediately_but_navigation_does_not_write() {
         );
     }
 
-    let colors = click("Цвет");
+    let colors = click("Color");
     assert!((colors["Purple"].y - colors["Pink"].y - 7. * 27.).abs() < 1.);
-    click("Мои настройки");
-    let player = click("Проигрыватель");
+    click("My Settings");
+    let player = click("Player");
     assert!(player.contains_key("DISPLAY(LCD)"));
     assert!(!player.contains_key("UNLOCK"));
-    let lists = click("Категория");
+    let lists = click("Category");
     assert!(
         (lists["GENRE"].x - lists["BITRATE"].x).abs() > 1.,
         "align left edges, not centres"
@@ -936,8 +936,8 @@ fn six_tabs_save_edits_immediately_but_navigation_does_not_write() {
             .last(),
         Some(&1)
     );
-    assert!(active["GENRE"].x > active["Категория"].x + 179.);
-    click("Вверх");
+    assert!(active["GENRE"].x > active["Category"].x + 179.);
+    click("Up");
     assert_eq!(
         DeviceSettings::load(root, None)
             .unwrap()
@@ -948,11 +948,11 @@ fn six_tabs_save_edits_immediately_but_navigation_does_not_write() {
             .nth(1),
         Some(&1)
     );
-    click("Основные");
+    click("General");
     click("PHRASE");
     assert_eq!(DeviceSettings::load(root, None).unwrap().value(0, 14), 2);
     let shown = click("3Band");
-    assert!(!shown.contains_key("Сохранить") && !shown.contains_key("Сбросить"));
+    assert!(!shown.contains_key("Save") && !shown.contains_key("Reset"));
     let saved = DeviceSettings::load(root, None).unwrap();
     assert_eq!(saved.value(0, 14), 2);
     assert_eq!(saved.value(0, 10), 4);

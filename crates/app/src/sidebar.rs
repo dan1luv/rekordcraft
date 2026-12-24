@@ -156,14 +156,14 @@ impl Section {
 
     fn title(self) -> &'static str {
         match self {
-            Section::Collection => "Сборник",
-            Section::Playlists => "Списки воспроизведения",
+            Section::Collection => "Collection",
+            Section::Playlists => "Playlists",
             Section::Related => "Related Tracks",
             Section::Suggestion => "Track Suggestion",
             Section::AppleMusic => "Apple Music",
             Section::RekordboxXml => "rekordbox xml",
             Section::Explorer => "Explorer",
-            Section::Devices => "Устройства",
+            Section::Devices => "Devices",
             Section::Histories => "Histories",
             Section::Recordings => "Recordings",
             Section::Sampler => "Sampler",

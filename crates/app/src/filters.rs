@@ -300,7 +300,7 @@ impl App {
         let artists = values(in_genre.iter().map(|t| t.artist.as_str()));
         let albums = values(in_genre.iter().filter(|t| f.artist.as_ref().is_none_or(|a| same_category(&t.artist, a))).map(|t| t.album.as_str()));
         let cols: [(&str, &str, &Vec<String>, &Option<String>); 3] =
-            [("Жанр", "genres", &genres, &f.genre), ("Исполнитель", "artists", &artists, &f.artist), ("Альбом", "albums", &albums, &f.album)];
+            [("Genre", "genres", &genres, &f.genre), ("Artist", "artists", &artists, &f.artist), ("Album", "albums", &albums, &f.album)];
         let w = rect.width() / 3.0;
         let mut pick: Option<(usize, Option<String>)> = None;
         for (k, (title, plural, vals, sel)) in cols.iter().enumerate() {

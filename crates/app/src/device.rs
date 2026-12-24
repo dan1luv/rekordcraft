@@ -60,7 +60,7 @@ impl App {
     /// The node's name for the list header.
     fn device_node_title(dev: &DeviceCache, node: DevNode) -> String {
         match node {
-            DevNode::Settings => "Настройки устройства".into(),
+            DevNode::Settings => "Device settings".into(),
             DevNode::All => "All Tracks".into(),
             DevNode::Playlist(i) => dev.manifest.playlists.get(i).map(|p| p.name.clone()).unwrap_or_default(),
             DevNode::History(i) => dev.history.get(i).map(|h| h.0.clone()).unwrap_or_default(),
@@ -143,7 +143,7 @@ impl App {
             ui.add_space(20.0);
             ui.vertical_centered(|ui| {
                 let hint = match node {
-                    _ if !dev.search.trim().is_empty() => "Нет совпадений",
+                    _ if !dev.search.trim().is_empty() => "No matches",
                     DevNode::History(_) => "None of these tracks are on the drive any more",
                     _ if dev.manifest.tracks.is_empty() => "Nothing exported yet: drag tracks or playlists onto the drive in the Devices tree",
                     _ => "This playlist is empty",

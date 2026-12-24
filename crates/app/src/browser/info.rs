@@ -29,7 +29,7 @@ fn read_only(ui: &mut Ui, name: &str, mut value: &str) {
     label(ui, name);
     let frame = egui::Frame::new().fill(Color32::from_gray(15)).inner_margin(3);
     ui.add_sized([ui.available_width(), 24.0], egui::TextEdit::singleline(&mut value).frame(frame).interactive(false))
-        .on_hover_text("Только для чтения. Назначение поля в rekordbox не подтверждено.");
+        .on_hover_text("Read-only. What rekordbox uses this field for is not confirmed.");
 }
 
 fn dropdown(ui: &Ui, r: egui::Rect, _: &egui::style::WidgetVisuals, _: bool) {
@@ -41,7 +41,7 @@ fn dropdown(ui: &Ui, r: egui::Rect, _: &egui::style::WidgetVisuals, _: bool) {
 }
 
 fn release_date(ui: &mut Ui, value: &mut String) -> bool {
-    label(ui, "Дата выпуска");
+    label(ui, "Release Date");
     let date = NaiveDate::parse_from_str(value, "%Y-%m-%d").ok();
     let mut parts = date.map(|d| [d.year(), d.month() as i32, d.day() as i32]).unwrap_or([0; 3]);
     let mut changed = false;
@@ -74,7 +74,7 @@ fn release_date(ui: &mut Ui, value: &mut String) -> bool {
         for d in [egui::vec2(2.5, 2.5), egui::vec2(-2.5, 2.5)] {
             ui.painter().line_segment([r.center() - d, r.center() + d], egui::Stroke::new(1.4, Color32::BLACK));
         }
-        if clear.on_hover_text("Очистить дату").clicked() {
+        if clear.on_hover_text("Clear the date").clicked() {
             parts = [0; 3];
             changed = true;
         }
@@ -106,7 +106,7 @@ impl App {
             ui.spacing_mut().item_spacing.x = 4.0;
             ui.horizontal(|ui| {
                 let w = (ui.available_width() - 36.0) / 3.0;
-                for (i, name) in ["Краткая информация", "Информация", "Обложка"].iter().enumerate() {
+                for (i, name) in ["Summary", "Information", "Artwork"].iter().enumerate() {
                     let on = self.info_tab == i as u8;
                     let button = egui::Button::new(RichText::new(*name).size(14.0).color(if on { Color32::BLACK } else { theme::DIM }))
                         .fill(if on { theme::ACCENT } else { Color32::from_gray(50) })
@@ -125,14 +125,14 @@ impl App {
                     let pts = [(0.0, 6.0), (5.0, 7.0), (3.0, 2.0)].map(|(x, y)| c + egui::vec2(x, y) * sign);
                     ui.painter().add(egui::Shape::convex_polygon(pts.to_vec(), color, egui::Stroke::NONE));
                 }
-                refresh = response.on_hover_text("Обновить информацию").clicked();
+                refresh = response.on_hover_text("Refresh the information").clicked();
             });
         });
         if self.info_edit.as_ref().is_some_and(|e| e.ids.first().copied() != id || self.info_tab != 1 || refresh) {
             self.finish_info_edit();
         }
         let Some(id) = id else {
-            ui.label(RichText::new("Выберите одну дорожку.").color(theme::DIM));
+            ui.label(RichText::new("Select one track.").color(theme::DIM));
             return;
         };
         if refresh {
@@ -167,7 +167,7 @@ impl App {
             }
             ui.add_space(split - 120.0 - ui.spacing().item_spacing.x * 2.0);
             ui.vertical(|ui| {
-                for (k, v) in [("Название дорожки", t.display_title()), ("Исполнитель", t.artist.clone()), ("Альбом", t.album.clone())]
+                for (k, v) in [("Track Title", t.display_title()), ("Artist", t.artist.clone()), ("Album", t.album.clone())]
                 {
                     label(ui, k);
                     ui.label(RichText::new(v).size(15.0).color(theme::TEXT));
@@ -176,16 +176,16 @@ impl App {
             });
         });
         ui.add_space(10.0);
-        let date = NaiveDate::parse_from_str(&t.date_created, "%Y-%m-%d").map(|d| d.format("%d.%m.%Y").to_string()).unwrap_or_else(|_| t.date_created.clone());
+        let date = t.date_created.clone();
         let rows = [
-            ("Размер", Col::Time.text(t, self)),
-            ("Тип файла", format!("{} файл", rekordcraft_core::library::extension(&t.path).to_uppercase())),
-            ("Размер", format!("{:.1} МБ", t.file_size as f64 / 1_048_576.0).replace('.', ",")),
-            ("Дата создания", date),
-            ("Оцифровка", format!("{} Hz", t.sample_rate)),
-            ("Битрейт", format!("{} kbps", t.bitrate)),
-            ("Воспроизведения DJ", t.dj_play_count.to_string()),
-            ("Где", t.path.display().to_string()),
+            ("Time", Col::Time.text(t, self)),
+            ("File Type", format!("{} File", rekordcraft_core::library::extension(&t.path).to_uppercase())),
+            ("Size", format!("{:.1} MB", t.file_size as f64 / 1_048_576.0)),
+            ("Date Created", date),
+            ("Sample Rate", format!("{} Hz", t.sample_rate)),
+            ("Bitrate", format!("{} kbps", t.bitrate)),
+            ("DJ Play Count", t.dj_play_count.to_string()),
+            ("Location", t.path.display().to_string()),
         ];
         ui.spacing_mut().item_spacing.y = 0.0;
         for (k, v) in rows {
@@ -219,7 +219,7 @@ impl App {
         let Some(t) = self.lib.track(id) else { return };
         if self.info_edit.is_none() {
             self.info_edit = self.editor_for(vec![id]);
-            self.info_bpm = format!("{:.2}", t.bpm).replace('.', ",");
+            self.info_bpm = format!("{:.2}", t.bpm);
         }
         let Some(mut ed) = self.info_edit.take() else { return };
         let mut commit = false;
@@ -233,26 +233,26 @@ impl App {
         ui.spacing_mut().item_spacing.y = 2.0;
         ui.spacing_mut().interact_size.y = 24.0;
         ui.visuals_mut().extreme_bg_color = Color32::from_gray(15);
-        row(ui, [1.0], |[a]| change("Title", field(a, "Название дорожки", &mut ed.title)));
+        row(ui, [1.0], |[a]| change("Title", field(a, "Track Title", &mut ed.title)));
         row(ui, [84.0, 16.0], |[a, b]| {
-            change("Artist", field(a, "Исполнитель", &mut ed.artist));
-            change("Year", field(b, "Год", &mut ed.year));
+            change("Artist", field(a, "Artist", &mut ed.artist));
+            change("Year", field(b, "Year", &mut ed.year));
         });
         row(ui, [56.0, 44.0], |[a, b]| {
-            change("Album", field(a, "Альбом", &mut ed.album));
+            change("Album", field(a, "Album", &mut ed.album));
             if release_date(b, &mut ed.release_date) {
                 instant.push("release_date");
             }
         });
         row(ui, [56.0, 21.0, 21.0], |[a, b, c]| {
-            change("album_artist", field(a, "Альбом исполнителя", &mut ed.album_artist));
-            change("track_number", field(b, "Номер дорожки", &mut ed.track_number));
+            change("album_artist", field(a, "Album Artist", &mut ed.album_artist));
+            change("track_number", field(b, "Track Number", &mut ed.track_number));
             change("BPM", field(c, "BPM", &mut self.info_bpm));
         });
         row(ui, [56.0, 21.0, 21.0], |[a, b, c]| {
-            change("original_artist", field(a, "Настоящий исполнитель", &mut ed.original_artist));
-            change("disc_number", field(b, "Номер диска", &mut ed.disc_number));
-            label(c, "Тональность");
+            change("original_artist", field(a, "Original Artist", &mut ed.original_artist));
+            change("disc_number", field(b, "Disc Number", &mut ed.disc_number));
+            label(c, "Key");
             egui::ComboBox::from_id_salt("key").width(c.available_width()).icon(dropdown).selected_text(self.key_display(&ed.key)).show_ui(c, |ui| {
                 for key in std::iter::once(String::new()).chain((1..=12).flat_map(|i| [format!("{i}A"), format!("{i}B")])) {
                     let key = rekordcraft_core::key::classic(&key);
@@ -263,15 +263,15 @@ impl App {
             });
         });
         row(ui, [56.0, 44.0], |[a, b]| {
-            change("Composer", field(a, "Автор", &mut ed.composer));
-            change("lyricist", field(b, "Автор слов", &mut ed.lyricist));
+            change("Composer", field(a, "Composer", &mut ed.composer));
+            change("lyricist", field(b, "Lyricist", &mut ed.lyricist));
         });
         row(ui, [56.0, 44.0], |[a, b]| {
-            label(a, "Комментарии");
+            label(a, "Comments");
             change("Comments", a.add_sized([a.available_width(), 166.0], egui::TextEdit::multiline(&mut ed.comment)));
-            change("dj_play_count", field(b, "Воспроизведения DJ", &mut ed.dj_play_count));
+            change("dj_play_count", field(b, "DJ Play Count", &mut ed.dj_play_count));
             b.add_space(8.0);
-            label(b, "Рейтинг");
+            label(b, "Rating");
             b.allocate_ui(egui::vec2(92.0, 24.0), |ui| {
                 if let Some(star) = stars(ui, ed.rating, None) {
                     ed.rating = if ed.rating == star { 0 } else { star };
@@ -281,7 +281,7 @@ impl App {
             b.add_space(12.0);
             let mut publish = t.publish_track_info;
             for (name, state, editable) in [
-                ("Автоматически загрузить метки быстрого доступа на CDJ/XDJ", &mut ed.hot_cue_auto_load, true),
+                ("Allow to auto load HotCue on CDJ/XDJ", &mut ed.hot_cue_auto_load, true),
                 ("Publish track information", &mut publish, false),
             ] {
                 b.horizontal(|ui| {
@@ -291,21 +291,21 @@ impl App {
                     );
                     let response = ui.add_enabled(editable, egui::Checkbox::without_text(state));
                     if !editable {
-                        response.on_hover_text("Только для чтения");
+                        response.on_hover_text("Read-only");
                     } else if response.changed() {
                         instant.push("hot_cue_auto_load");
                     }
                 });
             }
         });
-        row(ui, [1.0], |[a]| read_only(a, "Сообщение", &t.message));
+        row(ui, [1.0], |[a]| read_only(a, "Message", &t.message));
         row(ui, [44.0, 56.0], |[a, b]| {
-            change("Remixer", field(a, "Ремиксер", &mut ed.remixer));
-            read_only(b, "Имя микширования", &t.mix_name);
+            change("Remixer", field(a, "Remixer", &mut ed.remixer));
+            read_only(b, "Mix Name", &t.mix_name);
         });
         row(ui, [1.0; 3], |[a, b, c]| {
-            change("Label", field(a, "Лейбл", &mut ed.label));
-            label(b, "Жанр");
+            change("Label", field(a, "Label", &mut ed.label));
+            label(b, "Genre");
             egui::ComboBox::from_id_salt("genre").width(b.available_width()).icon(dropdown).selected_text(&ed.genre).truncate().show_ui(b, |ui| {
                 change("Genre", ui.text_edit_singleline(&mut ed.genre));
                 let genres: std::collections::BTreeSet<_> = self.lib.tracks.iter().map(|t| t.genre.as_str()).collect();
@@ -315,8 +315,8 @@ impl App {
                     }
                 }
             });
-            label(c, "Цвет");
-            let colors = ["", "Розовый", "Красный", "Оранжевый", "Жёлтый", "Зелёный", "Бирюзовый", "Синий", "Фиолетовый"];
+            label(c, "Color");
+            let colors = ["", "Pink", "Red", "Orange", "Yellow", "Green", "Aqua", "Blue", "Purple"];
             egui::ComboBox::from_id_salt("color").width(c.available_width()).icon(dropdown).selected_text(colors[ed.color.min(8) as usize]).show_ui(c, |ui| {
                 for (i, name) in colors.iter().enumerate() {
                     let text = RichText::new(*name).color(theme::track_color(i as u8));

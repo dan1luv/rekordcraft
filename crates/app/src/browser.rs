@@ -75,25 +75,25 @@ impl Col {
         match self {
             Col::Index => "#",
             Col::Color => "",
-            Col::Preview => "Просмотр",
-            Col::Artwork => "Облож",
-            Col::Title => "Название дорожки",
-            Col::Artist => "Исполнитель",
-            Col::Album => "Альбом",
-            Col::Genre => "Жанр",
-            Col::Label => "Лейбл",
-            Col::Remixer => "Ремиксер",
+            Col::Preview => "Preview",
+            Col::Artwork => "Artwork",
+            Col::Title => "Track Title",
+            Col::Artist => "Artist",
+            Col::Album => "Album",
+            Col::Genre => "Genre",
+            Col::Label => "Label",
+            Col::Remixer => "Remixer",
             Col::Bpm => "BPM",
-            Col::Key => "Тональность",
-            Col::Time => "Размер",
-            Col::Rating => "Рейтинг",
-            Col::Comment => "Комментарий",
-            Col::Year => "Год",
-            Col::Bitrate => "Битрейт",
-            Col::FileType => "Тип файла",
-            Col::DateAdded => "Дата добавления",
+            Col::Key => "Key",
+            Col::Time => "Time",
+            Col::Rating => "Rating",
+            Col::Comment => "Comments",
+            Col::Year => "Year",
+            Col::Bitrate => "Bitrate",
+            Col::FileType => "File Type",
+            Col::DateAdded => "Date Added",
             Col::MyTag => "My Tag",
-            Col::Info => "Краткая инфо",
+            Col::Info => "Summary",
         }
     }
 
@@ -178,16 +178,14 @@ impl Col {
             Col::Genre => t.genre.clone(),
             Col::Label => t.label.clone(),
             Col::Remixer => t.remixer.clone(),
-            Col::Bpm => format_bpm(t.bpm).replace('.', ","),
+            Col::Bpm => format_bpm(t.bpm),
             Col::Key => app.key_display(&t.key),
             Col::Time => format!("{:0>5}", format_time(t.duration_s.floor())),
             Col::Comment => t.comment.clone(),
             Col::Year => if t.year > 0 { t.year.to_string() } else { String::new() },
             Col::Bitrate => if t.bitrate > 0 { format!("{} kbps", t.bitrate) } else { String::new() },
             Col::FileType => rekordcraft_core::library::extension(&t.path).to_uppercase(),
-            Col::DateAdded => chrono::NaiveDate::parse_from_str(&t.date_added, "%Y-%m-%d")
-                .map(|date| date.format("%d.%m.%Y").to_string())
-                .unwrap_or_else(|_| t.date_added.clone()),
+            Col::DateAdded => t.date_added.clone(),
             Col::MyTag => t.tags.iter().filter_map(|g| app.lib.tag_name(*g)).collect::<Vec<_>>().join(", "),
         }
     }
@@ -1019,7 +1017,7 @@ impl App {
                 let d = egui::vec2(2.5, y);
                 ui.painter().line_segment([c - d, c + d], egui::Stroke::new(1.0, theme::DECK));
             }
-            if response.on_hover_text("Очистить").clicked() {
+            if response.on_hover_text("Clear").clicked() {
                 self.search.clear();
                 r.request_focus();
             }
@@ -1028,7 +1026,7 @@ impl App {
 
     fn view_title(&self) -> String {
         match &self.view {
-            View::Collection => "Сборник".into(),
+            View::Collection => "Collection".into(),
             View::Category(c, None) => c.name().into(),
             View::Category(_, Some(v)) if v.is_empty() => "(none)".into(),
             View::Category(_, Some(v)) => v.clone(),
@@ -1036,7 +1034,7 @@ impl App {
             View::History(hid) => self.lib.history.iter().find(|h| h.id == *hid).map(|h| h.name.clone()).unwrap_or_default(),
             View::Device(d) => d.display().to_string(),
             View::Folder(d) => d.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| d.display().to_string()),
-            View::TagList => "Список тэгов".into(),
+            View::TagList => "Tag List".into(),
             View::Bank(b) => self.lib.hot_cue_banks.iter().find(|x| x.id == *b).map(|x| x.name.clone()).unwrap_or_default(),
             View::Captures => "Capture".into(),
             View::Missing => "Missing files".into(),
@@ -1062,12 +1060,7 @@ impl App {
             ui.set_height(26.0);
             ui.spacing_mut().item_spacing.x = 0.0;
             // As rekordbox: the view's name in a dark box, with ⇅ at its right end.
-            let suffix = match (rows.len() % 100, rows.len() % 10) {
-                (11..=14, _) => "дорожек",
-                (_, 1) => "дорожка",
-                (_, 2..=4) => "дорожки",
-                _ => "дорожек",
-            };
+            let suffix = if rows.len() == 1 { "Track" } else { "Tracks" };
             let title = format!("{} ({} {suffix})", self.view_title(), rows.len());
             let available = ui.available_width();
             let compact = self.in_sub || available < 530.0;
@@ -1413,7 +1406,7 @@ impl App {
                                         p.with_clip_rect(egui::Rect::from_min_max(egui::pos2(x, r.top()), egui::pos2(x + w, r.bottom()))).galley(egui::pos2(x, y), g, theme::TEXT);
                                         x += w + 6.0;
                                     }
-                                    let rest = format!("{}  {}", format_bpm(t.bpm).replace('.', ","), this.key_display(&t.key));
+                                    let rest = format!("{}  {}", format_bpm(t.bpm), this.key_display(&t.key));
                                     p.text(egui::pos2(x, y), egui::Align2::LEFT_TOP, rest, egui::FontId::proportional(13.0), theme::TEXT);
                                 }
                                 Col::Rating => {
@@ -2933,7 +2926,7 @@ fn a_bpm_typed_in_the_list_retimes_the_grid_from_its_first_beat() {
 fn export_reference_geometry() {
     assert_eq!(ROW_H, 20.0);
     assert_eq!(TALL_ROW_H, 2.0 * ROW_H);
-    assert_eq!(Col::Info.name(), "Краткая инфо");
+    assert_eq!(Col::Info.name(), "Summary");
 }
 
 #[test]

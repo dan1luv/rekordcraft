@@ -17,19 +17,19 @@ impl App {
             } else {
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(side, side), Sense::hover());
                 ui.painter().rect_filled(rect, 0.0, ui.visuals().extreme_bg_color);
-                ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "Нет обложки", egui::FontId::default(), theme::DIM);
+                ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "No Artwork", egui::FontId::default(), theme::DIM);
             }
             ui.add_space(18.0);
             ui.allocate_ui_with_layout(egui::vec2(140.0, 38.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                let import = ui.add_enabled_ui(editable, |ui| cover_button(ui, true)).inner.on_hover_text("Импортировать обложку.");
+                let import = ui.add_enabled_ui(editable, |ui| cover_button(ui, true)).inner.on_hover_text("Add Artwork");
                 ui.add_space(48.0);
                 let delete = ui
                     .add_enabled_ui(editable && self.lib.track(id).is_some_and(|t| t.has_artwork), |ui| cover_button(ui, false))
                     .inner
-                    .on_hover_text("Удалить обложку.");
+                    .on_hover_text("Delete Artwork");
                 let result = if import.clicked() {
                     rfd::FileDialog::new()
-                        .add_filter("Изображения", &["jpg", "jpeg", "png"])
+                        .add_filter("Images", &["jpg", "jpeg", "png"])
                         .pick_file()
                         .map(|path| update_cover(&mut self.lib, id, Some(&path)))
                 } else if delete.clicked() {
@@ -44,7 +44,7 @@ impl App {
                             self.save();
                             ui.ctx().request_repaint();
                         }
-                        Err(err) => self.status = format!("Не удалось изменить обложку: {err:#}"),
+                        Err(err) => self.status = format!("Could not change the artwork: {err:#}"),
                     }
                 }
             });
