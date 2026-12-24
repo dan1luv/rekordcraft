@@ -572,7 +572,7 @@ fn audit_usb_search_limits_visible_tracks() {
         app.device_cache(root).manifest.tracks.push(rekordcraft_core::export::DeviceTrack {
             source: PathBuf::new(), device_path: title.into(),
             meta: rekordcraft_core::library::Track { title: title.into(), ..Default::default() },
-            bpm: 0.0, analyze_path: String::new(), artwork: None, from_rekordbox: false,
+            bpm: 0.0, analyze_path: String::new(), artwork: None, from_rekordbox: false, grid: None, taken: None,
         });
     }
     app.focus_search = true;
@@ -613,6 +613,8 @@ mod tests {
             analyze_path: String::new(),
             artwork: None,
             from_rekordbox: false,
+            grid: None,
+            taken: None,
         }).collect();
         let rows = vec![2, 0, 1, 0];
         assert_eq!(App::sorted(&dev, rows.clone()), vec![(3, 0), (2, 1), (1, 0), (0, 2)]);
@@ -648,6 +650,8 @@ fn parity_usb_symbols_sort_before_digits() {
             analyze_path: String::new(),
             artwork: None,
             from_rekordbox: false,
+            grid: None,
+            taken: None,
         }).collect();
 
         dev.sort = Some((Col::Title, true));

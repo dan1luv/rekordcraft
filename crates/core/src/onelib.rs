@@ -262,6 +262,15 @@ pub(crate) fn read_property(path: &Path) -> Result<(String, u8)> {
     Ok((name.unwrap_or_default(), u8::try_from(color.unwrap_or(0)).ok().filter(|c| *c <= 8).unwrap_or(0)))
 }
 
+/// Rating, colour and comment of each track of a device library, by its path on the drive.
+pub(crate) fn track_info(path: &Path) -> Result<HashMap<String, (u8, u8, String)>> {
+    let dir = tempfile::tempdir()?;
+    let c = open(&snapshot(path, dir.path())?)?;
+    let mut st = c.prepare("select path, coalesce(rating, 0), coalesce(color_id, 0), coalesce(djComment, '') from content where path is not null")?;
+    let rows = st.query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?))))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 /// Pictures in a device library, by the folders above their list and its name: the paths on the drive.
 pub(crate) type Pictures = HashMap<(Vec<String>, String), String>;
 

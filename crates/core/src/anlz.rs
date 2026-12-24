@@ -397,15 +397,52 @@ pub fn read_device(dat: &[u8], ext: &[u8], two_ex: &[u8]) -> (Analysis, Vec<Cue>
             }
         }
     }
-    // Older exports have only the PCOB lists.
+    // Older exports have only the PCOB lists; the active loop is marked in them alone.
     if cues.is_empty() {
         cues = pcob;
+    } else {
+        mark_active(&mut cues, &pcob);
     }
     // The drive's files are rekordbox's own: current timeline and waveforms.
     a.timeline = crate::analysis::TIMELINE;
     a.wave = crate::analysis::WAVE;
     a.bpm = a.grid_bpm() as f32;
     (a, cues)
+}
+
+/// The active loop, which only the `PCOB` lists mark, on the same cues of the `PCO2` lists.
+fn mark_active(cues: &mut [Cue], pcob: &[Cue]) {
+    for c in cues {
+        c.active_loop = pcob.iter().any(|p| p.active_loop && p.hot_cue == c.hot_cue && p.time_ms == c.time_ms);
+    }
+}
+
+/// The cues in a track's `ANLZ0000.DAT` and `.EXT`, as each kind of player keeps them.
+#[derive(Debug, Default)]
+pub struct DeviceCues {
+    /// The `PCO2` lists newer players read; `None` when the files have none.
+    pub extended: Option<Vec<Cue>>,
+    /// The `PCOB` lists: all an older player reads and writes. Without names.
+    pub basic: Vec<Cue>,
+}
+
+/// The cues of a track on a drive; `None` when neither file has a cue list (a missing or
+/// damaged file is not a track without cues).
+pub fn read_cues(dat: &[u8], ext: &[u8]) -> Option<DeviceCues> {
+    let mut out = DeviceCues::default();
+    let mut any = false;
+    for (tag, _, body) in sections(dat).into_iter().chain(sections(ext)) {
+        match &tag {
+            b"PCOB" => out.basic.extend(read_pcob(body)),
+            b"PCO2" => out.extended.get_or_insert_default().extend(read_pco2(body)),
+            _ => continue,
+        }
+        any = true;
+    }
+    if let Some(cues) = &mut out.extended {
+        mark_active(cues, &out.basic);
+    }
+    any.then_some(out)
 }
 
 fn be32(b: &[u8], at: usize) -> Option<u32> {
