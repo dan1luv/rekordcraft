@@ -379,10 +379,10 @@ impl Library {
         for x in &rb.tracks {
             let mut theirs_tags = x.my_tags.clone();
             theirs_tags.sort();
-            if base.as_ref().and_then(|b| b.track_tags.get(&x.id)) == Some(&theirs_tags) {
+            let Some(id) = by_key.get(&x.id).copied() else { continue };
+            if !report.added.contains(&id) && base.as_ref().and_then(|b| b.track_tags.get(&x.id)) == Some(&theirs_tags) {
                 continue;
             }
-            let Some(id) = by_key.get(&x.id).copied() else { continue };
             let linked: HashSet<u32> = tag_map.values().copied().collect();
             if let Some(t) = self.track_mut(id) {
                 // Tags made here and not yet in rekordbox stay.
@@ -613,7 +613,11 @@ impl Library {
         let mut by_path: HashMap<PathBuf, u32> = self.tracks.iter().map(|t| (t.path.clone(), t.id)).collect();
         for x in &rb.tracks {
             let path = x.location.canonicalize().unwrap_or_else(|_| x.location.clone());
-            let id = match by_path.get(&path).copied() {
+            let known = by_path.get(&path).copied();
+            // A track that is new here has nothing edited here, even if both once agreed on it
+            // (it was removed here since): rekordbox's data is taken, not overwritten.
+            let base = base.filter(|_| known.is_some());
+            let id = match known {
                 Some(id) => {
                     report.updated.push(id);
                     id

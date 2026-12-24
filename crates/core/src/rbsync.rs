@@ -1262,6 +1262,34 @@ mod tests {
     }
 
     #[test]
+    fn a_track_removed_here_comes_back_with_rekordboxs_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = fixture(dir.path());
+        c.execute_batch(
+            "update djmdContent set Rating = 5, Title = 'Good title', ColorID = '2', Commnt = 'Peak' where ID = '1';
+             insert into djmdCue (ID, ContentID, InMsec, OutMsec, Kind, ActiveLoop, Comment, rb_local_deleted) values ('q', '1', 1000, -1, 1, 0, 'Drop', 0);
+             insert into djmdMyTag (ID, Seq, Name, Attribute, ParentID, rb_local_deleted) values ('1', 1, 'Genre', 1, 'root', 0), ('100', 1, 'Techno', 0, '1', 0);
+             insert into djmdSongMyTag (ID, MyTagID, ContentID, TrackNo, rb_local_deleted) values ('s', '100', '1', 1, 0);",
+        )
+        .unwrap();
+        let mut lib = Library::open(&dir.path().join("lib")).unwrap();
+        lib.sync_rekordbox(&read(&c, dir.path()));
+        let mine = |lib: &Library| lib.tracks.iter().find(|x| x.rekordbox_id.as_deref() == Some("1")).unwrap().clone();
+        let before = mine(&lib);
+        assert_eq!((before.rating, before.color, before.cues.len(), before.tags.len()), (5, 2, 1, 1));
+        lib.remove_tracks(&HashSet::from([before.id]));
+        lib.sync_rekordbox(&read(&c, dir.path()));
+        let after = mine(&lib);
+        assert_ne!(after.id, before.id);
+        assert_eq!(TrackFields { rating: after.rating, color: after.color, comment: after.comment.clone() }, TrackFields { rating: 5, color: 2, comment: "Peak".into() });
+        assert_eq!((TagFields::of_track(&after), cue_keys(&after.cues), &after.tags), (TagFields::of_track(&before), cue_keys(&before.cues), &before.tags));
+        // Nothing of the track goes back to rekordbox.
+        let (w, base) = (wanted(&lib), lib.rekordbox_base.as_ref().unwrap());
+        assert_eq!((w.state.tracks.get("1"), w.state.cues.get("1"), w.state.fields.get("1")), (base.tracks.get("1"), base.cues.get("1"), base.fields.get("1")));
+        assert_eq!(sorted_ok(&w.track_tags["1"]), base.track_tags["1"]);
+    }
+
+    #[test]
     fn edits_here_go_to_rekordbox_and_both_sides_merge() {
         let dir = tempfile::tempdir().unwrap();
         let mut c = fixture(dir.path());
