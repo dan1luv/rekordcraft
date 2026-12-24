@@ -76,6 +76,7 @@ pub struct MenuBar {
     my_tag: CheckMenuItem,
     related: CheckMenuItem,
     suggestion: CheckMenuItem,
+    automix: CheckMenuItem,
     information: CheckMenuItem,
     dark: CheckMenuItem,
     light: CheckMenuItem,
@@ -203,7 +204,8 @@ impl MenuBar {
         let information = check(&mut items, "Окно с информацией.", Cmd::Side(Side::Info));
         let sub_vertical = check(&mut items, "Vertical sub-browser", Cmd::SubBrowser(true));
         let sub_horizontal = check(&mut items, "Horizontal sub-browser", Cmd::SubBrowser(false));
-        view.append_items(&[&my_tag, &related, &suggestion, &information, &PredefinedMenuItem::separator(), &sub_vertical, &sub_horizontal]).ok()?;
+        let automix = check(&mut items, "Automix", Cmd::Side(Side::Automix));
+        view.append_items(&[&my_tag, &related, &suggestion, &information, &PredefinedMenuItem::separator(), &sub_vertical, &sub_horizontal, &PredefinedMenuItem::separator(), &automix]).ok()?;
 
         let mut track_items = Vec::new();
         let mut item = |label: &str, cmd: Cmd, key: Option<Accelerator>| {
@@ -303,6 +305,7 @@ impl MenuBar {
             my_tag,
             related,
             suggestion,
+            automix,
             information,
             dark,
             light,
@@ -372,6 +375,7 @@ impl App {
             })
             .collect();
         let devices = self.devices.clone();
+        let performance = self.performance();
         let Some(bar) = self.menubar.as_mut() else { return };
         if bar.filled.0 != lists || bar.filled.1 != devices {
             bar.refill(lists, devices);
@@ -383,6 +387,8 @@ impl App {
         bar.light.set_checked(self.prefs.light_appearance);
         bar.my_tag.set_checked(self.prefs.side == Some(Side::MyTag));
         bar.suggestion.set_checked(self.prefs.side == Some(Side::Sampler));
+        bar.automix.set_checked(performance && self.prefs.side == Some(Side::Automix));
+        bar.automix.set_enabled(performance);
         bar.information.set_checked(self.prefs.side == Some(Side::Info));
         bar.related.set_checked(self.prefs.side == Some(crate::browser::Side::Related));
         bar.sub_vertical.set_checked(self.prefs.sub_browser && self.prefs.sub_vertical);

@@ -603,6 +603,8 @@ pub enum Side {
     Related,
     Sampler,
     Info,
+    /// PERFORMANCE only.
+    Automix,
 }
 
 /// Track information being edited in the Info window.
@@ -643,6 +645,7 @@ pub(crate) enum RowAction {
     /// Hot cues of the selection into a bank list (None = a new one).
     AddToBank(Option<u32>),
     NewPlaylistWithSelection,
+    AddToAutomix,
     SetColor(u8),
     SetRating(u32, u8),
     /// Listen to a track from a point of its Preview waveform (0–1), or stop.
@@ -1813,6 +1816,10 @@ impl App {
                 ui.close();
             }
         });
+        if self.performance() && ui.button("Add tracks to Automix playlist").clicked() {
+            actions.push(RowAction::AddToAutomix);
+            ui.close();
+        }
         {
             let sel: Vec<u32> = if self.selection.is_empty() { vec![id] } else { self.selection.iter().copied().collect() };
             let all_in = sel.iter().all(|i| self.prefs.tag_list.contains(i));
@@ -1969,6 +1976,10 @@ impl App {
                     self.status = format!("Added {} track(s) to {}", sel.len(), p.name);
                 }
                 self.save();
+            }
+            RowAction::AddToAutomix => {
+                self.automix_add(&sel, None);
+                self.status = format!("Added {} track(s) to the Automix playlist", sel.len());
             }
             RowAction::AddToBank(Some(b)) => self.add_hot_cues_to_bank(b, &sel),
             RowAction::AddToBank(None) => {

@@ -41,6 +41,8 @@ pub(crate) enum Action {
     /// A new intelligent playlist under a folder (0 = root), with its conditions open.
     NewSmart(u32),
     EditSmart(u32),
+    /// The playlist's tracks become the Automix playlist.
+    Automix(u32),
     StartRename(u32),
     CommitRename,
     CancelRename,
@@ -1555,6 +1557,13 @@ impl App {
                     }
                     ui.separator();
                 }
+                if self.performance() {
+                    if ui.button("Select as Automix playlist").clicked() {
+                        actions.push(Action::Automix(node.id));
+                        ui.close();
+                    }
+                    ui.separator();
+                }
                 if !node.is_folder {
                     self.artwork_menu(ui, ListId::Playlist(node.id), actions);
                 }
@@ -1659,6 +1668,7 @@ impl App {
                 self.open_smart_editor(id, true);
                 self.save();
             }
+            Action::Automix(id) => self.automix_take_playlist(id),
             Action::EditSmart(id) => {
                 self.renaming = None;
                 self.set_view(View::Playlist(id));

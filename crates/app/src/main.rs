@@ -314,6 +314,9 @@ pub struct Prefs {
     /// GROOVE CIRCUIT's slots, presets and choices.
     #[serde(default)]
     pub perf_groove: perform::GroovePrefs,
+    /// The Automix playlist and its settings.
+    #[serde(default)]
+    pub automix: perform::AutomixPrefs,
     /// SYNC RATE (×1 / ×2 / ×½) is hidden on the decks (Preferences › View › Layout ›
     /// Display SYNC RATE, on at first).
     #[serde(default)]
@@ -777,6 +780,7 @@ impl Default for Prefs {
             export_show_rec: false,
             perf_show_sampler: false,
             perf_show_mpl: false,
+            automix: Default::default(),
             perf_hide_groove: false,
             perf_groove: Default::default(),
             perf_hide_sync_rate: false,
@@ -2565,6 +2569,7 @@ impl eframe::App for App {
         self.preferences_window(&ctx);
         self.related_window(&ctx);
         self.midi_window(&ctx);
+        self.automix_windows(&ctx);
         if !self.prefs_open {
             let before = self.prefs.settings.stems.clone();
             self.stems_window(&ctx);

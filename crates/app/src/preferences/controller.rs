@@ -230,6 +230,9 @@ impl App {
         let d = &mut self.perf.decks[i];
         let playing = d.player.is_ready() && d.player.is_playing();
         let stopped = std::mem::replace(&mut d.was_playing, playing) && !playing;
+        // Automix loads its two decks itself.
+        let on = on && !(i < 2 && self.automix_on());
+        let d = &self.perf.decks[i];
         if on && stopped && d.player.is_ready() && d.c().end_of_track.get_bool() {
             self.play_next(i);
         }
@@ -238,14 +241,14 @@ impl App {
     /// Continuous Playing goes on while the window is hidden, when no frame is drawn. True when
     /// this is to be called again soon.
     pub(crate) fn continuous_hidden(&mut self, hidden: bool) -> bool {
-        if !hidden || !self.performance() || !self.prefs.settings.controller.continuous || !crate::audio::engine_running() {
+        if !hidden || !self.performance() || !(self.prefs.settings.controller.continuous || self.automix_on()) || !crate::audio::engine_running() {
             self.perf.hidden_tick = None;
             return false;
         }
         let now = std::time::Instant::now();
         let dt = self.perf.hidden_tick.replace(now).map_or(0.0, |t| (now - t).as_secs_f64().min(1.0));
         self.perf_decks_tick(dt);
-        self.perf.decks.iter().any(|d| d.player.is_playing() || d.player.is_loading() || d.autoplay)
+        self.automix_on() || self.perf.decks.iter().any(|d| d.player.is_playing() || d.player.is_loading() || d.autoplay)
     }
 
     /// Load and play the track after the one on the deck (index `i`) in the list it was loaded
