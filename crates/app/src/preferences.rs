@@ -92,7 +92,7 @@ pub(crate) fn toggle(ui: &mut egui::Ui, on: &mut bool, label: &str) -> bool {
         let x = egui::lerp(r.left() + 7.5..=r.right() - 7.5, t);
         ui.painter().circle_filled(egui::pos2(x, r.center().y), 5.8, Color32::WHITE);
         ui.add_space(6.0);
-        let text = ui.add(egui::Label::new(RichText::new(label).size(13.0).color(Color32::WHITE)).sense(Sense::click()));
+        let text = ui.add(egui::Label::new(RichText::new(label).size(13.0).color(Color32::WHITE)).wrap().sense(Sense::click()));
         if resp.clicked() || text.clicked() {
             *on = !*on;
             changed = true;
@@ -112,7 +112,7 @@ fn radio<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, mine: T, label: 
             ui.painter().circle_filled(r.center(), 4.5, BLUE);
         }
         ui.add_space(6.0);
-        let text = ui.add(egui::Label::new(RichText::new(label).size(13.0).color(Color32::WHITE)).sense(Sense::click()));
+        let text = ui.add(egui::Label::new(RichText::new(label).size(13.0).color(Color32::WHITE)).wrap().sense(Sense::click()));
         if (resp.clicked() || text.clicked()) && !on {
             *value = mine;
             changed = true;
@@ -165,7 +165,7 @@ fn check(ui: &mut egui::Ui, on: &mut bool, label: &str) -> bool {
             ui.painter().rect_stroke(r, 2.0, egui::Stroke::new(1.0, Color32::from_gray(0xa0)), egui::StrokeKind::Inside);
         }
         ui.add_space(6.0);
-        let text = ui.add(egui::Label::new(RichText::new(label).size(13.0).color(Color32::WHITE)).sense(Sense::click()));
+        let text = ui.add(egui::Label::new(RichText::new(label).size(13.0).color(Color32::WHITE)).wrap().sense(Sense::click()));
         if resp.clicked() || text.clicked() {
             *on = !*on;
             changed = true;
@@ -1084,10 +1084,10 @@ impl App {
                     toggle(ui, &mut self.prefs.settings.rekordbox_browse, "Keep browse settings synchronized (columns, their order and widths, sort, tree width; taken at start when rekordbox changed them)");
                     ui.horizontal(|ui| {
                         ui.add_space(30.0);
-                        ui.label(
+                        ui.add(egui::Label::new(
                             RichText::new("rekordbox's tracks and playlist tree, read from its own library on this computer whenever rekordbox changes it; changes made here are saved back to it while rekordbox is closed. When both change the same thing, rekordbox's wins.")
                                 .size(12.0)
-                                .color(Color32::from_gray(0xa8)),
+                                .color(Color32::from_gray(0xa8))).wrap(),
                         );
                     });
                     ui.horizontal(|ui| {
@@ -1620,6 +1620,38 @@ fn colour_name_fields_have_room_for_the_names() {
     }).collect();
     assert_eq!(fields.len(), 8, "{fields:?}");
     assert!(fields.iter().all(|w| *w >= 175.0), "{fields:?}");
+}
+
+#[test]
+fn no_text_runs_past_the_edge_of_a_page() {
+    let _guard = crate::audio::ENGINE_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    let mut app = App::test_app();
+    // The window's 800 points less the list of pages.
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(634.0, 6000.0));
+    let mut cut = vec![];
+    for mode in [crate::perform::Mode::Export, crate::perform::Mode::Performance] {
+        app.prefs.mode = mode;
+        for (cat, tab) in (0..8).flat_map(|c| (0..tabs_of(c).len().max(1)).map(move |t| (c, t))) {
+            (app.prefs_cat, app.prefs_tab) = (cat, tab);
+            let ctx = egui::Context::default();
+            crate::theme::apply(&ctx);
+            for last in [false, false, true] {
+                let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| app.prefs_page(ui));
+                out.textures_delta.clear();
+                for s in out.shapes.iter().filter(|_| last) {
+                    if let egui::Shape::Text(t) = &s.shape {
+                        let right = t.pos.x + t.galley.rect.right();
+                        if right > screen.right().min(s.clip_rect.right()) + 0.5 {
+                            cut.push(format!("{cat}/{tab} {right:.0}: {}", t.galley.text()));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    cut.sort();
+    cut.dedup();
+    assert!(cut.is_empty(), "{cut:#?}");
 }
 
 #[test]
