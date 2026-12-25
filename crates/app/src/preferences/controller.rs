@@ -298,6 +298,9 @@ impl App {
     pub(super) fn page_controller_sampler(&mut self, ui: &mut egui::Ui) {
         let s = &mut self.prefs.settings.sampler;
         card(ui, "SLOT", |ui| {
+            radio(ui, &mut s.sixteen, false, "8");
+            radio(ui, &mut s.sixteen, true, "16");
+            note(ui, "With 16, the pads of decks 1 and 3 have slots 1–8 and those of decks 2 and 4 slots 9–16.");
             check(ui, &mut s.slot_lock, "Do not overwrite the loaded Slot");
             note(ui, "Tracks and captures then go into empty slots only.");
         });
@@ -315,8 +318,22 @@ impl App {
                     }
                 }
             });
+            sub(ui, "Location of a Bank for Slicer Capture");
+            ui.horizontal(|ui| {
+                ui.add_space(30.0);
+                egui::ComboBox::from_id_salt("slicer_bank").width(120.0).selected_text(format!("Bank {}", s.slicer_bank)).show_ui(ui, |ui| {
+                    for bank in 1..=4 {
+                        ui.selectable_value(&mut s.slicer_bank, bank, format!("Bank {bank}"));
+                    }
+                });
+            });
+            note(ui, "For SlicerCapture on a controller or a key: the eight slices of SLICER go to the deck's half of this bank.");
             check(ui, &mut s.loop_to_empty, "Capture the loop in an empty slot");
             note(ui, "During loop playback, by its pad on the controller or a click on the slot.");
+        });
+        card(ui, "Auto Panel Mode", |ui| {
+            check(ui, &mut s.auto_panel, "Show the sampler deck when the controller's SAMPLER button is pressed");
+            note(ui, "Another pad mode on the controller hides it again.");
         });
         card(ui, "SEQUENCER", |ui| {
             sub(ui, "Sequence Load");
@@ -413,6 +430,7 @@ impl App {
         set(&mfx.on, f64::from(u8::from(c.merge_fx)));
         set(&mfx.stop_deck, f64::from(u8::from(c.merge_stop)));
         set(&m.bpm_sync, f64::from(u8::from(c.bpm_sync)));
+        set(&m.sampler_slots, self.prefs.settings.sampler.slots() as f64);
         set(&m.sync_multiples, f64::from(u8::from(c.sync_multiples)));
         set(&m.fader_curve, FADER_CURVES.get(usize::from(c.fader_curve)).map_or(1.0, |f| f.1));
         set(&m.deck_level, db2ratio(f64::from(c.output_level.clamp(-21, 0))));
@@ -805,12 +823,12 @@ mod tests {
     fn the_sampler_page_draws_and_resets() {
         let _guard = crate::audio::ENGINE_TEST.lock().unwrap_or_else(|e| e.into_inner());
         let mut app = App::test_app();
-        app.prefs.settings.sampler = crate::perform::SamplerSettings { slot_lock: true, folder: Some("captures".into()), loop_to_empty: false, sequence_play: false };
+        app.prefs.settings.sampler = crate::perform::SamplerSettings { slot_lock: true, folder: Some("captures".into()), loop_to_empty: false, sequence_play: false, sixteen: false, slicer_bank: 2, auto_panel: true };
         (app.prefs_cat, app.prefs_tab) = (4, 2);
         let ctx = egui::Context::default();
-        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 500.0));
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 900.0));
         let out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| app.prefs_page(ui));
-        for text in ["Do not overwrite the loaded Slot", "captures", "Capture the loop in an empty slot", "Load the sequence and automatically play."] {
+        for text in ["Do not overwrite the loaded Slot", "captures", "Bank 2", "Auto Panel Mode", "Capture the loop in an empty slot", "Load the sequence and automatically play."] {
             assert!(out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == text)), "{text}");
         }
         app.reset_page();

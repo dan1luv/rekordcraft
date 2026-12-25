@@ -2026,9 +2026,9 @@
                 </options>
             </control>
             <control>
-                <group>[Sampler1]</group>
+                <group>[Sampler9]</group>
                 <key>start_play</key>
-                <description>Sampler 1 play, Button: PAD1 (in SAMPLER-Mode, Deck 2 active)</description>
+                <description>Sampler 9 play, Button: PAD1 (in SAMPLER-Mode, Deck 2 active)</description>
                 <status>0x98</status>
                 <midino>0x30</midino>
                 <options>
@@ -2046,9 +2046,9 @@
                 </options>
             </control>
             <control>
-                <group>[Sampler1]</group>
+                <group>[Sampler9]</group>
                 <key>start_play</key>
-                <description>Sampler 1 play, Button: PAD1 (in SAMPLER-Mode, Deck 4 active)</description>
+                <description>Sampler 9 play, Button: PAD1 (in SAMPLER-Mode, Deck 4 active)</description>
                 <status>0x9A</status>
                 <midino>0x30</midino>
                 <options>
@@ -2066,9 +2066,9 @@
                 </options>
             </control>
             <control>
-                <group>[Sampler1]</group>
+                <group>[Sampler9]</group>
                 <key>stop</key>
-                <description>Sampler 1 stop, Button: SHIFT &amp; PAD1 (in SAMPLER-Mode, Deck 2 active)</description>
+                <description>Sampler 9 stop, Button: SHIFT &amp; PAD1 (in SAMPLER-Mode, Deck 2 active)</description>
                 <status>0x98</status>
                 <midino>0x38</midino>
                 <options>
@@ -2086,9 +2086,9 @@
                 </options>
             </control>
             <control>
-                <group>[Sampler1]</group>
+                <group>[Sampler9]</group>
                 <key>stop</key>
-                <description>Sampler 1 stop, Button: SHIFT &amp; PAD1 (in SAMPLER-Mode, Deck 4 active)</description>
+                <description>Sampler 9 stop, Button: SHIFT &amp; PAD1 (in SAMPLER-Mode, Deck 4 active)</description>
                 <status>0x9A</status>
                 <midino>0x38</midino>
                 <options>
@@ -2426,9 +2426,9 @@
                 </options>
             </control>
             <control>
-                <group>[Sampler2]</group>
+                <group>[Sampler10]</group>
                 <key>start_play</key>
-                <description>Sampler 2 play, Button: PAD2 (in SAMPLER-Mode, Deck 2 active)</description>
+                <description>Sampler 10 play, Button: PAD2 (in SAMPLER-Mode, Deck 2 active)</description>
                 <status>0x98</status>
                 <midino>0x31</midino>
                 <options>
@@ -2446,9 +2446,9 @@
                 </options>
             </control>
             <control>
-                <group>[Sampler2]</group>
+                <group>[Sampler10]</group>
                 <key>start_play</key>
-                <description>Sampler 2 play, Button: PAD2 (in SAMPLER-Mode, Deck 4 active)</description>
+                <description>Sampler 10 play, Button: PAD2 (in SAMPLER-Mode, Deck 4 active)</description>
                 <status>0x9A</status>
                 <midino>0x31</midino>
                 <options>
@@ -2466,9 +2466,9 @@
                 </options>
             </control>
             <control>
-                <group>[Sampler2]</group>
+                <group>[Sampler10]</group>
                 <key>stop</key>
-                <description>Sampler 2 stop, Button: SHIFT &amp; PAD2 (in SAMPLER-Mode, Deck 2 active)</description>
+                <description>Sampler 10 stop, Button: SHIFT &amp; PAD2 (in SAMPLER-Mode, Deck 2 active)</description>
                 <status>0x98</status>
                 <midino>0x39</midino>
                 <options>
@@ -2486,9 +2486,9 @@
                 </options>
             </control>
             <control>
-                <group>[Sampler2]</group>
+                <group>[Sampler10]</group>
                 <key>stop</key>
-                <description>Sampler 2 stop, Button: SHIFT &amp; PAD2 (in SAMPLER-Mode, Deck 4 active)</description>
+                <description>Sampler 10 stop, Button: SHIFT &amp; PAD2 (in SAMPLER-Mode, Deck 4 active)</description>
                 <status>0x9A</status>
                 <midino>0x39</midino>
                 <options>
@@ -2806,9 +2806,9 @@
                 </options>
             </control>
             <control>
-                <group>[Sampler3]</group>
+                <group>[Sampler11]</group>
                 <key>start_play</key>
-                <description>Sampler 3 play, Button: PAD3 (in SAMPLER-Mode, Deck 2 active)</description>
+                <description>Sampler 11 play, Button: PAD3 (in SAMPLER-Mode, Deck 2 active)</description>
                 <status>0x98</status>
                 <midino>0x32</midino>
                 <options>
@@ -2826,9 +2826,9 @@
                 </options>
             </control>
             <control>
-                <group>[Sampler3]</group>
+                <group>[Sampler11]</group>
                 <key>start_play</key>
-                <description>Sampler 3 play, Button: PAD3 (in SAMPLER-Mode, Deck 4 active)</description>
+                <description>Sampler 11 play, Button: PAD3 (in SAMPLER-Mode, Deck 4 active)</description>
                 <status>0x9A</status>
                 <midino>0x32</midino>
                 <options>
@@ -2846,9 +2846,9 @@
                 </options>
             </control>
             <control>
-                <group>[Sampler3]</group>
+                <group>[Sampler11]</group>
                 <key>stop</key>
-                <description>Sampler 3 stop, Button: SHIFT &amp; PAD3 (in SAMPLER-Mode, Deck 2 active)</description>
+                <description>Sampler 11 stop, Button: SHIFT &amp; PAD3 (in SAMPLER-Mode, Deck 2 active)</description>
                 <status>0x98</status>
                 <midino>0x3A</midino>
                 <options>
@@ -2866,9 +2866,9 @@
                 </options>
             </control>
             <control>
-                <group>[Sampler3]</group>
+                <group>[Sampler11]</group>
                 <key>stop</key>
-                <description>Sampler 3 stop, Button: SHIFT &amp; PAD3 (in SAMPLER-Mode, Deck 4 active)</description>
+                <description>Sampler 11 stop, Button: SHIFT &amp; PAD3 (in SAMPLER-Mode, Deck 4 active)</description>
                 <status>0x9A</status>
                 <midino>0x3A</midino>
                 <options>
@@ -3186,9 +3186,9 @@
                 </options>
             </control>
             <control>
-                <group>[Sampler4]</group>
+                <group>[Sampler12]</group>
                 <key>start_play</key>
-                <description>Sampler 4 play, Button: PAD4 (in SAMPLER-Mode, Deck 2 active)</description>
+                <description>Sampler 12 play, Button: PAD4 (in SAMPLER-Mode, Deck 2 active)</description>
                 <status>0x98</status>
                 <midino>0x33</midino>
                 <options>
@@ -3206,9 +3206,9 @@
                 </options>
             </control>
             <control>
-                <group>[Sampler4]</group>
+                <group>[Sampler12]</group>
                 <key>start_play</key>
-                <description>Sampler 4 play, Button: PAD4 (in SAMPLER-Mode, Deck 4 active)</description>
+                <description>Sampler 12 play, Button: PAD4 (in SAMPLER-Mode, Deck 4 active)</description>
                 <status>0x9A</status>
                 <midino>0x33</midino>
                 <options>
@@ -3226,9 +3226,9 @@
                 </options>
             </control>
             <control>
-                <group>[Sampler4]</group>
+                <group>[Sampler12]</group>
                 <key>stop</key>
-                <description>Sampler 4 stop, Button: SHIFT &amp; PAD4 (in SAMPLER-Mode, Deck 2 active)</description>
+                <description>Sampler 12 stop, Button: SHIFT &amp; PAD4 (in SAMPLER-Mode, Deck 2 active)</description>
                 <status>0x98</status>
                 <midino>0x3B</midino>
                 <options>
@@ -3246,9 +3246,9 @@
                 </options>
             </control>
             <control>
-                <group>[Sampler4]</group>
+                <group>[Sampler12]</group>
                 <key>stop</key>
-                <description>Sampler 4 stop, Button: SHIFT &amp; PAD4 (in SAMPLER-Mode, Deck 4 active)</description>
+                <description>Sampler 12 stop, Button: SHIFT &amp; PAD4 (in SAMPLER-Mode, Deck 4 active)</description>
                 <status>0x9A</status>
                 <midino>0x3B</midino>
                 <options>
@@ -4317,9 +4317,9 @@
                 </options>
             </control>
             <control>
-                <group>[Sampler5]</group>
+                <group>[Sampler13]</group>
                 <key>start_play</key>
-                <description>Sampler 5 play, Button: PAD5 (in SAMPLER-Mode, Deck 2 active)</description>
+                <description>Sampler 13 play, Button: PAD5 (in SAMPLER-Mode, Deck 2 active)</description>
                 <status>0x98</status>
                 <midino>0x34</midino>
                 <options>
@@ -4327,9 +4327,9 @@
                 </options>
             </control>
             <control>
-                <group>[Sampler5]</group>
+                <group>[Sampler13]</group>
                 <key>stop</key>
-                <description>Sampler 5 stop, Button: SHIFT &amp; PAD5 (in SAMPLER-Mode, Deck 2 active)</description>
+                <description>Sampler 13 stop, Button: SHIFT &amp; PAD5 (in SAMPLER-Mode, Deck 2 active)</description>
                 <status>0x98</status>
                 <midino>0x3C</midino>
                 <options>
@@ -4357,9 +4357,9 @@
                 </options>
             </control>
             <control>
-                <group>[Sampler6]</group>
+                <group>[Sampler14]</group>
                 <key>start_play</key>
-                <description>Sampler 6 play, Button: PAD6 (in SAMPLER-Mode, Deck 2 active)</description>
+                <description>Sampler 14 play, Button: PAD6 (in SAMPLER-Mode, Deck 2 active)</description>
                 <status>0x98</status>
                 <midino>0x35</midino>
                 <options>
@@ -4367,9 +4367,9 @@
                 </options>
             </control>
             <control>
-                <group>[Sampler6]</group>
+                <group>[Sampler14]</group>
                 <key>stop</key>
-                <description>Sampler 6 stop, Button: SHIFT &amp; PAD6 (in SAMPLER-Mode, Deck 2 active)</description>
+                <description>Sampler 14 stop, Button: SHIFT &amp; PAD6 (in SAMPLER-Mode, Deck 2 active)</description>
                 <status>0x98</status>
                 <midino>0x3D</midino>
                 <options>
@@ -4397,9 +4397,9 @@
                 </options>
             </control>
             <control>
-                <group>[Sampler7]</group>
+                <group>[Sampler15]</group>
                 <key>start_play</key>
-                <description>Sampler 7 play, Button: PAD7 (in SAMPLER-Mode, Deck 2 active)</description>
+                <description>Sampler 15 play, Button: PAD7 (in SAMPLER-Mode, Deck 2 active)</description>
                 <status>0x98</status>
                 <midino>0x36</midino>
                 <options>
@@ -4407,9 +4407,9 @@
                 </options>
             </control>
             <control>
-                <group>[Sampler7]</group>
+                <group>[Sampler15]</group>
                 <key>stop</key>
-                <description>Sampler 7 stop, Button: SHIFT &amp; PAD7 (in SAMPLER-Mode, Deck 2 active)</description>
+                <description>Sampler 15 stop, Button: SHIFT &amp; PAD7 (in SAMPLER-Mode, Deck 2 active)</description>
                 <status>0x98</status>
                 <midino>0x3E</midino>
                 <options>
@@ -4437,9 +4437,9 @@
                 </options>
             </control>
             <control>
-                <group>[Sampler8]</group>
+                <group>[Sampler16]</group>
                 <key>start_play</key>
-                <description>Sampler 8 play, Button: PAD8 (in SAMPLER-Mode, Deck 2 active)</description>
+                <description>Sampler 16 play, Button: PAD8 (in SAMPLER-Mode, Deck 2 active)</description>
                 <status>0x98</status>
                 <midino>0x37</midino>
                 <options>
@@ -4447,9 +4447,9 @@
                 </options>
             </control>
             <control>
-                <group>[Sampler8]</group>
+                <group>[Sampler16]</group>
                 <key>stop</key>
-                <description>Sampler 8 stop, Button: SHIFT &amp; PAD8 (in SAMPLER-Mode, Deck 2 active)</description>
+                <description>Sampler 16 stop, Button: SHIFT &amp; PAD8 (in SAMPLER-Mode, Deck 2 active)</description>
                 <status>0x98</status>
                 <midino>0x3F</midino>
                 <options>

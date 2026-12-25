@@ -27,15 +27,26 @@ pub struct SamplerSettings {
     pub loop_to_empty: bool,
     /// Load the sequence and automatically play.
     pub sequence_play: bool,
+    /// 16 slots, else 8.
+    pub sixteen: bool,
+    /// Location of a Bank for Slicer Capture, 1–4: for the controller's button.
+    pub slicer_bank: u8,
+    /// Auto Panel Mode: the controller's SAMPLER button shows the panel, its other pad modes
+    /// hide it.
+    pub auto_panel: bool,
 }
 
 impl Default for SamplerSettings {
     fn default() -> Self {
-        SamplerSettings { slot_lock: false, folder: None, loop_to_empty: true, sequence_play: true }
+        SamplerSettings { slot_lock: false, folder: None, loop_to_empty: true, sequence_play: true, sixteen: true, slicer_bank: 4, auto_panel: false }
     }
 }
 
 impl SamplerSettings {
+    pub fn slots(&self) -> usize {
+        if self.sixteen { SLOTS } else { SLOTS / 2 }
+    }
+
     pub fn capture_dir(&self) -> PathBuf {
         self.folder.clone().unwrap_or_else(|| crate::audio::recordings_dir().with_file_name("Capture"))
     }
@@ -60,8 +71,7 @@ impl Cut {
         if self.parts.len() == 1 {
             return vec![k];
         }
-        let left = k % 8 / 4 * 4;
-        (0..self.parts.len()).map(|n| n / 4 * 8 + left + n % 4).collect()
+        (0..self.parts.len()).map(|n| k / 8 * 8 + n).collect()
     }
 
     fn label(&self) -> String {
@@ -214,6 +224,29 @@ impl App {
             let _ = tx.send(write(&dir, &names, &cut));
             ctx.request_repaint();
         });
+    }
+
+    /// The controller's SLICER CAPTURE of deck `n`: its eight slices into the left half of the bank
+    /// set for it (decks 1 and 3) or the right one, which is shown then.
+    pub(crate) fn slicer_capture(&mut self, n: u8) {
+        let i = usize::from(n).wrapping_sub(1);
+        if !self.perf.decks.get(i).is_some_and(|d| d.pad_mode == PadMode::Slicer) {
+            return;
+        }
+        let bank = self.prefs.settings.sampler.slicer_bank.clamp(1, BANKS as u8) - 1;
+        if self.prefs.perf_sampler_bank != bank {
+            self.prefs.perf_sampler_bank = bank;
+            self.save_prefs();
+        }
+        let a = self.perf.decks[i].track.and_then(|id| self.analysis_for(id));
+        let Some(cut) = cut_of(&self.perf.decks[i], a.as_deref()).filter(|c| c.parts.len() == 8) else { return };
+        let slots: Vec<usize> = (0..8).map(|k| Self::scratch_slot(i, k)).collect();
+        // All eight or none.
+        if slots.iter().any(|k| !self.slot_free(*k)) {
+            self.status = "Invalid operation. Empty 8 slots for Slicer Capture.".into();
+            return;
+        }
+        self.capture_to(cut, &slots);
     }
 
     /// Capture the loop in an empty slot: the loop playing on the deck in focus, else on
@@ -376,8 +409,8 @@ mod tests {
     /// The middle of slot `k`, as `sampler_panel` lays them out.
     fn slot(k: usize) -> Pos2 {
         let w = (PANEL.width() - 72.0) / 8.0;
-        let col = (k % 8) as f32;
-        Pos2::new(5.0 + (col + 0.4) * w + if k % 8 < 4 { 0.0 } else { 62.0 }, PANEL.top() + 6.0 + 14.0 + (k / 8) as f32 * 34.0)
+        let (col, row) = (k % 4 + k / 8 * 4, k % 8 / 4);
+        Pos2::new(5.0 + (col as f32 + 0.4) * w + if col < 4 { 0.0 } else { 62.0 }, PANEL.top() + 6.0 + 14.0 + row as f32 * 34.0)
     }
 
     /// An 8 s track at 120 BPM on deck 1, its samples counting up, stopped at its start; the
@@ -515,13 +548,13 @@ mod tests {
         app.perf.decks[0].pad_mode = PadMode::Slicer;
         app.perf.decks[0].slicer.start = Some(0);
         app.prefs.settings.sampler.slot_lock = true;
-        app.set_slot_track(5, Some(source));
+        app.set_slot_track(9, Some(source));
         drag(&mut app, &ctx, Pos2::new(691.5 + 250.0, 40.0), slot(14));
         until(&mut app, &ctx, "captured", |a| a.slot_track(15).is_some());
-        assert_eq!(app.slot_track(5), Some(source), "a loaded slot is kept");
-        let names: Vec<_> = [4, 6, 7, 12, 13, 14, 15].map(|k| app.lib.track(app.slot_track(k).unwrap()).unwrap().title.clone()).into();
+        assert_eq!(app.slot_track(9), Some(source), "a loaded slot is kept");
+        let names: Vec<_> = [8, 10, 11, 12, 13, 14, 15].map(|k| app.lib.track(app.slot_track(k).unwrap()).unwrap().title.clone()).into();
         assert_eq!(names, [1, 3, 4, 5, 6, 7, 8].map(|n| format!("Some_Song Slice {n}")));
-        assert!((0..4).chain(8..12).all(|k| app.slot_track(k).is_none()));
+        assert!((0..8).all(|k| app.slot_track(k).is_none()));
         let (frames, first) = sound(&app, app.slot_track(15).unwrap());
         assert_eq!(frames, RATE as usize / 2);
         assert!((first - 3.5 / 8.0).abs() < 1e-4, "{first}");
@@ -536,6 +569,76 @@ mod tests {
         let t = app.lib.track(app.slot_track(0).unwrap()).unwrap();
         assert_eq!((t.title.as_str(), t.track_type), ("Some_Song Slice 2", TrackType::OneShot));
         done(app);
+    }
+
+    #[test]
+    fn a_controller_captures_the_slices_into_its_bank() {
+        let _guard = crate::audio::ENGINE_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, ctx, source) = app(dir.path());
+        app.perf.capture.on = false;
+        app.slicer_capture(1);
+        assert!(app.perf.capture.pending.is_empty() && app.prefs.perf_sampler_bank == 0, "the pads are not SLICER's");
+        app.perf.decks[0].pad_mode = PadMode::Slicer;
+        app.perf.decks[0].slicer.start = Some(0);
+        // One loaded slot is enough to keep all eight when they are not to be overwritten.
+        app.prefs.settings.sampler.slot_lock = true;
+        app.prefs.perf_sampler_bank = 3;
+        app.set_slot_track(7, Some(source));
+        app.prefs.perf_sampler_bank = 0;
+        app.slicer_capture(1);
+        assert!(app.perf.capture.pending.is_empty() && app.status.contains("Empty 8 slots"), "{}", app.status);
+        assert_eq!(app.prefs.perf_sampler_bank, 3, "the fourth bank at first");
+        app.prefs.settings.sampler.slicer_bank = 2;
+        app.slicer_capture(1);
+        assert_eq!(app.prefs.perf_sampler_bank, 1);
+        until(&mut app, &ctx, "captured", |a| a.slot_track(7).is_some());
+        let names: Vec<_> = (0..8).map(|k| app.lib.track(app.slot_track(k).unwrap()).unwrap().title.clone()).collect();
+        assert_eq!(names, [1, 2, 3, 4, 5, 6, 7, 8].map(|n| format!("Some_Song Slice {n}")));
+        assert!((8..16).all(|k| app.slot_track(k).is_none()));
+        done(app);
+    }
+
+    #[test]
+    fn eight_slots_are_one_row_and_every_decks() {
+        let _guard = crate::audio::ENGINE_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, ctx, _) = app(dir.path());
+        app.set_mode(crate::perform::Mode::Performance);
+        assert_eq!([App::scratch_slot(0, 3), App::scratch_slot(1, 3)], [3, 11]);
+        app.prefs.settings.sampler.sixteen = false;
+        app.sync_controller_prefs();
+        assert_eq!([App::scratch_slot(0, 3), App::scratch_slot(1, 3)], [3, 3]);
+        app.perf.decks[0].pad_mode = PadMode::Slicer;
+        app.perf.decks[0].slicer.start = Some(0);
+        // The fifth slot is the first right of the middle; both rows' halves are below each other.
+        let at = Pos2::new(slot(12).x, (slot(8).y + slot(12).y) / 2.0);
+        drag(&mut app, &ctx, Pos2::new(691.5 + 130.0, 95.0), at);
+        until(&mut app, &ctx, "one slice", |a| a.slot_track(4).is_some());
+        app.prefs.settings.sampler.sixteen = true;
+        app.sync_controller_prefs();
+        done(app);
+    }
+
+    #[test]
+    fn the_controllers_sampler_button_shows_the_panel() {
+        let mut app = App::test_app();
+        app.set_mode(crate::perform::Mode::Performance);
+        app.prefs.perf_show_sampler = false;
+        app.controller_sampler_mode(1, true);
+        assert!(!app.prefs.perf_show_sampler, "off at first");
+        app.controller_sampler_mode(1, false);
+        app.prefs.settings.sampler.auto_panel = true;
+        app.controller_sampler_mode(1, true);
+        app.controller_sampler_mode(2, true);
+        app.controller_sampler_mode(1, false);
+        assert!(app.prefs.perf_show_sampler, "deck 2 is still at SAMPLER");
+        app.controller_sampler_mode(2, false);
+        assert!(!app.prefs.perf_show_sampler);
+        // The pads on screen stay as they are.
+        app.perf.decks[0].pad_mode = PadMode::BeatJump;
+        app.controller_pad_mode(1, crate::perform::SAMPLER_MODE);
+        assert!(app.perf.decks[0].pad_mode == PadMode::BeatJump);
     }
 
     #[test]

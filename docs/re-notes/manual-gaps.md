@@ -391,12 +391,12 @@ Controller (MIDI/HID), Keyboard, Advanced.
   - RELEASE FX Unit Number;
   - Apply RELEASE FX on CFX;
   - Enable MERGE FX и остановка деки после него — **[есть]**.
-- **Controller > Sampler:**
-  - число сэмплеров;
-  - «Do not overwrite the loaded Slot» — **[есть]**;
-  - Capture: папка и «Capture the loop in an empty slot» — **[есть]**; банк для слайсера — нет;
-  - Auto Panel Mode;
-  - Sequence Load.
+- **[есть] Controller > Sampler** (стр. 236, доделано 2026-12-25): число слотов (8 / 16), «Do not
+  overwrite the loaded Slot», Capture (папка, банк для слайсера, луп в пустой слот), Auto Panel Mode,
+  Sequence Load. Как в rekordbox: слоты 1–8 — левая половина панели и пэды дек 1 и 3, 9–16 — правая и
+  пэды дек 2 и 4 (в режиме 8 слотов у всех 1–8, один ряд); банк для SlicerCapture по умолчанию 4;
+  Auto Panel Mode по умолчанию выключен. Число слотов и половины — только у DDJ-RB: в маппингах
+  других контроллеров номера слотов свои.
 - **[есть] Controller > Recordings:** папка, порог тишины, старт и стоп записи, автоделение,
   нормализация, автоимпорт, окно тегов (у нас Advanced › Recordings в обоих режимах).
 - **Controller > MIX POINT LINK:** весь блок (см. п. 6).

@@ -108,6 +108,8 @@ pub struct MasterControls {
     pub bpm_sync: Arc<Control>,
     /// Synced decks may play at half or double the leader's tempo when that is closer to theirs.
     pub sync_multiples: Arc<Control>,
+    /// How many slots the sampler has, 16 or 8: with 8, a controller's slots 9–16 are 1–8.
+    pub sampler_slots: Arc<Control>,
     pub quantize: quantize::QuantizeControls,
 }
 
@@ -140,6 +142,7 @@ impl MasterControls {
             deck_level: r.add(m, "rekordcraft_deck_level", Behavior::Plain, 1.0, false),
             bpm_sync: r.add(m, "rekordcraft_bpm_sync", Behavior::Plain, 0.0, false),
             sync_multiples: r.add(m, "rekordcraft_sync_multiples", Behavior::Plain, 1.0, false),
+            sampler_slots: r.add(m, "rekordcraft_sampler_slots", Behavior::Plain, 16.0, false),
             quantize: quantize::QuantizeControls::new(r),
             limiter_active: out(m, "limiter_active"),
             latency_usage: out("[App]", "audio_latency_usage"),

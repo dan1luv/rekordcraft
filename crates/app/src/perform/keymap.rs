@@ -472,6 +472,7 @@ fn deck_functions(n: u8) -> Vec<Function> {
         ("Shift Beatgrid to the center", "rekordcraft_grid_center"), ("Fine Shift Beatgrid right", "rekordcraft_grid_right"), ("Fine Shift Beatgrid left", "rekordcraft_grid_left"),
         ("Expand beat intervals", "rekordcraft_grid_widen"), ("Shrink beat intervals", "rekordcraft_grid_narrow"),
         ("Show GRID Panel", "rekordcraft_grid_panel"), ("Show PAD Panel", "rekordcraft_pad_panel"),
+        ("Slicer Capture", "rekordcraft_slicer_capture"),
     ]);
     for (name, mode) in PAD_MODES {
         add(format!("Pad mode - {name}"), format!("rekordcraft_pad_mode_{mode}"));
@@ -664,6 +665,7 @@ impl App {
         let c = self.perf.decks[i].c();
         match item {
             "rekordcraft_sequence_load" => self.sequence_load(n),
+            "rekordcraft_slicer_capture" => self.slicer_capture(n),
             "rekordcraft_next_track" | "rekordcraft_prev_track" => {
                 let rows = self.visible_tracks();
                 let to = match self.perf.decks[i].track.and_then(|id| rows.iter().position(|r| *r == id)) {

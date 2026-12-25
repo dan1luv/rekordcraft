@@ -16,9 +16,23 @@ pub mod surface;
 use rekordcraft_engine::control::{Control, Registry};
 use std::sync::Arc;
 
+/// The control a controller works in place of `c`, if any: STEM ISO's knobs, and with 8 sampler
+/// slots the first eight.
+pub(crate) fn instead(reg: &Registry, c: &Control) -> Option<Arc<Control>> {
+    stem_iso(reg, c).or_else(|| sampler_slot(reg, c))
+}
+
+fn sampler_slot(reg: &Registry, c: &Control) -> Option<Arc<Control>> {
+    let n: u8 = c.key.group.strip_prefix("[Sampler")?.strip_suffix(']')?.parse().ok()?;
+    if !(9..=16).contains(&n) || reg.value("[Master]", "rekordcraft_sampler_slots") != Some(8.0) {
+        return None;
+    }
+    reg.find(&format!("[Sampler{}]", n - 8), &c.key.item)
+}
+
 /// With STEM ISO on, a controller's HIGH, MID and LOW knobs are the volumes of the vocal, the
 /// instruments and the drums, as in rekordbox: the control to use in place of `c`, if any.
-pub(crate) fn stem_iso(reg: &Registry, c: &Control) -> Option<Arc<Control>> {
+fn stem_iso(reg: &Registry, c: &Control) -> Option<Arc<Control>> {
     let part = match c.key.item.as_str() {
         "parameter3" => "stem_iso_vocal",
         "parameter2" => "stem_iso_inst",
@@ -272,6 +286,46 @@ mod tests {
         assert!((len - 1.0).abs() < 0.01, "{len}");
     }
 
+    /// The DDJ-RB's sampler pads: slots 1–8 on deck 1, 9–16 on deck 2, and 1–8 on both when the
+    /// sampler has eight; its SAMPLER button says so.
+    #[test]
+    fn ddj_rb_sampler_pads_have_their_half() {
+        let dir = bundled();
+        let (maps, _) = crate::mapping::scan(&dir, &dir);
+        let m = maps.into_iter().find(|m| m.name == "Pioneer DDJ-RB").expect("DDJ-RB mapping");
+        let (engine, _core) = rekordcraft_engine::Engine::offline();
+        let reg = engine.controls.clone();
+        let surface = crate::surface::Surface::register(&reg);
+        let mut s = crate::session::Session::new(m, reg.clone(), Some(surface.clone()), Default::default(), "DDJ-RB", None);
+        assert!(s.scripts_running());
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        s.tick();
+        let count = |n: u8| reg.find(&format!("[Sampler{n}]"), "start_play").unwrap().seq();
+        let hit = |s: &mut crate::session::Session, status: u8, pad: u8| {
+            let was: Vec<_> = (1..=16).map(count).collect();
+            s.receive(&[status, 0x30 + pad, 127]);
+            s.receive(&[status, 0x30 + pad, 0]);
+            (1..=16u8).filter(|n| count(*n) != was[usize::from(*n) - 1]).collect::<Vec<_>>()
+        };
+        assert_eq!([hit(&mut s, 0x97, 0), hit(&mut s, 0x97, 7), hit(&mut s, 0x98, 0), hit(&mut s, 0x98, 7)], [[1], [8], [9], [16]]);
+        s.take_sent();
+        // A sample in slot 10 lights deck 2's second pad, with eight slots slot 2 both decks'.
+        let lit = |sent: Vec<Vec<u8>>| sent.into_iter().filter(|m| m[1] & 0xF7 == 0x31 && m[2] > 0 && m[0] < 0x99).map(|m| m[0]).collect::<std::collections::BTreeSet<_>>();
+        reg.set(&reg.find("[Sampler10]", "duration").unwrap(), 1.0);
+        s.tick();
+        assert_eq!(lit(s.take_sent()), [0x98].into());
+        reg.set(&reg.find("[Sampler2]", "duration").unwrap(), 1.0);
+        s.tick();
+        assert_eq!(lit(s.take_sent()), [0x97].into());
+        reg.set(&engine.master.sampler_slots, 8.0);
+        s.tick();
+        assert_eq!(lit(s.take_sent()), [0x97, 0x98].into());
+        assert_eq!([hit(&mut s, 0x97, 0), hit(&mut s, 0x98, 0)], [[1], [1]]);
+        surface.take_app_actions();
+        s.receive(&[0x91, 0x22, 127]);
+        assert_eq!(surface.take_app_actions(), [crate::surface::AppAction::PadMode { group: "[Channel2]".into(), mode: 15 }]);
+    }
+
     /// STEM ISO: the EQ knobs become the parts' volumes, for the mapping and for scripts, and
     /// the EQ stays where it was.
     #[test]
@@ -307,8 +361,8 @@ mod tests {
     }
 
     /// The DDJ-RB has eight pads a deck (rekordbox's table: HOT CUE 0x00–07, SHIFT +8 deletes;
-    /// SAMPLER 0x30–37 plays slot 1–8, SHIFT +8 stops), not the DDJ-SB2's four: pads 5–8 call
-    /// and light hot cues E–H and play sampler slots 5–8.
+    /// SAMPLER 0x30–37 plays slots 1–8, on deck 2 slots 9–16, SHIFT +8 stops), not the DDJ-SB2's four: pads 5–8 call
+    /// and light hot cues E–H and play sampler slots 5–8 (13–16).
     #[test]
     fn ddj_rb_has_eight_hot_cue_and_sampler_pads() {
         let dir = bundled();
@@ -326,7 +380,7 @@ mod tests {
             s.tick();
         };
         let seq = |g: &str, k: &str| reg.find(g, k).map(|c| c.seq()).expect(k);
-        for (st, deck) in [(0x97u8, "[Channel1]"), (0x98, "[Channel2]")] {
+        for (st, deck, first) in [(0x97u8, "[Channel1]", 0), (0x98, "[Channel2]", 8)] {
             for n in 5..=8u8 {
                 let before = seq(deck, &format!("hotcue_{n}_activate"));
                 press(&mut s, st, n - 1);
@@ -334,13 +388,13 @@ mod tests {
                 let before = seq(deck, &format!("hotcue_{n}_clear"));
                 press(&mut s, st, n - 1 + 8);
                 assert_ne!(seq(deck, &format!("hotcue_{n}_clear")), before, "{deck} SHIFT + pad {n} did not delete hot cue {n}");
-                let g = format!("[Sampler{n}]");
+                let g = format!("[Sampler{}]", first + n);
                 let before = seq(&g, "start_play");
                 press(&mut s, st, 0x30 + n - 1);
-                assert_ne!(seq(&g, "start_play"), before, "{deck} SAMPLER pad {n} did not play slot {n}");
+                assert_ne!(seq(&g, "start_play"), before, "{deck} SAMPLER pad {n} did not play {g}");
                 let before = seq(&g, "stop");
                 press(&mut s, st, 0x38 + n - 1);
-                assert_ne!(seq(&g, "stop"), before, "{deck} SHIFT + SAMPLER pad {n} did not stop slot {n}");
+                assert_ne!(seq(&g, "stop"), before, "{deck} SHIFT + SAMPLER pad {n} did not stop {g}");
             }
         }
         // A set hot cue H lights pad 8 of the deck (and its SHIFT note), as pads 1–4 do.
@@ -371,7 +425,8 @@ mod tests {
             s.tick();
             surface.process(&reg);
         };
-        // The pad mode buttons take the pads on screen along (deck 2: 0x91); SAMPLER does not.
+        // The pad mode buttons take the pads on screen along (deck 2: 0x91); SAMPLER (15) is
+        // not one of theirs.
         // The controller lights the button and switches its pads only when the press comes back.
         // In the first second it reports its state, which is no press.
         s.take_sent();
@@ -387,7 +442,7 @@ mod tests {
         }
         press(&mut s, 0x91, 0x22);
         assert_eq!(s.take_sent(), [vec![0x91, 0x22, 0x7F]]);
-        assert!(surface.take_app_actions().is_empty());
+        assert_eq!(surface.take_app_actions(), [AppAction::PadMode { group: "[Channel2]".into(), mode: 15 }]);
         // The pads in the modes that are the app's.
         use crate::surface::PadKind;
         for (no, kind) in [(0x12, PadKind::Fx(1)), (0x5A, PadKind::Fx(2)), (0x22, PadKind::Slicer), (0x62, PadKind::Slicer), (0x72, PadKind::SeqCall), (0x7A, PadKind::SeqStop)] {

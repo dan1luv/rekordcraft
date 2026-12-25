@@ -456,6 +456,7 @@ fn pad_functions(l: &mut List) {
     for k in 1..=8 {
         l.pad(format!("PAD{k}_Slicer"), format!("Slicer Pad{k}"), format!("rekordcraft_slicer_pad_{k}"), None, "SLICER, while the deck shows SLICER".into());
     }
+    l.button("SlicerCapture", "SlicerCapture", "rekordcraft_slicer_capture", "", "SLICER's eight slices to the sampler");
     l.at(Tab::Pad, "BeatJump");
     l.mode("BeatJump", 4.0, "BEAT JUMP");
     for k in 1..=16 {
@@ -567,6 +568,7 @@ fn fx_functions(l: &mut List) {
 
 fn sampler_functions(l: &mut List) {
     l.at(Tab::Sampler, "Sampler");
+    l.mode("Sampler", 15.0, "SAMPLER");
     for (suffix, name, item) in [("", "Play", "start_play"), ("+Shift", "Stop", "stop")] {
         for k in 1..=16 {
             let g = &format!("[Sampler{k}]");
