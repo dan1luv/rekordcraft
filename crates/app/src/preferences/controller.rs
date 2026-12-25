@@ -103,6 +103,10 @@ pub struct ControllerSettings {
     pub crossfader_curve: u8,
     /// Output Level of the decks in dB.
     pub output_level: i8,
+    /// RELEASE FX, Unit Number: one, for the master, instead of two.
+    pub release_one: bool,
+    /// Apply RELEASE FX on CFX.
+    pub release_cfx: bool,
     /// Enable MERGE FX.
     pub merge_fx: bool,
     /// Stop playing the operating deck after MERGE FX finishes.
@@ -129,6 +133,8 @@ impl Default for ControllerSettings {
             fader_curve: 1,
             crossfader_curve: 0,
             output_level: 0,
+            release_one: false,
+            release_cfx: false,
             merge_fx: false,
             merge_stop: false,
             quantize: Default::default(),
@@ -139,12 +145,17 @@ impl Default for ControllerSettings {
 impl ControllerSettings {
     pub(super) fn reset_deck(&mut self) {
         let d = Self::default();
-        *self = ControllerSettings { auto_gain: self.auto_gain, fader_curve: self.fader_curve, crossfader_curve: self.crossfader_curve, output_level: self.output_level, merge_fx: self.merge_fx, merge_stop: self.merge_stop, quantize: self.quantize.clone(), ..d };
+        *self = ControllerSettings { auto_gain: self.auto_gain, fader_curve: self.fader_curve, crossfader_curve: self.crossfader_curve, output_level: self.output_level, release_one: self.release_one, release_cfx: self.release_cfx, merge_fx: self.merge_fx, merge_stop: self.merge_stop, quantize: self.quantize.clone(), ..d };
     }
 
     pub(super) fn reset_mixer(&mut self) {
         let d = Self::default();
         (self.auto_gain, self.fader_curve, self.crossfader_curve, self.output_level) = (d.auto_gain, d.fader_curve, d.crossfader_curve, d.output_level);
+    }
+
+    pub(super) fn reset_effect(&mut self) {
+        let d = Self::default();
+        (self.release_one, self.release_cfx, self.merge_fx, self.merge_stop) = (d.release_one, d.release_cfx, d.merge_fx, d.merge_stop);
     }
 }
 
@@ -344,6 +355,14 @@ impl App {
 
     pub(super) fn page_controller_effect(&mut self, ui: &mut egui::Ui) {
         let c = &mut self.prefs.settings.controller;
+        card(ui, "RELEASE FX", |ui| {
+            sub(ui, "Unit Number");
+            radio(ui, &mut c.release_one, true, "1");
+            radio(ui, &mut c.release_one, false, "2");
+            note(ui, "1: one RELEASE FX for the whole mix, right of FX2. 2: one each in FX1 and FX2, for their decks.");
+            check(ui, &mut c.release_cfx, "Apply RELEASE FX on CFX");
+            note(ui, "RELEASE FX then turns SOUND COLOR FX off too.");
+        });
         card(ui, "MERGE FX", |ui| {
             check(ui, &mut c.merge_fx, "Enable MERGE FX");
             note(ui, "Shows the MFX panel under the effects of PERFORMANCE mode.");
@@ -818,6 +837,15 @@ mod tests {
         app.prefs_tab = 1;
         app.reset_page();
         assert!(app.prefs.settings.controller == ControllerSettings { auto_gain: false, output_level: 0, ..all });
+        let effect = ControllerSettings { release_one: true, release_cfx: true, merge_fx: true, load_lock: true, ..Default::default() };
+        app.prefs.settings.controller = effect.clone();
+        app.prefs_tab = 0;
+        app.reset_page();
+        assert!(app.prefs.settings.controller == ControllerSettings { load_lock: false, ..effect.clone() });
+        app.prefs_tab = 3;
+        app.prefs.settings.controller = effect;
+        app.reset_page();
+        assert!(app.prefs.settings.controller == ControllerSettings { load_lock: true, ..Default::default() });
         // Settings saved before these were there.
         assert!(serde_json::from_str::<crate::Settings>("{}").unwrap().controller == Default::default());
     }

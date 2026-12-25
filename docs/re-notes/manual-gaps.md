@@ -381,10 +381,11 @@ Controller (MIDI/HID), Keyboard, Advanced.
   CROSSFADER Curve, Output Level (−21 дБ…NONE). Форма кривых своя, с rekordbox не сверена. Нет:
   - EQ / ISOLATOR и EQ Type (DJM-900NXS / NXS2);
   - Output Level до +9 дБ (режим микшера External, которого у нас нет).
-- **Controller > Effect:**
-  - RELEASE FX Unit Number;
-  - Apply RELEASE FX on CFX;
-  - Enable MERGE FX и остановка деки после него — **[есть]**.
+- **[есть] Controller > Effect** (стр. 235, доделано 2026-12-25): RELEASE FX Unit Number (по умолчанию
+  2) и Apply RELEASE FX on CFX (по умолчанию выключено: CFX гаснут, когда RELEASE FX включается),
+  Enable MERGE FX и остановка деки после него. При одном блоке FX1 и FX2 уже на 98 единиц, RELEASE FX
+  и свои AUTO / TAP стоят справа от FX2. У нас он действует на каждую играющую деку и потом
+  останавливает сэмплер, а не идёт одним эффектом по мастеру.
 - **[есть] Controller > Sampler** (стр. 236, доделано 2026-12-25): число слотов (8 / 16), «Do not
   overwrite the loaded Slot», Capture (папка, банк для слайсера, луп в пустой слот), Auto Panel Mode,
   Sequence Load. Как в rekordbox: слоты 1–8 — левая половина панели и пэды дек 1 и 3, 9–16 — правая и

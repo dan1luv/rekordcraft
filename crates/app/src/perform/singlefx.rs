@@ -191,7 +191,7 @@ mod tests {
         let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1383.0, 800.0))), events, ..Default::default() };
         let mut out = ctx.run_ui(input, |ui| {
             app.single_tick(ui.ctx());
-            super::super::fx_rows(ui, ROW, 1.0, false);
+            super::super::fx_rows(ui, ROW, 1.0, false, Default::default());
         });
         out.textures_delta.clear();
     }
