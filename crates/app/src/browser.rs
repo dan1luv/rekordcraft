@@ -1487,7 +1487,8 @@ impl App {
                                 actions.push(RowAction::Reorder { before: Some(id), ids: p.0.clone() });
                             }
                         }
-                        if resp.drag_started() {
+                        let held = crate::hold_menu::held(&resp);
+                        if resp.drag_started() && !held {
                             let ids: Vec<u32> = if this.selection.contains(&id) {
                                 rows.iter().filter(|r| this.selection.contains(r)).copied().collect()
                             } else {
@@ -1498,7 +1499,7 @@ impl App {
                             }
                             resp.dnd_set_drag_payload(DragTracks(ids));
                         }
-                        if resp.dragged() {
+                        if resp.dragged() && !held {
                             let n = egui::DragAndDrop::payload::<DragTracks>(&resp.ctx).map(|p| p.0.len()).unwrap_or(1);
                             let label = if n == 1 { t.display_title() } else { format!("{n} tracks") };
                             egui::Tooltip::always_open(resp.ctx.clone(), resp.layer_id, resp.id.with("drag"), egui::PopupAnchor::Pointer)
@@ -1525,10 +1526,10 @@ impl App {
                                 pending.set(Some((id, c, now, r)));
                             }
                             actions.push(RowAction::Click { id, cmd: m.command, shift: m.shift });
-                        } else if resp.secondary_clicked() && !this.selection.contains(&id) {
+                        } else if (resp.secondary_clicked() || held) && !this.selection.contains(&id) {
                             actions.push(RowAction::Click { id, cmd: false, shift: false });
                         }
-                        resp.context_menu(|ui| this.row_menu(ui, id, playlist, &mut actions));
+                        crate::hold_menu::track_menu(&resp, held, |ui| this.row_menu(ui, id, playlist, &mut actions));
                     });
                 });
         });
@@ -3148,4 +3149,41 @@ fn edit_library_chooses_the_click_that_edits_a_cell() {
         assert!(!edits && !loads && status.contains("Library Protection"), "protected: {status}");
     }
     assert_eq!(seen(clicks(false, true, 2, false)), (false, true), "protected tracks still load");
+}
+
+#[test]
+fn a_track_held_in_the_list_is_selected_and_shows_its_menu() {
+    let mut app = App::test_app();
+    app.prefs.mode = crate::perform::Mode::Export;
+    app.prefs.columns = vec![Col::Title];
+    for (id, title) in [(1, "one"), (2, "two")] {
+        app.lib.tracks.push(Track { id, title: title.into(), analyzed: true, ..Default::default() });
+    }
+    app.selection.insert(1);
+    let ctx = egui::Context::default();
+    theme::apply(&ctx);
+    app.sync_hold_menu(&ctx);
+    // The frame's texts and where they are.
+    let frame = |app: &mut App, time: f64, events| {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1500.0, 900.0));
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), time: Some(time), events, ..Default::default() }, |ui| app.browser(ui));
+        out.textures_delta.clear();
+        out.shapes.iter().filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) => Some((t.galley.text().to_string(), t.pos + egui::vec2(8.0, 6.0))),
+            _ => None,
+        }).collect::<Vec<_>>()
+    };
+    frame(&mut app, 0.5, vec![]);
+    let pos = frame(&mut app, 0.6, vec![]).iter().find(|t| t.0 == "two").expect("the row").1;
+    let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    frame(&mut app, 0.8, vec![egui::Event::PointerMoved(pos)]);
+    frame(&mut app, 1.0, vec![button(true)]);
+    for k in 1..=60 {
+        frame(&mut app, 1.0 + f64::from(k) * 0.02, vec![]);
+    }
+    frame(&mut app, 2.3, vec![button(false)]);
+    let texts = frame(&mut app, 2.4, vec![]);
+    assert!(texts.iter().any(|t| t.0.contains("Show Information")), "{texts:?}");
+    assert_eq!(app.selection.iter().copied().collect::<Vec<_>>(), [2]);
+    assert!(!egui::DragAndDrop::has_any_payload(&ctx) && app.inline_edit.is_none());
 }

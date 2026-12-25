@@ -281,7 +281,10 @@ impl App {
                                 actions.push(lib_id.map_or(DevAction::LoadDrive(rows[k]), DevAction::Load));
                             }
                             // Drag device tracks into collection playlists (or onto the deck).
-                            if r.drag_started() && lib_id.is_none() {
+                            let held = crate::hold_menu::held(&r);
+                            if held {
+                                // The menu opens instead of a drag.
+                            } else if r.drag_started() && lib_id.is_none() {
                                 // Not in the collection: it can only go onto a deck.
                                 r.dnd_set_drag_payload(DragDriveTrack { root: root.clone(), index: rows[k] });
                             } else if r.drag_started() {
@@ -298,7 +301,7 @@ impl App {
                                     r.dnd_set_drag_payload(DragTracks(ids));
                                 }
                             }
-                            r.context_menu(|ui| {
+                            crate::hold_menu::track_menu(&r, held, |ui| {
                                 if ui.button("Load to Deck").clicked() {
                                     actions.push(lib_id.map_or(DevAction::LoadDrive(rows[k]), DevAction::Load));
                                     ui.close();

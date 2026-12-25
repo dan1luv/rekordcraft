@@ -16,6 +16,7 @@ mod device_update;
 mod diag;
 mod drives;
 mod filters;
+mod hold_menu;
 mod playlist_files;
 mod preferences;
 mod recordings;
@@ -548,6 +549,8 @@ pub struct Settings {
     /// Where Import Playlist copies a drive's tracks; `None` is Music/rekordcraft/Imported from Device.
     pub device_import_folder: Option<PathBuf>,
     pub color_names: Vec<String>,
+    /// Advanced › Browse › Drop-down menu: a track held for a second opens its menu.
+    pub hold_menu: bool,
     pub tag_list_remove_on_load: bool,
     pub tag_list_clear_on_exit: bool,
     /// Track Information edits also go into the audio files' tags.
@@ -641,6 +644,7 @@ impl Default for Settings {
             recording: Default::default(),
             device_import_folder: None,
             color_names: ["Pink", "Red", "Orange", "Yellow", "Green", "Aqua", "Blue", "Purple"].iter().map(|s| s.to_string()).collect(),
+            hold_menu: true,
             tag_list_remove_on_load: false,
             tag_list_clear_on_exit: false,
             write_tags: true,
@@ -2598,6 +2602,7 @@ impl eframe::App for App {
         self.sync_hot_cue_prefs();
         self.sync_controller_prefs();
         self.sync_look();
+        self.sync_hold_menu(&ctx);
         self.controllers_tick(now);
         if now - self.missing_checked > 30.0 {
             self.missing_checked = now;
