@@ -164,11 +164,15 @@ ACTIVE CENSOR: левый столбец REV ROLL, TRANS 1/4, ECHO, V.BRAKE 3/4 
   position sits at the lane's left edge.
 - rekordcraft (`crates/app/src/perform/mpl.rs`): points come from the deck's hot and memory
   cues (< > or a click near a cue marker), with rekordbox's error messages. MIX POINT LINK
-  turns BEAT SYNC on for both decks and starts the paused MIX IN deck when its point is due
+  starts the paused MIX IN deck when its point is due
   (at the MIX OUT deck's speed), so both points arrive together; SILENT mutes it until its
-  point; the link ends there. The MIX IN lane shows where that deck will be. Not done: the
-  time ruler and scroll bar, SILENT EDIT, the Preferences > Controller > MIX POINT LINK
-  settings and controller mapping.
+  Silent end point; the link ends at the MIX IN point. BEAT SYNC is left as it is (the manual: "set
+  [BEAT SYNC] to on in advance"). The MIX IN lane shows where that deck will be. Not done: several
+  links at once and controller mapping.
+- Settings and defaults: enable on, default point MIX OUT, automatic switch on (only a click on a
+  waveform or a marker switches, not < >), time and grid on, grid only when enlarged on (up to the
+  fifth zoom step), BEAT→BPM SYNC off, zoom limit on. Zoom steps, seconds across: 8, 16, 48, 84 (at
+  first), 120, 240, 480, 720, 1260, 1800. A click off the cues is quantized if the deck's Q is on.
 
 ## Руководство rekordbox 7.2.14 (PDF, глава PERFORMANCE, стр. 121–221; настройки 223–244)
 
@@ -206,10 +210,7 @@ ACTIVE CENSOR: левый столбец REV ROLL, TRANS 1/4, ECHO, V.BRAKE 3/4 
 - Конвертация Memory Cue в Hot Cue: правый клик по треку.
 - Analysis Lock: замок в панели GRID EDIT.
 
-**MIX POINT LINK (стр. 217–221, 237).** Подтверждено руководством то, что уже сделано. Ещё нет:
-- шкалы с рамкой обзора (её двигают мышью, колесо меняет масштаб);
-- настроек: авто-переключение MIX IN/OUT, точка по умолчанию, время, сетка, авто BEAT→BPM SYNC, ограничение масштаба;
-- рамки и метки на большом волновом виде.
+**MIX POINT LINK (стр. 217–221, 237).** Подтверждено руководством то, что уже сделано. Остальное сделано 2026-12-25, кроме нескольких связок сразу.
 
 **STEMS (rekordbox 7).** Найдено по именам классов в программе, сверено с окном на экране:
 - STEM ISO: ручка 0…1, середина 0,5. Громкость берётся из таблицы на 256 значений: слева тишина, около середины «полка» ровно 1, справа +6 дБ. Наша формула (`iso_gain`) отличается от таблицы не больше чем на 0,01.

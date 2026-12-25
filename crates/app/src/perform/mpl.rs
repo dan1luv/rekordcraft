@@ -2,22 +2,51 @@
 //! point on the playing deck and a MIX IN point on a paused one, both taken from their hot or
 //! memory cues; MIX POINT LINK then starts the MIX IN deck by itself, beat-synced, so that its
 //! point arrives together with the MIX OUT point. With SILENT on, the MIX IN deck is muted
-//! until its point.
+//! up to its Silent end point, which SILENT EDIT moves (at first it is the MIX IN point).
 //!
 //! The panel takes the enlarged waveforms' place: the toolbar (MIX IN / MIX OUT, MIX POINT
-//! SELECT < >, SILENT, ↔ and MIX POINT LINK), a lane per deck with its [ ] marks and its
-//! waveform lined up on the mix point, and the points and the time left under them.
+//! SELECT < >, SILENT and its EDIT, ↔ and MIX POINT LINK), the tracks as lines with a frame
+//! round the part shown, a lane per deck with its [ ] marks and its waveform lined up on the mix
+//! point, and the points and the time left under them. Its settings are Preferences ›
+//! Controller › MIX POINT LINK (rekordbox's manual, p. 237).
 
 use super::{e, flat, Look, BTN, DIM_TEXT};
 use crate::{theme, waveform, App};
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
 
-/// Seconds shown across a lane: rekordbox's panel shows about 84 s (a mark every 14 s).
-const VISIBLE_S: f32 = 84.0;
-/// Seconds between the time ruler's labels.
-const RULER_S: f64 = 14.0;
-/// The play position's place across a lane: near the left, the track ahead of it, as rekordbox's.
+/// The zoom steps: seconds shown across a lane, as rekordbox's, and between the ruler's labels.
+const ZOOMS: [(f32, f64); 10] = [(8.0, 2.0), (16.0, 4.0), (48.0, 8.0), (84.0, 14.0), (120.0, 20.0), (240.0, 40.0), (480.0, 80.0), (720.0, 120.0), (1260.0, 210.0), (1800.0, 300.0)];
+/// "Display only when waveform is enlarged": the grid shows up to this step.
+const GRID_ZOOMS: usize = 5;
 const POINT: Color32 = Color32::from_rgb(0x3d, 0x8b, 0xff);
+/// A point without a link.
+const SET: Color32 = Color32::from_gray(0x9a);
+
+/// Preferences › Controller › MIX POINT LINK.
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct MplSettings {
+    /// Enable MIX POINT LINK Function.
+    pub enable: bool,
+    /// Default MIX POINT Setting: MIX IN, else MIX OUT.
+    pub default_in: bool,
+    /// Automatically switches between MIX IN/MIX OUT.
+    pub auto_switch: bool,
+    pub time: bool,
+    pub grid: bool,
+    /// Display only when waveform is enlarged.
+    pub grid_near: bool,
+    /// Automatically changes the BEAT/BPM SYNC setting.
+    pub bpm_sync: bool,
+    /// Automatically limits the zoom out range.
+    pub zoom_limit: bool,
+}
+
+impl Default for MplSettings {
+    fn default() -> Self {
+        MplSettings { enable: true, default_in: false, auto_switch: true, time: true, grid: true, grid_near: true, bpm_sync: false, zoom_limit: true }
+    }
+}
 
 #[derive(Default)]
 pub struct Mpl {
@@ -28,6 +57,12 @@ pub struct Mpl {
     pub out: Option<(usize, f64)>,
     pub inn: Option<(usize, f64)>,
     pub silent: bool,
+    /// SILENT EDIT: a click on the MIX IN deck's lane moves the Silent end point.
+    silent_edit: bool,
+    /// The Silent end point (seconds), when it is not the MIX IN point.
+    silent_end: Option<f64>,
+    /// The tracks the points were set on: another one on the deck clears its point.
+    tracks: [Option<u32>; 2],
     /// MIX POINT LINK is set: the MIX IN deck waits to start, or plays toward its point.
     pub linked: bool,
     started: bool,
@@ -36,6 +71,15 @@ pub struct Mpl {
     /// the overview frame, back to the start when another track is loaded there.
     start: f64,
     start_track: Option<u32>,
+    /// The wheel's turn towards the next zoom step.
+    wheel: f32,
+    /// The Default MIX POINT Setting has been taken over (or changed since).
+    default_in: Option<bool>,
+}
+
+/// A track without a constant BPM: its tempo changes on the way.
+fn tempo_varies(a: &rekordcraft_core::analysis::Analysis) -> bool {
+    a.sections().windows(2).any(|w| (w[0].bpm - w[1].bpm).abs() > 0.005)
 }
 
 /// A deck's speed against its file: its tempo over the file's.
@@ -87,6 +131,51 @@ impl App {
         m.start
     }
 
+    /// The start and the end of deck `i`'s track and its position, in the first lane's time.
+    fn mpl_line(&self, i: usize, order: &[u8]) -> Option<[f64; 3]> {
+        let d = &self.perf.decks[i];
+        let dur = d.player.wave.as_ref().filter(|_| d.track.is_some()).map(|w| w.duration_s()).filter(|d| *d > 0.0)?;
+        let first = speed(self.perf.decks[usize::from(order.first()? - 1)].c());
+        let (start, own) = (self.mpl_lane_start(i, order), speed(d.c()));
+        Some([0.0, dur, d.player.position_s()].map(|t| self.perf.mpl.start + (t - start) / own * first))
+    }
+
+    /// A turn of the wheel over the tracks' lines: one step nearer (up) or further, about the
+    /// middle of the view. With the limit on, not beyond the longest (`total` seconds).
+    fn mpl_zoom(&mut self, turned: f32, total: f64) {
+        let m = &mut self.perf.mpl;
+        m.wheel += turned;
+        if m.wheel.abs() < 40.0 {
+            return;
+        }
+        let nearer = std::mem::take(&mut m.wheel) > 0.0;
+        let k = usize::from(self.prefs.perf_mpl_zoom).min(ZOOMS.len() - 1);
+        let to = if nearer { k.saturating_sub(1) } else { (k + 1).min(ZOOMS.len() - 1) };
+        if to == k || (!nearer && self.prefs.settings.mpl.zoom_limit && f64::from(ZOOMS[k].0) >= total) {
+            return;
+        }
+        self.perf.mpl.start += f64::from(ZOOMS[k].0 - ZOOMS[to].0) / 2.0;
+        self.prefs.perf_mpl_zoom = to as u8;
+        self.save_prefs();
+    }
+
+    /// Both points set: the view goes to where they meet, if that is out of it.
+    fn mpl_reveal(&mut self, order: &[u8], visible: f64) {
+        let (Some((od, op)), Some(_), Some(&n0)) = (self.perf.mpl.out, self.perf.mpl.inn, order.first()) else { return };
+        let first = speed(self.perf.decks[usize::from(n0 - 1)].c());
+        let start = self.perf.mpl.start;
+        let at = start + (op - self.mpl_lane_start(od, order)) / speed(self.perf.decks[od].c()) * first;
+        let span = visible * first;
+        if !(start..start + span).contains(&at) {
+            self.perf.mpl.start = at - span / 2.0;
+        }
+    }
+
+    /// The link's name, after its MIX OUT deck.
+    fn mpl_letter(&self) -> &'static str {
+        self.perf.mpl.out.map_or("", |(d, _)| ["A", "B", "C", "D"][d.min(3)])
+    }
+
     /// Set a point on deck `i` at `t`, with rekordbox's checks; false (and the message) if not.
     fn mpl_set(&mut self, i: usize, t: f64) -> bool {
         let m = &self.perf.mpl;
@@ -113,13 +202,113 @@ impl App {
             self.status = "MIX POINT LINK function is not available because the track has no beat grid information.".into();
             return false;
         }
+        let track = self.perf.decks[i].track;
         let m = &mut self.perf.mpl;
         if m.mode_in {
             m.inn = Some((i, t));
+            m.tracks[0] = track;
+            m.silent_end = None;
         } else {
             m.out = Some((i, t));
+            m.tracks[1] = track;
         }
         true
+    }
+
+    /// Clear the MIX IN (true) or the MIX OUT point, and the link with it.
+    fn mpl_clear(&mut self, inn: bool) {
+        let m = &mut self.perf.mpl;
+        if inn {
+            (m.inn, m.silent_end, m.silent_edit) = (None, None, false);
+        } else {
+            m.out = None;
+        }
+        m.linked = false;
+        self.mpl_unmute();
+    }
+
+    /// Whether the panel is there: the function can be switched off.
+    pub(super) fn mpl_shown(&self) -> bool {
+        self.prefs.perf_show_mpl && self.prefs.settings.mpl.enable
+    }
+
+    /// Show or hide the panel (its icon in the top bar, or a key).
+    pub(super) fn mpl_show(&mut self) {
+        if self.perf.automix.running() {
+            self.status = "Invalid operation. MIX POINT LINK panel cannot be displayed while Automix is operating.".into();
+        } else if self.prefs.settings.mpl.enable {
+            self.prefs.perf_show_mpl ^= true;
+        }
+    }
+
+    /// Where a click at `t` on deck `i`'s lane puts a point: with the deck's Q on, on the beat.
+    fn mpl_snap(&mut self, i: usize, t: f64) -> f64 {
+        let snap = self.prefs.settings.controller.quantize.snap;
+        let a = self.perf.decks[i].track.and_then(|id| self.analysis_for(id));
+        let Some(a) = a.filter(|_| snap.on && self.perf.decks[i].c().quantize.get_bool()) else { return t };
+        let at = |k: usize| f64::from(a.beats[k].time_ms) / 1000.0;
+        let k = a.beats.partition_point(|b| f64::from(b.time_ms) / 1000.0 <= t).saturating_sub(1);
+        if k + 1 >= a.beats.len() {
+            return t;
+        }
+        let (from, to) = (at(k), at(k + 1));
+        let parts = f64::from(snap.part.max(1));
+        from + ((t - from) / (to - from) * parts).round().max(0.0) / parts * (to - from)
+    }
+
+    /// A click on deck `i`'s lane: on the cue marker at `cue`, or at `t`.
+    fn mpl_click(&mut self, i: usize, t: f64, cue: Option<f64>) {
+        let to = match cue {
+            Some(t) => t,
+            None => self.mpl_snap(i, t).clamp(0.0, self.perf.decks[i].player.duration_s()),
+        };
+        if let Some((_, ip)) = self.perf.mpl.inn.filter(|(d, _)| self.perf.mpl.silent_edit && *d == i) {
+            self.perf.mpl.silent_end = Some(to.min(ip));
+            return;
+        }
+        if self.mpl_set(i, to) && self.prefs.settings.mpl.auto_switch {
+            self.perf.mpl.mode_in ^= true;
+        }
+    }
+
+    fn mpl_silent(&mut self) {
+        self.perf.mpl.silent ^= true;
+        if !self.perf.mpl.silent {
+            self.perf.mpl.silent_edit = false;
+            self.mpl_unmute();
+        }
+    }
+
+    fn mpl_silent_edit(&mut self) {
+        let m = &mut self.perf.mpl;
+        if m.linked {
+            self.status = "Invalid operation. Cannot turn on SILENT EDIT because the track is set to start playing automatically.".into();
+        } else if m.silent && m.inn.is_some() {
+            m.silent_edit ^= true;
+        } else {
+            self.status = "Invalid operation. Specify a deck with MIX POINT (MIX IN).".into();
+        }
+    }
+
+    /// A key of Preferences › Keyboard.
+    pub(super) fn mpl_key(&mut self, what: &str) {
+        let order: Vec<u8> = if self.perf_four() { vec![1, 2, 3, 4] } else { vec![1, 2] };
+        match what {
+            "panel" => {
+                self.mpl_show();
+                self.save_prefs();
+            }
+            _ if !self.mpl_shown() => {}
+            "toggle" => self.perf.mpl.mode_in ^= true,
+            "next" => self.mpl_select(true, &order),
+            "back" => self.mpl_select(false, &order),
+            "silent" => self.mpl_silent(),
+            "silent_edit" => self.mpl_silent_edit(),
+            "link" => self.mpl_link(),
+            "clear_in" => self.mpl_clear(true),
+            "clear_out" => self.mpl_clear(false),
+            _ => {}
+        }
     }
 
     /// MIX POINT SELECT < or >: the deck's previous or next cue as the point being set.
@@ -175,20 +364,44 @@ impl App {
             self.status = "Invalid operation. MIX POINT SELECT cannot be used with deck currently being played. Use a deck currently being paused.".into();
             return;
         }
-        // Beat-synced to the MIX OUT deck, as rekordbox's.
+        // With BEAT SYNC on (as in rekordbox it is not switched on here) it follows the MIX OUT
+        // deck. The beats of a track without a constant BPM do not stay together: BPM SYNC then,
+        // if set so.
         let (o, i) = (self.perf.decks[od].c(), self.perf.decks[id].c());
-        if o.p.sync_enabled.get() == 0.0 {
-            e().set(&o.p.sync_enabled, 1.0);
+        if i.p.sync_enabled.get_bool() {
+            e().set(&o.p.sync_leader, 1.0);
+            if self.prefs.settings.mpl.bpm_sync && !self.prefs.settings.controller.bpm_sync {
+                let varies = [od, id].into_iter().any(|k| self.perf.decks[k].track.and_then(|t| self.analysis_for(t)).is_some_and(|a| tempo_varies(&a)));
+                if varies {
+                    self.prefs.settings.controller.bpm_sync = true;
+                    self.save_prefs();
+                }
+            }
         }
-        e().set(&i.p.sync_enabled, 1.0);
         let m = &mut self.perf.mpl;
         m.linked = true;
         m.started = false;
+        m.silent_edit = false;
     }
 
     /// Per frame: a linked MIX IN deck starts when its point is due, muted until its point with
     /// SILENT; the link ends there.
     pub(super) fn mpl_tick(&mut self, ctx: &egui::Context) {
+        let s = &self.prefs.settings.mpl;
+        if self.perf.mpl.default_in != Some(s.default_in) {
+            self.perf.mpl.default_in = Some(s.default_in);
+            self.perf.mpl.mode_in = s.default_in;
+        }
+        if !s.enable && (self.perf.mpl.linked || self.perf.mpl.inn.or(self.perf.mpl.out).is_some()) {
+            self.mpl_clear(true);
+            self.mpl_clear(false);
+        }
+        for (k, inn) in [true, false].into_iter().enumerate() {
+            let point = if inn { self.perf.mpl.inn } else { self.perf.mpl.out };
+            if point.is_some_and(|(d, _)| self.perf.decks[d].track != self.perf.mpl.tracks[k]) {
+                self.mpl_clear(inn);
+            }
+        }
         if !self.perf.mpl.linked {
             return;
         }
@@ -204,7 +417,7 @@ impl App {
             if playing_out && at >= 0.0 {
                 d.player.seek(at);
                 e().set(&d.c().play, 1.0);
-                if self.perf.mpl.silent {
+                if self.perf.mpl.silent && at < self.perf.mpl.silent_end.unwrap_or(ip) {
                     e().set(&d.c().mute, 1.0);
                     self.perf.mpl.muted = Some(id);
                 }
@@ -212,8 +425,13 @@ impl App {
             }
             return;
         }
-        // At its point: the sound comes in and the link is done.
-        if d.player.position_s() >= ip || !d.player.is_playing() {
+        let playing = d.player.is_playing();
+        if self.perf.mpl.muted.is_some() && d.player.position_s() >= self.perf.mpl.silent_end.unwrap_or(ip) {
+            self.mpl_unmute();
+        }
+        // At its point the link is done.
+        let d = &self.perf.decks[id];
+        if d.player.position_s() >= ip || !playing {
             self.mpl_unmute();
             self.perf.mpl.linked = false;
         }
@@ -259,11 +477,16 @@ impl App {
             p.line_segment([sr.center() + Vec2::new(-4.5, -4.5) * u, sr.center() + Vec2::new(4.5, 4.5) * u], Stroke::new(1.0, col));
         }
         if resp.clicked() {
-            self.perf.mpl.silent = !silent;
+            self.mpl_silent();
         }
         let er = at(186.0, 34.0);
-        p.text(er.center(), egui::Align2::CENTER_CENTER, "– EDIT", egui::FontId::proportional(size), Color32::from_gray(0x60));
-        ui.interact(er, ui.scope_id().with("mpl-edit"), Sense::hover()).on_hover_text("Moving the Silent end point is not ready yet");
+        let can = silent && self.perf.mpl.inn.is_some() && !self.perf.mpl.linked;
+        let resp = ui.interact(er, ui.scope_id().with("mpl-edit"), Sense::click()).on_hover_text("SILENT EDIT on/off:\nWhen turned on, the Silent end point can be changed: click the MIX IN deck's waveform between the start of the track and the MIX POINT.");
+        let col = if self.perf.mpl.silent_edit { POINT } else if !can { Color32::from_gray(0x60) } else if resp.hovered() { Color32::WHITE } else { DIM_TEXT };
+        p.text(er.center(), egui::Align2::CENTER_CENTER, "– EDIT", egui::FontId::proportional(size), col);
+        if resp.clicked() {
+            self.mpl_silent_edit();
+        }
         sep(228.0);
         let tr = at(236.0, 26.0);
         let resp = ui.interact(tr, ui.scope_id().with("mpl-toggle"), Sense::click()).on_hover_text("Toggle Mix In and Mix Out");
@@ -295,57 +518,77 @@ impl App {
             self.mpl_link();
         }
 
-        // As rekordbox's, under the toolbar: the whole track as a line with a frame round the
-        // part the lanes show, then a time ruler; both follow the first lane's deck.
+        // As rekordbox's, under the toolbar: the tracks as lines with a frame round the part the
+        // lanes show, then a time ruler; both in the first lane's time.
+        let settings = self.prefs.settings.mpl.clone();
         let wave_left = r.left() + 76.0 * u;
         let wave_w = r.right() - wave_left;
+        let mut visible = ZOOMS[usize::from(self.prefs.perf_mpl_zoom).min(ZOOMS.len() - 1)].0;
         if let Some(&n0) = order.first() {
             let i = usize::from(n0 - 1);
-            let d = &self.perf.decks[i];
-            let span = f64::from(VISIBLE_S) * speed(d.c());
-            if self.perf.mpl.start_track != d.track {
-                self.perf.mpl.start_track = d.track;
+            let track = self.perf.decks[i].track;
+            if self.perf.mpl.start_track != track {
+                self.perf.mpl.start_track = track;
                 self.perf.mpl.start = 0.0;
             }
-            let dur = d.player.wave.as_ref().filter(|_| d.track.is_some()).map_or(0.0, |w| w.duration_s());
-            // As rekordbox's: the view stands still while the decks play; only the frame moves
-            // it, and the frame stops at the track's ends.
-            let clamp = |t: f64| t.clamp(0.0, (dur - span).max(0.0));
-            let mut start = clamp(self.perf.mpl.start);
+            let own_speed = speed(self.perf.decks[i].c());
+            // The start and the end of each deck's track, and where it is now.
+            let lines: Vec<Option<[f64; 3]>> = order.iter().map(|n| self.mpl_line(usize::from(n - 1), order)).collect();
+            let lo = lines.iter().flatten().map(|l| l[0]).fold(f64::INFINITY, f64::min);
+            let hi = lines.iter().flatten().map(|l| l[1]).fold(f64::NEG_INFINITY, f64::max);
             let strip = Rect::from_min_max(Pos2::new(wave_left, bar.bottom() + 4.0 * u), Pos2::new(r.right() - 2.0 * u, bar.bottom() + 16.0 * u));
-            if dur > 0.0 {
-                let total = dur.max(span);
-                let sx = |t: f64| strip.left() + (t / total).clamp(0.0, 1.0) as f32 * strip.width();
-                let cy = strip.center().y;
-                p.line_segment([Pos2::new(sx(0.0), cy - 1.0 * u), Pos2::new(sx(dur), cy - 1.0 * u)], Stroke::new(1.0, Color32::from_gray(0xb0)));
-                p.line_segment([Pos2::new(sx(0.0), cy + 1.0 * u), Pos2::new(sx(dur), cy + 1.0 * u)], Stroke::new(1.0, Color32::from_gray(0xb0)));
-                let frame = Rect::from_min_max(Pos2::new(sx(start), strip.top()), Pos2::new(sx(start + span).max(sx(start) + 2.0), strip.bottom()));
+            if hi > lo {
+                let resp = ui.interact(strip, ui.scope_id().with("mpl-strip"), Sense::hover());
+                let turned = if resp.hovered() { ui.input(|i| i.smooth_scroll_delta.y) } else { 0.0 };
+                if turned != 0.0 {
+                    self.mpl_zoom(turned, (hi - lo) / own_speed);
+                    visible = ZOOMS[usize::from(self.prefs.perf_mpl_zoom).min(ZOOMS.len() - 1)].0;
+                }
+                let span = f64::from(visible) * own_speed;
+                // The view stands still while the decks play; only the frame moves it, and the
+                // frame stops at the ends of the tracks.
+                let clamp = |t: f64| t.clamp(lo, (hi - span).max(lo));
+                let mut start = clamp(self.perf.mpl.start);
+                let total = (hi - lo).max(span);
+                let sx = |t: f64| strip.left() + ((t - lo) / total).clamp(0.0, 1.0) as f32 * strip.width();
+                let gap = strip.height() / (lines.len() + 1) as f32;
+                for (k, l) in lines.iter().enumerate() {
+                    let Some([from, to, now]) = *l else { continue };
+                    let y = strip.top() + gap * (k + 1) as f32;
+                    p.line_segment([Pos2::new(sx(from), y), Pos2::new(sx(to), y)], Stroke::new(1.0, Color32::from_gray(0xb0)));
+                    p.rect_filled(Rect::from_center_size(Pos2::new(sx(now), y), Vec2::splat(2.0 * u)), 0.0, Color32::WHITE);
+                }
+                let frame = |start: f64| Rect::from_min_max(Pos2::new(sx(start), strip.top()), Pos2::new(sx(start + span).max(sx(start) + 2.0), strip.bottom()));
                 // As rekordbox's: the frame drags the lanes' view; the decks do not move.
-                let resp = ui.interact(frame, ui.scope_id().with("mpl-frame"), Sense::drag());
+                let resp = ui.interact(frame(start), ui.scope_id().with("mpl-frame"), Sense::drag());
                 if resp.dragged() {
                     start = clamp(start + f64::from(resp.drag_delta().x) * total / f64::from(strip.width()));
-                    self.perf.mpl.start = start;
                 }
-                let frame = Rect::from_min_max(Pos2::new(sx(start), strip.top()), Pos2::new(sx(start + span).max(sx(start) + 2.0), strip.bottom()));
-                p.rect_stroke(frame, 0.0, Stroke::new(1.2, Color32::WHITE), egui::StrokeKind::Inside);
-                p.rect_filled(Rect::from_center_size(Pos2::new(sx(d.player.position_s()), cy), Vec2::splat(2.0 * u)), 0.0, Color32::WHITE);
+                self.perf.mpl.start = start;
+                p.rect_stroke(frame(start), 0.0, Stroke::new(1.2, Color32::WHITE), egui::StrokeKind::Inside);
             }
-            // The ruler: mm:ss every 14 s with a tick under it.
-            let ry = strip.bottom() + 8.0 * u;
-            let px_per_s = wave_w / span as f32;
-            let mut t = (start.max(0.0) / RULER_S).ceil() * RULER_S;
-            while t <= start + span {
-                let x = wave_left + ((t - start) as f32) * px_per_s;
-                let secs = t.round() as u32;
-                p.text(Pos2::new(x, ry), egui::Align2::CENTER_CENTER, format!("{:02}:{:02}", secs / 60, secs % 60), egui::FontId::proportional(8.0 * u), Color32::from_gray(0xc8));
-                p.line_segment([Pos2::new(x, ry + 5.0 * u), Pos2::new(x, ry + 9.0 * u)], Stroke::new(1.0, Color32::from_gray(0x90)));
-                t += RULER_S;
+            // The ruler: mm:ss with a tick under it.
+            if settings.time {
+                let (start, span) = (self.perf.mpl.start, f64::from(visible) * own_speed);
+                let every = ZOOMS.iter().find(|z| z.0 == visible).map_or(14.0, |z| z.1);
+                let ry = strip.bottom() + 8.0 * u;
+                let px_per_s = wave_w / span as f32;
+                let mut t = (start.max(0.0) / every).ceil() * every;
+                while t <= start + span {
+                    let x = wave_left + ((t - start) as f32) * px_per_s;
+                    let secs = t.round() as u32;
+                    p.text(Pos2::new(x, ry), egui::Align2::CENTER_CENTER, format!("{:02}:{:02}", secs / 60, secs % 60), egui::FontId::proportional(8.0 * u), Color32::from_gray(0xc8));
+                    p.line_segment([Pos2::new(x, ry + 5.0 * u), Pos2::new(x, ry + 9.0 * u)], Stroke::new(1.0, Color32::from_gray(0x90)));
+                    t += every;
+                }
             }
         }
+        let zoom = ZOOMS.iter().position(|z| z.0 == visible).unwrap_or(3);
+        let no_beats = !settings.grid || (settings.grid_near && zoom >= GRID_ZOOMS);
 
         // Lanes.
         let foot = 14.0 * u;
-        let lanes = Rect::from_min_max(Pos2::new(r.left(), bar.bottom() + 32.0 * u), Pos2::new(r.right(), r.bottom() - foot));
+        let lanes = Rect::from_min_max(Pos2::new(r.left(), bar.bottom() + if settings.time { 32.0 } else { 19.0 } * u), Pos2::new(r.right(), r.bottom() - foot));
         let lane_h = lanes.height() / order.len() as f32;
         let color = self.prefs.wave_color();
         let count = self.prefs.beat_count;
@@ -360,23 +603,20 @@ impl App {
             p.rect_filled(pill, 9.0 * u, Color32::from_gray(0x24));
             let is_in = self.perf.mpl.inn.is_some_and(|(d, _)| d == i);
             let is_out = self.perf.mpl.out.is_some_and(|(d, _)| d == i);
-            for (j, (glyph, lit)) in [("[", is_in), ("]", is_out)].into_iter().enumerate() {
+            // Named after the MIX OUT deck: A for deck 1 … D for deck 4. Grey: set; blue: linked.
+            let letter = self.mpl_letter();
+            let marked = if self.perf.mpl.linked { POINT } else { SET };
+            for (j, (glyph, lit)) in [(if is_in { format!("{letter}[") } else { "[".into() }, is_in), (if is_out { format!("]{letter}") } else { "]".into() }, is_out)].into_iter().enumerate() {
                 let br = Rect::from_center_size(Pos2::new(pill.center().x + (j as f32 - 0.5) * 20.0 * u, pill.center().y), Vec2::new(18.0 * u, 16.0 * u));
                 let resp = ui.interact(br, ui.scope_id().with(("mpl-mark", i, j)), Sense::click()).on_hover_text(
                     "Displays that the MIX POINT has been set.\nThe MIX POINT setting can be canceled by clicking this button after the MIX POINT has been set.",
                 );
                 if lit {
-                    p.rect_filled(br, 2.0, POINT);
+                    p.rect_filled(br, 8.0 * u, marked);
                 }
                 p.text(br.center(), egui::Align2::CENTER_CENTER, glyph, theme::bold(9.0 * u), Color32::WHITE);
                 if resp.clicked() && lit {
-                    if j == 0 {
-                        self.perf.mpl.inn = None;
-                    } else {
-                        self.perf.mpl.out = None;
-                    }
-                    self.perf.mpl.linked = false;
-                    self.mpl_unmute();
+                    self.mpl_clear(j == 0);
                 }
             }
             // The waveform, lined up: the MIX IN deck where it would be against the MIX OUT one.
@@ -389,7 +629,7 @@ impl App {
             let view = self.mpl_lane_start(i, order);
             let wave = d.player.wave.clone().filter(|_| d.player.track_id == id);
             // Real time across the lane: a faster deck shows more of its track.
-            let span = VISIBLE_S * speed(d.c()) as f32;
+            let span = visible * speed(d.c()) as f32;
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(wave_r));
             let _ = waveform::detail(
                 &mut child,
@@ -401,52 +641,298 @@ impl App {
                 None,
                 None,
                 color,
-                &waveform::GridView { editing: false, marker: None, area: None, count, phrases: false, perf: true, at: 0.0, still: Some(own) },
+                &waveform::GridView { editing: false, marker: None, area: None, count, phrases: false, perf: true, at: 0.0, still: Some(own), no_beats },
                 wave.as_deref(),
             );
             let x_of = |t: f64| wave_r.left() + ((t - view) / f64::from(span)) as f32 * wave_r.width();
-            for (pt, glyph) in [(self.perf.mpl.inn.filter(|(d, _)| *d == i), "["), (self.perf.mpl.out.filter(|(d, _)| *d == i), "]")] {
+            let dur = self.perf.decks[i].player.duration_s();
+            let clip = p.with_clip_rect(wave_r);
+            // The part muted by SILENT.
+            if let Some((_, ip)) = self.perf.mpl.inn.filter(|(d, _)| *d == i && self.perf.mpl.silent) {
+                let end = x_of(self.perf.mpl.silent_end.unwrap_or(ip));
+                clip.rect_filled(Rect::from_min_max(Pos2::new(x_of(0.0), wave_r.top()), Pos2::new(end, wave_r.bottom())), 0.0, Color32::from_black_alpha(0xa0));
+                let edit = if self.perf.mpl.silent_edit { POINT } else { SET };
+                clip.line_segment([Pos2::new(end, wave_r.top()), Pos2::new(end, wave_r.bottom())], Stroke::new(1.0, edit));
+            }
+            // A frame round what is played: up to the MIX OUT point, from the MIX IN point on. The
+            // point has a round mark at the bottom.
+            for (pt, out) in [(self.perf.mpl.inn.filter(|(d, _)| *d == i), false), (self.perf.mpl.out.filter(|(d, _)| *d == i), true)] {
                 if let Some((_, t)) = pt {
-                    let x = x_of(t);
-                    if wave_r.x_range().contains(x) {
-                        p.line_segment([Pos2::new(x, wave_r.top()), Pos2::new(x, wave_r.bottom())], Stroke::new(1.5, POINT));
-                        let lab = Rect::from_min_size(Pos2::new(x - 6.0 * u, wave_r.top()), Vec2::new(12.0 * u, 11.0 * u));
-                        p.rect_filled(lab, 1.0, POINT);
-                        p.text(lab.center(), egui::Align2::CENTER_CENTER, glyph, theme::bold(8.0 * u), Color32::WHITE);
-                    }
+                    let (from, to) = if out { (0.0, t) } else { (t, dur) };
+                    let frame = Rect::from_min_max(Pos2::new(x_of(from), wave_r.top()), Pos2::new(x_of(to), wave_r.bottom()));
+                    clip.rect_stroke(frame, 0.0, Stroke::new(1.5, POINT), egui::StrokeKind::Inside);
+                    let c = Pos2::new(x_of(t) + if out { 6.0 } else { -6.0 } * u, wave_r.bottom() - 7.0 * u);
+                    clip.circle_filled(c, 5.5 * u, if self.perf.mpl.linked { POINT } else { SET });
+                    clip.text(c, egui::Align2::CENTER_CENTER, self.mpl_letter(), theme::bold(7.5 * u), Color32::WHITE);
                 }
             }
-            // A click by a cue marker sets the point being chosen there.
+            // A click sets the point being chosen: on a cue marker near it, else where it is.
             let resp = ui.interact(wave_r, ui.scope_id().with(("mpl-lane", i)), Sense::click());
             if let Some(pos) = resp.interact_pointer_pos().filter(|_| resp.clicked()) {
                 let near = self.mpl_cues(i).into_iter().map(|t| (t, (x_of(t) - pos.x).abs())).filter(|(_, dx)| *dx < 10.0 * u).min_by(|a, b| a.1.total_cmp(&b.1));
-                match near {
-                    Some((t, _)) => {
-                        self.mpl_set(i, t);
-                    }
-                    None => {
-                        self.status = "Invalid operation. MIX POINT was not moved. MIX POINT can be moved by clicking a Cue marker/waveform/MIX POINT SELECT button.".into();
-                    }
+                let t = view + f64::from((pos.x - wave_r.left()) / wave_r.width() * span);
+                if self.perf.decks[i].player.is_ready() {
+                    self.mpl_click(i, t, near.map(|n| n.0));
+                    self.mpl_reveal(order, f64::from(visible));
                 }
             }
             resp.on_hover_text(if self.perf.mpl.mode_in {
-                "To select a MIX POINT, click a Cue marker on the Enlarged Waveform for a [MIX IN] deck or click the MIX POINT SELECT button."
+                "To select a MIX POINT, click a Cue marker or any position on the Enlarged Waveform for a [MIX IN] deck, or click the MIX POINT SELECT button."
             } else {
-                "To select a MIX POINT, click a Cue marker on the Enlarged Waveform for a [MIX OUT] deck or click the MIX POINT SELECT button."
+                "To select a MIX POINT, click a Cue marker or any position on the Enlarged Waveform for a [MIX OUT] deck, or click the MIX POINT SELECT button."
             });
         }
 
         // The points and, while linked, the time to the mix.
         let fy = r.bottom() - foot / 2.0;
         let clock = |t: f64| format!("{:02}:{:04.1}", (t / 60.0) as u32, t % 60.0);
-        let point = |m: Option<(usize, f64)>| m.map(|(d, t)| format!("DECK {}  {}", d + 1, clock(t))).unwrap_or_default();
         let small = egui::FontId::proportional(8.0 * u);
-        p.text(Pos2::new(r.left() + 12.0 * u, fy), egui::Align2::LEFT_CENTER, format!("MIX IN :  {}", point(self.perf.mpl.inn)), small.clone(), DIM_TEXT);
-        p.text(Pos2::new(r.left() + 160.0 * u, fy), egui::Align2::LEFT_CENTER, format!("MIX OUT :  {}", point(self.perf.mpl.out)), small.clone(), DIM_TEXT);
+        for (x, name, inn) in [(12.0, "MIX IN", true), (160.0, "MIX OUT", false)] {
+            let at = Pos2::new(r.left() + x * u, fy);
+            let label = p.text(at, egui::Align2::LEFT_CENTER, format!("{name} :"), small.clone(), DIM_TEXT);
+            let Some((d, t)) = (if inn { self.perf.mpl.inn } else { self.perf.mpl.out }) else { continue };
+            let secs = t as u32;
+            let text = p.text(Pos2::new(label.right() + 6.0 * u, fy), egui::Align2::LEFT_CENTER, format!("DECK{}  {}:{:02}", d + 1, secs / 60, secs % 60), small.clone(), Color32::WHITE);
+            let x = Rect::from_center_size(Pos2::new(text.right() + 10.0 * u, fy), Vec2::splat(10.0 * u));
+            let resp = ui.interact(x, ui.scope_id().with(("mpl-clear", inn)), Sense::click()).on_hover_text(format!("Clear the MIX POINT on the {name} deck."));
+            let col = if resp.hovered() { Color32::WHITE } else { DIM_TEXT };
+            for s in [-1.0, 1.0] {
+                p.line_segment([x.center() + Vec2::new(-2.5, -2.5 * s) * u, x.center() + Vec2::new(2.5, 2.5 * s) * u], Stroke::new(1.0, col));
+            }
+            if resp.clicked() {
+                self.mpl_clear(inn);
+            }
+        }
         if let (true, Some((od, op))) = (self.perf.mpl.linked, self.perf.mpl.out) {
             let o = &self.perf.decks[od];
             let left = ((op - o.player.position_s()) / speed(o.c())).max(0.0);
             p.text(Pos2::new(r.left() + 320.0 * u, fy), egui::Align2::LEFT_CENTER, format!("MIX POINT LINK:  -{}", clock(left)), small, POINT);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rekordcraft_core::analysis::{Analysis, GridSection};
+    use rekordcraft_core::anlz::Cue;
+    use rekordcraft_core::library::{Library, Track};
+    use std::path::Path;
+
+    const RATE: u32 = 8_000;
+    const PANEL: Rect = Rect { min: Pos2::ZERO, max: Pos2::new(1383.0, 188.0) };
+    const LEN: f64 = 200.0;
+
+    fn frame(app: &mut App, ctx: &egui::Context, events: Vec<egui::Event>) -> egui::FullOutput {
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 900.0));
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+            app.mpl_tick(ui.ctx());
+            app.mpl_panel(ui, PANEL, 1.0, &[1, 2]);
+        });
+        out.textures_delta.clear();
+        out
+    }
+
+    fn click(app: &mut App, ctx: &egui::Context, pos: Pos2) {
+        let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        frame(app, ctx, vec![egui::Event::PointerMoved(pos)]);
+        frame(app, ctx, vec![button(true)]);
+        frame(app, ctx, vec![button(false)]);
+        frame(app, ctx, vec![]);
+    }
+
+    fn shows(out: &egui::FullOutput, text: &str) -> bool {
+        out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == text))
+    }
+
+    /// Two silent tracks of 200 s at 120 BPM on decks 1 and 2, the second one's tempo changing
+    /// if `varies`; deck 1 has a memory cue at 20 s.
+    fn app(dir: &Path, varies: bool) -> (App, egui::Context) {
+        let mut app = App::test_app();
+        app.lib = Library::open(&dir.join("lib")).unwrap();
+        app.prefs.settings.auto_cue = Some([false; 4]);
+        let samples = vec![0.0; (LEN * f64::from(RATE)) as usize * 2];
+        for n in 1..=2u8 {
+            let path = crate::audio::write_wav(dir, &format!("{n}.wav"), RATE, &samples).unwrap();
+            let id = app.lib.add_track(Track { path, title: format!("Track {n}"), bpm: 120.0, duration_s: LEN as f32, analyzed: true, ..Default::default() });
+            let mut a = Analysis { bpm: 120.0, duration_s: LEN, three_band: vec![1; 3600], color_detail: vec![Default::default(); 30_000], wave: rekordcraft_core::analysis::WAVE, ..Default::default() };
+            let mut grid = vec![GridSection { start_ms: 0.0, bpm: 120.0, number: 1 }];
+            if varies && n == 2 {
+                grid.push(GridSection { start_ms: 100_000.0, bpm: 124.0, number: 1 });
+            }
+            a.set_sections(&grid);
+            app.lib.store_analysis(id, &a).unwrap();
+            if n == 1 {
+                app.lib.track_mut(id).unwrap().cues = vec![Cue::point(0, 20_000)];
+            }
+            app.perf_load(n, id);
+        }
+        let ctx = egui::Context::default();
+        for _ in 0..800 {
+            let ui_ctx = ctx.clone();
+            let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 900.0));
+            ui_ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| app.perf_tick(ui)).textures_delta.clear();
+            if app.perf.decks[..2].iter().all(|d| d.player.is_ready()) {
+                for d in &app.perf.decks[..2] {
+                    let c = d.c();
+                    c.file_bpm.publish(120.0);
+                    c.bpm.publish(120.0);
+                    c.quantize.publish(1.0);
+                    c.p.sync_enabled.publish(0.0);
+                    c.play.publish(0.0);
+                    c.playposition.publish(0.0);
+                }
+                return (app, ctx);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("never loaded: {}", app.status);
+    }
+
+    fn done(mut app: App) {
+        for d in &mut app.perf.decks[..2] {
+            let c = d.c();
+            for x in [&c.play, &c.mute, &c.p.sync_enabled, &c.p.sync_leader, &c.playposition] {
+                x.publish(0.0);
+            }
+            d.player.unload();
+        }
+    }
+
+    /// The place of `t` on lane `k` at 84 s across, from the start of the tracks.
+    fn lane(k: usize, t: f64) -> Pos2 {
+        let left = 76.0;
+        Pos2::new(left + (t / 84.0) as f32 * (PANEL.width() - left), 18.0 + 32.0 + 62.0 * (k as f32 + 0.5))
+    }
+
+    #[test]
+    fn clicks_set_both_points_on_the_beat_and_clear_them() {
+        let _guard = crate::audio::ENGINE_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, ctx) = app(dir.path(), false);
+        frame(&mut app, &ctx, vec![]);
+        assert!(!app.perf.mpl.mode_in, "MIX OUT at first");
+        // By the memory cue it is the cue; anywhere else the nearest beat, half a second apart.
+        click(&mut app, &ctx, lane(0, 20.2));
+        assert_eq!(app.perf.mpl.out, Some((0, 20.0)));
+        assert!(app.perf.mpl.mode_in, "the other point is next");
+        click(&mut app, &ctx, lane(1, 10.1));
+        let (d, t) = app.perf.mpl.inn.expect("MIX IN");
+        assert!(d == 1 && (t - 10.0).abs() < 1e-6, "{t}");
+        assert!(!app.perf.mpl.mode_in);
+        // Deck 2's lane is moved so that the points meet: its 40.3 s are 50.3 s along.
+        app.perf.mpl.mode_in = true;
+        app.prefs.settings.mpl.auto_switch = false;
+        app.perf.decks[1].c().quantize.publish(0.0);
+        click(&mut app, &ctx, lane(1, 50.3));
+        let (_, t) = app.perf.mpl.inn.unwrap();
+        assert!((t - 40.3).abs() < 0.05, "Q off: where it was clicked, {t}");
+        assert!(app.perf.mpl.mode_in, "it stays without the setting");
+        let out = frame(&mut app, &ctx, vec![]);
+        assert!(shows(&out, "DECK1  0:20") && shows(&out, "DECK2  0:40") && shows(&out, "A["));
+        app.prefs.perf_show_mpl = true;
+        app.mpl_key("clear_in");
+        assert!(app.perf.mpl.inn.is_none());
+        // Another track on the deck: its point goes.
+        app.perf.decks[0].track = None;
+        frame(&mut app, &ctx, vec![]);
+        assert!(app.perf.mpl.out.is_none());
+        done(app);
+    }
+
+    #[test]
+    fn silent_edit_moves_where_the_sound_comes_in() {
+        let _guard = crate::audio::ENGINE_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, ctx) = app(dir.path(), false);
+        app.perf.mpl.out = Some((0, 20.0));
+        app.perf.mpl.inn = Some((1, 20.0));
+        app.perf.mpl.tracks = [app.perf.decks[1].track, app.perf.decks[0].track];
+        app.mpl_silent_edit();
+        assert!(!app.perf.mpl.silent_edit, "SILENT is off");
+        app.mpl_silent();
+        app.mpl_silent_edit();
+        click(&mut app, &ctx, lane(1, 12.1));
+        assert!((app.perf.mpl.silent_end.unwrap() - 12.0).abs() < 1e-6);
+        assert_eq!(app.perf.mpl.inn, Some((1, 20.0)), "the point stays");
+        click(&mut app, &ctx, lane(1, 60.0));
+        assert_eq!(app.perf.mpl.silent_end, Some(20.0), "up to the point");
+        click(&mut app, &ctx, lane(1, 12.1));
+        let (o, i) = (app.perf.decks[0].c(), app.perf.decks[1].c());
+        app.mpl_link();
+        assert!(app.perf.mpl.linked && !app.perf.mpl.silent_edit);
+        assert!(!i.p.sync_enabled.get_bool(), "SYNC is the user's");
+        o.play.publish(1.0);
+        o.playposition.publish(5.0 / LEN);
+        app.mpl_tick(&ctx);
+        assert!(app.perf.mpl.started && app.perf.mpl.muted == Some(1));
+        i.play.publish(1.0);
+        i.playposition.publish(11.0 / LEN);
+        app.mpl_tick(&ctx);
+        assert!(app.perf.mpl.muted.is_some());
+        i.playposition.publish(12.5 / LEN);
+        app.mpl_tick(&ctx);
+        assert!(app.perf.mpl.muted.is_none() && app.perf.mpl.linked, "heard, still on its way to the point");
+        i.playposition.publish(20.5 / LEN);
+        app.mpl_tick(&ctx);
+        assert!(!app.perf.mpl.linked);
+        done(app);
+    }
+
+    #[test]
+    fn a_varying_tempo_takes_bpm_sync_when_set_so() {
+        let _guard = crate::audio::ENGINE_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _) = app(dir.path(), true);
+        app.perf.mpl.out = Some((0, 20.0));
+        app.perf.mpl.inn = Some((1, 20.0));
+        app.perf.decks[1].c().p.sync_enabled.publish(1.0);
+        app.mpl_link();
+        assert!(app.perf.mpl.linked && !app.prefs.settings.controller.bpm_sync, "off at first");
+        app.mpl_link();
+        app.prefs.settings.mpl.bpm_sync = true;
+        app.mpl_link();
+        assert!(app.prefs.settings.controller.bpm_sync);
+        done(app);
+    }
+
+    #[test]
+    fn the_wheel_zooms_up_to_the_whole_tracks_and_the_settings_show() {
+        let _guard = crate::audio::ENGINE_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, ctx) = app(dir.path(), false);
+        assert!(shows(&frame(&mut app, &ctx, vec![]), "00:14"));
+        app.mpl_zoom(50.0, LEN);
+        assert_eq!(app.prefs.perf_mpl_zoom, 2);
+        // The middle, 42 s, stays: 18 to 66 s, a label every 8.
+        assert!(shows(&frame(&mut app, &ctx, vec![]), "00:24"));
+        // 200 s: 240 s across is the last step, without the limit half an hour.
+        (0..9).for_each(|_| app.mpl_zoom(-50.0, LEN));
+        assert_eq!(app.prefs.perf_mpl_zoom, 5);
+        app.prefs.settings.mpl.zoom_limit = false;
+        (0..9).for_each(|_| app.mpl_zoom(-50.0, LEN));
+        assert_eq!(app.prefs.perf_mpl_zoom, 9);
+        app.prefs.perf_mpl_zoom = 3;
+        app.prefs.settings.mpl.time = false;
+        assert!(!shows(&frame(&mut app, &ctx, vec![]), "00:14"));
+        let bars = |app: &mut App| frame(app, &ctx, vec![]).shapes.len();
+        let with = bars(&mut app);
+        app.prefs.settings.mpl.grid = false;
+        assert!(bars(&mut app) + 50 < with, "the grid is still there");
+        // Switched off, the function takes its panel and its points along.
+        app.prefs.perf_show_mpl = true;
+        app.perf.mpl.out = Some((0, 20.0));
+        app.prefs.settings.mpl.enable = false;
+        app.mpl_tick(&ctx);
+        assert!(!app.mpl_shown() && app.perf.mpl.out.is_none());
+        done(app);
+    }
+
+    #[test]
+    fn the_default_point_is_taken_over() {
+        let mut app = App::test_app();
+        app.prefs.settings.mpl.default_in = true;
+        app.mpl_tick(&egui::Context::default());
+        assert!(app.perf.mpl.mode_in);
     }
 }

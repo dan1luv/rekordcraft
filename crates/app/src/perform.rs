@@ -25,6 +25,7 @@ pub use mergefx::MergePrefs;
 pub use singlefx::SinglePrefs;
 pub(crate) use automix::rings;
 pub use capture::SamplerSettings;
+pub use mpl::MplSettings;
 pub(crate) use ctl_pads::SAMPLER_MODE;
 pub use groove::{capture_dir, GroovePrefs};
 
@@ -957,7 +958,7 @@ impl App {
 
         // Enlarged waveforms, one lane per deck, with the zoom tools on the left.
         let waves = Rect::from_min_size(Pos2::new(rect.left(), mfx.bottom()), Vec2::new(w, wave_h));
-        if self.prefs.perf_show_mpl && wave_h > 0.0 {
+        if self.mpl_shown() && wave_h > 0.0 {
             ui.push_id("perf-mpl", |ui| self.mpl_panel(ui, waves, u, order));
         } else if wave_h > 0.0 {
             // As rekordbox's, the lanes take the whole width (the playhead in the middle of the
@@ -1063,7 +1064,7 @@ impl App {
                 fx_h: if self.prefs.perf_hide_fx { 0.0 } else { 40.0 * u },
                 cfx_h: 18.0 * u,
                 mfx_h,
-                wave_h: if self.prefs.perf_show_mpl { 188.0 * u } else { 0.0 },
+                wave_h: if self.mpl_shown() { 188.0 * u } else { 0.0 },
                 bottom_h: 30.0 * u,
                 sampler_h: if self.prefs.perf_show_sampler { sampler::HEIGHT * u } else { 0.0 },
                 mixer_w: col_w,
@@ -1086,7 +1087,7 @@ impl App {
             mfx_h,
             // The MIX POINT LINK panel takes the waveforms' place and is taller.
             // rekordbox's lanes: 55 units each for two decks, 38 for four.
-            wave_h: if self.prefs.perf_show_mpl { 188.0 } else if four { 152.0 } else { 110.0 } * u,
+            wave_h: if self.mpl_shown() { 188.0 } else if four { 152.0 } else { 110.0 } * u,
             bottom_h: 30.0 * u,
             sampler_h: if self.prefs.perf_show_sampler { sampler::HEIGHT * u } else { 0.0 },
             mixer_w,
@@ -1207,7 +1208,7 @@ impl App {
             cue_point,
             looping,
             color,
-            &waveform::GridView { editing: false, marker: None, area: None, count, phrases: false, perf: true, at: 0.5, still: None },
+            &waveform::GridView { editing: false, marker: None, area: None, count, phrases: false, perf: true, at: 0.5, still: None, no_beats: false },
             wave.as_deref(),
         );
         // On top: ACTIVE CENSOR's sections, and SLICER's range as a cyan band of
@@ -3509,7 +3510,8 @@ impl App {
             (3, "Show/Hide Mixer panel", !pr.perf_hide_mixer),
             (4, "Show/Hide Rec panel", !pr.perf_hide_rec),
         ];
-        for (k, tip, on) in icons.into_iter().chain(groove) {
+        let mpl = pr.settings.mpl.enable;
+        for (k, tip, on) in icons.into_iter().filter(|i| i.0 != 1 || mpl).chain(groove) {
             // rekordbox's 20-point icons: blue when the panel shows, dark grey when not.
             let (resp, p) = ui.allocate_painter(Vec2::new(20.0, 20.0), if off { Sense::hover() } else { Sense::click() });
             let r = resp.rect;
@@ -3561,12 +3563,13 @@ impl App {
                 }
             }
             if !off && resp.on_hover_text(tip).clicked() {
+                if k == 1 {
+                    self.mpl_show();
+                }
                 let p = &mut self.prefs;
                 match k {
                     0 => p.perf_hide_fx ^= true,
                     3 => p.perf_hide_mixer ^= true,
-                    1 if self.perf.automix.running() => self.status = "Invalid operation. MIX POINT LINK panel cannot be displayed while Automix is operating.".into(),
-                    1 => p.perf_show_mpl ^= true,
                     2 => p.perf_show_sampler ^= true,
                     4 => p.perf_hide_rec ^= true,
                     5 => p.perf_hide_groove ^= true,

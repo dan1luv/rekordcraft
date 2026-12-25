@@ -324,6 +324,9 @@ pub struct Prefs {
     /// The MIX POINT LINK panel is shown in place of the enlarged waveforms.
     #[serde(default)]
     pub perf_show_mpl: bool,
+    /// Its zoom step.
+    #[serde(default = "mpl_zoom")]
+    pub perf_mpl_zoom: u8,
     /// The GROOVE CIRCUIT panels are hidden (they show once the function is on).
     #[serde(default)]
     pub perf_hide_groove: bool,
@@ -495,6 +498,8 @@ pub struct Settings {
     pub xml_grid: bool,
     /// Controller › Sampler.
     pub sampler: perform::SamplerSettings,
+    /// Controller › MIX POINT LINK.
+    pub mpl: perform::MplSettings,
     /// Extensions › STEMS.
     pub stems: StemsSettings,
     // DJ System › General: shown on the players, written to the drive on export.
@@ -605,6 +610,7 @@ impl Default for Settings {
             auto_cue_level: None,
             controller: Default::default(),
             sampler: Default::default(),
+            mpl: Default::default(),
             rekordbox_xml: None,
             recordings_folder: None,
             recording: Default::default(),
@@ -730,6 +736,11 @@ fn yes() -> bool {
     true
 }
 
+/// The fourth of MIX POINT LINK's zoom steps, 84 s.
+fn mpl_zoom() -> u8 {
+    3
+}
+
 fn player_a() -> u8 {
     1
 }
@@ -812,6 +823,7 @@ impl Default for Prefs {
             export_show_rec: false,
             perf_show_sampler: false,
             perf_show_mpl: false,
+            perf_mpl_zoom: mpl_zoom(),
             perf_merge: Default::default(),
             perf_single_fx: Default::default(),
             automix: Default::default(),
