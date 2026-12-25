@@ -34,6 +34,9 @@ enum Cmd {
     ShowBackups,
     ExportXml,
     Layout(PlayerLayout),
+    /// PERFORMANCE's layouts: four decks, vertical; `None` for Browse.
+    PerfLayout(Option<(bool, bool)>),
+    PadsAndPlatters,
     Appearance(bool),
     Side(Side),
     /// The sub browser beside the list (true) or under it (false).
@@ -68,12 +71,23 @@ fn track_menu_requires_selection(cmd: Cmd) -> bool {
 const LAYOUTS: [(PlayerLayout, &str); 5] =
     [(PlayerLayout::One, "1 PLAYER"), (PlayerLayout::Two, "2 PLAYER"), (PlayerLayout::Dual, "Dual Player"), (PlayerLayout::Simple, "Simple Player"), (PlayerLayout::FullBrowser, "Full Browser")];
 
+/// PERFORMANCE's (four decks, vertical; `None` for Browse), as rekordbox's View menu names them.
+const PERF_LAYOUTS: [(Option<(bool, bool)>, &str); 5] = [
+    (Some((false, false)), "2 Deck Horizontal"),
+    (Some((false, true)), "2 Deck Vertical"),
+    (Some((true, false)), "4 Deck Horizontal"),
+    (Some((true, true)), "4 Deck Vertical"),
+    (None, "Browse"),
+];
+
 /// The menu bar and the items whose state follows the app.
 pub struct MenuBar {
     _menu: Menu,
     rx: Receiver<String>,
     items: Vec<(String, Cmd)>,
     layouts: Vec<(PlayerLayout, CheckMenuItem)>,
+    perf_layouts: Vec<(Option<(bool, bool)>, CheckMenuItem)>,
+    pads: MenuItem,
     my_tag: CheckMenuItem,
     related: CheckMenuItem,
     suggestion: CheckMenuItem,
@@ -195,6 +209,16 @@ impl MenuBar {
             layouts.push((l, c));
         }
         view.append(&PredefinedMenuItem::separator()).ok()?;
+        let mut perf_layouts = Vec::new();
+        for (l, name) in PERF_LAYOUTS {
+            let c = CheckMenuItem::new(name, true, false, None);
+            items.push((c.id().0.clone(), Cmd::PerfLayout(l)));
+            view.append(&c).ok()?;
+            perf_layouts.push((l, c));
+        }
+        let pads = MenuItem::new("Show / Hide Pad and Platter", true, None);
+        items.push((pads.id().0.clone(), Cmd::PadsAndPlatters));
+        view.append_items(&[&pads, &PredefinedMenuItem::separator()]).ok()?;
         let check = |items: &mut Vec<(String, Cmd)>, label: &str, cmd: Cmd| {
             let c = CheckMenuItem::new(label, true, false, None);
             items.push((c.id().0.clone(), cmd));
@@ -305,6 +329,8 @@ impl MenuBar {
             rx,
             items,
             layouts,
+            perf_layouts,
+            pads,
             my_tag,
             related,
             suggestion,
@@ -379,14 +405,21 @@ impl App {
             })
             .collect();
         let devices = self.devices.clone();
-        let (performance, split) = (self.performance(), self.is_split());
+        let (performance, split, pads) = (self.performance(), self.is_split(), self.pads_can_hide());
+        let perf_layout = (!self.perf_browse()).then(|| (self.perf_four(), self.perf_vertical()));
         let Some(bar) = self.menubar.as_mut() else { return };
         if bar.filled.0 != lists || bar.filled.1 != devices {
             bar.refill(lists, devices);
         }
         for (l, c) in &bar.layouts {
-            c.set_checked(self.prefs.player_layout == *l);
+            c.set_checked(!performance && self.prefs.player_layout == *l);
+            c.set_enabled(!performance);
         }
+        for (l, c) in &bar.perf_layouts {
+            c.set_checked(performance && perf_layout == *l);
+            c.set_enabled(performance);
+        }
+        bar.pads.set_enabled(pads);
         bar.dark.set_checked(!self.prefs.light_appearance);
         bar.light.set_checked(self.prefs.light_appearance);
         bar.my_tag.set_checked(self.prefs.side == Some(Side::MyTag));
@@ -500,6 +533,12 @@ impl App {
                 self.set_player_layout(l);
                 self.save_prefs();
             }
+            Cmd::PerfLayout(Some((four, vertical))) => self.set_perf_layout(four, vertical),
+            Cmd::PerfLayout(None) => {
+                self.prefs.perf_browse = true;
+                self.save_prefs();
+            }
+            Cmd::PadsAndPlatters => self.toggle_pads(),
             Cmd::Appearance(light) => {
                 self.prefs.light_appearance = light;
                 crate::theme::set_appearance(ctx, light);

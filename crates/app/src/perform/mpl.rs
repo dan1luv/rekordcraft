@@ -229,14 +229,14 @@ impl App {
 
     /// Whether the panel is there: the function can be switched off.
     pub(super) fn mpl_shown(&self) -> bool {
-        self.prefs.perf_show_mpl && self.prefs.settings.mpl.enable
+        self.prefs.perf_show_mpl && self.prefs.settings.mpl.enable && !self.perf_slim()
     }
 
     /// Show or hide the panel (its icon in the top bar, or a key).
     pub(super) fn mpl_show(&mut self) {
         if self.perf.automix.running() {
             self.status = "Invalid operation. MIX POINT LINK panel cannot be displayed while Automix is operating.".into();
-        } else if self.prefs.settings.mpl.enable {
+        } else if self.prefs.settings.mpl.enable && !self.perf_slim() {
             self.prefs.perf_show_mpl ^= true;
         }
     }

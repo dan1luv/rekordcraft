@@ -313,6 +313,10 @@ pub struct Prefs {
     /// browser (2 or 4 decks, as chosen before).
     #[serde(default)]
     pub perf_browse: bool,
+    /// The decks without their pads and platters (rekordbox's Show / Hide Pad and Platter);
+    /// only the Horizontal layouts follow it.
+    #[serde(default)]
+    pub perf_hide_pads: bool,
     /// Performance panels hidden with the top bar's icons (rekordbox's Show/Hide FX, Mixer
     /// and Rec panel).
     #[serde(default)]
@@ -860,6 +864,7 @@ impl Default for Prefs {
             perf_four: false,
             perf_vertical: false,
             perf_browse: false,
+            perf_hide_pads: false,
             perf_hide_fx: false,
             perf_hide_mixer: false,
             perf_hide_rec: false,

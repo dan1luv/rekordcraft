@@ -117,8 +117,11 @@ BEAT JUMP (FINE…128, окно из четырёх, сдвиг на одно з
   «10.4Bars» голубым у плейхеда. Плейхед красный. **[проверить]** цвета у нас.
 - **[сделано 2026-12-16] Вертикальная волна:** раскладки 2 Deck Vertical и 4 Deck Vertical
   (стр. 172). Кнопки ‹ › ^ над волнами пока «not ready yet».
-- **[сделано 2026-12-16] Раскладка Browse:** свёрнутые деки и большой браузер. Пункта
-  View > Show/Hide Pad and Platter нет.
+- **[сделано 2026-12-16] Раскладка Browse:** свёрнутые деки и большой браузер.
+- **[сделано 2026-12-25] View > Show/Hide Pad and Platter:** только горизонтальные раскладки
+  (`HidePlatter` в `rekordbox3.settings`, биты раскладки 0x1012 / 0x1014). От деки остаются шапка и
+  обзор (91 пункт и у 2, и у 4 дек); микшер, STEMS, GROOVE CIRCUIT и MIX POINT LINK скрыты, их
+  значки серые; FX, волны, REC и сэмплер остаются. С rekordbox на экране не сверялось.
 - **[есть] Порядок волн в 4-дековом режиме** (Preferences > View > Display Type > Enlarged
   Waveform), сверено с rekordbox 7: «Auto» / «Custom», под ним два списка — Horizontal layout и
   Vertical layout — с вариантами «1-2-3-4» и «3-1-2-4». Auto: по горизонтали 1-2-3-4, в
@@ -415,8 +418,8 @@ Controller (MIDI/HID), Keyboard, Advanced.
   Import My Tag in Intelligent Playlists from ver. 5.
 - **View:**
   - Skin;
-  - 2/4 Deck Horizontal/Vertical и Browse (PERFORMANCE);
-  - Show/Hide Pad and Platter;
+  - ~~2/4 Deck Horizontal/Vertical и Browse (PERFORMANCE);~~ Сделано 2026-12-25.
+  - ~~Show/Hide Pad and Platter;~~ Сделано 2026-12-25.
   - Information Window;
   - Sub Browser Window;
   - ~~Automix.~~ Сделано.

@@ -328,6 +328,24 @@ impl App {
         self.prefs.perf_browse
     }
 
+    /// Whether View › Show / Hide Pad and Platter applies: the Horizontal layouts only.
+    pub(crate) fn pads_can_hide(&self) -> bool {
+        self.performance() && !self.prefs.perf_vertical && !self.prefs.perf_browse
+    }
+
+    /// The decks without pads and platters: the header and the overview are left, and the
+    /// mixer, STEMS' buttons, GROOVE CIRCUIT and MIX POINT LINK go too.
+    fn perf_slim(&self) -> bool {
+        self.prefs.perf_hide_pads && !self.prefs.perf_vertical && !self.prefs.perf_browse
+    }
+
+    pub(crate) fn toggle_pads(&mut self) {
+        if self.pads_can_hide() {
+            self.prefs.perf_hide_pads ^= true;
+            self.save_prefs();
+        }
+    }
+
     /// Switch between Export and Performance: the leaving mode's decks stop and unload, the
     /// entering mode's tracks load again.
     pub fn set_mode(&mut self, m: Mode) {
@@ -1056,8 +1074,9 @@ impl App {
                 groove_h: 0.0,
             };
         }
-        let stem_h = if self.prefs.settings.stems.enabled { stems::ROW * u } else { 0.0 };
-        let groove_h = if self.groove_on() && !self.prefs.perf_hide_groove { groove::HEIGHT * u } else { 0.0 };
+        let slim = self.perf_slim();
+        let stem_h = if self.prefs.settings.stems.enabled && !slim { stems::ROW * u } else { 0.0 };
+        let groove_h = if self.groove_on() && !slim && !self.prefs.perf_hide_groove { groove::HEIGHT * u } else { 0.0 };
         let mfx_h = if self.prefs.settings.controller.merge_fx && !self.prefs.perf_hide_fx { mergefx::HEIGHT * u } else { 0.0 };
         if self.perf_vertical() {
             // rekordbox 7's Vertical layouts, measured at 1383 units across: no waveform band;
@@ -1080,11 +1099,13 @@ impl App {
             };
         }
         // Four decks: measured on rekordbox 7 in 4Deck Horizontal (its mixer 148 units across).
-        let mixer_w = if self.prefs.perf_hide_mixer { 0.0 } else if four { 148.0 * u } else { 85.0 * u };
+        let mixer_w = if self.prefs.perf_hide_mixer || slim { 0.0 } else if four { 148.0 * u } else { 85.0 * u };
         let deck_w = (w - mixer_w) / 2.0;
         // The deck keeps the height it has beside the mixer.
         let full_w = (w - if four { 148.0 } else { 85.0 } * u) / 2.0;
-        let deck_h = if four { full_w * 297.0 / 1258.0 } else { full_w * 383.0 / 1430.0 };
+        // Without pads two and four decks are equally tall, as in 4Deck Vertical above its pads
+        // (rekordbox 7: 91 units of the header and overview in both).
+        let deck_h = if slim { 72.6 * u } else if four { full_w * 297.0 / 1258.0 } else { full_w * 383.0 / 1430.0 };
         PerfSizes {
             fx_h: if self.prefs.perf_hide_fx { 0.0 } else { 40.0 * u },
             cfx_h: 18.0 * u,
@@ -1456,7 +1477,8 @@ impl App {
         // Vertical layouts (rekordbox 7, measured): the header 39 points and the overview 33
         // in both, the lower part 158 for two decks and 87 for four.
         let browse = self.perf_browse();
-        let (head_u, ov_u, low_u) = if browse { (41.0, 30.5, 0.0) } else { match (self.perf_vertical(), four) {
+        let slim = self.perf_slim();
+        let (head_u, ov_u, low_u) = if browse { (41.0, 30.5, 0.0) } else if slim { (39.3, 33.3, 0.0) } else { match (self.perf_vertical(), four) {
             (true, true) => (39.3, 33.3, 87.0),
             (true, false) => (39.3, 33.3, 158.0),
             (false, true) => (65.0, 50.0, 182.0),
@@ -1576,8 +1598,8 @@ impl App {
             let dim = Color32::from_gray(if loaded { 0x80 } else { 0x44 });
             let main = if !loaded { dim } else if warn { RED } else { Color32::WHITE };
             p.text(head.p(1020.0, 62.0), egui::Align2::RIGHT_CENTER, format!("-{}", clock_t(left)), egui::FontId::proportional(24.0 * hs), main);
-            if browse && loaded {
-                // Browse has no jog: the BPM and the tempo stand over the times, grey (rekordbox).
+            if (browse || slim) && loaded {
+                // No jog here: the BPM and the tempo stand over the times, grey (rekordbox).
                 let bpm = c.bpm.get();
                 let file = c.file_bpm.get();
                 let pct = if file > 0.0 { (bpm / file - 1.0) * 100.0 } else { 0.0 };
@@ -1664,8 +1686,8 @@ impl App {
             }
         }
 
-        // Browse: the header and the overview are all.
-        if browse {
+        // Browse, or the pads hidden: the header and the overview are all.
+        if browse || slim {
             if let Some(id) = dropped.and_then(|x| self.resolve_drop(x)) {
                 self.perf_load(n, id);
             }
@@ -3469,7 +3491,7 @@ impl App {
         }
     }
 
-    fn set_perf_layout(&mut self, four: bool, vertical: bool) {
+    pub(crate) fn set_perf_layout(&mut self, four: bool, vertical: bool) {
         self.prefs.perf_browse = false;
         self.prefs.perf_vertical = vertical;
         if !four {
@@ -3511,7 +3533,9 @@ impl App {
     pub fn perf_panel_icons(&mut self, ui: &mut egui::Ui) {
         let pr = &self.prefs;
         // Browse has none of these panels: rekordbox greys the icons out.
-        let off = self.perf_browse();
+        let browse = self.perf_browse();
+        // Without pads and platters there is no mixer, GROOVE CIRCUIT or MIX POINT LINK either.
+        let slim = self.perf_slim();
         let groove = self.groove_on().then_some((5, "Show/Hide GROOVE CIRCUIT panel", !pr.perf_hide_groove));
         let icons = [
             (0, "Show/Hide FX panel", !pr.perf_hide_fx),
@@ -3522,6 +3546,7 @@ impl App {
         ];
         let mpl = pr.settings.mpl.enable;
         for (k, tip, on) in icons.into_iter().filter(|i| i.0 != 1 || mpl).chain(groove) {
+            let off = browse || (slim && matches!(k, 1 | 3 | 5));
             // rekordbox's 20-point icons: blue when the panel shows, dark grey when not.
             let (resp, p) = ui.allocate_painter(Vec2::new(20.0, 20.0), if off { Sense::hover() } else { Sense::click() });
             let r = resp.rect;
@@ -5251,6 +5276,63 @@ mod tests {
         assert!(!unit(0).get_bool() && !unit(1).get_bool());
         cfx.iter().for_each(|c| e().controls.reset(&c.enabled));
         e().fx.units[0].routes.iter().for_each(|r| e().controls.reset(r));
+    }
+
+    #[test]
+    fn pads_and_platters_hide_in_the_horizontal_layouts() {
+        let _lock = crate::audio::ENGINE_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        fn texts(s: &egui::Shape, v: &mut Vec<String>) {
+            match s {
+                egui::Shape::Text(t) => v.push(t.galley.text().to_string()),
+                egui::Shape::Vec(l) => l.iter().for_each(|s| texts(s, v)),
+                _ => {}
+            }
+        }
+        let shown = |app: &mut App| {
+            let ctx = egui::Context::default();
+            let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1383.0, 900.0));
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let top = ui.cursor().top();
+                let h = app.perf_height(ui.available_width());
+                app.perf_panel(ui);
+                assert!((ui.cursor().top() - top - h).abs() < 1.0, "as tall as it says");
+            });
+            out.textures_delta.clear();
+            let mut v = Vec::new();
+            out.shapes.iter().for_each(|s| texts(&s.shape, &mut v));
+            v
+        };
+        let count = |v: &[String], what: &str| v.iter().filter(|t| *t == what).count();
+        let mut app = App::test_app();
+        for (four, decks) in [(false, 2), (true, 4)] {
+            app.set_perf_layout(four, false);
+            app.prefs.perf_hide_pads = false;
+            let (full, before) = (app.perf_height(1383.0), shown(&mut app));
+            assert!(count(&before, "HOT CUE") >= decks && count(&before, "KEY SYNC") == decks);
+            app.toggle_pads();
+            let after = shown(&mut app);
+            assert_eq!((count(&after, "HOT CUE"), count(&after, "KEY SYNC"), count(&after, "Not Loaded.")), (0, decks, decks), "headers only");
+            let s = app.perf_sizes(1383.0);
+            assert_eq!((s.deck_h, s.mixer_w), (72.6, 0.0));
+            assert!(s.wave_h > 0.0 && s.fx_h > 0.0 && s.bottom_h > 0.0, "the rest stays");
+            assert!(app.perf_height(1383.0) < full - 70.0);
+        }
+        // The Vertical layouts and Browse have no such choice, and keep the one made.
+        app.set_perf_layout(false, true);
+        app.toggle_pads();
+        assert!(app.prefs.perf_hide_pads && !app.perf_slim() && app.perf_sizes(1383.0).deck_h > 200.0);
+        app.prefs.perf_browse = true;
+        app.toggle_pads();
+        assert!(app.prefs.perf_hide_pads && !app.perf_slim());
+        app.set_perf_layout(false, false);
+        assert!(app.perf_slim());
+        // MIX POINT LINK's panel is away with them.
+        app.prefs.settings.mpl.enable = true;
+        app.prefs.perf_show_mpl = true;
+        assert!(!app.mpl_shown());
+        app.toggle_pads();
+        assert!(app.mpl_shown());
     }
 
     #[test]
