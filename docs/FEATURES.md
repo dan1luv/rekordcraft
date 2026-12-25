@@ -74,7 +74,7 @@ Everything rekordcraft does, in detail. Back to the [README](../README.md).
   - the Preview column plays the track: click or drag on its waveform to listen from that point (the deck pauses), the played part dims, and ■ at the bottom left stops it; starting the deck stops the preview;
   - hot cues show on the Preview waveform as lettered tags (hot loops with a bar under their length); clicking a tag plays from that cue, and hovering shows its time and name;
   - keys that mix with the loaded track are lit green;
-  - columns can be configured (right-click a header) and sorted;
+  - 38 columns, as in rekordbox's list: right-click a header to choose them (the menu scrolls in a low window), drag to reorder, click to sort. Besides the default ones: Size, Disc number, Album Artist, Track number, Composer, Lyricist, File Type, Year, Mix Name, Remixer, Label, Original Artist, Release Date, Sample Rate, Bitrate, Bitdepth, File Name, Location, Date Created, Hot Cue (Hot Cue Auto Load), Publish track information, Message, Color, DJ Play Count, My Tag, Genre, Album. Text and number fields of the track information are edited in the list;
   - search with ⌘F, Escape clears it; a drive's list has a search of its own;
   - ⇧↑ / ⇧↓ extend or shrink the selection from where it began; the status bar totals the selected tracks;
   - double-click the Tag List's title over the list to show it in the track list;
