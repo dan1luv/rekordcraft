@@ -1137,7 +1137,8 @@ impl App {
                                 ui.add_space(if k % 2 == 0 { 30.0 } else { 0.0 });
                                 let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), Sense::hover());
                                 ui.painter().circle_filled(r.center(), 4.5, crate::theme::track_color(k as u8 + 1));
-                                ui.add(egui::TextEdit::singleline(name).desired_width(180.0).background_color(Color32::BLACK));
+                                // A set width: a grid column takes no more than its first look at it asked for.
+                                ui.add_sized([180.0, 20.0], egui::TextEdit::singleline(name).background_color(Color32::BLACK));
                             });
                             if k % 2 == 1 {
                                 ui.end_row();
@@ -1567,6 +1568,25 @@ fn the_view_pages_draw_and_reset_what_is_drawn() {
     let s = &app.prefs.settings;
     assert!(!s.half_wave && s.phrase_names && s.traffic_range == 4 && s.hot_cue_color == Default::default() && s.padfx_colors.is_empty());
     assert!(!app.prefs.click_wave_cue);
+}
+
+#[test]
+fn colour_name_fields_have_room_for_the_names() {
+    let mut app = App::test_app();
+    (app.prefs_cat, app.prefs_tab) = (6, 1);
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(760.0, 3000.0));
+    let ctx = egui::Context::default();
+    let mut out = Default::default();
+    for _ in 0..3 {
+        out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| app.prefs_page(ui));
+        out.textures_delta.clear();
+    }
+    let fields: Vec<f32> = out.shapes.iter().filter_map(|s| match &s.shape {
+        egui::Shape::Rect(r) if r.fill == Color32::BLACK && (15.0..30.0).contains(&r.rect.height()) => Some(r.rect.width()),
+        _ => None,
+    }).collect();
+    assert_eq!(fields.len(), 8, "{fields:?}");
+    assert!(fields.iter().all(|w| *w >= 175.0), "{fields:?}");
 }
 
 #[test]
