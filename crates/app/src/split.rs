@@ -142,7 +142,7 @@ impl App {
             self.split_place(&ctx, &info);
             let files: Vec<_> = dropped.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect();
             if !files.is_empty() {
-                self.import(files);
+                self.files_dropped(files);
             }
             self.handle_shortcuts(&ctx);
             egui::Panel::bottom("status").frame(theme::status_frame()).show(ui, |ui| self.status_bar(ui));

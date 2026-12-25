@@ -131,16 +131,22 @@ impl App {
         if self.info_edit.as_ref().is_some_and(|e| e.ids.first().copied() != id || self.info_tab != 1 || refresh) {
             self.finish_info_edit();
         }
+        if self.info_tab == 2 && !self.selection.is_empty() {
+            let ids: Vec<u32> = self.selection.iter().copied().filter(|id| self.lib.track(*id).is_some()).collect();
+            if refresh {
+                ids.iter().for_each(|id| drop(self.artwork.remove(id)));
+            }
+            if !ids.is_empty() {
+                self.info_artwork(ui, &ids);
+                return;
+            }
+        }
         let Some(id) = id else {
             ui.label(RichText::new("Select one track.").color(theme::DIM));
             return;
         };
         if refresh {
             self.artwork.remove(&id);
-        }
-        if self.info_tab == 2 {
-            self.info_artwork(ui, id);
-            return;
         }
         let width = ui.available_width() - 22.0;
         egui::ScrollArea::both().id_salt(("info", self.info_tab, id)).auto_shrink([false, false]).show(ui, |ui| {
