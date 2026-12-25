@@ -17,9 +17,11 @@ impl Library {
 
     /// Look for the files of missing tracks under `dirs` (recursively) and point the tracks at
     /// them. A file is taken when it has the track's file name and either its size, or is the
-    /// only file of that name found. Returns the ids of the tracks found.
-    pub fn relocate(&mut self, dirs: &[PathBuf]) -> Vec<u32> {
-        let missing: HashSet<u32> = self.missing().into_iter().collect();
+    /// only file of that name found. Only the tracks `among` are looked for, unless it is
+    /// empty. Returns the ids of the tracks found.
+    pub fn relocate(&mut self, dirs: &[PathBuf], among: &[u32]) -> Vec<u32> {
+        let gone = self.missing();
+        let missing: HashSet<u32> = gone.iter().copied().filter(|id| among.is_empty() || among.contains(id)).collect();
         if missing.is_empty() {
             return Vec::new();
         }
@@ -27,7 +29,7 @@ impl Library {
         for d in dirs {
             crate::library::collect_audio(d, &mut files);
         }
-        let used: HashSet<PathBuf> = self.tracks.iter().filter(|t| !missing.contains(&t.id)).map(|t| t.path.clone()).collect();
+        let used: HashSet<PathBuf> = self.tracks.iter().filter(|t| !gone.contains(&t.id)).map(|t| t.path.clone()).collect();
         let mut by_name: HashMap<String, Vec<(PathBuf, u64)>> = HashMap::new();
         for f in files {
             let f = f.canonicalize().unwrap_or(f);
@@ -57,6 +59,33 @@ impl Library {
                 taken.insert(p.clone());
                 t.path = p;
                 found.push(t.id);
+            }
+        }
+        found
+    }
+
+    /// A track's file was at `old` and is at `new`: where the other missing tracks' files are
+    /// if the folder both are in moved as a whole. Only files that are there, and no other
+    /// track's.
+    pub fn moved_along(&self, old: &Path, new: &Path) -> Vec<(u32, PathBuf)> {
+        let (Some(mut from), Some(mut to)) = (old.parent(), new.parent()) else { return Vec::new() };
+        // The end the two have in common stayed: what is before it moved.
+        while let (Some(a), Some(b)) = (from.file_name(), to.file_name()) {
+            if a.to_string_lossy().to_lowercase() != b.to_string_lossy().to_lowercase() {
+                break;
+            }
+            (from, to) = (from.parent().unwrap_or(from), to.parent().unwrap_or(to));
+        }
+        let mut used: HashSet<PathBuf> = self.tracks.iter().map(|t| t.path.clone()).collect();
+        let mut found = Vec::new();
+        for t in &self.tracks {
+            let Some(p) = t.path.strip_prefix(from).ok().map(|rest| to.join(rest)) else { continue };
+            if t.path.is_file() || !p.is_file() {
+                continue;
+            }
+            let p = p.canonicalize().unwrap_or(p);
+            if used.insert(p.clone()) {
+                found.push((t.id, p));
             }
         }
         found
@@ -455,11 +484,42 @@ mod tests {
             track(3, "", "", 0.0, 1, "/gone/nowhere.mp3"),
         ];
         assert_eq!(lib.missing(), vec![1, 2, 3]);
-        let found = lib.relocate(std::slice::from_ref(&new));
-        assert_eq!(found, vec![1, 2]);
+        let found = lib.relocate(std::slice::from_ref(&new), &[2]);
+        assert_eq!(found, vec![2], "only the one asked for");
+        let found = lib.relocate(std::slice::from_ref(&new), &[]);
+        assert_eq!(found, vec![1]);
         assert!(lib.track(1).unwrap().path.ends_with("deep/song.mp3"));
         assert!(lib.track(2).unwrap().path.ends_with("x/twin.mp3"));
         assert_eq!(lib.missing(), vec![3]);
+    }
+
+    #[test]
+    fn a_folder_that_moved_is_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let new = dir.path().canonicalize().unwrap().join("New/Music");
+        std::fs::create_dir_all(new.join("House")).unwrap();
+        for f in ["House/1.mp3", "House/2.mp3", "3.mp3", "4.mp3"] {
+            std::fs::write(new.join(f), b"x").unwrap();
+        }
+        let mut lib = Library::default();
+        lib.tracks = vec![
+            track(1, "", "", 0.0, 1, "/Old/Music/House/1.mp3"),
+            track(2, "", "", 0.0, 1, "/Old/music/House/2.mp3"),
+            track(3, "", "", 0.0, 1, "/Old/Music/3.mp3"),
+            track(4, "", "", 0.0, 1, "/Other/4.mp3"),
+            track(5, "", "", 0.0, 1, "/Old/Music/gone.mp3"),
+            // Its file is there already.
+            track(6, "", "", 0.0, 1, &new.join("3.mp3").to_string_lossy()),
+        ];
+        lib.set_track_file(1, &new.join("House/1.mp3")).unwrap();
+        let old = Path::new("/Old/Music/House/1.mp3");
+        let found = lib.moved_along(old, &new.join("House/1.mp3"));
+        // "Old" became "New": "music" is as good as "Music" only on a disk that takes both.
+        let found: Vec<u32> = found.into_iter().map(|(id, _)| id).collect();
+        assert!(found == [2] || found.is_empty(), "{found:?}");
+        // Moved and renamed at once.
+        lib.tracks.pop();
+        assert_eq!(lib.moved_along(old, &new.join("House/1.mp3")).last(), Some(&(3, new.join("3.mp3"))));
     }
 
     #[test]

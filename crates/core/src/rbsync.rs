@@ -1350,6 +1350,32 @@ mod tests {
     }
 
     #[test]
+    fn a_track_whose_file_moved_stays_the_same_track() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = fixture(dir.path());
+        let mut lib = Library::open(&dir.path().join("lib")).unwrap();
+        lib.sync_rekordbox(&read(&c, dir.path()));
+        let t = lib.tracks.iter().find(|t| t.rekordbox_id.as_deref() == Some("1")).unwrap().clone();
+        let count = lib.tracks.len();
+        let list = |lib: &Library| lib.playlists.iter().filter(|p| p.track_ids.contains(&t.id)).map(|p| p.id).collect::<Vec<_>>();
+        let lists = list(&lib);
+        assert!(!lists.is_empty());
+        // Found again here; rekordbox still has the old place, and changed the playlists.
+        let moved = t.path.with_file_name("moved.mp3");
+        std::fs::rename(&t.path, &moved).unwrap();
+        lib.set_track_file(t.id, &moved).unwrap();
+        lib.rekordbox_base.as_mut().unwrap().playlists.values_mut().for_each(|n| n.tracks.clear());
+        lib.sync_rekordbox(&read(&c, dir.path()));
+        assert_eq!((lib.track(t.id).map(|t| t.path.clone()), lib.tracks.len(), list(&lib)), (Some(moved.canonicalize().unwrap()), count, lists.clone()));
+        // Found again in rekordbox, gone here.
+        let there = t.path.with_file_name("there.mp3");
+        std::fs::rename(&moved, &there).unwrap();
+        c.execute("update djmdContent set FolderPath = ?1 where ID = '1'", [there.to_string_lossy()]).unwrap();
+        lib.sync_rekordbox(&read(&c, dir.path()));
+        assert_eq!((lib.track(t.id).map(|t| t.path.clone()), lib.tracks.len(), list(&lib)), (Some(there.canonicalize().unwrap()), count, lists));
+    }
+
+    #[test]
     fn edits_here_go_to_rekordbox_and_both_sides_merge() {
         let dir = tempfile::tempdir().unwrap();
         let mut c = fixture(dir.path());

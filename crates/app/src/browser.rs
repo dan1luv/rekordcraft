@@ -750,6 +750,7 @@ pub(crate) enum RowAction {
     Reveal,
     /// Point a track at another file.
     Relocate(u32),
+    AutoRelocate,
     RemoveFromPlaylist,
     RemoveFromCollection,
     Reorder { before: Option<u32>, ids: Vec<u32> },
@@ -769,6 +770,7 @@ impl RowAction {
                 | RowAction::SetTrackType(_)
                 | RowAction::Tag(..)
                 | RowAction::Relocate(_)
+                | RowAction::AutoRelocate
                 | RowAction::RemoveFromPlaylist
                 | RowAction::RemoveFromCollection
                 | RowAction::Reorder { .. }
@@ -1277,11 +1279,14 @@ impl App {
             ui.add_space(2.0);
         }
 
+        let mut actions: Vec<RowAction> = Vec::new();
         if self.view == View::Duplicates && !self.in_sub {
             self.duplicates_bar(ui);
         }
+        if self.view == View::Missing && !self.in_sub {
+            self.missing_bar(ui, &rows, &mut actions);
+        }
 
-        let mut actions: Vec<RowAction> = Vec::new();
         // A click in the list gives it the keyboard (Alphabet Search); one elsewhere takes it.
         let list_rect = ui.available_rect_before_wrap();
         if let Some(at) = ui.input(|i| i.pointer.primary_pressed().then(|| i.pointer.interact_pos()).flatten()) {
@@ -1531,7 +1536,7 @@ impl App {
                                 }
                                 Col::Title if this.missing.contains(&id) => {
                                     ui.label(RichText::new(format!("⚠ {}", c.text(t, this))).color(egui::Color32::from_rgb(0xe0, 0x60, 0x50)))
-                                        .on_hover_text(format!("File not found: {}\nRight-click → Relocate…, or EXPORT ▾ → Relocate missing files", t.path.display()));
+                                        .on_hover_text(format!("File not found: {}\nRight-click → Auto Relocate or Relocate…", t.path.display()));
                                 }
                                 Col::Title if !t.analyzed => {
                                     ui.label(c.text(t, this));
@@ -2051,6 +2056,10 @@ impl App {
             actions.push(RowAction::Reveal);
             ui.close();
         }
+        if self.missing.contains(&id) && ui.button("Auto Relocate").clicked() {
+            actions.push(RowAction::AutoRelocate);
+            ui.close();
+        }
         if ui.button(if self.missing.contains(&id) { "Relocate…" } else { "Relocate to another file…" }).clicked() {
             actions.push(RowAction::Relocate(id));
             ui.close();
@@ -2194,17 +2203,10 @@ impl App {
                     dialog = dialog.set_directory(d);
                 }
                 if let Some(f) = dialog.pick_file() {
-                    match self.lib.set_track_file(id, &f) {
-                        Ok(()) => {
-                            self.waveform_cache.remove(&id);
-                            self.refresh_missing();
-                            self.status = format!("Relocated to {}", f.display());
-                            self.save();
-                        }
-                        Err(e) => self.status = format!("Could not relocate: {e:#}"),
-                    }
+                    self.relocate_to(id, &f, &sel);
                 }
             }
+            RowAction::AutoRelocate => self.relocate(&sel),
             RowAction::RemoveFromPlaylist => {
                 if let Some(p) = playlist.and_then(|pid| self.lib.playlist_mut(pid)) {
                     p.track_ids.retain(|id| !sel.contains(id));

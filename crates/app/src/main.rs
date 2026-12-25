@@ -1229,6 +1229,8 @@ pub enum Confirm {
     /// Sync a drive with the collection's playlists.
     Sync { root: PathBuf, plan: rekordcraft_core::export::SyncPlan },
     RemoveFromCollection(Vec<u32>),
+    /// Other missing tracks' files, found where a relocated one's place leads.
+    RelocateMore(Vec<(u32, PathBuf)>),
     DeleteNode(u32),
     /// A hot cue bank list, or a folder with everything in it.
     DeleteBank(u32),
@@ -1453,9 +1455,10 @@ impl App {
         }
     }
 
-    /// Search the relocate folders (or one picked folder) for missing files.
-    pub(crate) fn relocate(&mut self, dirs: Vec<PathBuf>) {
-        let found = self.lib.relocate(&dirs);
+    /// Auto Relocate: search the relocate folders for the files of the missing tracks `among`,
+    /// or of all of them when it is empty.
+    pub(crate) fn relocate(&mut self, among: &[u32]) {
+        let found = self.lib.relocate(&self.prefs.settings.relocate_search_folders(), among);
         for id in &found {
             self.waveform_cache.remove(id);
         }
@@ -1464,6 +1467,37 @@ impl App {
         if !found.is_empty() {
             self.save();
         }
+    }
+
+    /// Relocate: the track `id` is at `file` now. Other missing tracks that are where that
+    /// place leads are found with it: those selected at once, the rest when the user agrees.
+    pub(crate) fn relocate_to(&mut self, id: u32, file: &std::path::Path, selected: &[u32]) {
+        let Some(old) = self.lib.track(id).map(|t| t.path.clone()) else { return };
+        let was_missing = !old.is_file();
+        if let Err(e) = self.lib.set_track_file(id, file) {
+            self.status = format!("Could not relocate: {e:#}");
+            return;
+        }
+        self.waveform_cache.remove(&id);
+        self.status = format!("Relocated to {}", file.display());
+        if was_missing {
+            let (now, ask): (Vec<_>, Vec<_>) = self.lib.moved_along(&old, file).into_iter().partition(|(id, _)| selected.contains(id));
+            if !now.is_empty() {
+                self.status = format!("Relocated {} track(s)", 1 + self.set_files(&now));
+            }
+            if !ask.is_empty() {
+                self.confirm = Some(Confirm::RelocateMore(ask));
+            }
+        }
+        self.refresh_missing();
+        self.save();
+    }
+
+    fn set_files(&mut self, files: &[(u32, PathBuf)]) -> usize {
+        let done = files.iter().filter(|(id, f)| self.lib.set_track_file(*id, f).is_ok());
+        let done: Vec<u32> = done.map(|(id, _)| *id).collect();
+        done.iter().for_each(|id| drop(self.waveform_cache.remove(id)));
+        done.len()
     }
 
     /// Plan a sync of the target drive and ask before carrying it out.
@@ -2418,6 +2452,7 @@ impl App {
                 "Remove {} track(s) from the collection? Audio files stay on disk; cues and grid edits are lost.",
                 ids.len()
             ),
+            Confirm::RelocateMore(files) => format!("{} other missing file(s) can be found using the location of this track. Relocate them too?", files.len()),
             Confirm::DeleteNode(id) => {
                 let name = self.lib.playlists.iter().find(|p| p.id == *id).map(|p| p.name.clone()).unwrap_or_default();
                 format!("Delete \"{name}\" and everything inside it? Tracks stay in the collection.")
@@ -2449,6 +2484,7 @@ impl App {
             Confirm::Restore(_) => "Restore",
             Confirm::Sync { .. } => "Sync",
             Confirm::SortItems(_) => "Sort",
+            Confirm::RelocateMore(_) => "Relocate",
             _ => "Remove",
         };
         let mut answer = None;
@@ -2528,6 +2564,12 @@ impl App {
                 self.selection.clear();
                 self.save();
                 self.refresh_missing();
+            }
+            Confirm::RelocateMore(files) => {
+                let n = self.set_files(&files);
+                self.refresh_missing();
+                self.status = format!("Relocated {n} track(s); {} still missing", self.missing.len());
+                self.save();
             }
             Confirm::DeleteNode(id) => {
                 self.lib.delete_node(id);
