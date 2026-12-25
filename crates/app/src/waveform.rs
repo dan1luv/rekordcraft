@@ -742,6 +742,8 @@ pub struct GridView {
     /// MIX POINT LINK: the view stands still and the deck's position (seconds) moves across it
     /// as a thin line, with the bar counter in the middle (rekordbox).
     pub still: Option<f64>,
+    /// Without the beat grid (MIX POINT LINK's setting).
+    pub no_beats: bool,
 }
 
 /// Which half of a shared waveform a deck shows (2 PLAYER: A above the centre line, B below).
@@ -909,7 +911,7 @@ pub fn detail(
 
     // The beat grid. While it is edited: a blue line on every beat with small marks at the
     // edges, red with triangles on every bar.
-    for b in &a.beats {
+    for b in a.beats.iter().filter(|_| !grid.no_beats) {
         let x = x_of(f64::from(b.time_ms) / 1000.0);
         if x < rect.left() || x > rect.right() {
             continue;
@@ -1223,7 +1225,7 @@ mod tests {
         let cues = [Cue::point(1, 74), Cue::point(0, 74)];
         let ctx = egui::Context::default();
         let draw = |at: f64| {
-            let grid = GridView { editing: false, marker: None, area: None, count: BeatCount::Position, phrases: false, perf: false, at: 0.5, still: None };
+            let grid = GridView { editing: false, marker: None, area: None, count: BeatCount::Position, phrases: false, perf: false, at: 0.5, still: None, no_beats: false };
             let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(820.0, 200.0))), ..Default::default() };
             let mut out = ctx.run_ui(input, |ui| {
                 // 40 pixels a second: 74 ms is rounded to 75, 587 ms down to 575.

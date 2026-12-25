@@ -351,6 +351,38 @@ impl App {
         });
     }
 
+    pub(super) fn page_controller_mpl(&mut self, ui: &mut egui::Ui) {
+        let s = &mut self.prefs.settings.mpl;
+        card(ui, "MIX POINT LINK", |ui| {
+            check(ui, &mut s.enable, "Enable MIX POINT LINK Function");
+            note(ui, "Its panel is the second icon of the top bar in PERFORMANCE mode, with the horizontal layouts.");
+        });
+        ui.add_enabled_ui(s.enable, |ui| {
+            card(ui, "MIX IN/MIX OUT", |ui| {
+                sub(ui, "Default MIX POINT Setting");
+                radio(ui, &mut s.default_in, true, "MIX IN");
+                radio(ui, &mut s.default_in, false, "MIX OUT");
+                check(ui, &mut s.auto_switch, "Automatically switches between MIX IN/MIX OUT");
+                note(ui, "After a click on the waveform has set one point, the next click sets the other.");
+            });
+            card(ui, "Time scale", |ui| {
+                check(ui, &mut s.time, "Display time");
+            });
+            card(ui, "Grids display", |ui| {
+                check(ui, &mut s.grid, "Display grids");
+                check(ui, &mut s.grid_near, "Display only when waveform is enlarged");
+            });
+            card(ui, "Automatic BEAT/BPM SYNC Setting", |ui| {
+                check(ui, &mut s.bpm_sync, "Automatically changes the BEAT/BPM SYNC setting");
+                note(ui, "With BEAT SYNC on, linking a track without a constant BPM switches the Sync Type to BPM SYNC.");
+            });
+            card(ui, "Zoom range", |ui| {
+                check(ui, &mut s.zoom_limit, "Automatically limits the zoom out range");
+                note(ui, "The wheel over the tracks' lines zooms; it stops when the whole tracks are in view.");
+            });
+        });
+    }
+
     pub(super) fn page_controller_others(&mut self, ui: &mut egui::Ui) {
         ui.label(RichText::new("These are for the decks of PERFORMANCE mode whose Q is on.").size(12.0).color(Color32::from_gray(0xa8)));
         let q = &mut self.prefs.settings.controller.quantize;
@@ -734,7 +766,7 @@ mod tests {
         (app.prefs_cat, app.prefs_tab) = (4, 0);
         app.reset_page();
         assert!(app.prefs.settings.controller.quantize == quantize);
-        app.prefs_tab = 4;
+        app.prefs_tab = 5;
         let ctx = egui::Context::default();
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 700.0));
         let out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| app.prefs_page(ui));
@@ -817,6 +849,21 @@ mod tests {
         app.sync_controller_prefs();
         assert_eq!(now(1), [0.0, 0.0, 0.0, 1.0, 0.0]);
         done(app);
+    }
+
+    #[test]
+    fn the_mix_point_link_page_draws_and_resets() {
+        let mut app = App::test_app();
+        app.prefs.settings.mpl = crate::perform::MplSettings { enable: true, default_in: true, auto_switch: false, time: false, grid: false, grid_near: false, bpm_sync: true, zoom_limit: false };
+        (app.prefs_cat, app.prefs_tab) = (4, 4);
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 1000.0));
+        let out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| app.prefs_page(ui));
+        for text in ["Enable MIX POINT LINK Function", "Default MIX POINT Setting", "Display time", "Display grids", "Automatically limits the zoom out range"] {
+            assert!(out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == text)), "{text}");
+        }
+        app.reset_page();
+        assert!(app.prefs.settings.mpl == Default::default());
     }
 
     #[test]

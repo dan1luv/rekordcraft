@@ -404,6 +404,12 @@ fn functions() -> Vec<(String, Vec<Function>)> {
     }
     sampler.extend(list("[Sequencer]", &[("Play Sequence", "play"), ("Previous Sequence", "previous"), ("Next Sequence", "next")]));
     all.push(("Sampler".into(), sampler));
+    all.push(("MIX POINT LINK".into(), list("[App]", &[
+        ("Show/Hide MIX POINT LINK panel", "mpl_panel"), ("Toggle Mix In and Mix Out", "mpl_toggle"),
+        ("Select Next Cue Point (Mix Point Setting)", "mpl_next"), ("Select Back Cue Point (Mix Point Setting)", "mpl_back"),
+        ("Silent On/Off", "mpl_silent"), ("Silent Edit On/Off", "mpl_silent_edit"), ("Set MIX POINT LINK", "mpl_link"),
+        ("Delete Mix Point (Mix In)", "mpl_clear_in"), ("Delete Mix Point (Mix Out)", "mpl_clear_out"),
+    ])));
     all.push(("Recording".into(), list("[Recording]", &[("Start/Stop Recording", "toggle_recording")])));
     let mut browse = list("[App]", &[("Search for tracks in Collections", "search_collection"), ("Search for tracks in the track list", "search_list")]);
     for n in 1..=4 {
@@ -642,7 +648,9 @@ impl App {
                 self.save_prefs();
             }
             _ => {
-                if let Some(b) = numbered(item, "sampler_bank_").filter(|b| (1..=4).contains(b)) {
+                if let Some(what) = item.strip_prefix("mpl_") {
+                    self.mpl_key(what);
+                } else if let Some(b) = numbered(item, "sampler_bank_").filter(|b| (1..=4).contains(b)) {
                     self.prefs.perf_sampler_bank = b - 1;
                     self.save_prefs();
                 }
