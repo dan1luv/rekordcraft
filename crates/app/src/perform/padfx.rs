@@ -45,6 +45,26 @@ const SKY: Color32 = Color32::from_rgb(0x5a, 0xa8, 0xf0); // 5
 const GREEN: Color32 = Color32::from_rgb(0x5c, 0xd0, 0x48); // 22
 const PURPLE: Color32 = Color32::from_rgb(0xa4, 0x3c, 0xe2); // 56
 
+/// rekordbox's menu of pad colours, 4 × 4, row by row.
+pub(crate) const PAD_COLORS: [Color32; 16] = [
+    Color32::from_rgb(0xde, 0x44, 0xcf),
+    PURPLE,
+    Color32::from_rgb(0xaa, 0x72, 0xff),
+    Color32::from_rgb(0x64, 0x73, 0xff),
+    BLUE,
+    SKY,
+    CYAN,
+    TEAL,
+    Color32::from_rgb(0x10, 0xb1, 0x76),
+    GREEN,
+    Color32::from_rgb(0xa5, 0xe1, 0x16),
+    Color32::from_rgb(0xb4, 0xbe, 0x04),
+    Color32::from_rgb(0xc3, 0xaf, 0x04),
+    Color32::from_rgb(0xe0, 0x64, 0x1b),
+    Color32::from_rgb(0xe6, 0x28, 0x28),
+    Color32::from_rgb(0xff, 0x12, 0x7b),
+];
+
 const fn fx(name: &'static str, beat: Option<f64>, effect: &'static str, params: &'static [(&'static str, f64)]) -> Pad {
     Pad { name, beat, release: false, act: Act::Fx { effect, params } }
 }
@@ -87,7 +107,7 @@ pub enum Group {
 }
 
 /// The groups in the effect menu's order.
-const GROUPS: [(Group, &str); 4] = [(Group::Beat, "BEAT FX"), (Group::Color, "SOUND COLOR FX"), (Group::Scene, "SCENE FX"), (Group::Release, "RELEASE FX")];
+pub(crate) const GROUPS: [(Group, &str); 4] = [(Group::Beat, "BEAT FX"), (Group::Color, "SOUND COLOR FX"), (Group::Scene, "SCENE FX"), (Group::Release, "RELEASE FX")];
 
 /// How an effect of the pads runs in the engine; the numbers are its parameters.
 #[derive(Clone, Copy)]
@@ -178,6 +198,23 @@ pub static FXS: [Info; 39] = [
     release_fx("ECHO RELEASE", "ECHO", 0.5, Run::Slot("Echo", &[("Feedback", 0.6), ("Send", 1.0)], &[])),
     release_fx("BACKSPIN", "BACKSPIN", 1.0, BRAKE),
 ];
+
+/// An effect's colour on the pads: the one chosen in Preferences › View › Color, or its own.
+pub(crate) fn color_of(info: &Info, chosen: &std::collections::BTreeMap<String, u8>) -> Color32 {
+    chosen.get(info.id).and_then(|n| PAD_COLORS.get(usize::from(*n).wrapping_sub(1))).copied().unwrap_or(info.color)
+}
+
+impl App {
+    pub(super) fn padfx_color(&self, info: &Info) -> Color32 {
+        color_of(info, &self.prefs.settings.padfx_colors)
+    }
+
+    /// Hands Preferences › View's choices to what draws waveforms and cues.
+    pub(crate) fn sync_look(&self) {
+        let s = &self.prefs.settings;
+        crate::waveform::set_look(crate::waveform::Look { hot_cue: s.hot_cue_color, half: s.half_wave, phrase_names: s.phrase_names });
+    }
+}
 
 /// A pad's effect and what is set on it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -504,7 +541,8 @@ impl App {
         };
         let field = |n: usize| if two { let (l, r) = rest.split_left_right_at_fraction(0.5); if n == 0 { l } else { r } } else { rest };
         let mut to = None;
-        let resp = edit_field(ui, fx_r, id, info.name, Some(info.color), ls).on_hover_text(info.name);
+        let color = self.padfx_color(info);
+        let resp = edit_field(ui, fx_r, id, info.name, Some(color), ls).on_hover_text(info.name);
         egui::Popup::menu(&resp).show(|ui| {
             theme::rb_menu_style(ui);
             for (g, title) in GROUPS {

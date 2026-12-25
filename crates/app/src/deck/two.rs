@@ -386,7 +386,7 @@ impl App {
         let mut c = ui.new_child(egui::UiBuilder::new().max_rect(ov));
         let wave = self.player.wave.clone().filter(|_| self.player.track_id == self.deck.track_id);
         if let Some(t) = waveform::overview(&mut c, ov.size(), v.analysis.as_deref(), v.pos, &v.cues, v.loop_marks, self.prefs.wave_color(), wave.as_deref()) {
-            self.overview_clicked(t, v.playing);
+            self.overview_clicked(t);
         }
         // Phrases under the overview, as in 1 PLAYER (both players have room there).
         if let Some(a) = v.analysis.as_deref().filter(|_| self.prefs.settings.phrase_overview) {
@@ -409,7 +409,7 @@ impl App {
             v.track.as_ref().map(|_| self.deck.cue_point),
             v.loop_marks,
             self.prefs.wave_color(),
-            &GridView { editing: false, marker: None, area: Some((detail, half)), count: self.prefs.beat_count, phrases: self.prefs.settings.phrase_enlarged, perf: false, at: 0.5, still: None, no_beats: false },
+            &GridView { editing: false, marker: None, area: Some((detail, half)), count: self.prefs.beat_count, phrases: self.prefs.settings.phrase_enlarged, perf: false, at: 0.5, still: None, no_beats: false, clicks: self.prefs.click_wave_cue },
             wave.as_deref(),
         );
         self.detail_input(input, &v);
@@ -680,7 +680,7 @@ impl App {
                         let mut x = row.left() + 13.0;
                         if hot {
                             let r = egui::Rect::from_center_size(egui::pos2(x + 2.0, row.center().y), Vec2::new(11.0, 11.0));
-                            ui.painter().rect_filled(r, 1.0, hot_cue_color(c.hot_cue));
+                            ui.painter().rect_filled(r, 1.0, waveform::cue_color(c));
                             ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, hot_cue_letter(c.hot_cue), egui::FontId::proportional(9.0), Color32::BLACK);
                             x += 12.0;
                         }

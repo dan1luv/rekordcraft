@@ -203,7 +203,8 @@ pub struct Prefs {
     pub hidden_attrs: Vec<browser::Attribute>,
     /// What the bar counter on the enlarged waveform shows.
     pub beat_count: waveform::BeatCount,
-    /// A click on the full waveform also sets the cue point there while paused (PLAY and CUE).
+    /// Click on the waveform for PLAY and CUE: on the enlarged waveform a click plays and pauses,
+    /// the right button works as CUE.
     pub click_wave_cue: bool,
     /// Active Loop Playback: the track's active loop engages when playback reaches it.
     pub active_loop: bool,
@@ -473,12 +474,22 @@ pub struct Settings {
     /// View › Layout › Phrases: the phrase strip on the enlarged (detail) and full (overview) waveforms.
     pub phrase_enlarged: bool,
     pub phrase_overview: bool,
+    /// Always show types of phrases: their names stay; else only under the pointer.
+    pub phrase_names: bool,
     /// View › Display Type: keep the selected track in the centre of the list.
     pub selected_center: bool,
     /// View › Display Type: highlight the tracks played this session.
     pub highlight_played: bool,
     /// View › Display Type › Switch JOG Display: false CURRENT CUE / SLIP, true HOT CUE COUNTDOWN.
     pub jog_countdown: bool,
+    /// View › Display Type › Full/Preview Waveform: Half Waveform.
+    pub half_wave: bool,
+    /// View › Display Type › Traffic Light: how many related keys light, 1–4.
+    pub traffic_range: u8,
+    /// View › Color › HOT CUE color.
+    pub hot_cue_color: waveform::HotCueColor,
+    /// View › Color › PAD FX color: by effect, 1–16 in the pads' palette. Not listed: its own.
+    pub padfx_colors: std::collections::BTreeMap<String, u8>,
     /// View › Color › SAMPLER color: the slot buttons in the track's frequency colour instead
     /// of each slot's own (Fixed, rekordbox's default).
     pub sampler_color_sync: bool,
@@ -584,9 +595,14 @@ impl Default for Settings {
             intelligent_cue: Default::default(),
             phrase_enlarged: true,
             phrase_overview: true,
+            phrase_names: true,
             selected_center: false,
             highlight_played: false,
             jog_countdown: false,
+            half_wave: false,
+            traffic_range: 4,
+            hot_cue_color: Default::default(),
+            padfx_colors: Default::default(),
             sampler_color_sync: false,
             smart_cue: false,
             gate_cue: false,
@@ -2546,6 +2562,7 @@ impl eframe::App for App {
         }
         self.sync_hot_cue_prefs();
         self.sync_controller_prefs();
+        self.sync_look();
         self.controllers_tick(now);
         if now - self.missing_checked > 30.0 {
             self.missing_checked = now;

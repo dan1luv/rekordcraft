@@ -1182,6 +1182,7 @@ impl App {
         let cues = id.and_then(|id| self.lib.track(id)).map(|t| t.cues.clone()).unwrap_or_default();
         let color = self.prefs.wave_color();
         let count = self.prefs.beat_count;
+        let clicks = self.prefs.click_wave_cue;
         let capture = self.capture_range(i);
         let cut = self.cut_on(i);
         let fade = self.automix_range(i);
@@ -1210,7 +1211,7 @@ impl App {
             cue_point,
             looping,
             color,
-            &waveform::GridView { editing: false, marker: None, area: None, count, phrases: false, perf: true, at: 0.5, still: None, no_beats: false },
+            &waveform::GridView { editing: false, marker: None, area: None, count, phrases: false, perf: true, at: 0.5, still: None, no_beats: false, clicks },
             wave.as_deref(),
         );
         // On top: ACTIVE CENSOR's sections, and SLICER's range as a cyan band of
@@ -1247,6 +1248,7 @@ impl App {
             }
         }
         let dur = d.player.duration_s();
+        wave_cue(ui, n, &d.c().cue_default, matches!(input, DetailInput::RightPressed | DetailInput::RightHeld));
         match input {
             DetailInput::ScrubStart if d.player.is_ready() => {
                 d.scrub = Some(d.player.is_playing());
@@ -1261,6 +1263,7 @@ impl App {
                     d.player.end_scrub(was);
                 }
             }
+            DetailInput::Click if d.player.is_ready() => play_pause(&d.c().play),
             DetailInput::Zoom(f) => {
                 let v = (d.visible_s * f).clamp(1.0, 64.0);
                 // Zoom all decks together, so their beats line up on screen.
@@ -1293,6 +1296,7 @@ impl App {
         };
         let color = self.prefs.wave_color();
         let count = self.prefs.beat_count;
+        let clicks = self.prefs.click_wave_cue;
         if four {
             // The lane numbers, dim, under the tools (rekordbox's).
             for (n, x0, x1) in &lanes {
@@ -1322,7 +1326,7 @@ impl App {
                 Some(s) => a.as_ref().map(|a| s.over(a)),
                 None => a.clone(),
             };
-            let input = waveform::vertical(ui, lane, ui.scope_id().with(("vlane", n)), drawn.as_deref(), pos, d.visible_s * k * speed, &cues, cue_point, looping, color);
+            let input = waveform::vertical(ui, lane, ui.scope_id().with(("vlane", n)), drawn.as_deref(), pos, d.visible_s * k * speed, &cues, cue_point, looping, color, clicks);
             if let Some((t0, t1)) = fade.filter(|_| d.player.is_ready()) {
                 let y_of = |t: f64| lane.center().y + (t - pos) as f32 * lane.height() / (d.visible_s * k * speed);
                 automix::band(&ui.painter().with_clip_rect(lane), Rect::from_min_max(Pos2::new(lane.left(), y_of(t0)), Pos2::new(lane.right(), y_of(t1))));
@@ -1339,6 +1343,7 @@ impl App {
                 ui.painter().text(at((x0 + x1) / 2.0, count_y), egui::Align2::CENTER_CENTER, text, theme::bold(7.0 * s), Color32::from_rgb(0x2a, 0x7d, 0xff));
             }
             let dur = d.player.duration_s();
+            wave_cue(ui, n, &d.c().cue_default, matches!(input, DetailInput::RightPressed | DetailInput::RightHeld));
             match input {
                 DetailInput::ScrubStart if d.player.is_ready() => {
                     d.scrub = Some(d.player.is_playing());
@@ -1353,6 +1358,7 @@ impl App {
                         d.player.end_scrub(was);
                     }
                 }
+                DetailInput::Click if d.player.is_ready() => play_pause(&d.c().play),
                 DetailInput::Zoom(f) => {
                     let v = (d.visible_s * f).clamp(1.0, 64.0);
                     for d in &mut self.perf.decks {
@@ -1948,7 +1954,7 @@ impl App {
                         ui.data_mut(|d| d.insert_temp(pid, down));
                         self.padfx_pad(i, bank, k, down);
                     }
-                    (String::new(), self.perf.decks[i].padfx.lit(bank, k), self.pad_set(i, bank, k).info().color)
+                    (String::new(), self.perf.decks[i].padfx.lit(bank, k), self.padfx_color(self.pad_set(i, bank, k).info()))
                 }
                 PadMode::Censor => {
                     if resp.clicked() && loaded {
@@ -5378,6 +5384,20 @@ struct DragDeck(u8);
 fn camelot_number((pc, minor): (usize, bool)) -> usize {
     let major_pc = if minor { (pc + 3) % 12 } else { pc };
     (7 * major_pc + 7) % 12 + 1
+}
+
+/// Click on the waveform for PLAY and CUE: the left button.
+fn play_pause(play: &Control) {
+    e().set(play, if play.get_bool() { 0.0 } else { 1.0 });
+}
+
+/// The right button is the CUE button while held on deck `n`'s waveform.
+fn wave_cue(ui: &egui::Ui, n: u8, cue: &Control, down: bool) {
+    let key = egui::Id::unique(("wave-cue", n));
+    if ui.data(|d| d.get_temp::<bool>(key)).unwrap_or(false) != down {
+        ui.data_mut(|d| d.insert_temp(key, down));
+        press(cue, down);
+    }
 }
 
 /// Keys rekordbox treats as compatible (its traffic light, and what KEY SYNC aims for): the

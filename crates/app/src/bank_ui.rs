@@ -19,9 +19,6 @@ const HEAD_H: f32 = 28.0;
 const ROW_H: f32 = 34.0;
 const PAD: f32 = 25.0;
 const FIELD_H: f32 = 20.0;
-/// rekordbox's colours: a cue is green, a loop orange.
-const CUE: Color32 = Color32::from_rgb(0x00, 0xff, 0x00);
-const LOOP: Color32 = Color32::from_rgb(0xff, 0x8c, 0x00);
 
 /// A bank list or folder dragged in the tree.
 #[derive(Clone)]
@@ -248,7 +245,7 @@ impl App {
                 let inner = pad.shrink(6.0);
                 let ink = match entry {
                     Some(e) => {
-                        p.rect_filled(inner, 0.0, if e.loop_end_ms.is_some() { LOOP } else { CUE });
+                        p.rect_filled(inner, 0.0, if e.loop_end_ms.is_some() { crate::waveform::HOT_LOOP } else { crate::waveform::hot_cue_color(slot) });
                         Color32::BLACK
                     }
                     None => Color32::from_gray(if r.hovered() { 0x90 } else { 0x14 }),
