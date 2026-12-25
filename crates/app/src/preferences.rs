@@ -1149,6 +1149,19 @@ impl App {
                     check(ui, &mut s.tag_list_remove_on_load, "Delete a track from Tag List when the track is loaded");
                     check(ui, &mut s.tag_list_clear_on_exit, "Delete all tracks from Tag List when exiting rekordcraft");
                 });
+                card(ui, "Playback time setting", |ui| {
+                    ui.horizontal(|ui| {
+                        ui.add_space(30.0);
+                        ui.vertical(|ui| {
+                            ui.label("The length of time before a track is added to Histories");
+                            ui.label("(Length of time before played tracks are displayed in color)");
+                            ui.add_space(6.0);
+                            ui.spacing_mut().slider_width = (ui.available_width() - 110.0).max(60.0);
+                            ui.add(egui::Slider::new(&mut s.played_time, 1..=60).suffix(" seconds"));
+                        });
+                    });
+                    note(ui, "In PERFORMANCE mode. A pause starts the count again.");
+                });
                 card(ui, "Tags", |ui| {
                     check(ui, &mut s.write_tags, "Write Track Information edits to the audio files' tags");
                 });
@@ -1296,6 +1309,9 @@ impl App {
                 s.tag_list_remove_on_load = false;
                 s.tag_list_clear_on_exit = false;
                 s.write_tags = true;
+                if self.prefs_tab == 1 {
+                    s.played_time = d.played_time;
+                }
             }
             _ => {}
         }
@@ -1551,4 +1567,24 @@ fn the_view_pages_draw_and_reset_what_is_drawn() {
     let s = &app.prefs.settings;
     assert!(!s.half_wave && s.phrase_names && s.traffic_range == 4 && s.hot_cue_color == Default::default() && s.padfx_colors.is_empty());
     assert!(!app.prefs.click_wave_cue);
+}
+
+#[test]
+fn the_browse_page_sets_the_playback_time() {
+    let mut app = App::test_app();
+    assert_eq!(app.prefs.settings.played_time, 60, "rekordbox's");
+    app.prefs.settings.played_time = 7;
+    (app.prefs_cat, app.prefs_tab) = (6, 1);
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(760.0, 3000.0));
+    let mut out = egui::Context::default().run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| app.prefs_page(ui));
+    out.textures_delta.clear();
+    for text in ["Playback time setting", "7", " seconds"] {
+        assert!(out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == text)), "{text}");
+    }
+    app.prefs_tab = 0;
+    app.reset_page();
+    assert_eq!(app.prefs.settings.played_time, 7, "another page's reset");
+    app.prefs_tab = 1;
+    app.reset_page();
+    assert_eq!(app.prefs.settings.played_time, 60);
 }

@@ -81,7 +81,7 @@ Everything rekordcraft does, in detail. Back to the [README](../README.md).
   - keyboard: arrows, Enter loads the deck, ⌘A selects all, Delete removes;
   - drag tracks onto playlists, or reorder them inside a playlist.
 - **History:**
-  - a track goes into today's list (`HISTORY YYYY-MM-DD`) after 5 seconds of playback;
+  - a track goes into today's list (`HISTORY YYYY-MM-DD`) after a minute of playback. In PERFORMANCE the time is set in Preferences › Advanced › Browse › Playback time setting, from 1 to 60 seconds without a pause, and the list colours the track as played at the same moment (with Highlight played tracks on). In EXPORT the colour comes after 5 seconds;
   - a history list can be saved as a playlist or deleted;
   - history that players recorded on the drive can be imported from the device view.
 - **My Tag:**
