@@ -231,11 +231,17 @@ fn camelot_num(key: &str) -> Option<(u8, char)> {
     Some((n.parse().ok()?, l))
 }
 
-/// Keys that mix with the loaded track: the same number or a neighbour on the Camelot wheel,
-/// either letter (what rekordbox lights green in the Key column).
-fn keys_match(a: (u8, char), b: (u8, char)) -> bool {
-    let d = (i16::from(a.0) - i16::from(b.0)).rem_euclid(12);
-    d == 0 || d == 1 || d == 11
+/// Keys that mix with the loaded track, lit green in the Key column. `range` is rekordbox's
+/// Traffic Light setting: 1 the same key, 2 its relative one too, 3 also the neighbours on the
+/// Camelot wheel with the same letter, 4 with either letter.
+fn keys_match(a: (u8, char), b: (u8, char), range: u8) -> bool {
+    let near = matches!((i16::from(a.0) - i16::from(b.0)).rem_euclid(12), 1 | 11);
+    match range {
+        1 => a == b,
+        2 => a.0 == b.0,
+        3 => a.0 == b.0 || (near && a.1 == b.1),
+        _ => a.0 == b.0 || near,
+    }
 }
 
 /// Height of a track row and of the header, as dense as rekordbox's list.
@@ -1388,7 +1394,7 @@ impl App {
                                         actions.push(RowAction::ArtPreview(id, a));
                                     }
                                 }
-                                Col::Key if deck_key.is_some() && camelot_num(&t.key).is_some_and(|k| keys_match(k, deck_key.unwrap())) => {
+                                Col::Key if deck_key.is_some() && camelot_num(&t.key).is_some_and(|k| keys_match(k, deck_key.unwrap(), this.prefs.settings.traffic_range)) => {
                                     let r = ui.max_rect();
                                     ui.painter().rect_filled(r, 0.0, theme::KEY_MATCH);
                                     ui.label(RichText::new(c.text(t, this)).color(egui::Color32::BLACK));
@@ -2866,6 +2872,16 @@ mod tests {
         let indexed = start.elapsed();
         eprintln!("Row lookup took {indexed:?}, linear search per ID took {linear_search:?}");
         assert!(indexed * 4 < linear_search);
+    }
+
+    #[test]
+    fn the_traffic_light_reaches_as_far_as_set() {
+        let lit = |range| {
+            let mut v: Vec<String> = (1..=12).flat_map(|n| [(n, 'A'), (n, 'B')]).filter(|k| keys_match(*k, (12, 'A'), range)).map(|k| format!("{}{}", k.0, k.1)).collect();
+            v.sort();
+            v.join(" ")
+        };
+        assert_eq!([1, 2, 3, 4].map(lit), ["12A", "12A 12B", "11A 12A 12B 1A", "11A 11B 12A 12B 1A 1B"]);
     }
 
     #[test]

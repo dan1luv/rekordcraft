@@ -641,7 +641,7 @@ impl App {
                 None,
                 None,
                 color,
-                &waveform::GridView { editing: false, marker: None, area: None, count, phrases: false, perf: true, at: 0.0, still: Some(own), no_beats },
+                &waveform::GridView { editing: false, marker: None, area: None, count, phrases: false, perf: true, at: 0.0, still: Some(own), no_beats, clicks: false },
                 wave.as_deref(),
             );
             let x_of = |t: f64| wave_r.left() + ((t - view) / f64::from(span)) as f32 * wave_r.width();

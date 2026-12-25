@@ -334,26 +334,19 @@ Controller (MIDI/HID), Keyboard, Advanced.
 - **View > Display Type:**
   - Language;
   - Waveform Drawing Rate;
-  - Full/Preview Waveform (полная или половинная волна);
-  - Switch JOG Display;
-  - диапазон ключей Traffic Light;
+  - Full/Preview Waveform, Beat Count Display, Click on the waveform for PLAY and CUE, Switch JOG Display, диапазон Traffic Light — **[есть]**;
   - «Display key information on the database».
 - **View > Layout:**
   - Inflyte и стриминги;
   - SEARCH MOBILE;
   - CUE Analysis Playlist;
-  - Display Cue Markers on Preview;
-  - Display SYNC RATE;
-  - Always show types of phrases;
+  - Display Cue Markers on Preview, Display SYNC RATE, Always show types of phrases — **[есть]**;
   - Vocal (Enlarged / Full);
   - Effect Panel;
-  - Enlarged Waveform (порядок 4 дек);
-  - PAD Mode.
+  - Enlarged Waveform (порядок 4 дек), PAD Mode — **[есть]**.
 - **View > Color:**
   - Skin (Dark / Light);
-  - HOT CUE color (CDJ / COLD1 / COLD2 / COLORFUL);
-  - PAD FX color;
-  - SAMPLER color — **[есть]**.
+  - HOT CUE color, PAD FX color, SAMPLER color — **[есть]**. Цвет отдельной метки (палитра на пэде) не сделан; наш начальный набор — CDJ, у rekordbox — COLORFUL.
 - **Audio:**
   - Mixer Mode Internal / External (6 выходов: деки 1–4, сэмплер, превью);
   - Booth Output;

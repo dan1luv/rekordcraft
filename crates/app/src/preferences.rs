@@ -192,6 +192,50 @@ pub(crate) fn dropdown(ui: &mut egui::Ui, id: &str, selected: &str, add: impl Fn
 }
 
 /// A small grey line under a setting.
+/// View › Color › PAD FX color: a swatch per effect that opens the pads' palette.
+fn padfx_colors(ui: &mut egui::Ui, chosen: &mut std::collections::BTreeMap<String, u8>) {
+    use crate::perform::padfx::{color_of, FXS, GROUPS, PAD_COLORS};
+    for (g, title) in GROUPS {
+        sub(ui, title);
+        let list: Vec<_> = FXS.iter().filter(|f| f.group == g).collect();
+        ui.columns(3, |cols| {
+            for (k, f) in list.iter().enumerate() {
+                let ui = &mut cols[k % 3];
+                ui.horizontal(|ui| {
+                    ui.add_space(30.0);
+                    let (r, resp) = ui.allocate_exact_size(egui::vec2(26.0, 16.0), egui::Sense::click());
+                    ui.painter().rect_filled(r, 2.0, color_of(f, chosen));
+                    if resp.hovered() {
+                        ui.painter().rect_stroke(r, 2.0, egui::Stroke::new(1.0, Color32::WHITE), egui::StrokeKind::Inside);
+                    }
+                    ui.label(f.name);
+                    egui::Popup::menu(&resp).show(|ui| {
+                        crate::theme::rb_menu_style(ui);
+                        if ui.button("Reset").clicked() {
+                            chosen.remove(f.id);
+                        }
+                        for row in 0..4 {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 3.0;
+                                for n in row * 4..row * 4 + 4 {
+                                    let (r, cell) = ui.allocate_exact_size(egui::Vec2::splat(18.0), egui::Sense::click());
+                                    ui.painter().rect_filled(r, 1.5, PAD_COLORS[n]);
+                                    if cell.hovered() {
+                                        ui.painter().rect_stroke(r, 1.5, egui::Stroke::new(1.5, Color32::WHITE), egui::StrokeKind::Inside);
+                                    }
+                                    if cell.clicked() {
+                                        chosen.insert(f.id.into(), n as u8 + 1);
+                                    }
+                                }
+                            });
+                        }
+                    });
+                });
+            }
+        });
+    }
+}
+
 fn note(ui: &mut egui::Ui, text: &str) {
     ui.horizontal(|ui| {
         ui.add_space(52.0);
@@ -405,6 +449,27 @@ impl App {
             radio(ui, &mut self.prefs.camelot, false, "Classic");
             radio(ui, &mut self.prefs.camelot, true, "Alphanumeric");
         });
+        card(ui, "Full/Preview Waveform", |ui| {
+            // 3Band comes only as the half one.
+            let three = self.prefs.wave_color() == crate::waveform::WaveColor::ThreeBand;
+            ui.add_enabled_ui(!three, |ui| {
+                let mut half = three || self.prefs.settings.half_wave;
+                let mut changed = radio(ui, &mut half, false, "Full Waveform");
+                changed |= radio(ui, &mut half, true, "Half Waveform");
+                if changed && !three {
+                    self.prefs.settings.half_wave = half;
+                }
+            });
+        });
+        card(ui, "Beat Count Display", |ui| {
+            for c in crate::waveform::BeatCount::ALL {
+                radio(ui, &mut self.prefs.beat_count, c, c.label());
+            }
+        });
+        card(ui, "Click on the waveform for PLAY and CUE", |ui| {
+            toggle(ui, &mut self.prefs.click_wave_cue, "Enable");
+            note(ui, "On the enlarged waveform: a left click plays and pauses, the right button works as CUE.");
+        });
         card(ui, "Enlarged Waveform", |ui| {
             let s = &mut self.prefs.settings;
             radio(ui, &mut s.wave_order_custom, false, "Auto");
@@ -435,6 +500,15 @@ impl App {
             let s = &mut self.prefs.settings;
             radio(ui, &mut s.jog_countdown, false, "Current CUE / SLIP");
             radio(ui, &mut s.jog_countdown, true, "HOT CUE COUNTDOWN");
+        });
+        card(ui, "Traffic Light", |ui| {
+            let s = &mut self.prefs.settings;
+            // What lights for a track in 8A (Am).
+            let keys = if self.prefs.camelot { ["8A", "8A, 8B", "8A, 8B, 7A, 9A", "8A, 8B, 7A, 9A, 7B, 9B"] } else { ["Am", "Am, C", "Am, C, Dm, Em", "Am, C, Dm, Em, F, G"] };
+            for (k, name) in ["Same key", "And the relative key", "And the neighbouring keys", "And their relative keys"].iter().enumerate() {
+                radio(ui, &mut s.traffic_range, k as u8 + 1, &format!("{name}: {}", keys[k]));
+            }
+            note(ui, "Keys lit green in the track list, here for a track in the first one.");
         });
     }
 
@@ -479,6 +553,7 @@ impl App {
             sub(ui, "Phrases");
             check(ui, &mut s.phrase_enlarged, "Phrase on the enlarged waveform");
             check(ui, &mut s.phrase_overview, "Phrase on the full waveform");
+            check(ui, &mut s.phrase_names, "Always show types of phrases");
         });
         // rekordbox's PAD Mode: Auto switches to the PAD Display when a DJ controller is
         // connected; Custom picks LIST Display or PAD Display.
@@ -514,6 +589,24 @@ impl App {
             }
         });
         let s = &mut self.prefs.settings;
+        card(ui, "HOT CUE color", |ui| {
+            for v in crate::waveform::HotCueColor::ALL {
+                ui.horizontal(|ui| {
+                    ui.set_min_width(170.0);
+                    radio(ui, &mut s.hot_cue_color, v, v.label());
+                    // A–H in it.
+                    let left = ui.min_rect().left() + 180.0;
+                    let y = ui.min_rect().center().y;
+                    for n in 1..=8u32 {
+                        let r = egui::Rect::from_center_size(egui::pos2(left + n as f32 * 18.0, y), egui::Vec2::splat(14.0));
+                        ui.painter().rect_filled(r, 1.0, v.color(n));
+                        ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, crate::waveform::hot_cue_letter(n), egui::FontId::proportional(10.0), Color32::BLACK);
+                    }
+                });
+            }
+            note(ui, "Hot cue loops are amber in all of them.");
+        });
+        card(ui, "PAD FX color", |ui| padfx_colors(ui, &mut s.padfx_colors));
         card(ui, "SAMPLER color", |ui| {
             radio(ui, &mut s.sampler_color_sync, true, "Sync with Frequency");
             radio(ui, &mut s.sampler_color_sync, false, "Fixed");
@@ -1112,11 +1205,16 @@ impl App {
                 s.selected_center = d.selected_center;
                 s.highlight_played = d.highlight_played;
                 s.jog_countdown = d.jog_countdown;
+                s.half_wave = d.half_wave;
+                self.prefs.click_wave_cue = false;
+                s.traffic_range = d.traffic_range;
+                self.prefs.beat_count = Default::default();
                 self.prefs.camelot = false;
             }
             (0, 1) => {
                 s.phrase_enlarged = d.phrase_enlarged;
                 s.phrase_overview = d.phrase_overview;
+                s.phrase_names = d.phrase_names;
                 s.hidden_sections.clear();
                 s.hot_cue_bank_lists = true;
                 s.playlist_search = true;
@@ -1125,7 +1223,12 @@ impl App {
                 s.tree_counts = true;
                 self.prefs.show_palette = true;
             }
-            (0, _) => self.prefs.set_wave_color(crate::waveform::WaveColor::Rgb),
+            (0, _) => {
+                s.hot_cue_color = d.hot_cue_color;
+                s.padfx_colors.clear();
+                s.sampler_color_sync = d.sampler_color_sync;
+                self.prefs.set_wave_color(crate::waveform::WaveColor::Rgb);
+            }
             (1, 1) => {
                 s.main_pair = 0;
                 s.head_pair = None;
@@ -1410,4 +1513,41 @@ fn overwriting_cues_is_asked_about_first() {
     assert!(!app.prefs.settings.intelligent_cue.keep);
     click(&mut app, "Prohibit overwriting CUEs");
     assert!(app.prefs.settings.intelligent_cue.keep, "back on without a question");
+}
+
+#[test]
+fn the_view_pages_draw_and_reset_what_is_drawn() {
+    use crate::perform::padfx::{color_of, FXS, PAD_COLORS};
+    let mut app = App::test_app();
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(760.0, 3000.0));
+    let mut shows = |app: &mut App, tab: usize, texts: &[&str]| {
+        (app.prefs_cat, app.prefs_tab) = (0, tab);
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| app.prefs_page(ui));
+        out.textures_delta.clear();
+        for text in texts {
+            assert!(out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text().contains(text))), "{text}");
+        }
+    };
+    shows(&mut app, 0, &["Half Waveform", "Count to the next MEMORY CUE (Beats)", "Click on the waveform for PLAY and CUE", "Traffic Light"]);
+    shows(&mut app, 1, &["Always show types of phrases"]);
+    shows(&mut app, 2, &["COLORFUL", "PAD FX color", "RELEASE FX", "SPIRAL DOWN"]);
+
+    let echo = FXS.iter().find(|f| f.id == "ECHO").unwrap();
+    let s = &mut app.prefs.settings;
+    s.padfx_colors.insert("ECHO".into(), 16);
+    assert_eq!(color_of(echo, &s.padfx_colors), PAD_COLORS[15]);
+    s.padfx_colors.insert("ECHO".into(), 99);
+    assert_eq!(color_of(echo, &s.padfx_colors), echo.color, "out of the palette");
+    (s.half_wave, s.phrase_names, s.traffic_range, s.hot_cue_color) = (true, false, 1, crate::waveform::HotCueColor::Cold1);
+    app.prefs.click_wave_cue = true;
+    app.sync_look();
+    assert_eq!(crate::waveform::hot_cue_color(1), crate::waveform::HotCueColor::Cold1.color(1));
+    for tab in 0..3 {
+        (app.prefs_cat, app.prefs_tab) = (0, tab);
+        app.reset_page();
+    }
+    let s = &app.prefs.settings;
+    assert!(!s.half_wave && s.phrase_names && s.traffic_range == 4 && s.hot_cue_color == Default::default() && s.padfx_colors.is_empty());
+    assert!(!app.prefs.click_wave_cue);
 }

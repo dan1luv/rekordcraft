@@ -23,10 +23,100 @@ pub fn phrase_color(k: rekordcraft_core::phrase::Kind) -> Color32 {
     }
 }
 
-/// Colours of hot cue pads A–H (this app's own palette).
-/// Hot cues are green, as rekordbox shows them by default.
-pub fn hot_cue_color(_n: u32) -> Color32 {
-    Color32::from_rgb(0x2c, 0xd8, 0x2c)
+/// View › Color › HOT CUE color, as rekordbox's.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub enum HotCueColor {
+    /// Green, as the players show them.
+    #[default]
+    Cdj,
+    /// Blue and green.
+    Cold1,
+    /// Shades of blue.
+    Cold2,
+    Colorful,
+}
+
+impl HotCueColor {
+    pub const ALL: [HotCueColor; 4] = [HotCueColor::Cdj, HotCueColor::Cold1, HotCueColor::Cold2, HotCueColor::Colorful];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            HotCueColor::Cdj => "CDJ",
+            HotCueColor::Cold1 => "COLD1",
+            HotCueColor::Cold2 => "COLD2",
+            HotCueColor::Colorful => "COLORFUL",
+        }
+    }
+
+    /// The colour of hot cue `n` (1 = A). I–P repeat A–H, but for CDJ, where they are lighter.
+    pub fn color(self, n: u32) -> Color32 {
+        let k = n.max(1) as usize - 1;
+        let set: [u32; 8] = match self {
+            HotCueColor::Cdj => [if k < 8 { 0x2cd82c } else { 0xa5e116 }; 8],
+            HotCueColor::Cold1 => [0x50a0ff, 0x10b176, 0xc542ff, 0x45acdb, 0x21b4b9, 0xaa72ff, 0x1fa392, 0x305aff],
+            HotCueColor::Cold2 => [0x1fa392, 0x32d2e6, 0x45acdb, 0x50b4ff, 0x508cff, 0x305aff, 0x8272ff, 0xaa5aff],
+            HotCueColor::Colorful => [0xff376f, 0x45acdb, 0x7dc13d, 0xaa72ff, 0x30d26e, 0xe0641b, 0x305aff, 0xc3af04],
+        };
+        let c = set[k % 8];
+        Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)
+    }
+}
+
+/// What Preferences › View sets for everything drawn here.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Look {
+    pub hot_cue: HotCueColor,
+    /// Half Waveform: the overview and the list's previews stand on their bottom edge.
+    pub half: bool,
+    /// Always show types of phrases; else only under the pointer.
+    pub phrase_names: bool,
+}
+
+impl Default for Look {
+    fn default() -> Self {
+        Look { hot_cue: HotCueColor::Cdj, half: false, phrase_names: true }
+    }
+}
+
+thread_local! {
+    // The interface draws on one thread; the app sets this each frame.
+    static LOOK: std::cell::Cell<Look> = std::cell::Cell::new(Look::default());
+}
+
+pub fn set_look(look: Look) {
+    LOOK.set(look);
+}
+
+/// A hot cue loop, whatever the hot cues' colours.
+const HOT_LOOP: Color32 = Color32::from_rgb(0xff, 0x8c, 0x00);
+
+/// The colour of hot cue `n` (1 = A), as Preferences › View › Color sets it.
+pub fn hot_cue_color(n: u32) -> Color32 {
+    LOOK.get().hot_cue.color(n)
+}
+
+/// The colour of a set cue: red for a memory cue, amber for a hot cue loop.
+pub fn cue_color(c: &Cue) -> Color32 {
+    match c.hot_cue {
+        0 => MEMORY,
+        _ if c.loop_end_ms.is_some() => HOT_LOOP,
+        n => hot_cue_color(n),
+    }
+}
+
+/// Where a waveform `r` high is drawn from and how far up: from its middle, or with Half
+/// Waveform from its bottom edge (what falls below is clipped away).
+fn base_line(r: Rect, half: bool) -> (f32, f32) {
+    if half {
+        (r.bottom(), r.height())
+    } else {
+        (r.center().y, r.height() / 2.0)
+    }
+}
+
+/// Whether the phrases' names show on `rect`.
+fn phrase_names(p: &egui::Painter, rect: Rect) -> bool {
+    LOOK.get().phrase_names || p.ctx().pointer_hover_pos().is_some_and(|at| rect.contains(at))
 }
 
 pub fn hot_cue_letter(n: u32) -> char {
@@ -60,11 +150,8 @@ enum FlagPlace {
 }
 
 fn draw_cue_flag(p: &egui::Painter, x: f32, rect: Rect, cue: &Cue, top: bool, through: bool, place: FlagPlace) {
-    let (color, label) = if cue.hot_cue > 0 {
-        (hot_cue_color(cue.hot_cue), hot_cue_letter(cue.hot_cue).to_string())
-    } else {
-        (MEMORY, String::new())
-    };
+    let color = cue_color(cue);
+    let label = if cue.hot_cue > 0 { hot_cue_letter(cue.hot_cue).to_string() } else { String::new() };
     let y = if top { rect.top() } else { rect.bottom() };
     let dir = if top { 1.0 } else { -1.0 };
     if through {
@@ -384,8 +471,8 @@ pub fn list_thumb(p: &egui::Painter, r: Rect, t: &[u8], color: WaveColor) {
     }
     let cols = t.as_chunks::<THUMB_STRIDE>().0.iter();
     let w = r.width() / THUMB_COLS as f32;
-    let mid = r.center().y;
-    let half = r.height() / 2.0;
+    let (mid, half) = base_line(r, LOOK.get().half);
+    let p = &p.with_clip_rect(r.intersect(p.clip_rect()));
     let has_3band = cols.clone().any(|c| c[6..9].iter().any(|&b| b > 0));
     let has_blue = cols.clone().any(|c| c[4] > 0);
     if color == WaveColor::ThreeBand && has_3band {
@@ -504,6 +591,7 @@ pub fn phrase_strip(p: &egui::Painter, rect: Rect, a: &Analysis) {
     }
     let x_of = |ms: f64| rect.left() + (ms / 1000.0 / a.duration_s) as f32 * rect.width();
     let font = egui::FontId::new(rect.height() * 0.72, egui::FontFamily::Proportional);
+    let names = phrase_names(p, rect);
     for (phrase, t0, t1) in ph.spans(a) {
         let block = Rect::from_min_max(Pos2::new(x_of(t0), rect.top()), Pos2::new(x_of(t1) - 1.0, rect.bottom()));
         if block.width() < 1.0 {
@@ -518,7 +606,7 @@ pub fn phrase_strip(p: &egui::Painter, rect: Rect, a: &Analysis) {
             let chars: Vec<char> = name.chars().collect();
             text = (0..chars.len()).rev().map(|n| format!("{}…", chars[..n].iter().collect::<String>())).find(|t| fits(t)).unwrap_or_default();
         }
-        if !text.is_empty() && room > 4.0 {
+        if names && !text.is_empty() && room > 4.0 {
             p.with_clip_rect(block).text(Pos2::new(block.left() + 3.0, block.center().y), egui::Align2::LEFT_CENTER, text, font.clone(), Color32::WHITE);
         }
     }
@@ -561,8 +649,10 @@ pub fn overview(
     let cols = a.color_preview.len() / 6;
     // As rekordbox: cue flags along the top, the waveform, a grey time line at the bottom.
     let wave_rect = Rect::from_min_max(Pos2::new(rect.left(), rect.top() + 7.0), Pos2::new(rect.right(), rect.bottom() - 6.0));
-    let mid = wave_rect.center().y;
-    let half = wave_rect.height() / 2.0;
+    // rekordbox has only the half one for 3Band.
+    let (mid, half) = base_line(wave_rect, three_band || LOOK.get().half);
+    let whole = p;
+    let p = whole.with_clip_rect(wave_rect.intersect(whole.clip_rect()));
     let w = rect.width() / cols as f32;
     let played_x = x_of(position_s);
     if let Some(wd) = wave {
@@ -630,6 +720,7 @@ pub fn overview(
         p.rect_filled(Rect::from_min_max(Pos2::new(x, mid - h), Pos2::new(x + w.max(1.0), mid + h)), 0.0, color);
     }
     }
+    let p = whole;
     // The time line, with a tick every minute below it.
     let ty = rect.bottom() - 4.0;
     p.line_segment([Pos2::new(rect.left(), ty), Pos2::new(rect.right(), ty)], Stroke::new(2.0, Color32::from_gray(0x48)));
@@ -674,6 +765,11 @@ pub enum DetailInput {
     ScrubEnd,
     /// Zoom factor change (multiply visible seconds).
     Zoom(f32),
+    /// Clicked without a drag.
+    Click,
+    /// The right button went down on it, and is held there.
+    RightPressed,
+    RightHeld,
 }
 
 /// What the counter on the enlarged waveform shows (rekordbox's Beat Count Display).
@@ -744,6 +840,8 @@ pub struct GridView {
     pub still: Option<f64>,
     /// Without the beat grid (MIX POINT LINK's setting).
     pub no_beats: bool,
+    /// Click on the waveform for PLAY and CUE.
+    pub clicks: bool,
 }
 
 /// Which half of a shared waveform a deck shows (2 PLAYER: A above the centre line, B below).
@@ -897,6 +995,7 @@ pub fn detail(
     if let Some(ph) = a.phrases.as_ref().filter(|_| grid.phrases) {
         let h = (rect.height() * 0.12).clamp(9.0, 16.0);
         let font = egui::FontId::proportional(h * 0.75);
+        let names = phrase_names(&p, Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - h), rect.max));
         for (phrase, t0, t1) in ph.spans(a) {
             let (x0, x1) = (x_of(t0 / 1000.0), x_of(t1 / 1000.0));
             if x1 < rect.left() || x0 > rect.right() {
@@ -904,6 +1003,9 @@ pub fn detail(
             }
             let band = Rect::from_min_max(Pos2::new(x0, rect.bottom() - h), Pos2::new(x1, rect.bottom()));
             p.rect_filled(band, 0.0, phrase_color(phrase.kind));
+            if !names {
+                continue;
+            }
             let tx = x0.max(rect.left()).min(x1 - 50.0).max(x0) + 4.0;
             p.with_clip_rect(band).text(Pos2::new(tx, band.center().y), egui::Align2::LEFT_CENTER, phrase.label(ph.mood).to_uppercase(), font.clone(), Color32::WHITE);
         }
@@ -977,7 +1079,7 @@ pub fn detail(
         let x = x_of(f64::from(c.time_ms) / 1000.0);
         if let Some(end) = c.loop_end_ms {
             let xe = x_of(f64::from(end) / 1000.0);
-            let color = if c.hot_cue > 0 { hot_cue_color(c.hot_cue) } else { MEMORY };
+            let color = cue_color(c);
             p.rect_filled(Rect::from_min_max(Pos2::new(x, rect.bottom() - 4.0), Pos2::new(xe, rect.bottom())), 0.0, color.gamma_multiply(0.7));
         }
         if x >= rect.left() - 12.0 && x <= rect.right() + 7.0 {
@@ -1024,6 +1126,9 @@ pub fn detail(
         );
     }
 
+    if let Some(click) = click_on(&resp).filter(|_| grid.clicks && !grid.editing) {
+        return click;
+    }
     // Grab-and-drag like a platter: the waveform follows the hand, so dragging left moves
     // forward in the track. In GRID mode, Shift+drag moves the beat grid instead.
     if resp.drag_started() {
@@ -1051,13 +1156,24 @@ pub fn detail(
     DetailInput::None
 }
 
+/// Click on the waveform for PLAY and CUE: a click, or the right button on it. Dragging with
+/// the left button still moves the waveform.
+fn click_on(resp: &egui::Response) -> Option<DetailInput> {
+    let (pressed, held, left) = resp.ctx.input(|i| (i.pointer.secondary_pressed(), i.pointer.secondary_down(), i.pointer.primary_down()));
+    if held && !left && resp.is_pointer_button_down_on() {
+        Some(if pressed { DetailInput::RightPressed } else { DetailInput::RightHeld })
+    } else {
+        resp.clicked().then_some(DetailInput::Click)
+    }
+}
+
 /// One lane of rekordbox's Vertical layouts: the track runs top to bottom (what is coming
 /// below the playhead, which sits in the middle), the waveform mirrored across the lane from
 /// the stored 150/s data. Beats are grey lines with grey marks at the edges, bars white with
 /// red marks, the cue point an orange mark on the left, memory cues red marks on the right and
 /// hot cues their lettered tags on the right, as rekordbox's.
 #[allow(clippy::too_many_arguments)]
-pub fn vertical(ui: &mut egui::Ui, rect: Rect, id: egui::Id, a: Option<&Analysis>, position_s: f64, visible_s: f32, cues: &[Cue], cue_point_s: Option<f64>, looping: Option<(f64, f64, bool)>, color: WaveColor) -> DetailInput {
+pub fn vertical(ui: &mut egui::Ui, rect: Rect, id: egui::Id, a: Option<&Analysis>, position_s: f64, visible_s: f32, cues: &[Cue], cue_point_s: Option<f64>, looping: Option<(f64, f64, bool)>, color: WaveColor, clicks: bool) -> DetailInput {
     let resp = ui.interact(rect, id, egui::Sense::click_and_drag());
     let p = ui.painter_at(rect);
     let Some(a) = a.filter(|a| !a.color_detail.is_empty()) else {
@@ -1160,7 +1276,7 @@ pub fn vertical(ui: &mut egui::Ui, rect: Rect, id: egui::Id, a: Option<&Analysis
         let x = rect.right();
         if c.hot_cue > 0 {
             let r = Rect::from_min_size(Pos2::new(x - 9.0, y - 5.0), Vec2::new(9.0, 10.0));
-            p.rect_filled(r, 1.0, hot_cue_color(c.hot_cue));
+            p.rect_filled(r, 1.0, cue_color(c));
             p.text(r.center(), egui::Align2::CENTER_CENTER, hot_cue_letter(c.hot_cue).to_string(), egui::FontId::monospace(8.0), Color32::BLACK);
         } else {
             p.add(egui::Shape::convex_polygon(vec![Pos2::new(x, y - mark), Pos2::new(x, y + mark), Pos2::new(x - mark * 1.1, y)], MEMORY, Stroke::NONE));
@@ -1170,6 +1286,9 @@ pub fn vertical(ui: &mut egui::Ui, rect: Rect, id: egui::Id, a: Option<&Analysis
         let y = y_of(cp);
         let m = mark * 0.75;
         p.add(egui::Shape::convex_polygon(vec![Pos2::new(rect.left(), y - m), Pos2::new(rect.left(), y + m), Pos2::new(rect.left() + m * 1.3, y)], Color32::from_rgb(0xff, 0xa0, 0x00), Stroke::NONE));
+    }
+    if let Some(click) = click_on(&resp).filter(|_| clicks) {
+        return click;
     }
     // Grab and drag like a platter: dragging up moves forward in the track.
     if resp.drag_started() {
@@ -1201,6 +1320,79 @@ mod tests {
     use super::*;
 
     #[test]
+    fn hot_cues_take_the_chosen_colours_and_loops_stay_amber() {
+        let mut cue = Cue::point(1, 0);
+        assert_eq!((cue_color(&cue), cue_color(&Cue::point(0, 0))), (Color32::from_rgb(0x2c, 0xd8, 0x2c), MEMORY));
+        set_look(Look { hot_cue: HotCueColor::Colorful, ..Default::default() });
+        assert_eq!(cue_color(&cue), Color32::from_rgb(0xff, 0x37, 0x6f));
+        assert_eq!(hot_cue_color(9), hot_cue_color(1), "I as A");
+        cue.loop_end_ms = Some(1000);
+        assert_eq!(cue_color(&cue), HOT_LOOP);
+        assert_ne!(HotCueColor::Cdj.color(9), HotCueColor::Cdj.color(8));
+    }
+
+    #[test]
+    fn the_waveform_plays_on_a_click_and_cues_on_the_right_button_when_set() {
+        use egui::{Event, PointerButton};
+        let a = Analysis { color_detail: vec![0xffff; 1500], detail: vec![31; 1500], duration_s: 10.0, ..Default::default() };
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(100.0, 100.0));
+        let at = rect.center();
+        for lane in [false, true] {
+            // What each frame gives for these presses and releases.
+            let run = |clicks: bool, button: PointerButton| {
+                let ctx = egui::Context::default();
+                let mut got = String::new();
+                for (k, down) in [None, Some(true), None, Some(false), None].into_iter().enumerate() {
+                    let mut events = vec![Event::PointerMoved(at)];
+                    events.extend(down.map(|pressed| Event::PointerButton { pos: at, button, pressed, modifiers: Default::default() }));
+                    let input = egui::RawInput { screen_rect: Some(rect), time: Some(k as f64 * 0.02), events, ..Default::default() };
+                    ctx.run_ui(input, |ui| {
+                        let input = if lane {
+                            vertical(ui, rect, egui::Id::unique("lane"), Some(&a), 1.0, 4.0, &[], None, None, WaveColor::Rgb, clicks)
+                        } else {
+                            let grid = GridView { editing: false, marker: None, area: Some((rect, Half::Top)), count: BeatCount::Position, phrases: false, perf: false, at: 0.5, still: None, no_beats: false, clicks };
+                            detail(ui, rect.size(), Some(&a), 1.0, 4.0, &[], None, None, WaveColor::Rgb, &grid, None)
+                        };
+                        got.push(match input {
+                            DetailInput::Click => 'c',
+                            DetailInput::RightPressed => 'P',
+                            DetailInput::RightHeld => 'h',
+                            _ => '.',
+                        });
+                    }).textures_delta.clear();
+                }
+                got
+            };
+            let at = if lane { "a lane" } else { "the enlarged waveform" };
+            assert_eq!(run(true, PointerButton::Primary), "...c.", "{at}");
+            assert_eq!(run(true, PointerButton::Secondary), ".Ph..", "{at}");
+            assert!(![PointerButton::Primary, PointerButton::Secondary].iter().any(|b| run(false, *b).contains(['c', 'P', 'h'])), "off: {at}");
+        }
+    }
+
+    /// The tops and bottoms of what a list preview draws, by its vertices.
+    fn thumb_extent(half: bool, color: WaveColor) -> (Rect, Rect) {
+        use rekordcraft_core::analysis::{THUMB_COLS, THUMB_STRIDE};
+        set_look(Look { half, ..Default::default() });
+        let r = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(200.0, 20.0));
+        let ctx = egui::Context::default();
+        let out = ctx.run_ui(Default::default(), |ui| list_thumb(ui.painter(), r, &[200; THUMB_COLS * THUMB_STRIDE], color));
+        let mesh = out.shapes.iter().find_map(|s| match &s.shape { egui::Shape::Mesh(m) => Some((m.calc_bounds(), s.clip_rect)), _ => None }).expect("a waveform");
+        (mesh.0, mesh.1)
+    }
+
+    #[test]
+    fn a_half_waveform_stands_on_the_bottom_and_is_twice_as_high() {
+        for color in [WaveColor::Rgb, WaveColor::Blue] {
+            let (full, _) = thumb_extent(false, color);
+            let (half, clip) = thumb_extent(true, color);
+            assert!((full.center().y - 20.0).abs() < 0.1, "{color:?}: mirrored about the middle");
+            assert!((half.center().y - 30.0).abs() < 0.1 && (half.height() - 2.0 * full.height()).abs() < 0.1, "{color:?}: {half:?}");
+            assert!(clip.bottom() <= 30.0, "nothing under the edge");
+        }
+    }
+
+    #[test]
     fn only_the_active_loop_draws_a_line_through_the_overview_as_rekordbox() {
         let mut c = Cue::point(0, 69_256);
         assert_eq!(overview_line(&c), None);
@@ -1225,7 +1417,7 @@ mod tests {
         let cues = [Cue::point(1, 74), Cue::point(0, 74)];
         let ctx = egui::Context::default();
         let draw = |at: f64| {
-            let grid = GridView { editing: false, marker: None, area: None, count: BeatCount::Position, phrases: false, perf: false, at: 0.5, still: None, no_beats: false };
+            let grid = GridView { editing: false, marker: None, area: None, count: BeatCount::Position, phrases: false, perf: false, at: 0.5, still: None, no_beats: false, clicks: false };
             let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(820.0, 200.0))), ..Default::default() };
             let mut out = ctx.run_ui(input, |ui| {
                 // 40 pixels a second: 74 ms is rounded to 75, 587 ms down to 575.

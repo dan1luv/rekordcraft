@@ -1,6 +1,6 @@
 //! The deck at the top: track info, waveforms, transport, hot cues, memory cues, loops, grid.
 
-use crate::waveform::{self, hot_cue_color, hot_cue_letter, DetailInput};
+use crate::waveform::{self, hot_cue_letter, DetailInput};
 use crate::{format_bpm, theme, App};
 use eframe::egui::{self, Color32, RichText, Vec2};
 use rekordcraft_core::analysis::{self as an, Analysis, Beat, GridSection};
@@ -683,7 +683,7 @@ impl App {
         // A held button is released wherever the pointer is (a held key, when the key is let go).
         // A key let go while the window was in the background never arrives: let go then too.
         let key_gone = self.deck.key_hold && !ui.input(|i| i.focused);
-        if self.deck.hold.is_some() && (key_gone || (!self.deck.key_hold && !ui.input(|i| i.pointer.primary_down()))) {
+        if self.deck.hold.is_some() && (key_gone || (!self.deck.key_hold && !ui.input(|i| i.pointer.any_down()))) {
             self.hold_released();
         }
 
@@ -920,7 +920,7 @@ impl App {
         let mut c = ui.new_child(egui::UiBuilder::new().max_rect(ov));
         let wave = self.player.wave.clone().filter(|_| self.player.track_id == self.deck.track_id);
         if let Some(t) = waveform::overview(&mut c, ov.size(), v.analysis.as_deref(), v.pos, &v.cues, v.loop_marks, self.prefs.wave_color(), wave.as_deref()) {
-            self.overview_clicked(t, v.playing);
+            self.overview_clicked(t);
         }
 
         // Rating of the loaded track, in a dark box at the right; click a star to set it.
@@ -1096,7 +1096,7 @@ impl App {
         let mut ov_ui = ui.new_child(egui::UiBuilder::new().max_rect(ov));
         let wave = self.player.wave.clone().filter(|_| self.player.track_id == self.deck.track_id);
         if let Some(t) = waveform::overview(&mut ov_ui, ov.size(), v.analysis.as_deref(), v.pos, &v.cues, v.loop_marks, self.prefs.wave_color(), wave.as_deref()) {
-            self.overview_clicked(t, v.playing);
+            self.overview_clicked(t);
         }
         // Phrases under the overview (Preferences › View › Layout › Phrase on the full waveform).
         if let Some(a) = v.analysis.as_deref().filter(|_| self.prefs.settings.phrase_overview) {
@@ -1140,7 +1140,7 @@ impl App {
                 v.track.as_ref().map(|_| self.deck.cue_point),
                 v.loop_marks,
                 self.prefs.wave_color(),
-                &waveform::GridView { editing: self.deck.mode == DeckMode::Grid, marker: self.deck.grid_marker, area: None, count: self.prefs.beat_count, phrases: self.prefs.settings.phrase_enlarged, perf: false, at: 0.5, still: None, no_beats: false },
+                &waveform::GridView { editing: self.deck.mode == DeckMode::Grid, marker: self.deck.grid_marker, area: None, count: self.prefs.beat_count, phrases: self.prefs.settings.phrase_enlarged, perf: false, at: 0.5, still: None, no_beats: false, clicks: self.prefs.click_wave_cue },
                 self.player.wave.clone().filter(|_| self.player.track_id == self.deck.track_id).as_deref(),
             );
             self.detail_input(input, v);
@@ -1213,6 +1213,8 @@ impl App {
                     self.player.end_scrub(was_playing);
                 }
             }
+            DetailInput::Click if v.loaded => self.toggle_play(),
+            DetailInput::RightPressed if v.loaded && self.deck.hold.is_none() => self.cue_pressed(pos, v.playing),
             DetailInput::Zoom(f) => {
                 self.deck.visible_s = (self.deck.visible_s * f).clamp(1.0, 64.0);
                 // One set of zoom buttons serves both waveforms, and so does the wheel.
@@ -1252,9 +1254,10 @@ impl App {
             let p = ui.painter();
             p.rect_filled(outer, 2.0, Color32::from_gray(0x0c));
             let letter = hot_cue_letter(n).to_string();
-            if existing.is_some() {
+            if let Some(cue) = &existing {
+                let col = waveform::cue_color(cue);
                 let inner = outer.shrink(4.5);
-                let fill = if r.hovered() { hot_cue_color(n).lerp_to_gamma(Color32::WHITE, 0.15) } else { hot_cue_color(n) };
+                let fill = if r.hovered() { col.lerp_to_gamma(Color32::WHITE, 0.15) } else { col };
                 p.rect_filled(inner, 1.0, fill);
                 p.text(inner.center(), egui::Align2::CENTER_CENTER, letter, theme::bold(13.0), Color32::from_gray(0x10));
             } else {
@@ -1934,17 +1937,12 @@ impl App {
         });
     }
 
-    /// A click or drag on the full waveform: play on from there; while paused with PLAY and
-    /// CUE on, that point also becomes the cue point.
-    fn overview_clicked(&mut self, t: f64, playing: bool) {
+    /// A click or drag on the full waveform: play on from there.
+    fn overview_clicked(&mut self, t: f64) {
         if self.deck.scrub.is_some() || self.deck.hold.is_some() {
             return;
         }
         self.player.seek(t);
-        if !playing && self.prefs.click_wave_cue {
-            self.deck.cue_point = self.quantized(t);
-            self.player.seek(self.deck.cue_point);
-        }
     }
 
     /// Active Loop Playback: engage the track's active loop (the red loop icon) when playback
