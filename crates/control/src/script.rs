@@ -278,6 +278,11 @@ impl State {
         self.put(&g, "scratch2_enable", 1.0);
     }
 
+    #[cfg(test)]
+    pub(crate) fn tick_s(&self, d: usize) -> f64 {
+        self.decks[d].dx
+    }
+
     fn scratch_tick(&mut self, deck: f64, interval: f64) {
         let Some(d) = self.deck(deck) else { return };
         let now = self.now();

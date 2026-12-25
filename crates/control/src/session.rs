@@ -133,6 +133,12 @@ impl Session {
         self.script.is_some()
     }
 
+    /// The seconds of the track one jog tick moves deck `d` by, while it scratches.
+    #[cfg(test)]
+    pub(crate) fn scratch_tick_s(&self, d: usize) -> f64 {
+        self.script.as_ref().map_or(0.0, |s| s.st.borrow().tick_s(d))
+    }
+
     /// Take the user's MIDI setting, now and whenever it changes.
     pub fn set_user(&mut self, user: MidiSetting) {
         let mut assigned = Vec::new();
