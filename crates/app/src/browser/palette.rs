@@ -226,10 +226,11 @@ impl App {
                     if resp.double_clicked() {
                         load = Some(id);
                     }
-                    if resp.drag_started() {
+                    let held = crate::hold_menu::held(&resp);
+                    if resp.drag_started() && !held {
                         resp.dnd_set_drag_payload(DragTracks(vec![id]));
                     }
-                    resp.context_menu(|ui| {
+                    crate::hold_menu::track_menu(&resp, held, |ui| {
                         if ui.button("Load to Deck").clicked() {
                             load = Some(id);
                             ui.close();

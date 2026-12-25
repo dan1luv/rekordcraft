@@ -396,7 +396,8 @@ Controller (MIDI/HID), Keyboard, Advanced.
   Нет: «Performance 2», «Traktor», чтение файлов `.mappings`, Tempo (large), крупный сдвиг сетки.
 - **Advanced:**
   - Database: iTunes, Convert Grouping→Label;
-  - Browse: Display speed, Drop-down menu по удержанию;
+  - Browse › Drop-down menu — **[есть]**: секунда удержания открывает меню трека, по умолчанию включено; только в списках треков;
+  - Browse › Display speed — не нужно: у rekordbox держит в памяти списки библиотеки iTunes, у нас плейлисты Музыки и так в памяти;
   - Library Protection и Edit Library — **[есть]**: защита отказывает в правке, удалении и импорте с теми же сообщениями; двойной щелчок для правки у rekordbox включён по умолчанию, у нас выключен (как было раньше); имена в дереве правятся двойным щелчком в обоих случаях;
   - Playback time setting (1–60 с) — **[есть]**: по умолчанию 60, одно время для Histories и цвета сыгранных, пауза начинает отсчёт заново;
   - Others: Export Loop As Wav (частота), стриминги.

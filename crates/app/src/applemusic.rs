@@ -463,7 +463,8 @@ fn am_table(ui: &mut egui::Ui, c: &TableCtx, actions: &mut Vec<Row>) {
                 if r.double_clicked() {
                     actions.push(Row::To(vec![t.pid.clone()], AmTarget::Deck(None)));
                 }
-                if r.drag_started() {
+                let held = crate::hold_menu::held(&r);
+                if r.drag_started() && !held {
                     let from = c.editable.then(|| (c.node.clone().unwrap_or_default(), picked.clone()));
                     let payload = DragAmTracks {
                         pids: pids.clone(),
@@ -498,7 +499,7 @@ fn am_table(ui: &mut egui::Ui, c: &TableCtx, actions: &mut Vec<Row>) {
                     saving: c.saving,
                     in_selection: c.sel.contains(&k),
                 };
-                r.context_menu(|ui| row_menu(ui, &menu, actions));
+                crate::hold_menu::track_menu(&r, held, |ui| row_menu(ui, &menu, actions));
             });
         });
 }

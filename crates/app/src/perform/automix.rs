@@ -712,7 +712,8 @@ impl App {
                     before = Some(id);
                     p.line_segment([r.left_top(), r.right_top()], Stroke::new(2.0, theme::ACCENT));
                 }
-                if resp.drag_started() {
+                let held = crate::hold_menu::held(&resp);
+                if resp.drag_started() && !held {
                     let ids = if chosen { list.iter().filter(|t| self.perf.automix.selection.contains(t)).copied().collect() } else { vec![id] };
                     resp.dnd_set_drag_payload(DragTracks(ids));
                 }
@@ -720,10 +721,10 @@ impl App {
                     double = Some((id, ui.input(|i| i.modifiers.alt)));
                 } else if resp.clicked() {
                     self.automix_select(id, &list, ui.input(|i| i.modifiers));
-                } else if resp.secondary_clicked() && !chosen {
+                } else if (resp.secondary_clicked() || held) && !chosen {
                     self.automix_select(id, &list, Default::default());
                 }
-                resp.context_menu(|ui| {
+                crate::hold_menu::track_menu(&resp, held, |ui| {
                     theme::rb_menu_style(ui);
                     for n in 1..=2u8 {
                         if ui.button(format!("Load to Deck {n}")).clicked() {
