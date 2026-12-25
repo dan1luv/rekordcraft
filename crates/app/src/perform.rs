@@ -25,6 +25,7 @@ pub use mergefx::MergePrefs;
 pub use singlefx::SinglePrefs;
 pub(crate) use automix::rings;
 pub use capture::SamplerSettings;
+pub(crate) use ctl_pads::SAMPLER_MODE;
 pub use groove::{capture_dir, GroovePrefs};
 
 use rekordcraft_control::surface::PadKind;
@@ -219,6 +220,8 @@ pub struct Perf {
     pub(crate) crossfader_curve: u8,
     /// The decks' Q and the sampler's as last seen, while one is for all.
     pub(crate) quantize_was: Option<[bool; 5]>,
+    /// The decks whose controller pads are at SAMPLER, one bit each.
+    sampler_decks: u8,
     /// When the decks were last looked after with the window hidden.
     pub(crate) hidden_tick: Option<std::time::Instant>,
     /// A controller has been connected since rekordcraft started: PAD Mode's Auto then shows
@@ -228,7 +231,7 @@ pub struct Perf {
 
 impl Default for Perf {
     fn default() -> Self {
-        Perf { decks: (1..=4).map(PerfDeck::new).collect(), focus: 1, keys: Default::default(), last_loaded: None, replaced: None, recorder: None, mpl: mpl::Mpl::default(), sampler: sampler::Sampler::default(), groove: groove::Groove::default(), capture: Default::default(), sequences: Default::default(), automix: Default::default(), merge: Default::default(), single: Default::default(), wave_page: 0, crossfader_curve: 0, quantize_was: None, hidden_tick: None, ctl_seen: false }
+        Perf { decks: (1..=4).map(PerfDeck::new).collect(), focus: 1, keys: Default::default(), last_loaded: None, replaced: None, recorder: None, mpl: mpl::Mpl::default(), sampler: sampler::Sampler::default(), groove: groove::Groove::default(), capture: Default::default(), sequences: Default::default(), automix: Default::default(), merge: Default::default(), single: Default::default(), wave_page: 0, crossfader_curve: 0, quantize_was: None, sampler_decks: 0, hidden_tick: None, ctl_seen: false }
     }
 }
 
@@ -3673,6 +3676,18 @@ impl App {
         d.grid_tab = false;
         if m == PadMode::Slicer {
             self.set_slicer_loop(n - 1, mode == ctl_pads::SLICER_LOOP);
+        }
+    }
+
+    /// The controller's pads of deck `n` went to SAMPLER, or to another mode. With Auto Panel Mode
+    /// the sampler's panel is there while some deck's are at SAMPLER.
+    pub(crate) fn controller_sampler_mode(&mut self, n: u8, on: bool) {
+        let bit = 1u8 << (n.clamp(1, 4) - 1);
+        self.perf.sampler_decks = if on { self.perf.sampler_decks | bit } else { self.perf.sampler_decks & !bit };
+        let show = self.perf.sampler_decks != 0;
+        if self.prefs.settings.sampler.auto_panel && self.performance() && self.prefs.perf_show_sampler != show {
+            self.prefs.perf_show_sampler = show;
+            self.save_prefs();
         }
     }
 

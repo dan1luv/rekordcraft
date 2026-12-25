@@ -268,6 +268,8 @@ impl App {
 
 /// SAMPLE SCRATCH, which the menu on screen does not have.
 const SCRATCH: u8 = 14;
+/// The controller's SAMPLER mode, which the pads on screen do not have.
+pub(crate) const SAMPLER_MODE: u8 = 15;
 /// SLICER with its loop on, as a controller's SLICER LOOP.
 pub(super) const SLICER_LOOP: u8 = 13;
 

@@ -774,7 +774,7 @@ fn install<'js>(ctx: &Ctx<'js>, st: &Rc<RefCell<State>>) -> rquickjs::Result<()>
         }
         if let Some(c) = s.known(&g, &i) {
             let p = c.behavior.value_to_param(v);
-            let iso = crate::stem_iso(&s.reg, &c);
+            let iso = crate::instead(&s.reg, &c);
             let (c, v) = iso.map_or((c, v), |i| { let v = i.behavior.param_to_value(p); (i, v) });
             if !s.soft_ignores(&c, p) {
                 s.write(&c, v);
@@ -784,7 +784,7 @@ fn install<'js>(ctx: &Ctx<'js>, st: &Rc<RefCell<State>>) -> rquickjs::Result<()>
     let s = st.clone();
     native!(n, ctx, "getParam", move |g: String, i: String| {
         let mut s = s.borrow_mut();
-        s.known(&g, &i).map_or(0.0, |c| crate::stem_iso(&s.reg, &c).unwrap_or(c).get_param())
+        s.known(&g, &i).map_or(0.0, |c| crate::instead(&s.reg, &c).unwrap_or(c).get_param())
     });
     let s = st.clone();
     native!(n, ctx, "setParam", move |g: String, i: String, p: f64| {
@@ -794,7 +794,7 @@ fn install<'js>(ctx: &Ctx<'js>, st: &Rc<RefCell<State>>) -> rquickjs::Result<()>
             return;
         }
         if let Some(c) = s.known(&g, &i) {
-            let c = crate::stem_iso(&s.reg, &c).unwrap_or(c);
+            let c = crate::instead(&s.reg, &c).unwrap_or(c);
             if !s.soft_ignores(&c, p) {
                 s.write(&c, c.behavior.param_to_value(p));
             }

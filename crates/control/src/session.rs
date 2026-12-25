@@ -190,7 +190,7 @@ impl Session {
         for i in hits {
             let a = &self.assigned[i];
             let (kind, act) = (a.kind, a.act);
-            let c = crate::stem_iso(&self.reg, &a.control).unwrap_or_else(|| a.control.clone());
+            let c = crate::instead(&self.reg, &a.control).unwrap_or_else(|| a.control.clone());
             match kind {
                 Kind::Button | Kind::Pad => match act {
                     Act::Value(v) if value > 0 => self.write(&c, v),
@@ -341,7 +341,7 @@ impl Session {
         }
         let (group, item) = (m.group.clone(), m.item.clone());
         let Some(c) = self.known(&group, &item) else { return };
-        let c = crate::stem_iso(&self.reg, &c).unwrap_or(c);
+        let c = crate::instead(&self.reg, &c).unwrap_or(c);
         let mut new = f64::from(value);
         let is14 = options & (opt::FOURTEEN_MSB | opt::FOURTEEN_LSB) != 0;
         if !is14 && !self.fourteen.is_empty() {

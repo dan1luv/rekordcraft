@@ -103,7 +103,8 @@ PioneerDDJSB2.padLedControl = function(deck, groupNumber, shiftGroup, ledNumber,
 
 // The DDJ-RB has eight pads a deck, not the DDJ-SB2's four (rekordbox's table: HOT CUE 0x00-07,
 // SAMPLER 0x30-37, SHIFT +8): hot cues 5-8 light pads 5-8 rather than the SB2's SHIFT pad
-// group, and sampler slots 5-8 light theirs too.
+// group, and sampler slots 5-8 light theirs too. Decks 2 and 4 have slots 9-16, as in rekordbox,
+// unless the sampler is set to eight slots.
 PioneerDDJSB2.hotCueLeds = function(value, group, control) {
     for (var n = 1; n <= 8; n++) {
         if (control === "hotcue_" + n + "_enabled") {
@@ -114,20 +115,30 @@ PioneerDDJSB2.hotCueLeds = function(value, group, control) {
 };
 PioneerDDJSB2.samplerLeds = function(value, group, _control) {
     var slot = parseInt(group.replace(/[^0-9]/g, ""), 10) - 1;
-    if (!(slot >= 0 && slot < 8)) {
+    var sixteen = engine.getValue("[Master]", "rekordcraft_sampler_slots") > 8;
+    if (!(slot >= 0 && slot < (sixteen ? 16 : 8))) {
         return;
     }
     for (var channel = 0; channel < 4; channel++) {
-        PioneerDDJSB2.sb2PadLedControl(channel, PioneerDDJSB2.ledGroups.sampler, false, slot, false, value);
-        PioneerDDJSB2.sb2PadLedControl(channel, PioneerDDJSB2.ledGroups.sampler, false, slot, true, value);
+        if (sixteen && channel % 2 !== Math.floor(slot / 8)) {
+            continue;
+        }
+        PioneerDDJSB2.sb2PadLedControl(channel, PioneerDDJSB2.ledGroups.sampler, false, slot % 8, false, value);
+        PioneerDDJSB2.sb2PadLedControl(channel, PioneerDDJSB2.ledGroups.sampler, false, slot % 8, true, value);
+    }
+};
+PioneerDDJSB2.samplerSlots = function() {
+    for (var n = 1; n <= 16; n++) {
+        PioneerDDJSB2.samplerLeds(engine.getValue("[Sampler" + n + "]", "duration"), "[Sampler" + n + "]");
     }
 };
 PioneerDDJSB2.sb2BindNonDeckControlConnections = PioneerDDJSB2.bindNonDeckControlConnections;
 PioneerDDJSB2.bindNonDeckControlConnections = function(isUnbinding) {
     PioneerDDJSB2.sb2BindNonDeckControlConnections(isUnbinding);
-    for (var n = 5; n <= 8; n++) {
+    for (var n = 5; n <= 16; n++) {
         PioneerDDJSB2.bindSamplerControlConnections("[Sampler" + n + "]", isUnbinding);
     }
+    engine.connectControl("[Master]", "rekordcraft_sampler_slots", "PioneerDDJSB2.samplerSlots", isUnbinding);
 };
 
 // FX1-1…3 and FX2-1…3 as rekordbox's DDJ-RB: a press turns that effect on or off (its LED
@@ -218,10 +229,10 @@ PioneerDDJSB2.vinylButton = function(channel, control, value, status, group) {
 
 // The pad mode buttons: the pads on screen go to the same mode, as in rekordbox (its table: HOT
 // CUE 1B, PAD FX1 1E, SLICER 20, with SHIFT BEAT JUMP 69, PAD FX2 6B, SLICER LOOP 6D, SEQUENCE
-// CALL 6F). SAMPLER (22) leaves the screen as it is, there too.
+// CALL 6F). SAMPLER (22) leaves the pads on screen as they are, there too (it may show the panel).
 // The controller waits for the program: it lights the button and switches its pads only when
 // the press is sent back to it.
-PioneerDDJSB2.screenPadModes = {0x1B: 1, 0x1E: 2, 0x20: 3, 0x69: 4, 0x6B: 12, 0x6D: 13, 0x6F: 8};
+PioneerDDJSB2.screenPadModes = {0x1B: 1, 0x1E: 2, 0x20: 3, 0x22: 15, 0x69: 4, 0x6B: 12, 0x6D: 13, 0x6F: 8};
 PioneerDDJSB2.padModeButton = function(channel, control, value, status, group) {
     if (!value || PioneerDDJSB2.startingUp) {
         return;

@@ -118,6 +118,16 @@ fn loop_after_load(t: rekordcraft_core::library::TrackType, looping: bool) -> bo
     }
 }
 
+/// The column (0–7) and the row of slot `k` in the panel, as rekordbox's: slots 1–8 are the left
+/// half, 9–16 the right one, as a controller's pads. Eight slots are one row in the middle.
+fn place(k: usize, shown: usize) -> (usize, f32) {
+    if shown <= 8 {
+        (k, 0.5)
+    } else {
+        (k % 4 + k / 8 * 4, (k % 8 / 4) as f32)
+    }
+}
+
 impl App {
     /// The track in a slot of the shown bank.
     pub(super) fn slot_track(&self, k: usize) -> Option<u32> {
@@ -428,14 +438,18 @@ impl App {
             let left = r.left() + 5.0 * u + col as f32 * slot_w;
             if col < 4 { left } else { left + centre_w }
         };
-        let slot_r = |k: usize| Rect::from_min_size(Pos2::new(x_of(k % 8), row0 + (k / 8) as f32 * (row_h + 5.0 * u)), Vec2::new(slot_w - 6.0 * u, row_h));
-        for k in 0..SLOTS {
+        let shown = self.prefs.settings.sampler.slots();
+        let slot_r = |k: usize| {
+            let (col, row) = place(k, shown);
+            Rect::from_min_size(Pos2::new(x_of(col), row0 + row * (row_h + 5.0 * u)), Vec2::new(slot_w - 6.0 * u, row_h))
+        };
+        for k in 0..shown {
             self.sampler_slot(ui, slot_r(k), k, u);
         }
         // CAPTURE's loop or slices dragged from a waveform.
         if let Some(cut) = egui::DragAndDrop::payload::<Cut>(ui.ctx()) {
             let at = ui.input(|i| i.pointer.interact_pos());
-            if let Some(k) = (0..SLOTS).find(|k| at.is_some_and(|pt| slot_r(*k).contains(pt))) {
+            if let Some(k) = (0..shown).find(|k| at.is_some_and(|pt| slot_r(*k).contains(pt))) {
                 let slots = cut.slots(k);
                 for k in slots.iter().filter(|k| self.slot_free(**k)) {
                     ui.painter().rect_stroke(slot_r(*k), 1.5, Stroke::new(1.5, theme::ACCENT), egui::StrokeKind::Inside);
@@ -448,10 +462,10 @@ impl App {
         }
         // A slot's editor covers the next column (the one before, at the end of a side), both rows.
         if let Some(k) = self.perf.sampler.edit {
-            if self.perf.sampler.players[k].track_id.is_none() {
+            if k >= shown || self.perf.sampler.players[k].track_id.is_none() {
                 self.perf.sampler.edit = None;
             } else {
-                let col = k % 8;
+                let (col, _) = place(k, shown);
                 let nc = if col % 4 == 3 { col - 1 } else { col + 1 };
                 let er = Rect::from_min_size(Pos2::new(x_of(nc), row0), Vec2::new(slot_w - 6.0 * u, row_h * 2.0 + 5.0 * u));
                 ui.push_id("slot-editor", |ui| self.slot_editor(ui, er, k, u));

@@ -35,9 +35,11 @@ impl Scratch {
 }
 
 impl App {
-    /// The slot of pad `k` on deck `i`: decks 1 and 3 have the left eight, 2 and 4 the right.
+    /// The slot of pad `k` on deck `i`: decks 1 and 3 have the left eight, 2 and 4 the right;
+    /// with 8 slots all have those.
     pub(super) fn scratch_slot(i: usize, k: usize) -> usize {
-        k + i % 2 * (SLOTS / 2)
+        let right = i % 2 == 1 && e().master.sampler_slots.get() > 8.0;
+        if right { k + SLOTS / 2 } else { k }
     }
 
     /// Whether the sample of pad `k` is on deck `i`.

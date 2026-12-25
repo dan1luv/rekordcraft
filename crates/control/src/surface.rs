@@ -74,7 +74,8 @@ pub enum AppAction {
     /// The controller's pads went to another mode; the deck's pads on screen follow. 1–11 are
     /// the pad mode menu's entries in its order (1 HOT CUE, 2 PAD FX 1, 3 SLICER, 4 BEAT JUMP,
     /// 5 BEAT LOOP, 6 KEYBOARD, 7 KEY SHIFT, 8 SEQ. CALL, 9 ACT. CENSR, 10 STEMS, 11 MEMORY
-    /// CUE), 12 is PAD FX 2, 13 is SLICER LOOP, 14 SAMPLE SCRATCH.
+    /// CUE), 12 is PAD FX 2, 13 is SLICER LOOP, 14 SAMPLE SCRATCH;
+    /// 15 is SAMPLER, which the pads on screen do not have.
     PadMode { group: String, mode: u8 },
     /// A pad (0–7) pressed or let go.
     Pad { group: String, kind: PadKind, pad: u8, down: bool },
@@ -83,6 +84,8 @@ pub enum AppAction {
     SortColumn(i32),
     /// The sampler's sequence onto a deck.
     SequenceLoad { group: String },
+    /// SLICER's eight slices of the deck into the sampler.
+    SlicerCapture { group: String },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -126,6 +129,7 @@ enum AppKind {
     Pad(PadKind, u8),
     Sort,
     SequenceLoad,
+    SlicerCapture,
 }
 
 /// Writes that need more than a stored value, noted as they happen so none is lost between
@@ -164,6 +168,7 @@ impl Surface {
             if g.starts_with("[Channel") {
                 s.app_control(reg, g, "rekordcraft_pad_mode", Behavior::Plain, AppKind::PadMode);
                 s.app_control(reg, g, "rekordcraft_sequence_load", PUSH, AppKind::SequenceLoad);
+                s.app_control(reg, g, "rekordcraft_slicer_capture", PUSH, AppKind::SlicerCapture);
                 register_lights(reg, g);
                 for k in 0..8 {
                     s.app_control(reg, g, &format!("rekordcraft_pad_{}", k + 1), PUSH, AppKind::Pad(PadKind::Screen, k));
@@ -433,9 +438,10 @@ fn app_action(kind: AppKind, group: &str, v: f64) -> Option<AppAction> {
         AppKind::Recording if pressed => AppAction::ToggleRecording,
         AppKind::Maximize => AppAction::MaximizeLibrary(pressed),
         AppKind::Clone if steps > 0 => AppAction::Clone { group: group.to_string(), from: steps.min(255) as u8 },
-        AppKind::PadMode if (1..=14).contains(&steps) => AppAction::PadMode { group: group.to_string(), mode: steps as u8 },
+        AppKind::PadMode if (1..=15).contains(&steps) => AppAction::PadMode { group: group.to_string(), mode: steps as u8 },
         AppKind::Pad(kind, pad) => AppAction::Pad { group: group.to_string(), kind, pad, down: pressed },
         AppKind::SequenceLoad if pressed => AppAction::SequenceLoad { group: group.to_string() },
+        AppKind::SlicerCapture if pressed => AppAction::SlicerCapture { group: group.to_string() },
         AppKind::Sort if steps != 0 => AppAction::SortColumn(steps),
         _ => return None,
     })
