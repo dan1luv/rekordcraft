@@ -28,23 +28,24 @@
 
 - **Builds a library** from your files (mp3, m4a/aac, flac, wav, aiff) or from a rekordbox collection (xml): tags, artwork, playlists and folders, My Tag, ratings, colours.
 - **Shares one library with rekordbox**: shows rekordbox's own collection (master.db) without an XML export, and writes changes back to it while rekordbox is closed: ratings, colours, comments, tags and My Tags, cues, beat grids, good matches and the playlist tree. A backup of master.db is made before the first write.
-- **A browser like rekordbox's**: click a field of the selected track to edit it (BPM too), and side panels on the right for My Tag, Related Tracks (BPM + KEY, or the good matches you marked yourself) and track Information.
+- **A browser like rekordbox's**: click a field of the selected track to edit it (BPM too), choose from rekordbox's columns, and use the side panels on the right for My Tag, Related Tracks (BPM + KEY, or the good matches you marked yourself) and track Information.
 - **Analyses tracks** on all cores: BPM and beat grid (the BPM agrees with rekordbox's on 91 % of 120 test tracks), key (Classic or Camelot), RGB / 3-band / blue waveforms and phrases (Intro, Up, Chorus …).
-- **Plays them** in a deck laid out like rekordbox's: hot cues A–H, memory cues, loops, quantize, beat jump, CDJ-style CUE, vinyl-style scrubbing. 2 PLAYER puts two tracks side by side with BEAT SYNC, and DUAL PLAYER (new in 0.14) adds gain, a 3-band EQ and key shift for trying out a mix.
+- **Plays them** in a deck laid out like rekordbox's: hot cues A–H, memory cues, loops, quantize, beat jump, CDJ-style CUE, vinyl-style scrubbing. 2 PLAYER puts two tracks side by side with BEAT SYNC, and DUAL PLAYER adds gain, a 3-band EQ and key shift for trying out a mix.
 - **Edits grids and phrases**: GRID EDIT and PHRASE EDIT as in rekordbox, tempo changes included.
 - **Performance mode** (early): two or four decks laid out like rekordbox's.
-  - Mixer with EQ, filter, headphones and crossfader; SYNC, keylock, slip, quantize settings.
+  - Mixer with EQ or isolator, filter, headphones and crossfader; SYNC, keylock, slip, quantize settings.
   - Pads: hot cue, loop, beat jump, key shift, slicer and slicer loop, sampler, PAD FX with effects you choose for each pad, and ACTIVE CENSOR, which covers marked sections of a track with an effect.
   - Effects: Sound Color FX, BEAT FX with three effects or one of 34 with its own knobs, and MERGE FX, one button to get out of a track. They follow rekordbox's lists, but the sounds are rekordcraft's own.
   - A 16-slot sampler with a sequencer: CAPTURE takes loops and slices from a deck, SEQUENCE LOAD puts the pattern on a deck, SAMPLE SCRATCH scratches a sample from a controller.
-  - Automix plays a list by itself, fading each track into the next.
+  - Automix plays a list by itself, fading each track into the next, and MIX POINT LINK starts the next track where you marked it.
+  - Split screen (new in 0.15) moves the browser to a window of its own, for a second display.
   - Recording the mix to WAV, started and ended by the sound, split at silences if you like.
 - **STEMS** (off by default): mute or solo the vocal, instruments, bass and drums on every deck, mix them with the EQ knobs, put effects on chosen parts only, and swap a track's drums for loops with GROOVE CIRCUIT. The parts are separated on your computer by [Stemd](https://github.com/NTSR-Division/stemd), a free program rekordcraft offers to download (Macs with Apple silicon, Windows).
 - **DJ controllers**: runs [Mixxx](https://mixxx.org)'s own MIDI and HID mappings unchanged, so the controllers Mixxx supports work here too (about 160 mappings). A controller is picked up when it is plugged in, and the MIDI setting window (as rekordbox's MIDI LEARN, reads its files too) puts any function, STEMS included, on any button; see [docs/controllers.md](docs/controllers.md) (in Russian).
 - **Keyboard**: without a controller the decks are played with rekordbox's "Performance 1" keys. Every key can be changed in Preferences › Keyboard.
 - **Exports to USB** in the players' own format: `export.pdb`, `exportExt.pdb` and the ANLZ files with grids, waveforms, cues, loops and phrases, plus your DJ System settings. Exporting again adds to the drive; Sync brings the drive in line with your playlists. Two drives can be written at once, and an export can be stopped. A drive rekordbox prepared keeps its library. Each drive has its own settings, in the same six tabs as rekordbox (background colour, waveform, key format, jog image, browse categories and sorting, colour names, player and mixer settings); they are written straight to the drive and kept by later exports.
-- **Reads drives back** (new in 0.14): Update Collection brings home the cues, grids and ratings changed on a player, and Import Playlist copies playlists with their tracks from someone else's drive.
-- **Keeps the library tidy**: missing files and auto relocate, duplicates, daily backups, history from the players.
+- **Reads drives back**: Update Collection brings home the cues, grids and ratings changed on a player, and Import Playlist copies playlists with their tracks from someone else's drive.
+- **Keeps the library tidy**: missing files found again, also when a whole folder has moved, duplicates merged without losing their places in playlists (new in 0.15), a lock against accidental edits, daily backups, history from the players.
 
 Every feature in detail: **[docs/FEATURES.md](docs/FEATURES.md)**.
 
@@ -103,7 +104,7 @@ Not done yet:
 - **Testing on a real CDJ/XDJ** — the next step. The place of the waveform divisions setting in `MYSETTING2.DAT` comes from a public description and has not been seen on a player.
 - The tag-to-track row of `exportExt.pdb` (table 4) is a guess: the reference export has none. Tag categories and tags match byte for byte.
 - No Sync Manager, LINK EXPORT or Ableton Link.
-- Performance mode has had little testing with real controllers, and most of what 0.14 adds has not been compared with rekordbox by ear. Still missing: a microphone, separate outputs for an external mixer, DVS, DRUM pads for GROOVE CIRCUIT, FLAC recording and hot cue colours. The plan is in [docs/PERFORMANCE.md](docs/PERFORMANCE.md) (in Russian).
+- Performance mode has had little testing with real controllers, and most of what 0.14 and 0.15 add has not been compared with rekordbox by ear. Still missing: a microphone, separate outputs for an external mixer, DVS, DRUM pads for GROOVE CIRCUIT, FLAC recording and hot cue colours. The plan is in [docs/PERFORMANCE.md](docs/PERFORMANCE.md) (in Russian).
 
 What is left to match rekordbox's look and behaviour is tracked in [docs/rekordbox-diff.md](docs/rekordbox-diff.md) (in Russian).
 

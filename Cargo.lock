@@ -3921,7 +3921,7 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "rekordcraft"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -3946,7 +3946,7 @@ dependencies = [
 
 [[package]]
 name = "rekordcraft-control"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "hidapi",
  "midir",
@@ -3958,7 +3958,7 @@ dependencies = [
 
 [[package]]
 name = "rekordcraft-core"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "anyhow",
  "binrw",
@@ -3983,7 +3983,7 @@ dependencies = [
 
 [[package]]
 name = "rekordcraft-engine"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "cpal",
  "crossbeam-queue",
