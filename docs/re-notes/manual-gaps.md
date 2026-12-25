@@ -395,12 +395,12 @@ Controller (MIDI/HID), Keyboard, Advanced.
   У rekordbox пресеты правятся и копируются, но не удаляются и не переименовываются — так и у нас.
   Нет: «Performance 2», «Traktor», чтение файлов `.mappings`, Tempo (large), крупный сдвиг сетки.
 - **Advanced:**
-  - Database: iTunes, Convert Grouping→Label;
+  - Database: Convert Grouping→Label — **[есть]** для приложения «Музыка» (новые треки, по умолчанию выключено); xml библиотеки iTunes не читаем;
   - Browse › Drop-down menu — **[есть]**: секунда удержания открывает меню трека, по умолчанию включено; только в списках треков;
   - Browse › Display speed — не нужно: у rekordbox держит в памяти списки библиотеки iTunes, у нас плейлисты Музыки и так в памяти;
   - Library Protection и Edit Library — **[есть]**: защита отказывает в правке, удалении и импорте с теми же сообщениями; двойной щелчок для правки у rekordbox включён по умолчанию, у нас выключен (как было раньше); имена в дереве правятся двойным щелчком в обоих случаях;
   - Playback time setting (1–60 с) — **[есть]**: по умолчанию 60, одно время для Histories и цвета сыгранных, пауза начинает отсчёт заново;
-  - Others: Export Loop As Wav (частота), стриминги.
+  - Others: Export Loop As Wav — **[есть]** (48 / 44,1 кГц, по умолчанию 48; файл попадает в коллекцию); стримингов нет.
 - **Extensions:** STEMS есть, кроме «ACTIVE STEM/STEM ISO/STEM FX Layout»; нет Video, Lighting.
 
 ## 10. Меню (стр. 245–250)

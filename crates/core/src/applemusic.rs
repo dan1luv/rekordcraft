@@ -28,6 +28,7 @@ pub struct AmTrack {
     pub artist: String,
     pub album: String,
     pub genre: String,
+    pub grouping: String,
     pub bpm: f32,
     pub duration_s: f32,
     /// The file is there now (its drive may be unplugged, or the file moved).
@@ -126,11 +127,12 @@ pub struct AmImport {
 }
 
 impl Library {
-    /// Collection ids for Music tracks; files not in the collection yet are added.
-    pub fn add_apple_music_tracks(&mut self, am: &AmLibrary, pids: &[String]) -> AmImport {
+    /// Collection ids for Music tracks; files not in the collection yet are added, with Music's
+    /// Grouping as their label when `grouping` is on.
+    pub fn add_apple_music_tracks(&mut self, am: &AmLibrary, pids: &[String], grouping: bool) -> AmImport {
         let mut r = AmImport::default();
         for pid in pids {
-            let id = am.tracks.get(pid).filter(|t| t.available).and_then(|t| self.am_track_id(t, &mut r.added));
+            let id = am.tracks.get(pid).filter(|t| t.available).and_then(|t| self.am_track_id(t, grouping, &mut r.added));
             match id {
                 Some(id) => r.ids.push(id),
                 None => r.skipped += 1,
@@ -142,24 +144,24 @@ impl Library {
     /// Mirror a Music playlist or folder under the "Apple Music" collection folder, adding
     /// its tracks first. A node with the same name in the same place is reused and its list
     /// replaced, so importing again updates instead of copying.
-    pub fn import_apple_music(&mut self, am: &AmLibrary, pid: &str) -> AmImport {
+    pub fn import_apple_music(&mut self, am: &AmLibrary, pid: &str, grouping: bool) -> AmImport {
         let root = self.child_node(0, APPLE_MUSIC_FOLDER, true);
         let mut r = AmImport::default();
-        r.node = self.import_am_node(am, pid, root, &mut r);
+        r.node = self.import_am_node(am, pid, root, grouping, &mut r);
         r
     }
 
-    fn import_am_node(&mut self, am: &AmLibrary, pid: &str, parent: u32, r: &mut AmImport) -> u32 {
+    fn import_am_node(&mut self, am: &AmLibrary, pid: &str, parent: u32, grouping: bool, r: &mut AmImport) -> u32 {
         let Some(p) = am.playlist(pid) else { return 0 };
         if p.kind == AmKind::Folder {
             let folder = self.child_node(parent, &p.name, true);
             let children: Vec<String> = am.playlists.iter().filter(|c| c.parent.as_deref() == Some(pid)).map(|c| c.pid.clone()).collect();
             for c in children {
-                self.import_am_node(am, &c, folder, r);
+                self.import_am_node(am, &c, folder, grouping, r);
             }
             return folder;
         }
-        let tracks = self.add_apple_music_tracks(am, &p.tracks);
+        let tracks = self.add_apple_music_tracks(am, &p.tracks, grouping);
         let id = self.child_node(parent, &p.name, false);
         if let Some(pl) = self.playlist_mut(id) {
             pl.track_ids = tracks.ids.clone();
@@ -179,14 +181,20 @@ impl Library {
         }
     }
 
-    fn am_track_id(&mut self, t: &AmTrack, added: &mut Vec<u32>) -> Option<u32> {
+    fn am_track_id(&mut self, t: &AmTrack, grouping: bool, added: &mut Vec<u32>) -> Option<u32> {
         let path = t.path.canonicalize().unwrap_or_else(|_| t.path.clone());
         if let Some(id) = self.track_by_path(&path) {
             return Some(id);
         }
         let new = self.import_paths(&[path]);
         added.extend(&new);
-        new.first().copied()
+        let id = new.first().copied()?;
+        // A track without a grouping keeps the label of its file's tags.
+        let label = t.grouping.trim();
+        if let Some(track) = self.track_mut(id).filter(|_| grouping && !label.is_empty()) {
+            track.label = label.to_string();
+        }
+        Some(id)
     }
 }
 
@@ -201,6 +209,7 @@ pub struct RawItem {
     pub artist: String,
     pub album: String,
     pub genre: String,
+    pub grouping: String,
     pub bpm: f32,
     pub duration_s: f32,
 }
@@ -237,6 +246,7 @@ pub fn build(items: Vec<RawItem>, playlists: Vec<RawPlaylist>) -> AmLibrary {
             artist: i.artist,
             album: i.album,
             genre: i.genre,
+            grouping: i.grouping,
             bpm: i.bpm,
             duration_s: i.duration_s,
         };
@@ -395,14 +405,31 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let am = lib_with_files(tmp.path());
         let mut lib = Library::default();
-        let first = lib.add_apple_music_tracks(&am, &["A".into(), "G".into(), "nope".into()]);
+        let first = lib.add_apple_music_tracks(&am, &["A".into(), "G".into(), "nope".into()], false);
         assert_eq!(first.added.len(), 1);
         assert_eq!(first.ids, first.added);
         assert_eq!(first.skipped, 2);
-        let again = lib.add_apple_music_tracks(&am, &["A".into(), "B".into()]);
+        let again = lib.add_apple_music_tracks(&am, &["A".into(), "B".into()], false);
         assert_eq!(again.ids[0], first.ids[0]);
         assert_eq!(again.added.len(), 1);
         assert_eq!(lib.tracks.len(), 2);
+    }
+
+    #[test]
+    fn grouping_becomes_the_label_of_new_tracks_when_asked() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut am = lib_with_files(tmp.path());
+        am.tracks.get_mut("A").unwrap().grouping = " Warm-up ".into();
+        am.tracks.get_mut("B").unwrap().grouping = "Peak".into();
+        let mut lib = Library::default();
+        let label = |lib: &Library, id: u32| lib.track(id).unwrap().label.clone();
+        let a = lib.add_apple_music_tracks(&am, &["A".into()], false).ids[0];
+        assert_eq!(label(&lib, a), "", "off");
+        let ids = lib.import_apple_music(&am, "P1", true).ids;
+        assert_eq!(label(&lib, ids[0]), "Peak");
+        assert_eq!((ids[1], label(&lib, a).as_str()), (a, ""), "a track of the collection is left alone");
+        let c = lib.add_apple_music_tracks(&am, &["C".into()], true).ids[0];
+        assert_eq!(label(&lib, c), "", "no grouping");
     }
 
     #[test]
@@ -410,7 +437,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let am = lib_with_files(tmp.path());
         let mut lib = Library::default();
-        let r = lib.import_apple_music(&am, "F");
+        let r = lib.import_apple_music(&am, "F", false);
         let root = lib.playlists.iter().find(|p| p.parent == 0 && p.name == APPLE_MUSIC_FOLDER).unwrap().clone();
         assert!(root.is_folder);
         let folder = lib.playlist_mut(r.node).unwrap().clone();
@@ -432,10 +459,10 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let mut am = lib_with_files(tmp.path());
         let mut lib = Library::default();
-        let first = lib.import_apple_music(&am, "P3");
+        let first = lib.import_apple_music(&am, "P3", false);
         let count = lib.playlists.len();
         am.playlist_mut("P3").unwrap().tracks = vec!["B".into()];
-        let second = lib.import_apple_music(&am, "P3");
+        let second = lib.import_apple_music(&am, "P3", false);
         assert_eq!(second.node, first.node);
         assert_eq!(lib.playlists.len(), count);
         let p = lib.playlist_mut(first.node).unwrap();

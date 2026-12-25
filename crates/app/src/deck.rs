@@ -1962,34 +1962,37 @@ impl App {
         }
     }
 
-    /// Save the playing loop as a 16-bit stereo WAV file.
-    fn export_loop_wav(&mut self, (a, b): (f64, f64)) {
+    /// Save the playing loop as a 16-bit stereo WAV file at the rate chosen in Preferences, and
+    /// add it to the collection under the file's name.
+    fn export_loop_wav(&mut self, range: (f64, f64)) {
         let Some(wave) = self.player.wave.clone() else { return };
         let title = self.deck.track_id.and_then(|id| self.lib.track(id)).map(|t| t.display_title()).unwrap_or_default();
         let name = format!("{} loop.wav", title.replace(['/', ':'], " ").trim());
         let Some(path) = rfd::FileDialog::new().add_filter("WAV", &["wav"]).set_file_name(&name).save_file() else { return };
-        let r = f64::from(wave.rate);
-        let n = wave.samples.len() / 2;
-        let (i0, i1) = (((a * r) as usize).min(n), ((b * r) as usize).min(n));
-        let pcm: Vec<u8> = wave.samples[i0 * 2..i1 * 2].iter().flat_map(|x| ((x.clamp(-1.0, 1.0) * 32767.0).round() as i16).to_le_bytes()).collect();
-        let mut out = Vec::with_capacity(44 + pcm.len());
-        out.extend_from_slice(b"RIFF");
-        out.extend_from_slice(&(36 + pcm.len() as u32).to_le_bytes());
-        out.extend_from_slice(b"WAVEfmt ");
-        out.extend_from_slice(&16u32.to_le_bytes());
-        out.extend_from_slice(&1u16.to_le_bytes());
-        out.extend_from_slice(&2u16.to_le_bytes());
-        out.extend_from_slice(&wave.rate.to_le_bytes());
-        out.extend_from_slice(&(wave.rate * 4).to_le_bytes());
-        out.extend_from_slice(&4u16.to_le_bytes());
-        out.extend_from_slice(&16u16.to_le_bytes());
-        out.extend_from_slice(b"data");
-        out.extend_from_slice(&(pcm.len() as u32).to_le_bytes());
-        out.extend_from_slice(&pcm);
-        self.status = match std::fs::write(&path, out) {
-            Ok(()) => format!("Saved the loop to {}", path.display()),
-            Err(e) => format!("Could not save the loop: {e}"),
-        };
+        let out = loop_wav(&wave.samples, wave.rate, range, self.prefs.settings.loop_wav_rate);
+        match std::fs::write(&path, out) {
+            Ok(()) => self.loop_saved(&path),
+            Err(e) => self.status = format!("Could not save the loop: {e}"),
+        }
+    }
+
+    fn loop_saved(&mut self, path: &std::path::Path) {
+        let mut added = self.lib.import_paths(&[path.to_path_buf()]);
+        if let Some(t) = added.first().and_then(|id| self.lib.track_mut(*id)) {
+            t.title = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        } else {
+            // Saved over a loop of the collection: it is analysed again.
+            let file = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+            added.extend(self.lib.track_by_path(&file));
+        }
+        for id in &added {
+            self.waveform_cache.remove(id);
+        }
+        self.status = format!("Saved the loop to {}", path.display());
+        self.save();
+        if self.prefs.settings.auto_analyze {
+            self.analyze(added);
+        }
     }
 
     /// The GRID tab's row, laid out as rekordbox's: GRID EDIT (beat 1 here, BPM, TAP, shift,
@@ -2429,4 +2432,58 @@ fn deck_clock_cuts_tenths_as_rekordbox() {
     assert_eq!(fmt_clock(59.97), "00:59.9");
     assert_eq!(fmt_clock(0.1 + 0.2), "00:00.3");
     assert_eq!(fmt_clock(60.0), "01:00.0");
+}
+
+/// The seconds `a..b` of stereo `samples` as a 16-bit WAV file at `rate`.
+fn loop_wav(samples: &[f32], from: u32, (a, b): (f64, f64), rate: u32) -> Vec<u8> {
+    let r = f64::from(rate);
+    let end = (samples.len() / 2) as f64 / f64::from(from);
+    let frame = |t: f64| (t.clamp(0.0, end) * r).round() as usize;
+    let (i0, i1) = (frame(a), frame(b));
+    let part = if from == rate { samples[i0 * 2..i1.max(i0) * 2].to_vec() } else { crate::stems::resample(samples, 0, r / f64::from(from), i0..i1) };
+    let bytes = part.len() as u32 * 2;
+    let mut out = Vec::with_capacity(44 + bytes as usize);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + bytes).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes());
+    out.extend_from_slice(&rate.to_le_bytes());
+    out.extend_from_slice(&(rate * 4).to_le_bytes());
+    out.extend_from_slice(&4u16.to_le_bytes());
+    out.extend_from_slice(&16u16.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&bytes.to_le_bytes());
+    for x in part {
+        out.extend_from_slice(&((x.clamp(-1.0, 1.0) * 32767.0).round() as i16).to_le_bytes());
+    }
+    out
+}
+
+#[test]
+fn a_loop_is_saved_at_the_chosen_rate_and_joins_the_collection() {
+    let tone = |rate: u32, k: usize| (k as f64 / f64::from(rate) * 1000.0 * std::f64::consts::TAU).sin() * 0.5;
+    let samples: Vec<f32> = (0..88_200).flat_map(|k| [tone(44_100, k) as f32, 0.25]).collect();
+    for rate in [48_000, 44_100] {
+        let wav = loop_wav(&samples, 44_100, (0.5, 1.0), rate);
+        assert_eq!(u32::from_le_bytes(wav[24..28].try_into().unwrap()), rate);
+        let pcm: Vec<f64> = wav[44..].chunks(2).map(|b| f64::from(i16::from_le_bytes([b[0], b[1]])) / 32767.0).collect();
+        assert_eq!(pcm.len(), rate as usize, "half a second of stereo");
+        for (k, s) in pcm.chunks(2).enumerate() {
+            let want = tone(rate, k + rate as usize / 2);
+            assert!((s[0] - want).abs() < 0.002 && (s[1] - 0.25).abs() < 0.002, "{rate} Hz, frame {k}: {s:?}, not {want}");
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = App::test_app();
+    app.lib = rekordcraft_core::library::Library::open(dir.path()).unwrap();
+    app.prefs.settings.auto_analyze = false;
+    let path = dir.path().join("Song break.wav");
+    std::fs::write(&path, loop_wav(&samples, 44_100, (0.0, 1.5), 48_000)).unwrap();
+    app.loop_saved(&path);
+    app.loop_saved(&path);
+    assert_eq!(app.lib.tracks.len(), 1, "saved over: still one track");
+    assert_eq!((app.lib.tracks[0].title.as_str(), app.lib.tracks[0].sample_rate), ("Song break", 48_000));
 }

@@ -1072,6 +1072,11 @@ impl App {
                 if let Some(f) = import {
                     self.import_rekordbox(&f);
                 }
+                #[cfg(target_os = "macos")]
+                card(ui, "Apple Music", |ui| {
+                    toggle(ui, &mut self.prefs.settings.grouping_label, "Convert Music \"Grouping\" to rekordcraft \"Label\"");
+                    note(ui, "For tracks imported from Music from now on. Tracks without a grouping keep their label.");
+                });
                 let mut sync_now = false;
                 card(ui, "rekordbox library", |ui| {
                     toggle(ui, &mut self.prefs.settings.rekordbox_library, "Show rekordbox's library and keep it up to date");
@@ -1208,6 +1213,12 @@ impl App {
                     toggle(ui, &mut s.smart_cue, "Overwrite the current Cue with a Hot Cue (Smart Cue)");
                     toggle(ui, &mut s.gate_cue, "Gate playback during Pause (Gate Cue)");
                 });
+                card(ui, "Export Loop As WAV", |ui| {
+                    sub(ui, "Sample Rate");
+                    let rate = &mut self.prefs.settings.loop_wav_rate;
+                    radio(ui, rate, 48_000, "48kHz");
+                    radio(ui, rate, 44_100, "44.1kHz");
+                });
                 card(ui, "Computer name", |ui| {
                     let host = crate::platform::computer_name();
                     ui.horizontal(|ui| {
@@ -1323,6 +1334,12 @@ impl App {
                 s.tag_list_remove_on_load = false;
                 s.tag_list_clear_on_exit = false;
                 s.write_tags = true;
+                if self.prefs_tab == 0 {
+                    s.grouping_label = d.grouping_label;
+                }
+                if self.prefs_tab == 3 {
+                    s.loop_wav_rate = d.loop_wav_rate;
+                }
                 if self.prefs_tab == 1 {
                     s.played_time = d.played_time;
                     s.library_protection = d.library_protection;
@@ -1603,6 +1620,18 @@ fn colour_name_fields_have_room_for_the_names() {
     }).collect();
     assert_eq!(fields.len(), 8, "{fields:?}");
     assert!(fields.iter().all(|w| *w >= 175.0), "{fields:?}");
+}
+
+#[test]
+fn each_advanced_page_resets_its_own_settings() {
+    let mut app = App::test_app();
+    (app.prefs.settings.grouping_label, app.prefs.settings.loop_wav_rate) = (true, 44_100);
+    let left = |app: &App| (app.prefs.settings.grouping_label, app.prefs.settings.loop_wav_rate);
+    for (tab, want) in [(1, (true, 44_100)), (3, (true, 48_000)), (0, (false, 48_000))] {
+        (app.prefs_cat, app.prefs_tab) = (6, tab);
+        app.reset_page();
+        assert_eq!(left(&app), want, "page {tab}");
+    }
 }
 
 #[test]

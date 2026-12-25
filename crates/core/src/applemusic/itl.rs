@@ -48,6 +48,7 @@ fn raw_item(i: &ITLibMediaItem) -> RawItem {
             artist: text(artist),
             album: text(album),
             genre: i.genre().to_string(),
+            grouping: text(i.grouping()),
             bpm: i.beatsPerMinute() as f32,
             duration_s: i.totalTime() as f32 / 1000.0,
         }

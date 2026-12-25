@@ -549,6 +549,10 @@ pub struct Settings {
     /// Where Import Playlist copies a drive's tracks; `None` is Music/rekordcraft/Imported from Device.
     pub device_import_folder: Option<PathBuf>,
     pub color_names: Vec<String>,
+    /// Advanced › Database: Music's Grouping becomes the label of a track imported from it.
+    pub grouping_label: bool,
+    /// Advanced › Other › Export Loop As WAV: the file's sample rate.
+    pub loop_wav_rate: u32,
     /// Advanced › Browse › Drop-down menu: a track held for a second opens its menu.
     pub hold_menu: bool,
     pub tag_list_remove_on_load: bool,
@@ -645,6 +649,8 @@ impl Default for Settings {
             device_import_folder: None,
             color_names: ["Pink", "Red", "Orange", "Yellow", "Green", "Aqua", "Blue", "Purple"].iter().map(|s| s.to_string()).collect(),
             hold_menu: true,
+            grouping_label: false,
+            loop_wav_rate: 48_000,
             tag_list_remove_on_load: false,
             tag_list_clear_on_exit: false,
             write_tags: true,
