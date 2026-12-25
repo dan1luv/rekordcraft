@@ -257,6 +257,7 @@ impl App {
                     match target {
                         MiniTarget::TagList => self.add_to_tag_list(&d.0),
                         MiniTarget::RequestCatalog => self.add_to_request_catalog(&d.0),
+                        MiniTarget::Playlist(_) if self.protected() => {}
                         MiniTarget::Playlist(pid) => {
                             if let Some(p) = self.lib.playlist_mut(pid) {
                                 for id in d.0.iter() {
@@ -274,7 +275,7 @@ impl App {
         if let Some(id) = load {
             self.load_into_deck(id);
         }
-        if let Some(id) = remove {
+        if let Some(id) = remove.filter(|_| !self.protected()) {
             match target {
                 MiniTarget::TagList => {
                     self.prefs.tag_list.retain(|x| *x != id);
@@ -387,7 +388,7 @@ impl App {
         if let Some(id) = open {
             self.set_view(View::Playlist(id));
         }
-        if let Some((pid, ids)) = add {
+        if let Some((pid, ids)) = add.filter(|_| !self.protected()) {
             if let Some(p) = self.lib.playlist_mut(pid) {
                 let n = ids.len();
                 p.track_ids.extend(ids);

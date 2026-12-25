@@ -312,6 +312,9 @@ impl App {
             AppCmd::NextTrack => self.step_track(1),
             AppCmd::PrevTrack => self.step_track(-1),
             AppCmd::Import => {
+                if self.import_protected() {
+                    return;
+                }
                 let picked = rfd::FileDialog::new().add_filter("Audio", &rekordcraft_core::library::AUDIO_EXTENSIONS).pick_files();
                 self.import(picked.unwrap_or_default());
             }

@@ -1150,6 +1150,16 @@ impl App {
                     check(ui, &mut s.tag_list_remove_on_load, "Delete a track from Tag List when the track is loaded");
                     check(ui, &mut s.tag_list_clear_on_exit, "Delete all tracks from Tag List when exiting rekordcraft");
                 });
+                card(ui, "Library Protection", |ui| {
+                    toggle(ui, &mut s.library_protection, "Protect library edit.");
+                    note(ui, "Tracks and lists cannot be edited, deleted or imported by hand. Cues, grids and analysis still work.");
+                });
+                card(ui, "Edit Library", |ui| {
+                    toggle(ui, &mut s.dblclick_edit, "Double-click to edit");
+                    let alt = if cfg!(target_os = "macos") { "Option" } else { "Alt" };
+                    note(ui, &format!("On: double-click a cell of the track list to edit it; hold {alt} and double-click a track to load it."));
+                    note(ui, "Off: click a cell of the selected track to edit it; double-click a track to load it.");
+                });
                 card(ui, "Playback time setting", |ui| {
                     ui.horizontal(|ui| {
                         ui.add_space(30.0);
@@ -1312,6 +1322,8 @@ impl App {
                 s.write_tags = true;
                 if self.prefs_tab == 1 {
                     s.played_time = d.played_time;
+                    s.library_protection = d.library_protection;
+                    s.dblclick_edit = d.dblclick_edit;
                 }
             }
             _ => {}
@@ -1594,6 +1606,8 @@ fn the_browse_page_sets_the_playback_time() {
     let mut app = App::test_app();
     assert_eq!(app.prefs.settings.played_time, 60, "rekordbox's");
     app.prefs.settings.played_time = 7;
+    app.prefs.settings.library_protection = true;
+    app.prefs.settings.dblclick_edit = true;
     (app.prefs_cat, app.prefs_tab) = (6, 1);
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(760.0, 3000.0));
     let mut out = egui::Context::default().run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| app.prefs_page(ui));
@@ -1607,4 +1621,5 @@ fn the_browse_page_sets_the_playback_time() {
     app.prefs_tab = 1;
     app.reset_page();
     assert_eq!(app.prefs.settings.played_time, 60);
+    assert!(!app.prefs.settings.library_protection && !app.prefs.settings.dblclick_edit);
 }

@@ -377,7 +377,7 @@ impl App {
                     crate::platform::reveal(&p);
                 }
                 DevAction::Remove => {
-                    if !self.device_selection.is_empty() {
+                    if !self.device_selection.is_empty() && !self.protected() {
                         self.confirm = Some(Confirm::RemoveFromDevice { root: root.clone(), tracks: self.device_selection.iter().cloned().collect(), playlists: vec![] });
                     }
                 }

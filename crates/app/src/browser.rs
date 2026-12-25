@@ -671,6 +671,27 @@ pub(crate) enum RowAction {
     Reorder { before: Option<u32>, ids: Vec<u32> },
 }
 
+impl RowAction {
+    /// Changes tracks or lists: refused under Library Protection.
+    fn edits(&self) -> bool {
+        matches!(
+            self,
+            RowAction::AddTo(_)
+                | RowAction::AddToBank(_)
+                | RowAction::NewPlaylistWithSelection
+                | RowAction::SetColor(_)
+                | RowAction::SetRating(..)
+                | RowAction::SetRatingSelected(_)
+                | RowAction::SetTrackType(_)
+                | RowAction::Tag(..)
+                | RowAction::Relocate(_)
+                | RowAction::RemoveFromPlaylist
+                | RowAction::RemoveFromCollection
+                | RowAction::Reorder { .. }
+        )
+    }
+}
+
 fn tracks_for_ids<'a>(tracks: &'a [Track], ids: &[u32]) -> Vec<&'a Track> {
     if ids.len() <= 1 {
         return ids.iter().filter_map(|id| tracks.iter().find(|t| t.id == *id)).collect();
@@ -1087,7 +1108,7 @@ impl App {
                 }
             }
             if let Some(pid) = self.smart_view() {
-                if self.smart_edit.is_none() && !self.in_sub && ui.small_button("⚙ Edit conditions").clicked() {
+                if self.smart_edit.is_none() && !self.in_sub && ui.small_button("⚙ Edit conditions").clicked() && !self.protected() {
                     self.open_smart_editor(pid, false);
                 }
             }
@@ -1483,17 +1504,24 @@ impl App {
                             egui::Tooltip::always_open(resp.ctx.clone(), resp.layer_id, resp.id.with("drag"), egui::PopupAnchor::Pointer)
                                 .show(|ui| ui.label(label));
                         }
+                        let at = resp.interact_pointer_pos();
+                        let cell = at.and_then(|p| row_cells.iter().find(|(c, r)| c.editable() && r.x_range().contains(p.x)).copied());
+                        let edits = this.prefs.settings.dblclick_edit;
                         if resp.double_clicked() {
                             pending.set(None);
-                            actions.push(RowAction::Load(id));
+                            if !edits || resp.ctx.input(|i| i.modifiers.alt) {
+                                actions.push(RowAction::Load(id));
+                            } else if let Some((c, r)) = cell {
+                                // Edit Library: the second click opens the cell.
+                                actions.push(RowAction::Click { id, cmd: false, shift: false });
+                                pending.set(Some((id, c, now, r)));
+                            }
                         } else if resp.clicked() {
                             let m = resp.ctx.input(|i| i.modifiers);
                             // One click on a cell of the track already selected (alone) opens it
                             // for editing, as rekordbox does, once a double-click is ruled out.
                             let only = this.selection.len() == 1 && this.selection.contains(&id);
-                            let at = resp.interact_pointer_pos();
-                            let cell = at.and_then(|p| row_cells.iter().find(|(c, r)| c.editable() && r.x_range().contains(p.x)).copied());
-                            if let (true, false, false, Some((c, r))) = (only, m.command, m.shift, cell) {
+                            if let (true, false, false, Some((c, r))) = (only && !edits, m.command, m.shift, cell) {
                                 pending.set(Some((id, c, now, r)));
                             }
                             actions.push(RowAction::Click { id, cmd: m.command, shift: m.shift });
@@ -1513,6 +1541,7 @@ impl App {
         }
         self.inline_edit = inline;
         self.inline_pending = pending.get();
+        let protected = self.inline_pending.is_some() && self.protected();
         if let Some((id, col, at, _)) = self.inline_pending {
             // A press that began after the click (the second of a double-click) calls it off.
             let pressed = ui.ctx().input(|i| i.pointer.press_start_time()).is_some_and(|t| t > at);
@@ -1521,7 +1550,7 @@ impl App {
             } else {
                 // The cell opens at once, on the click.
                 self.inline_pending = None;
-                let text = self.lib.track(id).map(|t| match col {
+                let text = self.lib.track(id).filter(|_| !protected).map(|t| match col {
                     Col::Key => t.key.clone(),
                     Col::Year => if t.year > 0 { t.year.to_string() } else { String::new() },
                     Col::Bpm => if t.bpm > 0.0 { format!("{:.2}", t.bpm) } else { String::new() },
@@ -1533,7 +1562,7 @@ impl App {
             }
         }
         // A second press soon after the click that opened the cell: it was a double-click.
-        if let Some(ie) = self.inline_edit.as_ref().filter(|e| now - e.opened < DOUBLE_CLICK_S) {
+        if let Some(ie) = self.inline_edit.as_ref().filter(|e| !self.prefs.settings.dblclick_edit && now - e.opened < DOUBLE_CLICK_S) {
             let (id, opened) = (ie.id, ie.opened);
             if ui.ctx().input(|i| i.pointer.press_start_time()).is_some_and(|t| t > opened) {
                 self.inline_edit = None;
@@ -1944,6 +1973,9 @@ impl App {
     }
 
     pub(crate) fn apply_row_action(&mut self, a: RowAction, rows: &[u32], playlist: Option<u32>) {
+        if a.edits() && self.protected() {
+            return;
+        }
         let sel = self.selected_ids(rows);
         match a {
             RowAction::Click { id, cmd, shift } => {
@@ -2151,6 +2183,9 @@ impl App {
     /// new tempo from its first beat, the bars numbered as they were. Refused for a locked grid
     /// or a tempo outside 40–300 BPM (what grids hold).
     pub(crate) fn set_track_bpm(&mut self, id: u32, text: &str) {
+        if self.protected() {
+            return;
+        }
         let Ok(bpm) = text.trim().replace(',', ".").parse::<f32>() else {
             self.status = format!("{text:?} is not a BPM");
             return;
@@ -2246,6 +2281,7 @@ impl App {
                 (c.name.clone(), tags)
             })
             .collect();
+        let protected = self.prefs.settings.library_protection;
         let mut toggles: Vec<(u32, bool)> = Vec::new();
         let title = if multi { format!("Track Information — {} tracks", ed.ids.len()) } else { "Track Information".to_string() };
         egui::Window::new(title)
@@ -2256,6 +2292,9 @@ impl App {
             .default_width(460.0)
             .show(ctx, |ui| {
                 egui::Grid::new("edit-grid").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
+                    if protected {
+                        ui.disable();
+                    }
                     let field = |ui: &mut egui::Ui, name: &'static str, v: &mut String, touched: &mut Vec<&'static str>| {
                         ui.label(RichText::new(name).color(theme::DIM));
                         let hint = if multi { "(keep)" } else { "" };
@@ -2334,7 +2373,7 @@ impl App {
                     if ui.button("Cancel").clicked() {
                         cancel = true;
                     }
-                    if ui.add(egui::Button::new("OK").fill(theme::ACCENT_DARK)).clicked() {
+                    if ui.add_enabled(!protected, egui::Button::new("OK").fill(theme::ACCENT_DARK)).clicked() {
                         apply = true;
                     }
                 });
@@ -2358,6 +2397,9 @@ impl App {
     /// Apply a Track Information edit (from the window, or a cell edited in the list): the
     /// fields it changed, on its tracks, written to the files' tags when that is on.
     pub(crate) fn apply_track_edit(&mut self, ed: TrackEdit) {
+        if self.protected() {
+            return;
+        }
         let multi = ed.ids.len() > 1;
         let set = |name: &str| (!multi && ed.touched.is_empty()) || ed.touched.contains(&name);
             let mut failed = Vec::new();
@@ -2578,6 +2620,11 @@ impl App {
             });
         });
 
+        let changes = toggle.is_some() || add_in.is_some() || delete.is_some() || start_rename.is_some() || commit_rename;
+        if changes && self.protected() {
+            (toggle, add_in, delete, start_rename) = (None, None, None, None);
+            cancel_rename |= commit_rename;
+        }
         if let Some((tag, on)) = toggle {
             self.lib.set_tag(&sel, tag, on);
             self.save();
@@ -3002,4 +3049,103 @@ fn all_tracks_has_no_number_column() {
         assert_eq!(has("#"), shown);
     }
     assert_eq!(app.prefs.columns, vec![Col::Index, Col::Title], "the choice for playlists is kept");
+}
+
+#[test]
+fn library_protection_refuses_edits_deletes_and_imports_by_hand() {
+    use crate::sidebar::Action;
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = App::test_app();
+    app.lib = rekordcraft_core::library::Library::open(dir.path()).unwrap();
+    let ctx = egui::Context::default();
+    let id = app.lib.add_track(Track { title: "One".into(), ..Default::default() });
+    let list = app.lib.create_playlist("List");
+    let song = dir.path().join("new.mp3");
+    std::fs::write(&song, b"x").unwrap();
+    app.selection.insert(id);
+    app.prefs.settings.library_protection = true;
+
+    let edit = |app: &mut App| {
+        app.apply_row_action(RowAction::SetRating(id, 4), &[id], None);
+        app.apply_row_action(RowAction::AddTo(list), &[id], None);
+        app.sidebar_action(&ctx, Action::AddTracks(list, vec![id]));
+        app.finish_inline_edit(InlineEdit { id, col: Col::Title, text: "Two".into(), focused: true, opened: 0.0, done: Some(true) }, true);
+    };
+    edit(&mut app);
+    app.apply_row_action(RowAction::RemoveFromCollection, &[id], None);
+    app.sidebar_action(&ctx, Action::Delete(list));
+    app.sidebar_action(&ctx, Action::NewNode { parent: 0, folder: false });
+    assert!(app.confirm.is_none(), "nothing is even asked");
+    assert_eq!(app.status, "Unable to edit or delete because Library Protection is enabled.");
+    let t = app.lib.track(id).unwrap();
+    assert_eq!((t.title.as_str(), t.rating), ("One", 0));
+    assert_eq!(app.lib.playlists.len(), 1);
+    assert!(app.lib.playlists[0].track_ids.is_empty());
+    app.import(vec![song.clone()]);
+    assert_eq!(app.status, "Unable to import tracks because Library Protection is enabled.");
+    assert_eq!(app.lib.tracks.len(), 1);
+
+    // Looking around and working lists stay.
+    app.apply_row_action(RowAction::TagList(true), &[id], None);
+    assert_eq!(app.prefs.tag_list, [id]);
+    app.sidebar_action(&ctx, Action::Select(View::Playlist(list)));
+    assert!(app.view == View::Playlist(list));
+
+    app.prefs.settings.library_protection = false;
+    app.selection.insert(id); // another list was shown since
+    edit(&mut app);
+    let t = app.lib.track(id).unwrap();
+    assert_eq!((t.title.as_str(), t.rating), ("Two", 4));
+    assert_eq!(app.lib.playlists[0].track_ids, [id, id]);
+}
+
+#[test]
+fn edit_library_chooses_the_click_that_edits_a_cell() {
+    let _guard = crate::audio::ENGINE_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    // (double-click to edit, protected, clicks, Alt) → (a cell opens, the track loads, the status)
+    let clicks = |dbl: bool, protected: bool, n: usize, alt: bool| {
+        let mut app = App::test_app();
+        app.prefs.mode = crate::perform::Mode::Export;
+        app.prefs.columns = vec![Col::Title];
+        app.prefs.settings.dblclick_edit = dbl;
+        app.prefs.settings.library_protection = protected;
+        app.lib.tracks.push(Track { id: 1, title: "pitch".into(), analyzed: true, ..Default::default() });
+        app.selection.insert(1);
+        app.status.clear();
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let modifiers = egui::Modifiers { alt, ..Default::default() };
+        let mut time = 1.0;
+        let mut frame = |app: &mut App, mut events: Vec<egui::Event>| {
+            time += 0.02;
+            events.insert(0, egui::Event::ModifiersChanged(modifiers));
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1500.0, 500.0));
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), time: Some(time), events, ..Default::default() }, |ui| app.browser(ui));
+            out.textures_delta.clear();
+            out.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == "pitch" => Some(t.pos + egui::vec2(8.0, 6.0)),
+                _ => None,
+            })
+        };
+        frame(&mut app, vec![]);
+        let pos = frame(&mut app, vec![]).expect("the row");
+        for _ in 0..n {
+            for pressed in [true, false] {
+                frame(&mut app, vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers }]);
+            }
+        }
+        frame(&mut app, vec![]);
+        (app.inline_edit.is_some(), app.deck.track_id == Some(1), app.status.clone())
+    };
+    let seen = |(edits, loads, _): (bool, bool, String)| (edits, loads);
+    assert_eq!(seen(clicks(true, false, 1, false)), (false, false), "one click only selects");
+    assert_eq!(seen(clicks(true, false, 2, false)), (true, false), "a double-click edits");
+    assert_eq!(seen(clicks(true, false, 2, true)), (false, true), "with Alt it loads");
+    assert_eq!(seen(clicks(false, false, 1, false)), (true, false), "off: one click edits");
+    assert_eq!(seen(clicks(false, false, 2, false)), (false, true), "off: a double-click loads");
+    for dbl in [false, true] {
+        let (edits, loads, status) = clicks(dbl, true, 1 + usize::from(dbl), false);
+        assert!(!edits && !loads && status.contains("Library Protection"), "protected: {status}");
+    }
+    assert_eq!(seen(clicks(false, true, 2, false)), (false, true), "protected tracks still load");
 }

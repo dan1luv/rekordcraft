@@ -91,6 +91,42 @@ pub(crate) enum Action {
     AmTo(Vec<String>, crate::applemusic::AmTarget),
 }
 
+impl Action {
+    /// Brings tracks or playlists into the collection.
+    fn imports(&self) -> bool {
+        use crate::applemusic::AmTarget;
+        match self {
+            // A Music track loaded onto a deck is played, as in rekordbox.
+            Action::AmTo(_, target) => !matches!(target, AmTarget::Deck(_)),
+            Action::FolderToPlaylist(_) | Action::AmImport(..) | Action::ImportDevicePlaylist(..) | Action::ImportDeviceFolder(..) | Action::ImportDeviceHistory(..) => true,
+            _ => false,
+        }
+    }
+
+    /// Changes or deletes what the tree holds.
+    fn edits(&self) -> bool {
+        match self {
+            Action::Bank(b) => !matches!(b, BankTree::CancelRename),
+            Action::PickArtwork(_)
+            | Action::DeleteArtwork(_)
+            | Action::NewNode { .. }
+            | Action::NewSmart(_)
+            | Action::EditSmart(_)
+            | Action::StartRename(_)
+            | Action::CommitRename
+            | Action::Delete(_)
+            | Action::SortItems(_)
+            | Action::AddTracks(..)
+            | Action::Move(..)
+            | Action::RemoveDevicePlaylist(..)
+            | Action::HistoryToPlaylist(_)
+            | Action::DeleteHistory(_)
+            | Action::UpdateCollection(_) => true,
+            _ => false,
+        }
+    }
+}
+
 /// Width of the strip of section buttons on the left.
 const STRIP_W: f32 = 31.0;
 /// The toolbar row along the top of the sidebar.
@@ -1191,7 +1227,9 @@ impl App {
                     ui.close();
                 }
                 if ui.button("Remove Recorded File…").clicked() {
-                    self.confirm = Some(crate::Confirm::RemoveRecording(path.clone()));
+                    if !self.protected() {
+                        self.confirm = Some(crate::Confirm::RemoveRecording(path.clone()));
+                    }
                     ui.close();
                 }
                 if ui.button(format!("Show in {}", crate::platform::FILE_MANAGER)).clicked() {
@@ -1636,6 +1674,12 @@ impl App {
     }
 
     pub(crate) fn sidebar_action(&mut self, ctx: &egui::Context, a: Action) {
+        if (a.imports() && self.import_protected()) || (a.edits() && self.protected()) {
+            // A name being typed when the protection came on is dropped.
+            self.renaming = None;
+            self.bank_renaming = None;
+            return;
+        }
         match a {
             Action::Select(v) => {
                 self.renaming = None;

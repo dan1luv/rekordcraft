@@ -6,7 +6,7 @@ use std::path::Path;
 impl App {
     pub(super) fn info_artwork(&mut self, ui: &mut egui::Ui, id: u32) {
         let texture = self.artwork_texture(ui.ctx(), id);
-        let editable = !Library::is_drive_track(id);
+        let editable = !Library::is_drive_track(id) && !self.prefs.settings.library_protection;
         ui.vertical_centered(|ui| {
             let area = ui.available_rect_before_wrap();
             ui.painter().rect_filled(area, 0.0, egui::Color32::BLACK);

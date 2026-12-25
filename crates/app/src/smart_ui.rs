@@ -127,6 +127,8 @@ impl App {
         });
 
         match done {
+            // Protected since it was opened: it stays, to be saved later or cancelled.
+            Some(true) if self.protected() => self.smart_edit = Some(ed),
             Some(true) => {
                 let name = ed.name.trim();
                 if let Some(p) = self.lib.playlist_mut(ed.pid) {
