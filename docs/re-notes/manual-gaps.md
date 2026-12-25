@@ -220,10 +220,11 @@ One Shot.
 
 ## 7. Collection и браузер (стр. 7–59, 79–81)
 
-- **[часть] Колонки:** у нас 20. В rekordbox есть ещё Cloud, Composer, Lyricist,
-  Key-цвет (Traffic Light есть), Mix Name, Original Artist, Play Count, Sample Rate,
-  Bit Depth, Size, Location, Date Created, Release Date, DJ Play Count, Stock Date,
-  Status (★, CUE, замок, «!»). Перечень — из живого rekordbox. **[проверить]**
+- **[есть] Колонки** (сделано 2026-12-25): все 38, что rekordbox показывает в своём списке, в порядке
+  его меню и с его ширинами. Номера (`COLUMN id` в `browseSetting.xml`) взяты из таблицы
+  названий rekordbox 7 (`core/src/rbbrowse.rs`). Нет Grouping и Attribute (таких данных у нас нет),
+  колонок облака (Cloud, Mobile, Share, Download, Promos) и Rank. Вид ячеек Size, Sample Rate,
+  Hot Cue и Publish track information с rekordbox не сверен.
 - **[есть] Маркеры cue на превью-волне:** хот-кью — квадрат цвета метки с чёрной буквой у верха
   волны, левый край на точке; memory cue — красный треугольник вершиной вниз. Включаются в
   Preferences > View > Layout > Display Cue Markers on Preview (по умолчанию вкл., стр. 7, 88).

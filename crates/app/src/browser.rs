@@ -39,34 +39,30 @@ pub enum Col {
     FileType,
     DateAdded,
     MyTag,
+    Size,
+    DiscNumber,
+    AlbumArtist,
+    TrackNumber,
+    Composer,
+    Lyricist,
+    MixName,
+    OriginalArtist,
+    ReleaseDate,
+    SampleRate,
+    BitDepth,
+    FileName,
+    Location,
+    DateCreated,
+    /// Hot Cue Auto Load is on for the track.
+    HotCue,
+    Publish,
+    Message,
+    DjPlayCount,
     /// The artwork list's "short info": title over artist, BPM and key (not in the column menu).
     Info,
 }
 
 impl Col {
-    pub const ALL: [Col; 20] = [
-        Col::Index,
-        Col::Color,
-        Col::Preview,
-        Col::Artwork,
-        Col::Title,
-        Col::Artist,
-        Col::Album,
-        Col::Genre,
-        Col::Label,
-        Col::Remixer,
-        Col::Bpm,
-        Col::Comment,
-        Col::Rating,
-        Col::Time,
-        Col::Key,
-        Col::Year,
-        Col::Bitrate,
-        Col::FileType,
-        Col::DateAdded,
-        Col::MyTag,
-    ];
-
     pub fn default_set() -> Vec<Col> {
         vec![Col::Preview, Col::Artwork, Col::Title, Col::Artist, Col::Bpm, Col::Comment, Col::Rating, Col::Time, Col::Key, Col::DateAdded]
     }
@@ -93,6 +89,24 @@ impl Col {
             Col::FileType => "File Type",
             Col::DateAdded => "Date Added",
             Col::MyTag => "My Tag",
+            Col::Size => "Size",
+            Col::DiscNumber => "Disc number",
+            Col::AlbumArtist => "Album Artist",
+            Col::TrackNumber => "Track number",
+            Col::Composer => "Composer",
+            Col::Lyricist => "Lyricist",
+            Col::MixName => "Mix Name",
+            Col::OriginalArtist => "Original Artist",
+            Col::ReleaseDate => "Release Date",
+            Col::SampleRate => "Sample Rate",
+            Col::BitDepth => "Bitdepth",
+            Col::FileName => "File Name",
+            Col::Location => "Location",
+            Col::DateCreated => "Date Created",
+            Col::HotCue => "Hot Cue",
+            Col::Publish => "Publish track information",
+            Col::Message => "Message",
+            Col::DjPlayCount => "DJ Play Count",
             Col::Info => "Summary",
         }
     }
@@ -133,6 +147,25 @@ impl Col {
             id::BITRATE => Col::Bitrate,
             id::FILE_TYPE => Col::FileType,
             id::DATE_ADDED => Col::DateAdded,
+            id::MY_TAG => Col::MyTag,
+            id::SIZE => Col::Size,
+            id::DISC_NUMBER => Col::DiscNumber,
+            id::ALBUM_ARTIST => Col::AlbumArtist,
+            id::TRACK_NUMBER => Col::TrackNumber,
+            id::COMPOSER => Col::Composer,
+            id::LYRICIST => Col::Lyricist,
+            id::MIX_NAME => Col::MixName,
+            id::ORIGINAL_ARTIST => Col::OriginalArtist,
+            id::RELEASE_DATE => Col::ReleaseDate,
+            id::SAMPLE_RATE => Col::SampleRate,
+            id::BIT_DEPTH => Col::BitDepth,
+            id::FILE_NAME => Col::FileName,
+            id::LOCATION => Col::Location,
+            id::DATE_CREATED => Col::DateCreated,
+            id::HOT_CUE => Col::HotCue,
+            id::PUBLISH => Col::Publish,
+            id::MESSAGE => Col::Message,
+            id::DJ_PLAY_COUNT => Col::DjPlayCount,
             _ => return None,
         })
     }
@@ -165,11 +198,21 @@ impl Col {
             Col::FileType => Column::initial(46.0).at_least(30.0),
             Col::DateAdded => Column::initial(122.0).at_least(50.0),
             Col::MyTag => Column::initial(160.0).at_least(50.0).clip(true),
+            // rekordbox's own widths.
+            Col::HotCue => Column::initial(79.0).at_least(30.0).clip(true),
+            Col::Size => Column::initial(80.0).at_least(30.0).clip(true),
+            Col::DiscNumber | Col::SampleRate => Column::initial(105.0).at_least(30.0).clip(true),
+            Col::DjPlayCount => Column::initial(114.0).at_least(30.0).clip(true),
+            Col::TrackNumber => Column::initial(115.0).at_least(30.0).clip(true),
+            Col::AlbumArtist | Col::Composer | Col::Lyricist | Col::MixName | Col::OriginalArtist | Col::ReleaseDate | Col::BitDepth | Col::FileName | Col::Location | Col::DateCreated | Col::Message => Column::initial(128.0).at_least(30.0).clip(true),
+            Col::Publish => Column::initial(135.0).at_least(30.0).clip(true),
             Col::Info => Column::initial(140.0).at_least(60.0).clip(true),
         }
     }
 
     pub(crate) fn text(self, t: &Track, app: &App) -> String {
+        let number = |n: u32| if n > 0 { n.to_string() } else { String::new() };
+        let on = |on: bool| if on { "On".to_owned() } else { String::new() };
         match self {
             Col::Index | Col::Color | Col::Rating | Col::Preview | Col::Artwork | Col::Info => String::new(),
             Col::Title => t.display_title(),
@@ -187,6 +230,24 @@ impl Col {
             Col::FileType => rekordcraft_core::library::extension(&t.path).to_uppercase(),
             Col::DateAdded => t.date_added.clone(),
             Col::MyTag => t.tags.iter().filter_map(|g| app.lib.tag_name(*g)).collect::<Vec<_>>().join(", "),
+            Col::Size => if t.file_size > 0 { format!("{:.1} MB", t.file_size as f64 / 1_048_576.0) } else { String::new() },
+            Col::DiscNumber => number(t.disc_number.into()),
+            Col::AlbumArtist => t.album_artist.clone(),
+            Col::TrackNumber => number(t.track_number),
+            Col::Composer => t.composer.clone(),
+            Col::Lyricist => t.lyricist.clone(),
+            Col::MixName => t.mix_name.clone(),
+            Col::OriginalArtist => t.original_artist.clone(),
+            Col::ReleaseDate => t.release_date.clone(),
+            Col::SampleRate => if t.sample_rate > 0 { format!("{} Hz", t.sample_rate) } else { String::new() },
+            Col::BitDepth => number(t.bit_depth.into()),
+            Col::FileName => t.path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+            Col::Location => t.path.display().to_string(),
+            Col::DateCreated => t.date_created.clone(),
+            Col::HotCue => on(t.hot_cue_auto_load),
+            Col::Publish => on(t.publish_track_info),
+            Col::Message => t.message.clone(),
+            Col::DjPlayCount => t.dj_play_count.to_string(),
         }
     }
 
@@ -213,12 +274,31 @@ impl Col {
             Col::FileType => s(&rekordcraft_core::library::extension(&a.path), &rekordcraft_core::library::extension(&b.path)),
             Col::DateAdded => a.date_added.cmp(&b.date_added),
             Col::MyTag => a.tags.len().cmp(&b.tags.len()),
+            Col::Size => a.file_size.cmp(&b.file_size),
+            Col::DiscNumber => a.disc_number.cmp(&b.disc_number),
+            Col::AlbumArtist => s(&a.album_artist, &b.album_artist),
+            Col::TrackNumber => a.track_number.cmp(&b.track_number),
+            Col::Composer => s(&a.composer, &b.composer),
+            Col::Lyricist => s(&a.lyricist, &b.lyricist),
+            Col::MixName => s(&a.mix_name, &b.mix_name),
+            Col::OriginalArtist => s(&a.original_artist, &b.original_artist),
+            Col::ReleaseDate => a.release_date.cmp(&b.release_date),
+            Col::SampleRate => a.sample_rate.cmp(&b.sample_rate),
+            Col::BitDepth => a.bit_depth.cmp(&b.bit_depth),
+            Col::FileName => s(&a.path.file_name().unwrap_or_default().to_string_lossy(), &b.path.file_name().unwrap_or_default().to_string_lossy()),
+            Col::Location => s(&a.path.to_string_lossy(), &b.path.to_string_lossy()),
+            Col::DateCreated => a.date_created.cmp(&b.date_created),
+            Col::HotCue => a.hot_cue_auto_load.cmp(&b.hot_cue_auto_load),
+            Col::Publish => a.publish_track_info.cmp(&b.publish_track_info),
+            Col::Message => s(&a.message, &b.message),
+            Col::DjPlayCount => a.dj_play_count.cmp(&b.dj_play_count),
             Col::Info => s(&a.display_title(), &b.display_title()),
         }
     }
 
     pub(crate) fn right_aligned(self) -> bool {
-        matches!(self, Col::Index | Col::Bpm | Col::Time | Col::Year | Col::Bitrate)
+        use Col::*;
+        matches!(self, Index | Bpm | Time | Year | Bitrate | Size | DiscNumber | TrackNumber | SampleRate | BitDepth | DjPlayCount)
     }
 }
 
@@ -592,7 +672,11 @@ pub struct InlineEdit {
 impl Col {
     /// The columns that can be edited in place.
     pub(crate) fn editable(self) -> bool {
-        matches!(self, Col::Title | Col::Artist | Col::Album | Col::Genre | Col::Label | Col::Remixer | Col::Comment | Col::Year | Col::Key | Col::Bpm)
+        use Col::*;
+        matches!(
+            self,
+            Title | Artist | Album | Genre | Label | Remixer | Comment | Year | Key | Bpm | AlbumArtist | Composer | Lyricist | OriginalArtist | ReleaseDate | TrackNumber | DiscNumber | DjPlayCount
+        )
     }
 }
 
@@ -2226,7 +2310,22 @@ impl App {
             return;
         }
         let Some(mut ed) = self.editor_for(vec![ie.id]) else { return };
-        let v = ie.text;
+        let mut v = ie.text;
+        // Fields the editor changes only when named.
+        let named = match ie.col {
+            Col::AlbumArtist => Some("album_artist"),
+            Col::OriginalArtist => Some("original_artist"),
+            Col::Lyricist => Some("lyricist"),
+            Col::ReleaseDate => Some("release_date"),
+            Col::DjPlayCount => Some("dj_play_count"),
+            Col::TrackNumber => Some("track_number"),
+            Col::DiscNumber => Some("disc_number"),
+            _ => None,
+        };
+        if matches!(ie.col, Col::DjPlayCount | Col::TrackNumber | Col::DiscNumber) && v.trim().is_empty() {
+            v = "0".into();
+        }
+        ed.touched.extend(named);
         let field = match ie.col {
             Col::Title => &mut ed.title,
             Col::Artist => &mut ed.artist,
@@ -2237,6 +2336,14 @@ impl App {
             Col::Comment => &mut ed.comment,
             Col::Year => &mut ed.year,
             Col::Key => &mut ed.key,
+            Col::AlbumArtist => &mut ed.album_artist,
+            Col::OriginalArtist => &mut ed.original_artist,
+            Col::Lyricist => &mut ed.lyricist,
+            Col::ReleaseDate => &mut ed.release_date,
+            Col::DjPlayCount => &mut ed.dj_play_count,
+            Col::TrackNumber => &mut ed.track_number,
+            Col::DiscNumber => &mut ed.disc_number,
+            Col::Composer => &mut ed.composer,
             _ => return,
         };
         if field.trim() == v.trim() {
@@ -2677,24 +2784,42 @@ enum ColMenu {
 }
 
 /// The columns in the order of rekordbox's header menu.
-const MENU_ORDER: [Col; 20] = [
+const MENU_ORDER: [Col; 38] = [
     Col::Index,
     Col::Preview,
     Col::Artwork,
     Col::Title,
     Col::Artist,
     Col::Bpm,
+    Col::Size,
+    Col::DiscNumber,
+    Col::AlbumArtist,
+    Col::TrackNumber,
     Col::Comment,
     Col::Rating,
+    Col::Composer,
+    Col::Lyricist,
     Col::Time,
     Col::FileType,
     Col::Year,
+    Col::MixName,
     Col::Remixer,
     Col::Label,
+    Col::OriginalArtist,
     Col::Key,
+    Col::ReleaseDate,
+    Col::SampleRate,
     Col::Bitrate,
+    Col::BitDepth,
+    Col::FileName,
+    Col::Location,
     Col::DateAdded,
+    Col::DateCreated,
+    Col::HotCue,
+    Col::Publish,
+    Col::Message,
     Col::Color,
+    Col::DjPlayCount,
     Col::MyTag,
     Col::Genre,
     Col::Album,
@@ -2713,15 +2838,19 @@ fn column_menu(ui: &mut egui::Ui, cols: &[Col], here: Option<Col>, numbered: boo
         ui.close();
     }
     ui.separator();
-    for c in MENU_ORDER {
-        if c == Col::Index && !numbered {
-            continue;
+    // All of them fit a tall window only.
+    let room = (ui.ctx().content_rect().height() - 90.0).max(120.0);
+    egui::ScrollArea::vertical().max_height(room).show(ui, |ui| {
+        for c in MENU_ORDER {
+            if c == Col::Index && !numbered {
+                continue;
+            }
+            if theme::menu_tick(ui, cols.contains(&c), c != Col::Title && c != sorted, c.menu_name()) {
+                *out = Some(ColMenu::Toggle(c));
+                ui.close();
+            }
         }
-        if theme::menu_tick(ui, cols.contains(&c), c != Col::Title && c != sorted, c.menu_name()) {
-            *out = Some(ColMenu::Toggle(c));
-            ui.close();
-        }
-    }
+    });
 }
 
 /// Five clickable stars; returns the clicked star count.
@@ -3050,6 +3179,65 @@ fn all_tracks_has_no_number_column() {
         assert_eq!(has("#"), shown);
     }
     assert_eq!(app.prefs.columns, vec![Col::Index, Col::Title], "the choice for playlists is kept");
+}
+
+#[test]
+fn every_column_has_its_rekordbox_id_and_sorts() {
+    let app = App::test_app();
+    let known: Vec<Col> = (1..80).filter_map(Col::from_rekordbox).collect();
+    for c in MENU_ORDER {
+        assert_eq!(known.iter().filter(|k| **k == c).count(), 1, "{c:?}");
+        assert_eq!(MENU_ORDER.iter().filter(|k| **k == c).count(), 1, "{c:?} twice in the menu");
+    }
+    assert_eq!(known.len(), MENU_ORDER.len());
+    let a = Track { path: "/music/b/one.mp3".into(), file_size: 3 * 1_048_576, sample_rate: 44_100, bit_depth: 16, track_number: 2, dj_play_count: 1, hot_cue_auto_load: true, ..Default::default() };
+    let b = Track { path: "/music/a/two.mp3".into(), track_number: 10, dj_play_count: 12, ..Default::default() };
+    let texts = |t: &Track| [Col::Size, Col::SampleRate, Col::BitDepth, Col::TrackNumber, Col::DjPlayCount, Col::FileName, Col::Location, Col::HotCue].map(|c| c.text(t, &app));
+    assert_eq!(texts(&a), ["3.0 MB", "44100 Hz", "16", "2", "1", "one.mp3", "/music/b/one.mp3", "On"]);
+    assert_eq!(texts(&b), ["", "", "", "10", "12", "two.mp3", "/music/a/two.mp3", ""]);
+    assert_eq!(Col::TrackNumber.compare(&a, &b), Ordering::Less, "by number, not by text");
+    assert_eq!((Col::FileName.compare(&a, &b), Col::Location.compare(&a, &b)), (Ordering::Less, Ordering::Greater));
+}
+
+#[test]
+fn the_added_columns_are_edited_in_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = App::test_app();
+    app.lib = rekordcraft_core::library::Library::open(dir.path()).unwrap();
+    let id = app.lib.add_track(Track { title: "One".into(), track_number: 4, ..Default::default() });
+    let mut edit = |col: Col, text: &str| {
+        assert!(col.editable());
+        app.finish_inline_edit(InlineEdit { id, col, text: text.into(), focused: true, opened: 0.0, done: Some(true) }, true);
+        let t = app.lib.track(id).unwrap();
+        assert_eq!(t.title, "One");
+        col.text(t, &app)
+    };
+    for col in [Col::AlbumArtist, Col::Composer, Col::Lyricist, Col::OriginalArtist, Col::ReleaseDate] {
+        assert_eq!(edit(col, "2020-01-02"), "2020-01-02", "{col:?}");
+        assert_eq!(edit(col, ""), "", "{col:?}");
+    }
+    for col in [Col::TrackNumber, Col::DiscNumber, Col::DjPlayCount] {
+        assert_eq!(edit(col, "7"), "7", "{col:?}");
+        assert_eq!(edit(col, "x"), "7", "{col:?}: not a number");
+    }
+    assert_eq!((edit(Col::TrackNumber, ""), edit(Col::DjPlayCount, "")), (String::new(), "0".into()));
+}
+
+#[test]
+fn the_column_menu_fits_a_low_window() {
+    for h in [240.0, 640.0, 1200.0] {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, h));
+        let mut used = 0.0;
+        for _ in 0..3 {
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+                let r = egui::Area::new(egui::Id::unique("menu")).show(ui.ctx(), |ui| column_menu(ui, &Col::default_set(), None, true, Col::Index, &mut None));
+                used = r.response.rect.height();
+            });
+            out.textures_delta.clear();
+        }
+        assert!(used > 100.0 && used <= h, "{used} of {h}");
+    }
 }
 
 #[test]

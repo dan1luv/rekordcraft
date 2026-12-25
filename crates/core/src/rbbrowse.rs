@@ -33,6 +33,25 @@ pub mod id {
     pub const TIME: u32 = 44;
     pub const ARTWORK: u32 = 60;
     pub const PREVIEW: u32 = 68;
+    pub const MY_TAG: u32 = 70;
+    pub const DJ_PLAY_COUNT: u32 = 28;
+    pub const TRACK_NUMBER: u32 = 30;
+    pub const COMPOSER: u32 = 32;
+    pub const LOCATION: u32 = 38;
+    pub const DATE_CREATED: u32 = 39;
+    pub const FILE_NAME: u32 = 41;
+    pub const SIZE: u32 = 42;
+    pub const SAMPLE_RATE: u32 = 43;
+    pub const ALBUM_ARTIST: u32 = 46;
+    pub const DISC_NUMBER: u32 = 47;
+    pub const MIX_NAME: u32 = 48;
+    pub const ORIGINAL_ARTIST: u32 = 49;
+    pub const BIT_DEPTH: u32 = 52;
+    pub const RELEASE_DATE: u32 = 53;
+    pub const HOT_CUE: u32 = 65;
+    pub const PUBLISH: u32 = 66;
+    pub const MESSAGE: u32 = 67;
+    pub const LYRICIST: u32 = 72;
 }
 
 /// One column of a list's header.
