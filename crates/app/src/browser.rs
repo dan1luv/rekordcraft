@@ -497,7 +497,7 @@ pub(crate) fn cue_markers<'a>(p: &egui::Painter, cell: egui::Rect, r: egui::Rect
         hot.sort_by_key(|c| c.hot_cue);
         let side = (cell.height() * 0.35).clamp(5.0, 7.0);
         for c in hot {
-            let color = egui::Color32::from_rgb(0x10, 0xdb, 0x08);
+            let color = crate::waveform::cue_color(c);
             let x = x_of(c.time_ms);
             if let Some(end) = c.loop_end_ms {
                 let bar = egui::Rect::from_min_max(egui::pos2(x, r.bottom() - 1.5), egui::pos2(x_of(end).max(x + 2.0), r.bottom()));

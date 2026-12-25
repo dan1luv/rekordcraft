@@ -88,7 +88,7 @@ pub fn set_look(look: Look) {
 }
 
 /// A hot cue loop, whatever the hot cues' colours.
-const HOT_LOOP: Color32 = Color32::from_rgb(0xff, 0x8c, 0x00);
+pub const HOT_LOOP: Color32 = Color32::from_rgb(0xff, 0x8c, 0x00);
 
 /// The colour of hot cue `n` (1 = A), as Preferences › View › Color sets it.
 pub fn hot_cue_color(n: u32) -> Color32 {

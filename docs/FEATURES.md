@@ -189,7 +189,7 @@ Everything rekordcraft does, in detail. Back to the [README](../README.md).
 - **What waveforms and pads look like** (Preferences › View), as in rekordbox:
   - Full/Preview Waveform: the overview and the list's previews as full waveforms, mirrored about the middle, or half ones standing on the bottom edge. 3Band comes only as the half one.
   - Traffic Light: which keys light green in the list: the same key, its relative key too, the neighbours on the Camelot wheel with the same letter too, or with either letter (at first).
-  - HOT CUE color: CDJ (green, at first), COLD1, COLD2 or COLORFUL, a colour per letter A–H. It goes for pads, waveforms, previews and cue lists here; colours are not written to the drive.
+  - HOT CUE color: CDJ (green, at first), COLD1, COLD2 or COLORFUL, a colour per letter A–H. It goes for pads, waveforms, previews, cue lists and Hot Cue Bank Lists here; colours are not written to the drive.
   - PAD FX color: a colour of sixteen for each effect of the PAD FX pads.
 - **Sampler slots** (Preferences › Controller › Sampler), as in rekordbox: slots 1–8 are the left half of the panel and belong to the pads of decks 1 and 3, slots 9–16 the right half and the pads of decks 2 and 4. SLOT 8 leaves one row of eight, which every deck's pads play. Auto Panel Mode (off at first) shows the panel when the controller's SAMPLER button is pressed, and hides it when no deck's pads are at SAMPLER.
 - **SEQUENCE LOAD** (PERFORMANCE, as in rekordbox's manual, p. 196): the sampler's sequencer (the row with REC, SAVE and PATTERN) can be dragged onto a deck or its enlarged waveform. The sequence is a track there, "PATTERN 7(1)", with the sampler's tempo as its grid.

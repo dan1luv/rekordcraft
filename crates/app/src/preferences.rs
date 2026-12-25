@@ -208,6 +208,7 @@ fn padfx_colors(ui: &mut egui::Ui, chosen: &mut std::collections::BTreeMap<Strin
                     if resp.hovered() {
                         ui.painter().rect_stroke(r, 2.0, egui::Stroke::new(1.0, Color32::WHITE), egui::StrokeKind::Inside);
                     }
+                    ui.add_space(6.0);
                     ui.label(f.name);
                     egui::Popup::menu(&resp).show(|ui| {
                         crate::theme::rb_menu_style(ui);
