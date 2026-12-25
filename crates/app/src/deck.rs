@@ -255,11 +255,11 @@ pub fn player_layout_menu(ui: &mut egui::Ui, current: PlayerLayout) -> Option<Pl
     picked.filter(|l| *l != current)
 }
 
-/// Seconds of playback after which a track goes into the history: "played for 1 minute or
-/// more" (rekordbox manual, Histories).
-pub(crate) const HISTORY_AFTER_S: f64 = 60.0;
-/// Seconds after which the track list shows a track as played.
-pub(crate) const PLAYED_AFTER_S: f64 = 5.0;
+/// Seconds of playback in EXPORT after which a track goes into the history. PERFORMANCE has its
+/// own setting, `Settings::played_time`.
+const HISTORY_AFTER_S: f64 = 60.0;
+/// Seconds of playback in EXPORT after which the track list shows a track as played.
+const PLAYED_AFTER_S: f64 = 5.0;
 
 /// A deck's time, `mm:ss.t`. rekordbox cuts the tenths off, it does not round them: 74 ms
 /// shows as 00:00.0, and 28.989 s as 28.9.

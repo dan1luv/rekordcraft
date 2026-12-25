@@ -163,6 +163,15 @@ pub(crate) struct GridState {
 }
 
 impl PerfDeck {
+    /// Counts the seconds the track plays. True once, when it has played `after` seconds; a pause
+    /// starts the count again, as rekordbox's.
+    fn count_play(&mut self, playing: bool, dt: f64, after: u8) -> bool {
+        self.played_s = if playing { self.played_s + dt } else { 0.0 };
+        let now = !self.recorded && self.played_s >= f64::from(after.clamp(1, 60));
+        self.recorded |= now;
+        now
+    }
+
     fn new(n: u8) -> Self {
         PerfDeck { player: Player::deck(n), track: None, cue_point: 0.0, visible_s: 8.0, scrub: None, jog_vel: 0.0, coast: None, clone_from: None, played_s: 0.0, recorded: false, autoplay: false, was_playing: false, list: Vec::new(), gain_set: None, gain_asked: None, gain_unsaved: false, pad_scroll: 0.0, pad_mode: PadMode::HotCue, ctl_slices: 0, ctl_held: Default::default(), padfx_bank: 1, padfx: Default::default(), slicer: Slicer::default(), censor: Default::default(), scratch: Default::default(), key_cue: None, key_scroll: 0.0, key_edit: false, pad_page: [4, 1, 1], mem_top: 0, mem_edit: None, bpm_edit: None, bpm_notice: None, key_sync: false, manual_loop: false, grid_tab: false, grid: GridState::default(), stems: None, sounding: None }
     }
@@ -808,18 +817,10 @@ impl App {
             }
             self.scratch_tick(i);
             let d = &mut self.perf.decks[i];
-            // History: played for a while.
-            if d.player.is_playing() {
-                d.played_s += dt;
-                if d.played_s >= crate::deck::PLAYED_AFTER_S {
-                    self.played.insert(id);
-                }
-                let d = &mut self.perf.decks[i];
-                if !d.recorded && d.played_s >= crate::deck::HISTORY_AFTER_S {
-                    d.recorded = true;
-                    self.lib.record_play(id);
-                    self.save();
-                }
+            if d.count_play(d.player.is_playing(), dt, self.prefs.settings.played_time) {
+                self.played.insert(id);
+                self.lib.record_play(id);
+                self.save();
             }
         }
         self.automix_tick();
@@ -5272,6 +5273,23 @@ mod tests {
         let d = fx_assign(&m, 2);
         assert_eq!(d, vec![false, false, true, false, false, false, false], "a deck leaves M");
         assert_eq!(fx_assign(&d, 2), none.to_vec(), "a second click turns it off");
+    }
+
+    #[test]
+    fn a_track_counts_as_played_after_the_set_time_without_a_pause() {
+        let _guard = crate::audio::ENGINE_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let mut app = App::test_app();
+        let d = &mut app.perf.decks[0];
+        let mut run = |secs: usize, playing: bool, after: u8| (0..secs).filter(|_| d.count_play(playing, 1.0, after)).count();
+        assert_eq!(run(59, true, 60), 0);
+        run(1, false, 60);
+        assert_eq!(run(59, true, 60), 0, "a pause starts it again");
+        assert_eq!(run(200, true, 60), 1, "once");
+        run(1, false, 60);
+        assert_eq!(run(200, true, 60), 0, "once per load");
+        app.perf.decks[0].recorded = false;
+        app.perf.decks[0].played_s = 0.0;
+        assert_eq!((0..5).position(|_| app.perf.decks[0].count_play(true, 1.0, 3)), Some(2));
     }
 
     #[test]

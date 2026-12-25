@@ -552,6 +552,9 @@ pub struct Settings {
     pub tag_list_clear_on_exit: bool,
     /// Track Information edits also go into the audio files' tags.
     pub write_tags: bool,
+    /// Advanced › Browse › Playback time setting: seconds a deck of PERFORMANCE plays without a
+    /// pause before its track goes into Histories and shows as played, 1–60.
+    pub played_time: u8,
     /// Folders searched for files that moved (Advanced › Auto Relocate Search Folders).
     /// Auto Relocate Search Folders: the standard folders, as rekordbox offers them …
     pub relocate_music: bool,
@@ -635,6 +638,7 @@ impl Default for Settings {
             tag_list_remove_on_load: false,
             tag_list_clear_on_exit: false,
             write_tags: true,
+            played_time: 60,
             relocate_music: true,
             relocate_movies: false,
             relocate_desktop: true,

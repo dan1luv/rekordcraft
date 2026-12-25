@@ -397,7 +397,7 @@ Controller (MIDI/HID), Keyboard, Advanced.
 - **Advanced:**
   - Database: iTunes, Convert Grouping→Label;
   - Browse: Display speed, Drop-down menu по удержанию, Library Protection, Edit Library;
-  - Playback time setting (1–60 с);
+  - Playback time setting (1–60 с) — **[есть]**: по умолчанию 60, одно время для Histories и цвета сыгранных, пауза начинает отсчёт заново;
   - Others: Export Loop As Wav (частота), стриминги.
 - **Extensions:** STEMS есть, кроме «ACTIVE STEM/STEM ISO/STEM FX Layout»; нет Video, Lighting.
 
