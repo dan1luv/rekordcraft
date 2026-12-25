@@ -138,6 +138,10 @@ Everything rekordcraft does, in detail. Back to the [README](../README.md).
   - Echoes and reverbs ring on after the effect is switched off. FREEZE holds the repeats while the effect is on. Changing the mode switches the unit's effects off; each mode finds its knobs as it left them.
   - On a controller the unit's three places change their roles with the mode: FX1-1 is the effect (on, LEVEL/DEPTH, next / previous, beat), FX1-2 and FX1-3 are the first and the second parameter (button and knob). MIDI setting has FX1 Multi/Single and FX1-1 Beat Up / Down.
   - Controls for controller mappings, rekordcraft's own: `[EffectRack1_EffectUnit1..2]` with `rekordcraft_single` (the mode), `rekordcraft_single_effect` and `rekordcraft_single_beat` (indices into the lists).
+- **RELEASE FX** on the FX panel (VINYL BRAKE, ECHO or BACK SPIN over 1/16 to 32 beats, then the deck pauses) has settings of its own, Preferences › Controller › Effect, as in rekordbox's manual, p. 235:
+  - Unit Number: 2, one each in FX1 and FX2 for the decks they are assigned to; or 1, for the whole mix, right of FX2 with an AUTO and TAP of its own: every deck that plays ends with it, and the sampler stops.
+  - Apply RELEASE FX on CFX (off at first): SOUND COLOR FX are turned off with it.
+  - With TAP on, the beats are those of the taps.
 - **MERGE FX** (Preferences › Controller › Effect › Enable MERGE FX, off at first; as in rekordbox's manual, pp. 185–187): a row under the effects of PERFORMANCE for getting out of a track with one button.
   - Two units: MFX1 for deck 1 or 3, MFX2 for 2 or 4, each with one of MERGE FX1–4. The button on: an effect and a sound build up on the deck, stronger the further the knob is turned from the centre, to either side. Off: the release effect plays, then the drop sample, and the knob goes back to the centre. Shift+click cancels without them. A hot cue during the release plays on from there and calls the drop off.
   - SAMPLE VOL is the volume of the sounds. With "Stop playing the operating deck after MERGE FX finishes" the deck stops at the end; otherwise the track comes back.

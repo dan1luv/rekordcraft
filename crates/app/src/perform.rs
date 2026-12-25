@@ -936,7 +936,9 @@ impl App {
 
         let fx = Rect::from_min_size(rect.min, Vec2::new(w, fx_h));
         if fx_h > 0.0 {
-            ui.push_id("perf-fx", |ui| fx_rows(ui, fx, u, stem_on));
+            let c = &self.prefs.settings.controller;
+            let opts = ReleaseOpts { one: c.release_one, cfx: c.release_cfx };
+            ui.push_id("perf-fx", |ui| fx_rows(ui, fx, u, stem_on, opts));
         }
         let cfx = Rect::from_min_size(Pos2::new(rect.left(), fx.bottom()), Vec2::new(w, cfx_h));
         if cfx_h > 0.0 {
@@ -4000,7 +4002,7 @@ const MEM_PER_COL: usize = 5;
 /// rekordbox's FX1 and FX2 units, on the engine's effect units 1 and 2: channel assign, three
 /// effects each with its level knob (the slot's meta) and beat value, then the release FX and
 /// AUTO / TAP. A click on an effect's name turns it on; its arrow picks the effect.
-fn fx_rows(ui: &mut egui::Ui, r: Rect, u: f32, stem: bool) {
+fn fx_rows(ui: &mut egui::Ui, r: Rect, u: f32, stem: bool, opts: ReleaseOpts) {
     let p = ui.painter().clone();
     p.rect_filled(r, 0.0, DECK_BG);
     p.line_segment([r.left_bottom(), r.right_bottom()], Stroke::new(1.0, Color32::BLACK));
@@ -4012,7 +4014,8 @@ fn fx_rows(ui: &mut egui::Ui, r: Rect, u: f32, stem: bool) {
     // STEM FX takes the right end: both units are narrower then and stand to the right
     // (measured on rekordbox 7).
     let at = |wide: f32, narrow: f32| if stem { narrow } else { wide };
-    for (n, ox, name) in [(0usize, at(0.0, 86.6), "FX1"), (1, 692.0, "FX2")] {
+    let second = 692.0 - if opts.one { at(RELEASE_W.0, RELEASE_W.1) } else { 0.0 };
+    for (n, ox, name) in [(0usize, at(0.0, 86.6), "FX1"), (1, second, "FX2")] {
         let unit = &fx.units[n];
         if n > 0 {
             p.line_segment([g.p(ox - 2.0, 0.0), g.p(ox - 2.0, 40.0)], Stroke::new(1.0, Color32::BLACK));
@@ -4136,92 +4139,133 @@ fn fx_rows(ui: &mut egui::Ui, r: Rect, u: f32, stem: bool) {
             };
             p.text(g.p(x + 61.0, y2), egui::Align2::CENTER_CENTER, text, small.clone(), col);
         }
-        // Release FX, AUTO and TAP.
+        // Release FX (with one for the master it is not here), AUTO and TAP.
         let bx = ox + at(492.0, 470.5);
         // rekordbox's thin lines either side of it.
-        for lx in [bx - 6.0, ox + 582.0].into_iter().filter(|_| !stem) {
+        let lines = if opts.one { vec![] } else { vec![bx - 6.0, ox + 582.0] };
+        for lx in lines.into_iter().filter(|_| !stem) {
             p.line_segment([g.p(lx, 2.0), g.p(lx, 38.0)], Stroke::new(1.0, Color32::from_gray(0x0a)));
         }
-        // As rekordbox: a black field framed in grey (the effect; a click fires it), its ⌄
-        // (VINYL BRAKE, ECHO, BACK SPIN) and ‹ beat › under it (1/16 … 32, 3/4 at first).
-        let (kind_id, beat_id) = (egui::Id::unique(("release-fx-kind", n)), egui::Id::unique(("release-fx-beat", n)));
-        let kind: usize = ui.data_mut(|d| *d.get_persisted_mut_or(kind_id, 0usize)).min(RELEASE_FX.len() - 1);
-        let beat_i: usize = ui.data_mut(|d| *d.get_persisted_mut_or(beat_id, 4usize)).min(RELEASE_BEATS.len() - 1);
-        let bfx = g.r(bx, y1 - 7.0, bx + 76.0, y1 + 7.0);
-        let fire = ui.interact(bfx, ui.scope_id().with(("fx-release", n)), Sense::click());
-        p.rect_filled(bfx, 1.5, if fire.hovered() { BTN_HOVER } else { Color32::from_gray(0x0c) });
-        p.rect_stroke(bfx, 1.5, Stroke::new(1.0, Color32::from_gray(0xb0)), egui::StrokeKind::Inside);
-        p.text(bfx.center(), egui::Align2::CENTER_CENTER, RELEASE_FX[kind].0, small.clone(), Color32::WHITE);
-        if fire.on_hover_text("Release FX: ends the sound of the assigned deck with this effect over the beat below, then pauses it").clicked() {
-            release_fx_fire(ui, unit, kind, RELEASE_BEATS[beat_i]);
-        }
-        let cell = g.r(bx + 77.5, y1 - 7.0, bx + 90.0, y1 + 7.0);
-        let mut cu = ui.new_child(egui::UiBuilder::new().max_rect(cell));
-        let btn = egui::Button::new("").fill(Color32::TRANSPARENT).stroke(Stroke::NONE).min_size(cell.size());
-        egui::containers::menu::MenuButton::from_button(btn).ui(&mut cu, |ui| {
-            ui.set_min_width(130.0);
-            theme::rb_menu_style(ui);
-            for (k, (label, ..)) in RELEASE_FX.iter().enumerate() {
-                if theme::menu_tick(ui, k == kind, true, label) {
-                    ui.data_mut(|d| d.insert_persisted(kind_id, k));
-                    ui.close();
-                }
-            }
-        });
-        chevron_down(&p, cell.center(), 3.0 * u, Color32::WHITE);
-        for (dx, right, by) in [(14.0, false, -1i64), (62.0, true, 1)] {
-            let c = g.p(bx + dx, y2);
-            let resp = ui.interact(Rect::from_center_size(c, Vec2::splat(12.0 * u)), ui.scope_id().with(("release-beat", n, right)), Sense::click());
-            if resp.clicked() {
-                let to = (beat_i as i64 + by).clamp(0, RELEASE_BEATS.len() as i64 - 1) as usize;
-                ui.data_mut(|d| d.insert_persisted(beat_id, to));
-            }
-            chevron(&p, c, 3.0 * u, right, if resp.hovered() { theme::ACCENT } else { Color32::WHITE });
-        }
-        p.text(g.p(bx + 38.0, y2), egui::Align2::CENTER_CENTER, padfx::beat_label(RELEASE_BEATS[beat_i]), small.clone(), Color32::WHITE);
-        // rekordbox's tempo modes: AUTO (BPM auto mode, the deck's tempo) and TAP (BPM tap
-        // mode, the tempo of the taps on TAP). Lit is the mode in use.
         let tap_bpm = &fx.units[n].tap_bpm;
-        let tapping = tap_bpm.get() > 0.0;
-        let auto = g.r(ox + at(588.0, 563.5), y1 - 7.0, ox + at(685.0, 595.5), y1 + 7.0);
-        if ui.interact(auto, ui.scope_id().with(("fx-auto", n)), Sense::click()).on_hover_text("BPM auto mode: beat values follow the tempo of the assigned deck").clicked() {
-            e().set(tap_bpm, 0.0);
+        if !opts.one {
+            if let Some((kind, beats)) = release_box(ui, &g, u, n, bx) {
+                let master = unit.routes.get(4).is_some_and(|c| c.get_bool());
+                let decks: Vec<usize> = (0..4).filter(|&i| master || unit.routes[i].get_bool()).collect();
+                release_fx_fire(ui, &decks, kind, beats, tap_bpm.get(), opts);
+            }
         }
-        // As rekordbox: the mode in use filled blue, the other framed in grey.
-        let mode_btn = |p: &egui::Painter, r: Rect, t: &str, lit: bool| {
-            if lit {
-                p.rect_filled(r, 1.5, theme::ACCENT);
-            } else {
-                p.rect_filled(r, 1.5, Color32::from_gray(0x0c));
-                p.rect_stroke(r, 1.5, Stroke::new(1.0, Color32::from_gray(0x80)), egui::StrokeKind::Inside);
-            }
-            p.text(r.center(), egui::Align2::CENTER_CENTER, t, small.clone(), Color32::WHITE);
-        };
-        mode_btn(ui.painter(), auto, "AUTO", !tapping);
-        let tap = g.r(ox + at(588.0, 563.5), y2 - 7.0, ox + at(685.0, 595.5), y2 + 7.0);
-        let tresp = ui.interact(tap, ui.scope_id().with(("fx-tap", n)), Sense::click());
-        if tresp.clicked() {
-            // The mean of the last taps' intervals; a pause of 2 s starts again.
-            let id = ui.scope_id().with(("fx-taps", n));
-            let now = ui.input(|i| i.time);
-            let mut taps: Vec<f64> = ui.data(|d| d.get_temp(id)).unwrap_or_default();
-            if taps.last().is_some_and(|t| now - t > 2.0) {
-                taps.clear();
-            }
-            taps.push(now);
-            if taps.len() > 5 {
-                taps.remove(0);
-            }
-            if taps.len() >= 2 {
-                let each = (taps[taps.len() - 1] - taps[0]) / (taps.len() - 1) as f64;
-                e().set(tap_bpm, (60.0 / each).clamp(40.0, 300.0));
-            }
-            ui.data_mut(|d| d.insert_temp(id, taps));
+        let tx = if opts.one { bx - 2.0 } else { ox + at(588.0, 563.5) };
+        if let Some(to) = tempo_box(ui, &g, u, n, (tx, tx + at(97.0, 32.0)), tap_bpm.get()) {
+            e().set(tap_bpm, to);
         }
-        let tip = if tapping { format!("BPM tap mode: {:.1} BPM", tap_bpm.get()) } else { "BPM tap mode: tap to set the tempo".to_string() };
-        tresp.on_hover_text(tip);
-        mode_btn(ui.painter(), tap, "TAP", tapping);
     }
+    if opts.one {
+        // One release FX, for the whole mix, with a tempo of its own.
+        let bx = second + at(692.0 - RELEASE_W.0, 605.4 - RELEASE_W.1) + 4.0;
+        p.line_segment([g.p(bx - 5.0, 0.0), g.p(bx - 5.0, 40.0)], Stroke::new(1.0, Color32::BLACK));
+        let id = egui::Id::unique("release-fx-tap");
+        let tap: f64 = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+        if let Some((kind, beats)) = release_box(ui, &g, u, 2, bx) {
+            release_fx_fire(ui, &[0, 1, 2, 3], kind, beats, tap, opts);
+        }
+        if let Some(to) = tempo_box(ui, &g, u, 2, (bx + 94.0, bx + 94.0 + at(92.0, 32.0)), tap) {
+            ui.data_mut(|d| d.insert_temp(id, to));
+        }
+    }
+}
+
+/// How much narrower the FX units are without their release FX, with and without room to spare.
+const RELEASE_W: (f32, f32) = (98.0, 93.0);
+
+/// As rekordbox: a black field framed in grey (the effect; a click fires it), its ⌄ (VINYL BRAKE,
+/// ECHO, BACK SPIN) and ‹ beat › under it (1/16 … 32, 3/4 at first). `n`: FX1's, FX2's or the
+/// master's. The effect and its beats, if it was clicked.
+fn release_box(ui: &mut egui::Ui, g: &Grid, u: f32, n: usize, bx: f32) -> Option<(usize, f64)> {
+    let p = ui.painter().clone();
+    let (y1, y2) = (10.0, 29.0);
+    let small = theme::bold(7.0 * u);
+    let (kind_id, beat_id) = (egui::Id::unique(("release-fx-kind", n)), egui::Id::unique(("release-fx-beat", n)));
+    let kind: usize = ui.data_mut(|d| *d.get_persisted_mut_or(kind_id, 0usize)).min(RELEASE_FX.len() - 1);
+    let beat_i: usize = ui.data_mut(|d| *d.get_persisted_mut_or(beat_id, 4usize)).min(RELEASE_BEATS.len() - 1);
+    let bfx = g.r(bx, y1 - 7.0, bx + 76.0, y1 + 7.0);
+    let fire = ui.interact(bfx, ui.scope_id().with(("fx-release", n)), Sense::click());
+    p.rect_filled(bfx, 1.5, if fire.hovered() { BTN_HOVER } else { Color32::from_gray(0x0c) });
+    p.rect_stroke(bfx, 1.5, Stroke::new(1.0, Color32::from_gray(0xb0)), egui::StrokeKind::Inside);
+    p.text(bfx.center(), egui::Align2::CENTER_CENTER, RELEASE_FX[kind].0, small.clone(), Color32::WHITE);
+    let tip = if n == 2 { "Release FX: ends the sound of all decks with this effect over the beat below, then pauses them and stops the sampler" } else { "Release FX: ends the sound of the assigned deck with this effect over the beat below, then pauses it" };
+    let fired = fire.on_hover_text(tip).clicked().then_some((kind, RELEASE_BEATS[beat_i]));
+    let cell = g.r(bx + 77.5, y1 - 7.0, bx + 90.0, y1 + 7.0);
+    let mut cu = ui.new_child(egui::UiBuilder::new().max_rect(cell).id_salt(("release-menu", n)));
+    let btn = egui::Button::new("").fill(Color32::TRANSPARENT).stroke(Stroke::NONE).min_size(cell.size());
+    egui::containers::menu::MenuButton::from_button(btn).ui(&mut cu, |ui| {
+        ui.set_min_width(130.0);
+        theme::rb_menu_style(ui);
+        for (k, (label, ..)) in RELEASE_FX.iter().enumerate() {
+            if theme::menu_tick(ui, k == kind, true, label) {
+                ui.data_mut(|d| d.insert_persisted(kind_id, k));
+                ui.close();
+            }
+        }
+    });
+    chevron_down(&p, cell.center(), 3.0 * u, Color32::WHITE);
+    for (dx, right, by) in [(14.0, false, -1i64), (62.0, true, 1)] {
+        let c = g.p(bx + dx, y2);
+        let resp = ui.interact(Rect::from_center_size(c, Vec2::splat(12.0 * u)), ui.scope_id().with(("release-beat", n, right)), Sense::click());
+        if resp.clicked() {
+            let to = (beat_i as i64 + by).clamp(0, RELEASE_BEATS.len() as i64 - 1) as usize;
+            ui.data_mut(|d| d.insert_persisted(beat_id, to));
+        }
+        chevron(&p, c, 3.0 * u, right, if resp.hovered() { theme::ACCENT } else { Color32::WHITE });
+    }
+    p.text(g.p(bx + 38.0, y2), egui::Align2::CENTER_CENTER, padfx::beat_label(RELEASE_BEATS[beat_i]), small, Color32::WHITE);
+    fired
+}
+
+/// rekordbox's tempo modes: AUTO (BPM auto mode, the deck's tempo) and TAP (BPM tap mode, the
+/// tempo of the taps on TAP), between `x`. Lit is the mode in use: `bpm` is the taps', 0 in AUTO.
+/// What it is to be now, if that changed.
+fn tempo_box(ui: &mut egui::Ui, g: &Grid, u: f32, n: usize, x: (f32, f32), bpm: f64) -> Option<f64> {
+    let (y1, y2) = (10.0, 29.0);
+    let tapping = bpm > 0.0;
+    let mut to = None;
+    let auto = g.r(x.0, y1 - 7.0, x.1, y1 + 7.0);
+    if ui.interact(auto, ui.scope_id().with(("fx-auto", n)), Sense::click()).on_hover_text("BPM auto mode: beat values follow the tempo of the assigned deck").clicked() {
+        to = Some(0.0);
+    }
+    // As rekordbox: the mode in use filled blue, the other framed in grey.
+    let mode_btn = |p: &egui::Painter, r: Rect, t: &str, lit: bool| {
+        if lit {
+            p.rect_filled(r, 1.5, theme::ACCENT);
+        } else {
+            p.rect_filled(r, 1.5, Color32::from_gray(0x0c));
+            p.rect_stroke(r, 1.5, Stroke::new(1.0, Color32::from_gray(0x80)), egui::StrokeKind::Inside);
+        }
+        p.text(r.center(), egui::Align2::CENTER_CENTER, t, theme::bold(7.0 * u), Color32::WHITE);
+    };
+    mode_btn(ui.painter(), auto, "AUTO", !tapping);
+    let tap = g.r(x.0, y2 - 7.0, x.1, y2 + 7.0);
+    let tresp = ui.interact(tap, ui.scope_id().with(("fx-tap", n)), Sense::click());
+    if tresp.clicked() {
+        // The mean of the last taps' intervals; a pause of 2 s starts again.
+        let id = ui.scope_id().with(("fx-taps", n));
+        let now = ui.input(|i| i.time);
+        let mut taps: Vec<f64> = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+        if taps.last().is_some_and(|t| now - t > 2.0) {
+            taps.clear();
+        }
+        taps.push(now);
+        if taps.len() > 5 {
+            taps.remove(0);
+        }
+        if taps.len() >= 2 {
+            let each = (taps[taps.len() - 1] - taps[0]) / (taps.len() - 1) as f64;
+            to = Some((60.0 / each).clamp(40.0, 300.0));
+        }
+        ui.data_mut(|d| d.insert_temp(id, taps));
+    }
+    tresp.on_hover_text(if tapping { format!("BPM tap mode: {bpm:.1} BPM") } else { "BPM tap mode: tap to set the tempo".to_string() });
+    mode_btn(ui.painter(), tap, "TAP", tapping);
+    to
 }
 
 /// The FX panel's release FX, as rekordbox's list: its name, the engine's effect standing in
@@ -4237,28 +4281,55 @@ const RELEASE_FX: [(&str, &str, FxParams); 3] = [
 /// The release FX's beats, as rekordbox steps them.
 const RELEASE_BEATS: [f64; 11] = [1.0 / 16.0, 1.0 / 8.0, 1.0 / 4.0, 1.0 / 2.0, 3.0 / 4.0, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0];
 
-/// Release FX fired: (deck, when to pause it).
+/// Release FX fired: (deck, when to pause it), and when the master's stops the sampler.
 #[derive(Clone, Default)]
-struct ReleaseFx(Vec<(usize, f64)>);
+struct ReleaseFx {
+    decks: Vec<(usize, f64)>,
+    sampler: Option<f64>,
+}
 
-/// Fire release FX `kind` on the playing decks the FX unit is assigned to (all of them for the
-/// master): the deck's PAD FX unit runs the effect, and after `beats` the deck pauses.
-fn release_fx_fire(ui: &egui::Ui, unit: &rekordcraft_engine::fx::UnitControls, kind: usize, beats: f64) {
+/// Preferences › Controller › Effect › RELEASE FX.
+#[derive(Clone, Copy, Default)]
+struct ReleaseOpts {
+    /// One, for the master, instead of FX1's and FX2's.
+    one: bool,
+    /// The Sound Color FX go off with it.
+    cfx: bool,
+}
+
+/// Fire release FX `kind` on those of `decks` that play: the deck's PAD FX unit runs the effect,
+/// and after `beats` (at the taps' tempo, if any) the deck pauses.
+fn release_fx_fire(ui: &egui::Ui, decks: &[usize], kind: usize, beats: f64, tap: f64, opts: ReleaseOpts) {
     let (_, effect, params) = RELEASE_FX[kind];
-    let pad = padfx::Pad { name: RELEASE_FX[kind].0, beat: Some(beats.min(16.0)), release: true, act: padfx::Act::Fx { effect, params } };
     let now = ui.input(|i| i.time);
-    let master = unit.routes.get(4).is_some_and(|c| c.get_bool());
     let mut fired = ui.data(|d| d.get_temp::<ReleaseFx>(egui::Id::unique("release-fx"))).unwrap_or_default();
-    for (i, route) in unit.routes.iter().enumerate().take(4) {
+    let mut last = None;
+    for &i in decks {
         let c = e().deck(rekordcraft_engine::Channel::Deck(i as u8 + 1));
-        if !(master || route.get_bool()) || !c.play.get_bool() {
+        if !c.play.get_bool() {
             continue;
         }
         let bpm = c.bpm.get();
-        let secs = if bpm > 0.0 { beats * 60.0 / bpm } else { 0.5 };
+        let secs = if tap > 0.0 { beats * 60.0 / tap } else if bpm > 0.0 { beats * 60.0 / bpm } else { 0.5 };
+        // The unit counts in the deck's beats.
+        let own = if tap > 0.0 && bpm > 0.0 { secs * bpm / 60.0 } else { beats };
+        let own = rekordcraft_engine::fx::BEATS.into_iter().min_by(|a, b| (a / own).ln().abs().total_cmp(&(b / own).ln().abs()));
+        let pad = padfx::Pad { name: RELEASE_FX[kind].0, beat: own, release: true, act: padfx::Act::Fx { effect, params } };
         padfx::set(i, c, &pad, true);
-        fired.0.retain(|(d, _)| *d != i);
-        fired.0.push((i, now + secs));
+        fired.decks.retain(|(d, _)| *d != i);
+        fired.decks.push((i, now + secs));
+        last = Some(last.map_or(now + secs, |t: f64| t.max(now + secs)));
+    }
+    if opts.one {
+        let secs = beats * 60.0 / if tap > 0.0 { tap } else { 120.0 };
+        fired.sampler = Some(last.unwrap_or(now + secs));
+    }
+    if opts.cfx {
+        for ch in &e().cfx.channels {
+            if ch.enabled.get_bool() {
+                e().set(&ch.enabled, 0.0);
+            }
+        }
     }
     ui.data_mut(|d| d.insert_temp(egui::Id::unique("release-fx"), fired));
 }
@@ -4268,11 +4339,19 @@ fn release_fx_fire(ui: &egui::Ui, unit: &rekordcraft_engine::fx::UnitControls, k
 fn release_fx_tick(ctx: &egui::Context, all: bool) {
     let id = egui::Id::unique("release-fx");
     let Some(mut fired) = ctx.data(|d| d.get_temp::<ReleaseFx>(id)) else { return };
-    if fired.0.is_empty() {
+    if fired.decks.is_empty() && fired.sampler.is_none() {
         return;
     }
     let now = ctx.input(|i| i.time);
-    fired.0.retain(|&(i, at)| {
+    if fired.sampler.take_if(|at| now >= *at || all).is_some() {
+        for n in 1..=16 {
+            let c = e().deck(rekordcraft_engine::Channel::Sampler(n));
+            if c.play.get_bool() {
+                e().set(&c.play, 0.0);
+            }
+        }
+    }
+    fired.decks.retain(|&(i, at)| {
         if now < at && !all {
             return true;
         }
@@ -5109,6 +5188,63 @@ mod tests {
 
     /// Preferences › View › Enlarged Waveform: Auto stacks 1-2-3-4 across and 3-1-2-4 down
     /// the Vertical layout's column; Custom picks either order for each.
+    /// A click at `pos` on the FX row; `after` seconds later one more frame.
+    fn fx_click(ctx: &egui::Context, time: f64, pos: Pos2, opts: ReleaseOpts) {
+        let row = Rect::from_min_size(Pos2::ZERO, Vec2::new(1383.0, 40.0));
+        let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        for (k, ev) in [vec![egui::Event::PointerMoved(pos)], vec![button(true)], vec![button(false)]].into_iter().enumerate() {
+            let input = egui::RawInput { screen_rect: Some(row), time: Some(time + k as f64 * 0.01), events: ev, ..Default::default() };
+            ctx.run_ui(input, |ui| fx_rows(ui, row, 1.0, false, opts)).textures_delta.clear();
+        }
+    }
+
+    #[test]
+    fn one_release_fx_ends_every_deck_and_the_sampler() {
+        let _guard = crate::audio::ENGINE_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let ctx = egui::Context::default();
+        let decks = [1, 2, 3].map(|n| e().deck(rekordcraft_engine::Channel::Deck(n)));
+        let slot = e().deck(rekordcraft_engine::Channel::Sampler(5));
+        let unit = |i: usize| &e().fx.units[rekordcraft_engine::fx::UNITS + i].slots[0].enabled;
+        let cfx = &e().cfx.channels;
+        let start = |play: [f64; 3]| {
+            for (d, on) in decks.iter().zip(play) {
+                d.play.publish(on);
+                d.bpm.publish(120.0);
+            }
+            slot.play.publish(1.0);
+            cfx.iter().for_each(|c| e().set(&c.enabled, 1.0));
+        };
+        for (k, r) in e().fx.units[0].routes.iter().enumerate() {
+            e().set(r, f64::from(u8::from(k == 0)));
+        }
+        // Two units: FX1's is for deck 1 alone, at its place; the CFX stay.
+        start([1.0, 1.0, 0.0]);
+        fx_click(&ctx, 1.0, Pos2::new(530.0, 10.0), ReleaseOpts::default());
+        assert!(unit(0).get_bool() && !unit(1).get_bool());
+        assert!(cfx.iter().all(|c| c.enabled.get_bool()));
+        release_fx_tick(&ctx, true);
+        assert_eq!([decks[0].play.get(), decks[1].play.get(), slot.play.get()], [0.0, 1.0, 1.0]);
+        // One: nothing in FX1, whose AUTO is there now; the master's is right of FX2.
+        start([1.0, 1.0, 0.0]);
+        let one = ReleaseOpts { one: true, cfx: true };
+        fx_click(&ctx, 2.0, Pos2::new(530.0, 10.0), one);
+        assert!(!unit(0).get_bool());
+        fx_click(&ctx, 3.0, Pos2::new(1230.0, 10.0), one);
+        assert!(unit(0).get_bool() && unit(1).get_bool() && !unit(2).get_bool(), "the decks that play");
+        assert!(cfx.iter().all(|c| !c.enabled.get_bool()), "the CFX go with it");
+        // Three quarters of a beat at 120: 0.375 s.
+        let at = |t: f64| {
+            let input = egui::RawInput { time: Some(t), ..Default::default() };
+            ctx.run_ui(input, |ui| release_fx_tick(ui.ctx(), false)).textures_delta.clear();
+            [decks[0].play.get(), decks[1].play.get(), slot.play.get()]
+        };
+        assert_eq!(at(3.3), [1.0; 3]);
+        assert_eq!(at(3.45), [0.0; 3]);
+        assert!(!unit(0).get_bool() && !unit(1).get_bool());
+        cfx.iter().for_each(|c| e().controls.reset(&c.enabled));
+        e().fx.units[0].routes.iter().for_each(|r| e().controls.reset(r));
+    }
+
     #[test]
     fn enlarged_waveform_order_as_rekordbox() {
         assert_eq!(wave_order(false, false, 1, 0), [1, 2, 3, 4]);

@@ -1180,7 +1180,7 @@ impl App {
             }
             (4, 1) => s.controller.reset_mixer(),
             (4, 2) => s.sampler = Default::default(),
-            (4, 3) => (s.controller.merge_fx, s.controller.merge_stop) = (false, false),
+            (4, 3) => s.controller.reset_effect(),
             (4, 4) => s.mpl = Default::default(),
             (4, 5) => s.controller.quantize = Default::default(),
             (5, _) if performance => s.perf_keys.reset(),
