@@ -674,21 +674,21 @@ pub(crate) enum RowAction {
 impl RowAction {
     /// Changes tracks or lists: refused under Library Protection.
     fn edits(&self) -> bool {
-        match self {
+        matches!(
+            self,
             RowAction::AddTo(_)
-            | RowAction::AddToBank(_)
-            | RowAction::NewPlaylistWithSelection
-            | RowAction::SetColor(_)
-            | RowAction::SetRating(..)
-            | RowAction::SetRatingSelected(_)
-            | RowAction::SetTrackType(_)
-            | RowAction::Tag(..)
-            | RowAction::Relocate(_)
-            | RowAction::RemoveFromPlaylist
-            | RowAction::RemoveFromCollection
-            | RowAction::Reorder { .. } => true,
-            _ => false,
-        }
+                | RowAction::AddToBank(_)
+                | RowAction::NewPlaylistWithSelection
+                | RowAction::SetColor(_)
+                | RowAction::SetRating(..)
+                | RowAction::SetRatingSelected(_)
+                | RowAction::SetTrackType(_)
+                | RowAction::Tag(..)
+                | RowAction::Relocate(_)
+                | RowAction::RemoveFromPlaylist
+                | RowAction::RemoveFromCollection
+                | RowAction::Reorder { .. }
+        )
     }
 }
 

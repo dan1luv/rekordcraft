@@ -283,10 +283,8 @@ impl App {
             }
         }
         // Delete on the keyboard: the list itself, as in rekordbox.
-        if self.has_keys() && self.confirm.is_none() && !ui.ctx().text_edit_focused() && ui.input(|i| i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace)) {
-            if !self.protected() {
-                self.confirm = Some(Confirm::DeleteBank(id));
-            }
+        if self.has_keys() && self.confirm.is_none() && !ui.ctx().text_edit_focused() && ui.input(|i| i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace)) && !self.protected() {
+            self.confirm = Some(Confirm::DeleteBank(id));
         }
 
         for a in actions {
