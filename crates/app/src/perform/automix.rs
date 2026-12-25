@@ -589,6 +589,9 @@ impl App {
     }
 
     fn automix_save(&mut self) {
+        if self.protected() {
+            return;
+        }
         let id = self.lib.new_node(NAME, 0, false);
         let tracks = self.prefs.automix.tracks.clone();
         if let Some(p) = self.lib.playlist_mut(id) {
@@ -637,6 +640,7 @@ impl App {
                 match k {
                     0 => self.perf.automix.settings ^= true,
                     1 => self.automix_save(),
+                    2 if self.protected() => {}
                     2 => self.perf.automix.ask = Some(Ask::Clear),
                     _ => self.automix_toggle(),
                 }
@@ -828,6 +832,10 @@ impl App {
         let Some(answer) = answer else { return };
         let ask = self.perf.automix.ask.take();
         if answer == 0 {
+            // The list is not thrown away when it could not be saved.
+            if self.protected() {
+                return;
+            }
             self.automix_save();
         }
         if answer < 2 {

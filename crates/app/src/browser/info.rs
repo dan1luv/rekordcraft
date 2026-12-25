@@ -149,6 +149,9 @@ impl App {
                     self.info_brief(ui, id);
                 } else {
                     ui.set_width(width.max(510.0));
+                    if self.prefs.settings.library_protection {
+                        ui.disable();
+                    }
                     self.info_form(ui, id);
                 }
             });

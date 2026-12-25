@@ -450,11 +450,11 @@ impl App {
                 }
             }
         });
-        if let Some((tag, on)) = toggle {
+        if let Some((tag, on)) = toggle.filter(|_| !self.protected()) {
             self.lib.set_tag(&sel, tag, on);
             self.save();
         }
-        if let Some(cat) = add_in {
+        if let Some(cat) = add_in.filter(|_| !self.protected()) {
             // rekordbox's name for a new tag: My Comment, then My Comment (n).
             let names: Vec<String> = self.lib.my_tags.iter().find(|c| c.id == cat).map(|c| c.tags.iter().map(|t| t.name.clone()).collect()).unwrap_or_default();
             let mut name = "My Comment".to_string();

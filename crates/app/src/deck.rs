@@ -944,7 +944,7 @@ impl App {
                     set = Some(if n == rating { 0 } else { n });
                 }
             }
-            if let Some(n) = set {
+            if let Some(n) = set.filter(|_| !self.protected()) {
                 if let Some(t) = self.lib.track_mut(id) {
                     t.rating = n;
                 }

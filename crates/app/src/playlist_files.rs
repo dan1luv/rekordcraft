@@ -23,6 +23,9 @@ impl App {
     /// File/Playlist ▸ Import Playlist: a playlist file becomes a playlist of its tracks,
     /// importing the files not in the collection yet.
     pub(crate) fn import_playlist_file(&mut self, file: &Path) {
+        if self.import_protected() {
+            return;
+        }
         let Ok(bytes) = std::fs::read(file) else {
             self.status = format!("Can't read {}", file.display());
             return;

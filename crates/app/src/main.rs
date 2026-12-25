@@ -555,6 +555,12 @@ pub struct Settings {
     /// Advanced › Browse › Playback time setting: seconds a deck of PERFORMANCE plays without a
     /// pause before its track goes into Histories and shows as played, 1–60.
     pub played_time: u8,
+    /// Advanced › Browse › Library Protection: tracks and lists are not edited, deleted or
+    /// imported by hand.
+    pub library_protection: bool,
+    /// Advanced › Browse › Edit Library: a double-click on a cell edits it (Alt loads the track);
+    /// off, one click edits and a double-click loads.
+    pub dblclick_edit: bool,
     /// Folders searched for files that moved (Advanced › Auto Relocate Search Folders).
     /// Auto Relocate Search Folders: the standard folders, as rekordbox offers them …
     pub relocate_music: bool,
@@ -639,6 +645,8 @@ impl Default for Settings {
             tag_list_clear_on_exit: false,
             write_tags: true,
             played_time: 60,
+            library_protection: false,
+            dblclick_edit: false,
             relocate_music: true,
             relocate_movies: false,
             relocate_desktop: true,
@@ -1503,7 +1511,27 @@ impl App {
         }
     }
 
+    /// Library Protection (Preferences › Advanced › Browse): while it is on, an edit or a delete
+    /// asked for by hand is refused, and the status line says why.
+    pub(crate) fn protected(&mut self) -> bool {
+        if self.prefs.settings.library_protection {
+            self.status = "Unable to edit or delete because Library Protection is enabled.".into();
+        }
+        self.prefs.settings.library_protection
+    }
+
+    /// The same for bringing tracks and playlists in.
+    pub(crate) fn import_protected(&mut self) -> bool {
+        if self.prefs.settings.library_protection {
+            self.status = "Unable to import tracks because Library Protection is enabled.".into();
+        }
+        self.prefs.settings.library_protection
+    }
+
     fn import(&mut self, paths: Vec<PathBuf>) {
+        if paths.is_empty() || self.import_protected() {
+            return;
+        }
         // A dropped rekordbox collection XML imports the collection.
         let (xml, paths): (Vec<PathBuf>, Vec<PathBuf>) =
             paths.into_iter().partition(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("xml")));
@@ -1530,6 +1558,9 @@ impl App {
 
     /// Bring in a rekordbox collection XML: tracks, grids, cues and the playlist tree.
     fn import_rekordbox(&mut self, file: &std::path::Path) {
+        if self.import_protected() {
+            return;
+        }
         match rekordcraft_core::rbxml::read(file) {
             Ok(rb) => self.import_rekordbox_collection(&rb),
             Err(e) => self.status = format!("Could not import {}: {e:#}", file.display()),

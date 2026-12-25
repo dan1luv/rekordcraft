@@ -137,6 +137,9 @@ impl App {
             self.play_bank_entry(&e);
             return;
         }
+        if self.protected() {
+            return;
+        }
         let Some(track_id) = self.deck.track_id.filter(|_| self.player.is_ready()) else {
             self.status = "Load a track to save its cue here".into();
             return;
@@ -275,11 +278,15 @@ impl App {
             ui.painter().rect_stroke(area.shrink(1.0), 0.0, egui::Stroke::new(1.5, theme::ACCENT), egui::StrokeKind::Inside);
         }
         if let Some(t) = drop.dnd_release_payload::<DragTracks>() {
-            self.add_hot_cues_to_bank(id, &t.0);
+            if !self.protected() {
+                self.add_hot_cues_to_bank(id, &t.0);
+            }
         }
         // Delete on the keyboard: the list itself, as in rekordbox.
         if self.has_keys() && self.confirm.is_none() && !ui.ctx().text_edit_focused() && ui.input(|i| i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace)) {
-            self.confirm = Some(Confirm::DeleteBank(id));
+            if !self.protected() {
+                self.confirm = Some(Confirm::DeleteBank(id));
+            }
         }
 
         for a in actions {
@@ -287,6 +294,9 @@ impl App {
                 BankAction::Load(t) => self.load_into_deck(t),
                 BankAction::Press(slot) => self.bank_pressed(id, slot),
                 BankAction::Clear(_) | BankAction::Swap(..) => {
+                    if self.protected() {
+                        continue;
+                    }
                     if let Some(b) = self.lib.bank_mut(id) {
                         match a {
                             BankAction::Clear(slot) => b.clear(slot),

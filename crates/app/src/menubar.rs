@@ -418,6 +418,11 @@ impl App {
         let playlist = self.current_playlist();
         let row = |app: &mut App, a: RowAction| app.apply_row_action(a, &rows, playlist);
         let first = self.selection.iter().next().copied();
+        let imports = matches!(c, Cmd::ImportTracks | Cmd::ImportToCollection | Cmd::ImportFolder | Cmd::ImportPlaylist);
+        let edits = matches!(c, Cmd::RelocateMissing | Cmd::RestoreLibrary | Cmd::LockAnalysis(_) | Cmd::ReloadTag | Cmd::Renumber);
+        if (imports && self.import_protected()) || (edits && self.protected()) {
+            return;
+        }
         match c {
             Cmd::Preferences => self.open_preferences(),
             Cmd::FullScreen => {
