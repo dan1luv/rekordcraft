@@ -196,6 +196,82 @@ mod tests {
         s.receive(&[0x90, 0x36, 0]);
     }
 
+    /// Vinyl Speed Adjust, JOG Rotation Speed and AUTO BEAT LOOP on the DDJ-RB: a touch slows the
+    /// deck down and letting go speeds it up in the set time, a turn at 45 rpm is a shorter one,
+    /// and holding LOOP IN takes the set length.
+    #[test]
+    fn ddj_rb_follows_the_deck_settings() {
+        let dir = bundled();
+        let (maps, _) = crate::mapping::scan(&dir, &dir);
+        let m = maps.into_iter().find(|m| m.name == "Pioneer DDJ-RB").expect("DDJ-RB mapping");
+        let (engine, mut core) = rekordcraft_engine::Engine::offline();
+        let reg = engine.controls.clone();
+        let surface = crate::surface::Surface::register(&reg);
+        let mut s = crate::session::Session::new(m, reg.clone(), Some(surface.clone()), Default::default(), "DDJ-RB", None);
+        engine.send(rekordcraft_engine::Channel::Deck(1), rekordcraft_engine::deck::DeckCmd::Load { samples: std::sync::Arc::new(vec![0.1; 48_000 * 2 * 60]), rate: 48_000 });
+        let get = |k: &str| reg.find("[Channel1]", k).expect(k);
+        let mut buf = vec![0.0f32; 96 * 2];
+        let mut wait = |s: &mut crate::session::Session, ms: u64, until: &dyn Fn() -> bool| {
+            let t = std::time::Instant::now();
+            while t.elapsed().as_millis() < u128::from(ms) && !until() {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+                s.tick();
+                core.process(&mut buf, 2, 48_000);
+            }
+            t.elapsed().as_secs_f64()
+        };
+        s.receive(&[0xB0, 0x00, 0x40]);
+        s.receive(&[0xB0, 0x20, 0x00]);
+        engine.set(&get("play"), 1.0);
+        wait(&mut s, 20, &|| false);
+        let v = get("scratch2");
+        engine.set(&get("rekordcraft_vinyl_brake"), 600.0);
+        engine.set(&get("rekordcraft_vinyl_start"), 400.0);
+        s.receive(&[0x90, 0x36, 127]);
+        let down = wait(&mut s, 10, &|| false) + wait(&mut s, 3000, &|| v.get() < 0.5);
+        assert!((0.25..0.8).contains(&down), "half the speed after {down} s, not 0.3");
+        wait(&mut s, 3000, &|| v.get() == 0.0);
+        s.receive(&[0x90, 0x36, 0]);
+        let up = wait(&mut s, 3000, &|| !get("scratch2_enable").get_bool());
+        assert!((0.35..1.0).contains(&up), "back at speed after {up} s, not 0.4");
+        // The hand takes over at once.
+        s.receive(&[0x90, 0x36, 127]);
+        for _ in 0..30 {
+            s.receive(&[0xB0, 0x22, 0x30]);
+            wait(&mut s, 2, &|| false);
+        }
+        assert!(v.get() < 0.0, "{}", v.get());
+        s.receive(&[0x90, 0x36, 0]);
+        wait(&mut s, 3000, &|| !get("scratch2_enable").get_bool());
+        // The same turn of the jog on a stopped deck.
+        engine.set(&get("rekordcraft_vinyl_brake"), 0.0);
+        engine.set(&get("play"), 0.0);
+        engine.set(&get("rekordcraft_jog_return"), 0.0);
+        let mut turn = |s: &mut crate::session::Session| {
+            engine.set(&get("playposition"), 0.5);
+            wait(s, 10, &|| false);
+            s.receive(&[0x90, 0x36, 127]);
+            for _ in 0..60 {
+                s.receive(&[0xB0, 0x22, 0x50]);
+                wait(s, 2, &|| false);
+            }
+            wait(s, 200, &|| false);
+            s.receive(&[0x90, 0x36, 0]);
+            wait(s, 3000, &|| !get("scratch2_enable").get_bool());
+            get("playposition").get() - 0.5
+        };
+        let slow = turn(&mut s);
+        engine.set(&get("rekordcraft_jog_45"), 1.0);
+        let fast = turn(&mut s);
+        assert!((slow / fast - 1.35).abs() < 0.2, "{slow} at 33, {fast} at 45");
+        engine.set(&get("file_bpm"), 120.0);
+        engine.set(&get("rekordcraft_auto_loop_beats"), 2.0);
+        s.receive(&[0x90, 0x45, 127]);
+        wait(&mut s, 10, &|| false);
+        let len = (get("loop_end_position").get() - get("loop_start_position").get()) / 96_000.0;
+        assert!((len - 1.0).abs() < 0.01, "{len}");
+    }
+
     /// STEM ISO: the EQ knobs become the parts' volumes, for the mapping and for scripts, and
     /// the EQ stays where it was.
     #[test]

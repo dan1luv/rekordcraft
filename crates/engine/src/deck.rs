@@ -4,7 +4,7 @@
 use crate::quantize::Wait;
 use crate::control::{Behavior, ButtonMode, ConfigKey, Control, ControlId, Registry};
 use crate::dsp::Isolator;
-use crate::perform::{Notice, PerfControls, PerfState, SyncState};
+use crate::perform::{Glide, Notice, PerfControls, PerfState, SyncState};
 use crate::stems::{StemMix, Stems};
 use crate::swap::{Loop, SwapMix, SLOTS};
 use crossbeam_queue::ArrayQueue;
@@ -117,6 +117,18 @@ pub struct DeckControls {
     pub auto_gain: Arc<Control>,
     /// Needle Lock: controllers do not move the position while the deck plays.
     pub needle_lock: Arc<Control>,
+    /// Vinyl Speed Adjust: how long (ms) the deck takes to stop from its normal speed and to get
+    /// up to it, by PLAY/PAUSE and the jog; 0 at once.
+    pub vinyl_brake: Arc<Control>,
+    pub vinyl_start: Arc<Control>,
+    /// (Read only) the deck is stopping or starting so, and its speed now.
+    pub gliding: Arc<Control>,
+    pub glide_speed: Arc<Control>,
+    /// The controller's AUTO BEAT LOOP button: its length in beats, 0 as `beatloop_size`; and the
+    /// loop on, or on and off.
+    pub auto_loop_beats: Arc<Control>,
+    pub auto_loop_activate: Arc<Control>,
+    pub auto_loop_toggle: Arc<Control>,
     pub volume: Arc<Control>,
     pub mute: Arc<Control>,
     pub orientation: Arc<Control>,
@@ -251,6 +263,13 @@ impl DeckControls {
             pregain: ev("pregain", Behavior::AudioTaper { min_db: -12.0, max_db: 12.0, neutral: 0.5 }, 1.0),
             auto_gain: r.add(group, "rekordcraft_auto_gain", Behavior::AudioTaper { min_db: -12.0, max_db: 12.0, neutral: 0.5 }, 1.0, false),
             needle_lock: r.add(group, "rekordcraft_needle_lock", Behavior::Plain, 0.0, false),
+            vinyl_brake: r.add(group, "rekordcraft_vinyl_brake", Behavior::Plain, 0.0, false),
+            vinyl_start: r.add(group, "rekordcraft_vinyl_start", Behavior::Plain, 0.0, false),
+            gliding: out("rekordcraft_gliding"),
+            glide_speed: out("rekordcraft_glide_speed"),
+            auto_loop_beats: r.add(group, "rekordcraft_auto_loop_beats", Behavior::Plain, 0.0, false),
+            auto_loop_activate: btn("rekordcraft_auto_loop_activate"),
+            auto_loop_toggle: btn("rekordcraft_auto_loop_toggle"),
             volume: ev("volume", Behavior::AudioTaper { min_db: -20.0, max_db: 0.0, neutral: 1.0 }, 1.0),
             mute: ev("mute", Behavior::Button { mode: ButtonMode::PowerWindow, states: 2 }, 0.0),
             orientation: ev("orientation", Behavior::Button { mode: ButtonMode::Toggle, states: 3 }, orientation),
@@ -420,6 +439,9 @@ struct Keylock {
     past_tail: usize,
 }
 
+/// A loop in set this recently (seconds of the track) is that of the LOOP IN button held now.
+const HOLD_S: f64 = 2.0;
+
 /// Multiply `buf`, and `past` alike, by a gain eased from `now` towards `target`.
 fn ramp(buf: &mut [f32], past: Option<&mut [f32]>, now: &mut f32, target: f32, ease: f32) {
     let from = *now;
@@ -555,6 +577,7 @@ impl Deck {
         match cmd {
             DeckCmd::Load { samples, rate } => {
                 self.perf.wait = None;
+                self.perf.glide = None;
                 self.clear_swaps(trash);
                 self.set_stems(None, trash);
                 trash(Garbage::Samples(std::mem::replace(&mut self.samples, samples)));
@@ -733,7 +756,10 @@ impl Deck {
             return;
         }
         // From the nearest beat, as rekordbox (a stopped deck shows it best).
-        let start = self.loop_start_at(self.pos);
+        self.beatloop_from(self.loop_start_at(self.pos), beats);
+    }
+
+    fn beatloop_from(&mut self, start: f64, beats: f64) {
         let end = self.beat_index(start).and_then(|i| self.beat_pos(i + beats));
         let end = end.unwrap_or_else(|| {
             let bpm = self.c.file_bpm.get();
@@ -801,7 +827,11 @@ impl Deck {
                 // PLAY while CUE or a hot cue is held (the deck previews) keeps it playing
                 // after the release, as on a CDJ; a toggling PLAY button writes 0 then.
                 let previewing = self.cue_held || self.perf.hot_held.is_some();
+                let was = self.playing;
                 self.playing = on || previewing;
+                if self.playing != was {
+                    self.glide_from();
+                }
                 self.cue_held = false;
                 if let Some(i) = self.perf.hot_held.take() {
                     c.p.hotcues[i].enabled.publish(1.0);
@@ -949,6 +979,18 @@ impl Deck {
                 let s = c.beatloop_size.get() * if id == c.loop_halve.id { 0.5 } else { 2.0 };
                 c.beatloop_size.publish(s.clamp(BEAT_SIZES[0], 512.0));
             }
+        } else if (id == c.auto_loop_activate.id || id == c.auto_loop_toggle.id) && on {
+            let n = c.auto_loop_beats.get();
+            let n = if n > 0.0 { n } else { c.beatloop_size.get() };
+            // LOOP IN held down: its press set the loop in, and the controller reports the hold only
+            // half a second or so later. The loop starts at that point, not where the deck is now.
+            let a = c.loop_start.get() / 2.0;
+            let since = (self.pos - a).abs() / f64::from(self.rate.max(1));
+            if self.looping.is_none() && a >= 0.0 && c.loop_end.get() < 0.0 && since < HOLD_S {
+                self.beatloop_from(a, n);
+            } else {
+                self.beatloop(n, id == c.auto_loop_toggle.id);
+            }
         } else if (id == c.beatloop_activate.id || id == c.beatloop_toggle.id) && on {
             let n = c.beatloop_size.get();
             self.beatloop(n, id == c.beatloop_toggle.id);
@@ -972,9 +1014,43 @@ impl Deck {
         self.c.play.publish(self.playing as u8 as f64);
     }
 
+    /// PLAY/PAUSE was pressed (`playing` is what it is now): Vinyl Speed Adjust stops or starts the
+    /// deck like a platter. A deck that follows another in sync starts at once, or it would come
+    /// in behind the beat.
+    fn glide_from(&mut self) {
+        let from = self.perf.glide.take().map(|g| g.speed);
+        let p = &self.c.p;
+        let follows = p.sync_enabled.get_bool() && !p.sync_leader.get_bool();
+        let ms = if self.playing { self.c.vinyl_start.get() } else { self.c.vinyl_brake.get() };
+        if ms < 2.0 || self.scrub.is_some() || self.search != 0.0 || p.scratch2_enable.get_bool() || (self.playing && follows) {
+            return;
+        }
+        let speed = from.unwrap_or_else(|| if self.playing { 0.0 } else { self.speed() });
+        self.perf.glide = Some(Glide { speed, playing: self.playing, pos: self.pos });
+    }
+
+    /// The speeds at the start and the end of a buffer of `ms` while the deck stops or starts, in
+    /// a straight line as rekordbox's; None once it is there, or something else moved the deck.
+    fn glide_step(&mut self, ms: f64) -> Option<(f64, f64)> {
+        let g = self.perf.glide?;
+        let target = if self.playing { self.speed() } else { 0.0 };
+        let time = if self.playing { self.c.vinyl_start.get() } else { self.c.vinyl_brake.get() };
+        // A stopping deck that was put elsewhere (CUE, a jump, a load) stands there.
+        let moved = !self.playing && g.pos != self.pos;
+        if g.playing != self.playing || moved || g.speed == target || time < 2.0 || self.scrub.is_some() || self.search != 0.0 {
+            self.perf.glide = None;
+            return None;
+        }
+        let by = ms / time;
+        let to = g.speed + (target - g.speed).clamp(-by, by);
+        self.perf.glide = Some(Glide { speed: to, ..g });
+        Some((g.speed, to))
+    }
+
     /// CUE as on a CDJ: while playing, back to the cue point and stop; stopped on the cue
     /// point, play while held; stopped elsewhere, set the cue point here.
     fn cue_cdj(&mut self, pressed: bool) {
+        self.perf.glide = None;
         let cue = self.c.cue_point.get() / 2.0;
         if pressed {
             if !self.loaded() {
@@ -1208,7 +1284,13 @@ impl Deck {
         if self.looping.is_none() {
             self.pos = self.in_range(self.pos);
         }
-        let speed = match manual {
+        let glide = if manual.is_some() {
+            self.perf.glide = None;
+            None
+        } else {
+            self.glide_step(n as f64 * 1000.0 / f64::from(out_rate))
+        };
+        let speed = match manual.or(glide.map(|g| g.0)) {
             Some(s) => s,
             None if self.playing => self.speed(),
             None => {
@@ -1219,7 +1301,7 @@ impl Deck {
         };
         let pitch = self.c.p.pitch_adjust.get();
         let stretched = (self.c.keylock.get_bool() && (speed - 1.0).abs() > 1e-4) || pitch != 0.0;
-        let keylock = stretched && manual.is_none() && self.search == 0.0 && speed > 0.0 && self.keylock.stretch.is_some();
+        let keylock = stretched && manual.is_none() && glide.is_none() && self.search == 0.0 && speed > 0.0 && self.keylock.stretch.is_some();
         if keylock {
             if let Some(heard) = self.render_keylock(out, past, step, speed) {
                 self.mix_clicks(out, heard, step * speed, out_rate, click);
@@ -1227,9 +1309,15 @@ impl Deck {
             return;
         }
         self.keylock_off();
-        let step = step * speed;
-        // Moved by hand (scratch, jog on a stopped deck): fade with the platter's speed.
-        let motion = manual.map(|s| ((s.abs() * 3.0).min(1.0)) as f32);
+        // While it stops or starts the speed changes from frame to frame.
+        let accel = glide.map_or(0.0, |(from, to)| step * (to - from) / n as f64);
+        let mut step = step * speed;
+        // Moved by hand (scratch, jog on a stopped deck): fade with the platter's speed. Stopping
+        // or starting, only close to standing still.
+        let motion = manual.map(|s| ((s.abs() * 3.0).min(1.0)) as f32).or(glide.map(|(_, to)| ((to.abs() * 20.0).min(1.0)) as f32));
+        if glide.is_some_and(|(from, _)| from.abs() > 0.9) {
+            self.perf.motion_gain = 1.0;
+        }
         let clicks = self.clicks.clone();
         let mut next_click = clicks.partition_point(|(f, _)| *f < self.pos);
         let (hi, lo, cgain) = click;
@@ -1249,7 +1337,7 @@ impl Deck {
                 next_click = 0;
             }
             if self.pos >= (frames - 3) as f64 || self.pos < 0.0 {
-                if step >= 0.0 && manual.is_none() {
+                if step >= 0.0 && manual.is_none() && self.playing {
                     self.playing = false;
                     self.c.end_of_track.publish(1.0);
                 }
@@ -1283,6 +1371,10 @@ impl Deck {
                 q[1] = pr;
             }
             self.pos += step;
+            step += accel;
+        }
+        if let Some(g) = self.perf.glide.as_mut() {
+            g.pos = self.pos;
         }
     }
 
@@ -1539,6 +1631,8 @@ impl Deck {
         c.playposition.publish(if frames > 0 { pos / frames as f64 } else { 0.0 });
         c.play.publish(self.playing as u8 as f64);
         c.play_indicator.publish(self.playing as u8 as f64);
+        c.gliding.publish(self.perf.glide.is_some() as u8 as f64);
+        c.glide_speed.publish(self.perf.glide.map_or(0.0, |g| g.speed));
         let cue = c.cue_point.get();
         c.cue_indicator.publish((cue >= 0.0 && !self.playing && (pos * 2.0 - cue).abs() < f64::from(self.rate) * 0.02) as u8 as f64);
         let file_bpm = c.file_bpm.get();

@@ -3817,8 +3817,8 @@
             </control>
             <control>
                 <group>[Channel1]</group>
-                <key>beatloop_4_activate</key>
-                <description>4-beat loop Deck 1, Button: hold LOOP IN</description>
+                <key>rekordcraft_auto_loop_activate</key>
+                <description>auto beat loop Deck 1, Button: hold LOOP IN</description>
                 <status>0x90</status>
                 <midino>0x45</midino>
                 <options>
@@ -3837,8 +3837,8 @@
             </control>
             <control>
                 <group>[Channel2]</group>
-                <key>beatloop_4_activate</key>
-                <description>4-beat loop Deck 2, Button: hold LOOP IN</description>
+                <key>rekordcraft_auto_loop_activate</key>
+                <description>auto beat loop Deck 2, Button: hold LOOP IN</description>
                 <status>0x91</status>
                 <midino>0x45</midino>
                 <options>

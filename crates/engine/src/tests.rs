@@ -2284,3 +2284,161 @@ fn loops_and_jumps_keep_their_place_with_master_tempo() {
     let off = clicks_off(&e, &mut core, ch, RATE as usize);
     assert!(!off.is_empty() && off.iter().all(|ms| ms.abs() < 4.0), "jumped: {off:?}");
 }
+
+/// How far (seconds) deck 1 moves in `secs` seconds of small buffers.
+fn moved(e: &Engine, core: &mut Core, secs: f64) -> f64 {
+    let d = e.deck(Channel::Deck(1));
+    let at = d.playposition.get();
+    (0..(secs * f64::from(RATE) / 480.0).round() as usize).for_each(|_| drop(run(core, 480)));
+    (d.playposition.get() - at) * d.duration.get()
+}
+
+/// Vinyl Speed Adjust: PLAY/PAUSE stops and starts the deck in a straight line of speed.
+#[test]
+fn play_stops_and_starts_like_a_platter() {
+    let (e, mut core) = setup();
+    let d = e.deck(Channel::Deck(1));
+    // At once until it is set.
+    e.set(&d.play, 1.0);
+    assert!((moved(&e, &mut core, 0.5) - 0.5).abs() < 0.001);
+    e.set(&d.play, 0.0);
+    assert_eq!(moved(&e, &mut core, 0.1), 0.0);
+    e.set(&d.vinyl_brake, 1000.0);
+    e.set(&d.vinyl_start, 500.0);
+    // Keylock does not hold the pitch while the speed changes.
+    e.set(&d.keylock, 1.0);
+    e.set(&d.play, 1.0);
+    let half = moved(&e, &mut core, 0.25);
+    assert!((half - 0.0625).abs() < 0.005, "{half}");
+    assert_eq!((d.play.get(), d.gliding.get()), (1.0, 1.0));
+    assert!((d.glide_speed.get() - 0.5).abs() < 0.03);
+    moved(&e, &mut core, 0.3);
+    assert_eq!(d.gliding.get(), 0.0);
+    assert!((moved(&e, &mut core, 0.5) - 0.5).abs() < 0.001);
+    e.set(&d.play, 0.0);
+    assert!((moved(&e, &mut core, 0.5) - 0.375).abs() < 0.01);
+    assert_eq!((d.play.get(), d.gliding.get()), (0.0, 1.0));
+    assert!(peak(&run(&mut core, 480)) > 0.1, "it is heard while it stops");
+    // PLAY again before it stands: on from the speed it has.
+    e.set(&d.play, 1.0);
+    let on = moved(&e, &mut core, 0.25);
+    assert!((on - 0.1875).abs() < 0.01, "{on}");
+    e.set(&d.play, 0.0);
+    moved(&e, &mut core, 1.1);
+    assert_eq!((moved(&e, &mut core, 0.1), d.gliding.get()), (0.0, 0.0));
+    assert_eq!(peak(&run(&mut core, 4800)), 0.0);
+}
+
+/// CUE, a jump or the hand end a stop under way, and a deck that follows another in sync starts
+/// at once.
+#[test]
+fn a_stop_under_way_gives_way() {
+    let (e, mut core) = setup();
+    let d = e.deck(Channel::Deck(1));
+    e.set(&d.vinyl_brake, 2000.0);
+    for k in 0..3 {
+        e.set(&d.playposition, 0.2);
+        e.set(&d.play, 1.0);
+        moved(&e, &mut core, 0.2);
+        e.set(&d.play, 0.0);
+        moved(&e, &mut core, 0.2);
+        assert_eq!(d.gliding.get(), 1.0);
+        match k {
+            0 => e.set(&d.cue_default, 1.0),
+            1 => e.set(&d.playposition, 0.5),
+            _ => e.set(&d.p.scratch2_enable, 1.0),
+        }
+        moved(&e, &mut core, 0.02);
+        assert_eq!((d.gliding.get(), moved(&e, &mut core, 0.2)), (0.0, 0.0), "{k}");
+        e.set(&d.cue_default, 0.0);
+        e.set(&d.p.scratch2_enable, 0.0);
+    }
+    // At the track's end a stopping deck has not played it out.
+    e.set(&d.playposition, 0.98);
+    e.set(&d.play, 1.0);
+    moved(&e, &mut core, 0.05);
+    e.set(&d.play, 0.0);
+    moved(&e, &mut core, 1.0);
+    assert_eq!(d.end_of_track.get(), 0.0);
+    e.set(&d.vinyl_start, 2000.0);
+    e.set(&d.playposition, 0.1);
+    e.set(&d.p.sync_enabled, 1.0);
+    d.p.sync_leader.publish(0.0);
+    e.set(&d.play, 1.0);
+    run(&mut core, 64);
+    let follows = !d.p.sync_leader.get_bool();
+    assert_eq!(d.gliding.get_bool(), !follows);
+}
+
+/// The jog on a stopped deck stays where it was put when the setting is off.
+#[test]
+fn jog_stays_where_it_was_let_go_when_set_so() {
+    let (e, mut core) = setup();
+    let d = e.deck(Channel::Deck(1));
+    e.set(&d.p.jog_return, 0.0);
+    e.set(&d.cue_point, 0.0);
+    e.set(&d.p.scratch2_enable, 1.0);
+    e.set(&d.p.scratch2, 1.0);
+    run(&mut core, 9600);
+    let at = d.playposition.get();
+    e.set(&d.p.scratch2, 0.0);
+    e.set(&d.p.scratch2_enable, 0.0);
+    run(&mut core, 64);
+    assert!(at > 0.01 && d.playposition.get() == at);
+}
+
+/// The controller's AUTO BEAT LOOP button: the length on the deck, or the one set for it.
+#[test]
+fn auto_loop_has_its_own_length() {
+    let (e, mut core) = setup();
+    let d = e.deck(Channel::Deck(1));
+    e.set(&d.file_bpm, 120.0);
+    let len = || (d.loop_end.get() - d.loop_start.get()) / 2.0 / f64::from(RATE);
+    e.set(&d.beatloop_size, 2.0);
+    e.set(&d.auto_loop_activate, 1.0);
+    run(&mut core, 64);
+    assert!((len() - 1.0).abs() < 0.01, "{}", len());
+    e.set(&d.auto_loop_beats, 8.0);
+    e.set(&d.auto_loop_activate, 1.0);
+    run(&mut core, 64);
+    assert!(d.loop_enabled.get_bool() && (len() - 4.0).abs() < 0.01, "{}", len());
+}
+
+/// LOOP IN held during playback: the controller reports the hold half a second later, and the
+/// loop still starts at the loop in (where the cue point is), not at the beat reached by then.
+#[test]
+fn a_held_loop_in_loops_from_where_it_was_pressed() {
+    let (e, mut core) = setup();
+    let d = e.deck(Channel::Deck(1));
+    let s = f64::from(RATE);
+    e.send(Channel::Deck(1), DeckCmd::Beats(Arc::new((0..20).map(|i| (f64::from(i) * 0.48 * s, i % 4 == 0)).collect())));
+    e.set(&d.file_bpm, 125.0);
+    for (beats, held) in [(4.0, &d.auto_loop_activate), (1.0, &d.auto_loop_activate), (4.0, &d.auto_loop_toggle)] {
+        e.set(&d.auto_loop_beats, beats);
+        e.set(&d.loop_enabled, 0.0);
+        e.set(&d.playposition, 0.0);
+        e.set(&d.play, 1.0);
+        moved(&e, &mut core, 0.97);
+        e.set(&d.loop_in, 1.0);
+        moved(&e, &mut core, 0.55);
+        e.set(held, 1.0);
+        run(&mut core, 64);
+        let at = |c: &Control| c.get() / 2.0 / s;
+        assert!((at(&d.cue_point) - 0.96).abs() < 0.001);
+        assert!((at(&d.loop_start) - 0.96).abs() < 0.001, "{beats}: the loop starts at {}, the cue is at 0.96", at(&d.loop_start));
+        assert!((at(&d.loop_end) - 0.96 - beats * 0.48).abs() < 0.001);
+        // A loop shorter than the hold: the deck is back in it, in time.
+        let pos = d.playposition.get() * d.duration.get();
+        assert!(d.loop_enabled.get_bool() && (0.96..0.96 + beats * 0.48).contains(&pos), "{pos}");
+        assert!(((pos - 1.52) / 0.48 - ((pos - 1.52) / 0.48).round()).abs() < 0.02, "off the beat: {pos}");
+        e.set(&d.loop_in, 0.0);
+    }
+    // A loop in set long ago is not the one held now.
+    e.set(&d.loop_enabled, 0.0);
+    e.set(&d.playposition, 0.0);
+    e.set(&d.loop_in, 1.0);
+    moved(&e, &mut core, 5.0);
+    e.set(&d.auto_loop_activate, 1.0);
+    run(&mut core, 64);
+    assert!(d.loop_start.get() / 2.0 / s > 4.0);
+}

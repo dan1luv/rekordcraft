@@ -375,11 +375,14 @@ Controller (MIDI/HID), Keyboard, Advanced.
   - вкладка CUE Analysis — **[есть]**.
 - **[есть] Controller > Deck** (стр. 233–234): Eject/Load Lock, Needle Lock, Memory Cue Call Lock,
   Load Setting, Auto Cue и Level, Continuous Playing, Sync Type BEAT / BPM, «sync with double/half
-  BPM», Smart Cue и Gate Cue. Нет:
-  - Load Method (только для DDJ-RZ);
-  - Vinyl Speed Adjust (Touch/Brake, Release/Start);
-  - JOG Rotation Speed и возврат на CUE после вращения джога;
-  - длины AUTO BEAT LOOP для кнопки контроллера.
+  BPM», Smart Cue и Gate Cue; с 2026-12-25 ещё Vinyl Speed Adjust, JOG (33/45 об/мин, возврат
+  на CUE) и длина AUTO BEAT LOOP для кнопки контроллера. Нет:
+  - Load Method (только для DDJ-RZ).
+  - Как в rekordbox: ручки Vinyl Speed Adjust 0–255 выбирают время из таблицы (до 11 сразу,
+    дальше от 10 мс до 5,54 с), скорость меняется линейно, 0 у всех по умолчанию. AUTO BEAT LOOP:
+    «Loop for specified beats» (длина с экрана, по умолчанию) или 1, 2, 4, 8, 16, 32.
+  - У нас плавно стартуют и встают только PLAY/PAUSE и джог; в rekordbox разгон есть и при
+    вызове точки на стоящей деке, это не сверено.
 - **[есть] Controller > Mixer** (стр. 235): Auto Gain с ручкой в GRID EDIT, Channel Fader Curve,
   CROSSFADER Curve, Output Level (−21 дБ…NONE). Форма кривых своя, с rekordbox не сверена. Нет:
   - EQ / ISOLATOR и EQ Type (DJM-900NXS / NXS2);

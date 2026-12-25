@@ -2735,7 +2735,7 @@ impl App {
         std::mem::swap(&mut x.metro_sig, &mut d.grid.metro_sig);
     }
 
-    /// The jog: drag it to scratch; the ring turns with the track (33⅓ rpm). The centre shows
+    /// The jog: drag it to scratch; the ring turns with the track (33⅓ rpm, or 45). The centre shows
     /// the BPM, the tempo change and the tempo range (click the range for the next one).
     #[allow(clippy::too_many_arguments)]
     fn jog(&mut self, ui: &mut egui::Ui, c0: Pos2, r: f32, i: usize, loaded: bool, pos: f64, dur: f64, s: f32) {
@@ -2748,6 +2748,8 @@ impl App {
         let playing = self.perf.decks[i].player.is_playing();
         let d = &mut self.perf.decks[i];
         let c = d.c();
+        // The seconds of a turn.
+        let turn_s = if c.p.jog_45.get_bool() { 60.0 / 45.0 } else { 1.8 };
         let id = ui.scope_id().with("jog");
         let resp = ui.interact(Rect::from_center_size(c0, Vec2::splat(r * 2.0)), id, Sense::click_and_drag());
         if loaded {
@@ -2761,12 +2763,12 @@ impl App {
                 d.jog_vel = 0.0;
             }
             if resp.dragged() && d.scrub.is_some() {
-                // Around the platter: the tangential part of the drag, one turn = 1.8 s.
+                // Around the platter: the tangential part of the drag.
                 let v = resp.drag_delta();
                 let at = resp.interact_pointer_pos().unwrap_or(c0) - c0;
                 let tangential = if at.length() > 1.0 { (at.x * v.y - at.y * v.x) / at.length() } else { v.x };
                 let turn = std::f32::consts::TAU * r * 0.8;
-                let dt = f64::from(tangential / turn) * 1.8;
+                let dt = f64::from(tangential / turn) * turn_s;
                 let from = d.player.scrub_target().unwrap_or(pos);
                 d.player.scrub_to((from + dt).clamp(0.0, dur));
             }
@@ -2777,7 +2779,7 @@ impl App {
                 let at = resp.interact_pointer_pos().unwrap_or(c0) - c0;
                 let tangential = if at.length() > 1.0 { (at.x * v.y - at.y * v.x) / at.length() } else { v.x };
                 let turn = std::f32::consts::TAU * r * 0.8;
-                d.jog_vel = f64::from(tangential / turn) * 1.8;
+                d.jog_vel = f64::from(tangential / turn) * turn_s;
             }
             if resp.drag_stopped() {
                 if let Some(was) = d.scrub {
@@ -2819,7 +2821,7 @@ impl App {
         let ring_w = 7.0 * s;
         // 33⅓ rpm clockwise; the start of the track sits about 35° above 3 o'clock, as measured
         // on rekordbox's jog (seeking to several positions and reading the gap's angle).
-        let angle = |t: f64| ((t * 200.0 - 35.0).rem_euclid(360.0) as f32).to_radians();
+        let angle = |t: f64| ((t * 360.0 / turn_s - 35.0).rem_euclid(360.0) as f32).to_radians();
         if loaded {
             // The gap is centred on the position, as rekordbox's: paused on the cue point, the
             // red mark sits in the middle of it.
@@ -2839,9 +2841,9 @@ impl App {
             let slip = c.p.slip_enabled.get_bool();
             if countdown {
                 // As rekordbox: a red arc from 12 o'clock, anticlockwise, as long as the way to
-                // the next hot cue out of 5 turns (one turn is 1.8 s); none further away.
-                if let Some(left) = next_hot.filter(|t| *t < 5.0 * 1.8) {
-                    let sweep = (left / (5.0 * 1.8)) as f32 * std::f32::consts::TAU;
+                // the next hot cue out of 5 turns; none further away.
+                if let Some(left) = next_hot.filter(|t| *t < 5.0 * turn_s) {
+                    let sweep = (left / (5.0 * turn_s)) as f32 * std::f32::consts::TAU;
                     let top = -std::f32::consts::FRAC_PI_2;
                     let n = ((sweep / std::f32::consts::TAU) * 96.0).ceil().max(2.0) as usize;
                     let arc: Vec<Pos2> = (0..=n).map(|k| {

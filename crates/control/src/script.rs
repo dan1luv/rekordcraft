@@ -93,6 +93,9 @@ struct ScratchDeck {
     brake: bool,
     spinback: bool,
     soft_start: bool,
+    /// Touched while the deck plays, with Vinyl Speed Adjust's TOUCH/BRAKE set: it slows down by
+    /// itself until the hand turns it. How far the hand has turned it since.
+    touch: Option<f64>,
     /// Let go after scratching (`scratchDisable` with a ramp): while the platter still turns
     /// on its own the track follows it, then it goes back to the deck's speed.
     release: bool,
@@ -103,6 +106,9 @@ const FREE_SPIN_MS: f64 = 40.0;
 /// How fast the track gets back to the deck's speed once the platter stops (rekordbox's
 /// RELEASE/START at its default is close to at once).
 const RELEASE_TAU: f64 = 0.08;
+
+/// How far (seconds of the track) the hand turns a platter that slows down before it takes over.
+const HAND_TAKES: f64 = 0.01;
 
 /// Reads a HID input (false) or feature (true) report by ID, without the ID.
 pub type Reader = Box<dyn FnMut(bool, u8) -> Vec<u8>>;
@@ -211,6 +217,18 @@ impl State {
         self.control(g, "play").is_some_and(|c| c.get_bool())
     }
 
+    fn setting_on(&mut self, g: &str, item: &str) -> bool {
+        self.control(g, item).is_some_and(|c| c.get_bool())
+    }
+
+    /// The speed after one tick of the scratch timer on the way from `v` to `to`, in a straight
+    /// line that takes the setting's milliseconds from standing to normal speed.
+    fn vinyl_step(&mut self, g: &str, item: &str, v: f64, to: f64) -> Option<f64> {
+        let ms = self.control(g, item).map_or(0.0, |c| c.get());
+        let by = SCRATCH_DT * 1000.0 / ms;
+        (ms >= 2.0).then(|| v + (to - v).clamp(-by, by))
+    }
+
     fn deck(&mut self, deck: f64) -> Option<usize> {
         let d = deck as i64;
         if (0..DECKS as i64).contains(&d) {
@@ -223,22 +241,27 @@ impl State {
 
     fn scratch_enable(&mut self, deck: f64, per_rev: f64, rpm: f64, alpha: f64, beta: f64, ramp: bool) {
         let Some(d) = self.deck(deck) else { return };
+        let g = Self::deck_group(d);
+        // JOG Rotation Speed, for the mappings that turn the jog as a record at 33⅓ rpm.
+        let rpm = if (33.0..34.0).contains(&rpm) && self.setting_on(&g, "rekordcraft_jog_45") { 45.0 } else { rpm };
         let per_sec = rpm * per_rev.trunc() / 60.0;
         if per_sec == 0.0 {
             self.say(Level::Warning, "Invalid rpm or intervalsPerRev supplied to scratchEnable. Ignoring request.");
             return;
         }
-        let g = Self::deck_group(d);
         let mut init_v = 0.0;
+        let mut touch = None;
         if ramp {
             if self.control(&g, "scratch2_enable").is_some_and(|c| c.get() == 1.0) {
                 init_v = self.control(&g, "scratch2").map_or(0.0, |c| c.get());
             } else if self.playing(&g) {
                 init_v = self.deck_rate(&g);
+                touch = self.setting_on(&g, "rekordcraft_vinyl_brake").then_some(0.0);
             }
         }
         let now = self.now();
         let s = &mut self.decks[d];
+        s.touch = touch;
         s.dx = 1.0 / per_sec;
         s.acc = 0.0;
         s.ramp = false;
@@ -381,8 +404,22 @@ impl State {
     /// One tick of the scratch timer; false once it stops.
     fn scratch_step(&mut self, d: usize, now: f64) -> bool {
         let g = Self::deck_group(d);
+        let (v, to) = (self.decks[d].filter.v, self.decks[d].ramp_to);
+        let slowed = if self.decks[d].touch.is_some() { self.vinyl_step(&g, "rekordcraft_vinyl_brake", v, 0.0) } else { None };
+        let started = if self.decks[d].release { self.vinyl_step(&g, "rekordcraft_vinyl_start", v, to) } else { None };
         let s = &mut self.decks[d];
-        if s.ramp && s.release && !s.soft_start && !s.brake && !s.spinback {
+        if s.release {
+            s.touch = None;
+        }
+        if let Some(moved) = s.touch.as_mut() {
+            *moved += s.dx * s.acc;
+            if moved.abs() > HAND_TAKES || v == 0.0 {
+                s.touch = None;
+            }
+        }
+        if let (Some(v), true) = (slowed, s.touch.is_some()) {
+            s.filter.v = v;
+        } else if s.ramp && s.release && !s.soft_start && !s.brake && !s.spinback {
             if now - s.last_movement < FREE_SPIN_MS {
                 // Let go while it turns (a backspin, or a push forward): the track follows the
                 // platter as it slows down by itself, until it is down to the deck's speed;
@@ -395,7 +432,7 @@ impl State {
                 }
             } else {
                 // Stopped: back to the deck's speed.
-                s.filter.v = spin_down(s.filter.v, s.ramp_to, SCRATCH_DT, RELEASE_TAU);
+                s.filter.v = started.unwrap_or_else(|| spin_down(s.filter.v, s.ramp_to, SCRATCH_DT, RELEASE_TAU));
             }
         } else if s.ramp && !s.soft_start && now - s.last_movement >= 1.0 {
             s.filter.observation(s.ramp_to * s.ramp_factor);
