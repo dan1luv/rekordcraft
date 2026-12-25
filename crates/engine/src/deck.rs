@@ -3,7 +3,7 @@
 
 use crate::quantize::Wait;
 use crate::control::{Behavior, ButtonMode, ConfigKey, Control, ControlId, Registry};
-use crate::dsp::Isolator;
+use crate::dsp::{ChannelEq, EqMode};
 use crate::perform::{Glide, Notice, PerfControls, PerfState, SyncState};
 use crate::stems::{StemMix, Stems};
 use crate::swap::{Loop, SwapMix, SLOTS};
@@ -142,6 +142,9 @@ pub struct DeckControls {
     pub eq: [Arc<Control>; 3],
     pub eq_kill: [Arc<Control>; 3],
     pub eq_enabled: Arc<Control>,
+    /// What the three knobs do, the same for every deck: 0 the isolator, 1 the EQ of the
+    /// DJM-900NXS, 2 that of the DJM-900NXS2 ([`EqMode`]).
+    pub eq_mode: Arc<Control>,
     /// `[QuickEffectRack1_[ChannelN]]`: super1 (the filter knob), enabled.
     pub filter: Arc<Control>,
     pub filter_enabled: Arc<Control>,
@@ -178,7 +181,8 @@ impl DeckControls {
         let tog = |item: &str| ev(item, Behavior::TOGGLE, 0.0);
         let eq_group = format!("[EqualizerRack1_{group}_Effect1]");
         let qfx_group = format!("[QuickEffectRack1_{group}]");
-        // EQ gains 0..4 (kill to +12 dB), unity at the knob's centre: Mixxx's EQ parameters.
+        // Mixxx's EQ parameters, for its controller scripts. The sound goes by the knob's place:
+        // see `dsp::ChannelEq`.
         let eq_knob = Behavior::AudioTaper { min_db: -12.0, max_db: crate::control::ratio2db(4.0), neutral: 0.5 };
         let mut beatloops = Vec::new();
         for b in BEAT_SIZES {
@@ -281,6 +285,7 @@ impl DeckControls {
             eq: [1, 2, 3].map(|k| r.add(&eq_group, &format!("parameter{k}"), eq_knob, 1.0, false)),
             eq_kill: [1, 2, 3].map(|k| r.add(&eq_group, &format!("button_parameter{k}"), Behavior::TOGGLE, 0.0, false)),
             eq_enabled: r.add(&eq_group, "enabled", Behavior::TOGGLE, 1.0, false),
+            eq_mode: r.add("[Master]", "rekordcraft_eq_mode", Behavior::Plain, 0.0, false),
             filter: r.add(&qfx_group, "super1", Behavior::pot(0.0, 1.0), 0.5, false),
             filter_enabled: r.add(&qfx_group, "enabled", Behavior::TOGGLE, 1.0, false),
             stem_mute: if kind == Kind::Deck {
@@ -396,7 +401,7 @@ pub struct Deck {
     /// Gain applied now, eased towards the target so knob moves do not click.
     pregain_now: f32,
     fader_now: f32,
-    eq: Isolator,
+    eq: ChannelEq,
     vu: [f32; 2],
     peak_hold: u32,
     pub(crate) perf: PerfState,
@@ -410,7 +415,7 @@ pub struct Deck {
     swap_past: bool,
     /// The last buffer had sound past the effects.
     past_used: bool,
-    past_eq: Isolator,
+    past_eq: ChannelEq,
 }
 
 /// Keylock: the track is read at its own speed and stretched in time to the tempo, so the
@@ -477,7 +482,7 @@ impl Deck {
             search: 0.0,
             pregain_now: 1.0,
             fader_now: 1.0,
-            eq: Isolator::new(48_000.0),
+            eq: ChannelEq::new(48_000.0),
             vu: [0.0; 2],
             peak_hold: 0,
             perf: PerfState { sync: SyncState { nudge: 1.0, ..SyncState::default() }, ..PerfState::default() },
@@ -488,7 +493,7 @@ impl Deck {
             swap_cut: false,
             swap_past: false,
             past_used: false,
-            past_eq: Isolator::new(48_000.0),
+            past_eq: ChannelEq::new(48_000.0),
         }
     }
 
@@ -1598,20 +1603,12 @@ impl Deck {
                 self.pregain_now = pregain;
             }
         }
-        let gains: [f32; 3] = if self.c.eq_enabled.get_bool() {
-            std::array::from_fn(|k| if self.c.eq_kill[k].get_bool() { 0.0 } else { self.c.eq[k].get() as f32 })
-        } else {
-            [1.0; 3]
-        };
-        self.eq.configure(rate, crate::dsp::EQ_LOW_HZ, crate::dsp::EQ_HIGH_HZ);
-        if !self.eq.is_flat(gains) {
-            self.eq.process(buf, gains);
-        }
+        let on = self.c.eq_enabled.get_bool();
+        let knobs = std::array::from_fn(|k| if !on { Some(0.5) } else { (!self.c.eq_kill[k].get_bool()).then(|| self.c.eq[k].get_param()) });
+        let mode = EqMode::of(self.c.eq_mode.get());
+        self.eq.process(buf, mode, rate, knobs);
         if let Some(past) = past {
-            self.past_eq.configure(rate, crate::dsp::EQ_LOW_HZ, crate::dsp::EQ_HIGH_HZ);
-            if !self.past_eq.is_flat(gains) {
-                self.past_eq.process(past, gains);
-            }
+            self.past_eq.process(past, mode, rate, knobs);
         }
     }
 

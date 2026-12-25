@@ -97,6 +97,10 @@ pub struct ControllerSettings {
     /// Allow BEAT/BPM SYNC with double/half BPM.
     pub sync_multiples: bool,
     pub auto_gain: bool,
+    /// EQ/ISOLATOR: the isolator instead of the EQ.
+    pub isolator: bool,
+    /// EQ Type: DJM-900NXS instead of DJM-900NXS2.
+    pub eq_nxs: bool,
     /// Channel Fader Curve, an index into `FADER_CURVES`.
     pub fader_curve: u8,
     /// CROSSFADER Curve: 0 a smooth mix … 100 a cut.
@@ -130,6 +134,8 @@ impl Default for ControllerSettings {
             bpm_sync: false,
             sync_multiples: true,
             auto_gain: false,
+            isolator: false,
+            eq_nxs: false,
             fader_curve: 1,
             crossfader_curve: 0,
             output_level: 0,
@@ -145,11 +151,12 @@ impl Default for ControllerSettings {
 impl ControllerSettings {
     pub(super) fn reset_deck(&mut self) {
         let d = Self::default();
-        *self = ControllerSettings { auto_gain: self.auto_gain, fader_curve: self.fader_curve, crossfader_curve: self.crossfader_curve, output_level: self.output_level, release_one: self.release_one, release_cfx: self.release_cfx, merge_fx: self.merge_fx, merge_stop: self.merge_stop, quantize: self.quantize.clone(), ..d };
+        *self = ControllerSettings { auto_gain: self.auto_gain, isolator: self.isolator, eq_nxs: self.eq_nxs, fader_curve: self.fader_curve, crossfader_curve: self.crossfader_curve, output_level: self.output_level, release_one: self.release_one, release_cfx: self.release_cfx, merge_fx: self.merge_fx, merge_stop: self.merge_stop, quantize: self.quantize.clone(), ..d };
     }
 
     pub(super) fn reset_mixer(&mut self) {
         let d = Self::default();
+        (self.isolator, self.eq_nxs) = (d.isolator, d.eq_nxs);
         (self.auto_gain, self.fader_curve, self.crossfader_curve, self.output_level) = (d.auto_gain, d.fader_curve, d.crossfader_curve, d.output_level);
     }
 
@@ -282,6 +289,17 @@ impl App {
             radio(ui, &mut c.auto_gain, true, "Enable");
             radio(ui, &mut c.auto_gain, false, "Disable");
             note(ui, "Brings the tracks loaded to the decks to the same volume. The knob on GRID EDIT changes a track's gain.");
+        });
+        card(ui, "EQ/ISOLATOR", |ui| {
+            radio(ui, &mut c.isolator, false, "EQ");
+            radio(ui, &mut c.isolator, true, "ISOLATOR");
+            note(ui, "What HIGH, MID and LOW do. EQ: from -26 to +6 dB. ISOLATOR: from silence to +6 dB, each band on its own.");
+            let eq = !c.isolator;
+            ui.add_enabled_ui(eq, |ui| {
+                sub(ui, "EQ Type");
+                radio(ui, &mut c.eq_nxs, true, "DJM-900NXS");
+                radio(ui, &mut c.eq_nxs, false, "DJM-900NXS2");
+            });
         });
         card(ui, "Channel Fader Curve", |ui| {
             for (k, (name, _)) in FADER_CURVES.iter().enumerate() {
@@ -481,6 +499,9 @@ impl App {
         set(&mfx.on, f64::from(u8::from(c.merge_fx)));
         set(&mfx.stop_deck, f64::from(u8::from(c.merge_stop)));
         set(&m.bpm_sync, f64::from(u8::from(c.bpm_sync)));
+        // DUAL PLAYER's HIGH, MID and LOW switch their bands off.
+        let eq = if !self.performance() || c.isolator { 0.0 } else if c.eq_nxs { 1.0 } else { 2.0 };
+        set(&e().deck(rekordcraft_engine::Channel::Deck(1)).eq_mode, eq);
         set(&m.sampler_slots, self.prefs.settings.sampler.slots() as f64);
         set(&m.sync_multiples, f64::from(u8::from(c.sync_multiples)));
         set(&m.fader_curve, FADER_CURVES.get(usize::from(c.fader_curve)).map_or(1.0, |f| f.1));
@@ -892,6 +913,28 @@ mod tests {
         }
         app.reset_page();
         assert!(app.prefs.settings.mpl == Default::default());
+    }
+
+    #[test]
+    fn the_eq_is_the_players_isolator_and_the_decks_choice() {
+        let _guard = crate::audio::ENGINE_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let mut app = App::test_app();
+        let mode = |app: &mut App| {
+            app.sync_controller_prefs();
+            e().deck(rekordcraft_engine::Channel::Deck(3)).eq_mode.get()
+        };
+        app.prefs.mode = crate::perform::Mode::Export;
+        assert_eq!(mode(&mut app), 0.0, "EXPORT");
+        app.prefs.mode = crate::perform::Mode::Performance;
+        assert_eq!(mode(&mut app), 2.0, "DJM-900NXS2 at first");
+        app.prefs.settings.controller.eq_nxs = true;
+        assert_eq!(mode(&mut app), 1.0);
+        app.prefs.settings.controller.isolator = true;
+        assert_eq!(mode(&mut app), 0.0);
+        (app.prefs_cat, app.prefs_tab) = (4, 1);
+        app.reset_page();
+        assert_eq!(mode(&mut app), 2.0);
+        done(app);
     }
 
     #[test]

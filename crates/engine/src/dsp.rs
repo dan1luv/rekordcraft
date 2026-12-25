@@ -1,4 +1,4 @@
-//! Mixer DSP: biquads, the 3-band EQ (a Linkwitz–Riley isolator), the one-knob filter and the
+//! Mixer DSP: biquads, the 3-band EQ and the isolator in its place, the one-knob filter and the
 //! master limiter. Everything works on interleaved stereo in place and keeps its state between
 //! buffers; nothing allocates.
 
@@ -85,9 +85,9 @@ impl Lr4 {
     }
 }
 
-/// Crossover points of the EQ, as Mixxx's defaults ([Mixer Profile] LoEQFrequency, HiEQFrequency).
-pub const EQ_LOW_HZ: f64 = 246.0;
-pub const EQ_HIGH_HZ: f64 = 2484.0;
+/// Crossover points of the isolator, as rekordbox's.
+pub const EQ_LOW_HZ: f64 = 284.0;
+pub const EQ_HIGH_HZ: f64 = 4649.0;
 
 /// Three-band isolator. The input splits at `lo` into low and rest (LR4), the rest at `hi`
 /// into mid and high; the low band passes an all-pass at `hi` so all three stay in phase.
@@ -133,11 +133,6 @@ impl Isolator {
         self.lo_ap = Biquad::new(Shape::AllPass, hi, BUTTERWORTH_Q, rate);
     }
 
-    /// The same settings with nothing played through yet.
-    pub fn silent(&self) -> Self {
-        Isolator { now: self.now, ..Isolator::new(self.rate) }
-    }
-
     /// Whether the EQ is flat now and wants to stay flat: it can be skipped.
     pub fn is_flat(&self, gains: [f32; 3]) -> bool {
         gains == [1.0; 3] && self.now == [1.0; 3]
@@ -159,6 +154,188 @@ impl Isolator {
                 let high = self.hi_hp.tick(ch, rest);
                 *x = low * self.now[0] + mid * self.now[1] + high * self.now[2];
             }
+        }
+    }
+}
+
+/// What HIGH, MID and LOW do, as rekordbox's EQ/ISOLATOR and EQ Type.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum EqMode {
+    /// Splits the sound in three: a knob down kills its band.
+    Isolator,
+    /// The EQ of the DJM-900NXS: three wide bells, down to -26 dB.
+    Nxs,
+    /// The EQ of the DJM-900NXS2: shelves for HIGH and LOW, a bell for MID.
+    Nxs2,
+}
+
+impl EqMode {
+    pub fn of(v: f64) -> Self {
+        if v >= 2.0 {
+            EqMode::Nxs2
+        } else if v >= 1.0 {
+            EqMode::Nxs
+        } else {
+            EqMode::Isolator
+        }
+    }
+}
+
+/// The bells' gain in dB at every 16th of a knob's 256 places.
+const BELL_DB: [f64; 17] = [-26.4, -17.1, -11.1, -6.9, -4.3, -2.7, -1.6, -0.65, 0.0, 0.64, 1.38, 2.06, 2.72, 3.5, 4.28, 5.24, 6.05];
+
+/// A knob's (0..1) gain in dB; around the middle it is 0.
+pub fn eq_db(mode: EqMode, band: usize, knob: f64) -> f64 {
+    let k = knob.clamp(0.0, 1.0) * 255.0;
+    if (126.0..=129.0).contains(&k) {
+        0.0
+    } else if mode == EqMode::Nxs2 && band != 1 {
+        if k < 126.0 {
+            0.45 - 20.0 * (1.15 - k / 126.0).powi(2)
+        } else {
+            6.0 * (k - 129.0) / 126.0
+        }
+    } else {
+        let (i, part) = ((k / 16.0) as usize, (k / 16.0).fract());
+        BELL_DB[i] + (BELL_DB[i + 1] - BELL_DB[i]) * part
+    }
+}
+
+/// A knob's (0..1) gain as the isolator's: 0 at the left end, 1 around the middle, +6 dB at the
+/// right one.
+pub fn iso_knob_gain(knob: f64) -> f32 {
+    let k = knob.clamp(0.0, 1.0) * 255.0;
+    let g = if k < 11.2 {
+        0.0006 * k * k
+    } else if k < 131.0 {
+        (0.0082 * k - 0.0164).min(1.0)
+    } else {
+        1.0 + (k - 131.0) * 0.00803
+    };
+    g as f32
+}
+
+impl Biquad {
+    /// From an analog filter `(n[0] s² + n[1] s + n[2]) / (d[0] s² + d[1] s + d[2])` whose
+    /// frequencies are in units of `freq`; the state is kept.
+    fn set_analog(&mut self, freq: f64, rate: f64, n: [f64; 3], d: [f64; 3]) {
+        let w = (PI * (freq / rate).clamp(1e-5, 0.49)).tan();
+        let z = |c: [f64; 3]| [c[0] + c[1] * w + c[2] * w * w, 2.0 * (c[2] * w * w - c[0]), c[0] - c[1] * w + c[2] * w * w];
+        let (n, d) = (z(n), z(d));
+        (self.b0, self.b1, self.b2) = (n[0] / d[0], n[1] / d[0], n[2] / d[0]);
+        (self.a1, self.a2) = (d[1] / d[0], d[2] / d[0]);
+    }
+
+    /// A bell of `g` at `freq` whose width narrows with the gain; `q` is its Q close to flat.
+    fn set_bell(&mut self, freq: f64, rate: f64, q: f64, g: f64) {
+        let (n, d) = if g >= 1.0 { (1.0 / q, 1.0 / (q * g)) } else { (g / q, 1.0 / q) };
+        self.set_analog(freq, rate, [1.0, n, 1.0], [1.0, d, 1.0]);
+    }
+
+    /// Shelves of `g` above or below `freq`; `damp` is their damping.
+    fn set_high_shelf(&mut self, freq: f64, rate: f64, damp: f64, g: f64) {
+        let r = g.sqrt();
+        let (n, d) = if g >= 1.0 { ([g, g * damp, g], [1.0, damp * r, g]) } else { ([g, damp * r, 1.0], [1.0, damp, 1.0]) };
+        self.set_analog(freq, rate, n, d);
+    }
+
+    fn set_low_shelf(&mut self, freq: f64, rate: f64, damp: f64, g: f64) {
+        let r = g.sqrt();
+        let (n, d) = if g >= 1.0 { ([1.0, damp, 1.0], [1.0, damp / r, 1.0 / g]) } else { ([1.0, damp * r, g], [1.0, damp, 1.0]) };
+        self.set_analog(freq, rate, n, d);
+    }
+}
+
+/// The three-band EQ of a DJM: a filter per band, one after the other.
+struct Bands {
+    f: [Biquad; 3],
+    /// The gains (dB) of the filters now, eased towards the knobs'.
+    now: [f64; 3],
+    /// What they were made for.
+    made: Option<(EqMode, f64)>,
+}
+
+/// Frames between two steps of the gains.
+const EQ_STEP: usize = 32;
+
+impl Bands {
+    fn process(&mut self, buf: &mut [f32], mode: EqMode, rate: f64, target: [f64; 3]) {
+        if self.made != Some((mode, rate)) {
+            self.f.iter_mut().for_each(Biquad::reset);
+        }
+        let all = self.made != Some((mode, rate));
+        self.made = Some((mode, rate));
+        let ease = 1.0 - (-(EQ_STEP as f64) / (rate * 0.005)).exp();
+        for (n, part) in buf.chunks_mut(EQ_STEP * 2).enumerate() {
+            for band in 0..3 {
+                let (now, to) = (self.now[band], target[band]);
+                if now == to && !(all && n == 0) {
+                    continue;
+                }
+                let next = now + (to - now) * ease;
+                self.now[band] = if (next - to).abs() < 0.005 { to } else { next };
+                let g = 10f64.powf(self.now[band] / 20.0);
+                let f = &mut self.f[band];
+                match (mode, band) {
+                    (EqMode::Nxs2, 0) => f.set_low_shelf(250.0, rate, 1.5, g),
+                    (EqMode::Nxs2, 2) => f.set_high_shelf(2200.0, rate, 2.0, g),
+                    (_, 0) => f.set_bell(70.0, rate, 0.08, g),
+                    (_, 1) => f.set_bell(1000.0, rate, 0.11, g),
+                    _ => f.set_bell(13_000.0, rate, 0.08, g),
+                }
+            }
+            for fr in part.chunks_exact_mut(2) {
+                for (ch, x) in fr.iter_mut().enumerate() {
+                    *x = self.f.iter_mut().fold(*x, |x, f| f.tick(ch, x));
+                }
+            }
+        }
+    }
+}
+
+/// A channel's HIGH, MID and LOW, in the mode in use.
+pub struct ChannelEq {
+    iso: Isolator,
+    bands: Bands,
+    mode: EqMode,
+}
+
+impl ChannelEq {
+    pub fn new(rate: f64) -> Self {
+        ChannelEq { iso: Isolator::new(rate), bands: Bands { f: [Biquad::default(); 3], now: [0.0; 3], made: None }, mode: EqMode::Isolator }
+    }
+
+    /// The same settings with nothing played through yet.
+    pub fn silent(&self) -> Self {
+        let mut s = ChannelEq::new(self.iso.rate);
+        s.iso.now = self.iso.now;
+        s.bands.now = self.bands.now;
+        s.mode = self.mode;
+        s
+    }
+
+    /// `knobs`: LOW, MID and HIGH, 0..1 with the middle flat; None for a killed band, which is a
+    /// knob at its left end.
+    pub fn process(&mut self, buf: &mut [f32], mode: EqMode, rate: f64, knobs: [Option<f64>; 3]) {
+        if mode != self.mode {
+            // From flat: the other mode's filters have not heard the sound so far.
+            let fresh = ChannelEq::new(rate);
+            (self.iso, self.bands, self.mode) = (fresh.iso, fresh.bands, mode);
+        }
+        if mode == EqMode::Isolator {
+            let gains = knobs.map(|k| iso_knob_gain(k.unwrap_or(0.0)));
+            self.iso.configure(rate, EQ_LOW_HZ, EQ_HIGH_HZ);
+            if !self.iso.is_flat(gains) {
+                self.iso.process(buf, gains);
+            }
+            return;
+        }
+        let target = std::array::from_fn(|b| eq_db(mode, b, knobs[b].unwrap_or(0.0)));
+        if target == [0.0; 3] && self.bands.now == [0.0; 3] {
+            // Flat filters change nothing: they start clean when a knob is turned.
+            self.bands.made = None;
+        } else {
+            self.bands.process(buf, mode, rate, target);
         }
     }
 }
@@ -310,7 +487,7 @@ mod tests {
 
     #[test]
     fn isolator_flat_at_unity() {
-        for hz in [40.0, 246.0, 700.0, 2484.0, 8000.0, 16000.0] {
+        for hz in [40.0, 284.0, 700.0, 4649.0, 8000.0, 16000.0] {
             let mut eq = Isolator::new(RATE);
             let g = gain_at(hz, |b| eq.process(b, [1.0, 1.0, 1.0]));
             assert!((g - 1.0).abs() < 0.02, "{hz} Hz: {g}");
@@ -328,10 +505,68 @@ mod tests {
         let mut eq = Isolator::new(RATE);
         let mid = gain_at(800.0, |b| eq.process(b, [1.0, 0.0, 1.0]));
         assert!(mid < 0.3, "mid kill leaves {mid}");
-        // A boost of the low band: +12 dB = ×4 well below the crossover.
+        // A boost of the low band: +6 dB = ×2 well below the crossover.
         let mut eq = Isolator::new(RATE);
-        let boost = gain_at(40.0, |b| eq.process(b, [4.0, 1.0, 1.0]));
-        assert!((boost - 4.0).abs() < 0.2, "boost {boost}");
+        let boost = gain_at(40.0, |b| eq.process(b, [2.0, 1.0, 1.0]));
+        assert!((boost - 2.0).abs() < 0.1, "boost {boost}");
+    }
+
+    #[test]
+    fn eq_knobs_are_flat_in_the_middle_and_lead_to_their_ends() {
+        for mode in [EqMode::Nxs, EqMode::Nxs2] {
+            for band in 0..3 {
+                assert_eq!(eq_db(mode, band, 0.5), 0.0);
+                assert!((-26.5..-25.5).contains(&eq_db(mode, band, 0.0)) && (eq_db(mode, band, 1.0) - 6.0).abs() < 0.1);
+                assert!((0..100).all(|k| eq_db(mode, band, f64::from(k) / 100.0) <= eq_db(mode, band, f64::from(k + 1) / 100.0)));
+            }
+        }
+        assert_eq!((iso_knob_gain(0.0), iso_knob_gain(0.5)), (0.0, 1.0));
+        assert!((iso_knob_gain(1.0) - 1.995).abs() < 0.01);
+        assert!((0..100).all(|k| iso_knob_gain(f64::from(k) / 100.0) <= iso_knob_gain(f64::from(k + 1) / 100.0)));
+    }
+
+    #[test]
+    fn the_eqs_turn_their_bands_down_but_not_off() {
+        let db = |mode, hz, knobs: [Option<f64>; 3]| {
+            let mut eq = ChannelEq::new(RATE);
+            20.0 * f64::from(gain_at(hz, |b| eq.process(b, mode, RATE, knobs))).log10()
+        };
+        let mid = Some(0.5);
+        for mode in [EqMode::Nxs, EqMode::Nxs2] {
+            for (band, hz) in [(0, 70.0), (1, 1000.0), (2, 13_000.0)] {
+                let with = |k| std::array::from_fn(|b| if b == band { k } else { mid });
+                assert!(db(mode, hz, with(mid)).abs() < 0.01);
+                // A shelf reaches its depth further away from its corner.
+                let low = db(mode, hz, with(Some(0.0)));
+                assert!((-27.0..-18.0).contains(&low), "{mode:?} {hz} Hz down: {low}");
+                assert_eq!(low, db(mode, hz, with(None)), "killed: the knob's left end");
+                let high = db(mode, hz, with(Some(1.0)));
+                assert!((5.0..6.2).contains(&high), "{mode:?} {hz} Hz up: {high}");
+            }
+        }
+        let kill = db(EqMode::Isolator, 70.0, [None, mid, mid]);
+        assert!(kill < -45.0, "the isolator kills it: {kill}");
+        // NXS2's LOW leaves the highs alone, NXS's wide bell still touches the middle.
+        assert!(db(EqMode::Nxs2, 8000.0, [None, mid, mid]).abs() < 0.1);
+        assert!(db(EqMode::Nxs, 1000.0, [Some(0.25), mid, mid]) < -0.2);
+    }
+
+    #[test]
+    fn a_turned_knob_and_another_mode_do_not_click() {
+        let mut eq = ChannelEq::new(RATE);
+        let mut last = 0.0f32;
+        let mut worst = 0.0f32;
+        for n in 0..400 {
+            let mut b: Vec<f32> = (0..64).flat_map(|i| [(2.0 * PI * 60.0 * f64::from(n * 64 + i) / RATE).sin() as f32 * 0.5; 2]).collect();
+            let mode = if n < 300 { EqMode::Nxs2 } else { EqMode::Nxs };
+            eq.process(&mut b, mode, RATE, [Some(if (100..200).contains(&n) { 0.0 } else { 0.5 }), Some(0.5), Some(0.5)]);
+            for f in b.chunks_exact(2) {
+                worst = worst.max((f[0] - last).abs());
+                last = f[0];
+            }
+        }
+        // 60 Hz at half scale moves 0.004 a frame at most.
+        assert!(worst < 0.01, "a jump of {worst}");
     }
 
     #[test]
