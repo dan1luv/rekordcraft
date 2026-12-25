@@ -93,7 +93,8 @@ crates/app       egui: режимы Export и Performance
 - Осталось: ручки EQ, фильтра и PFL в интерфейсе (этап 4); booth-выход.
 - Каналы:
   - `pregain`, `volume`;
-  - трёхполосный EQ (изолятор Linkwitz–Riley 4-го порядка, контролы `[EqualizerRack1_[ChannelN]_Effect1],parameter1..3`
+  - трёхполосный EQ (`[Master],rekordcraft_eq_mode`: изолятор Linkwitz–Riley 4-го порядка или EQ
+    DJM-900NXS / NXS2; контролы `[EqualizerRack1_[ChannelN]_Effect1],parameter1..3`
     и `button_parameter1..3` для kill);
   - фильтр (`[QuickEffectRack1_[ChannelN]],super1`);
   - `pfl`, `orientation`, VU (`vu_meter`, `peak_indicator`).

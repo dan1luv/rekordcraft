@@ -217,6 +217,7 @@ Everything rekordcraft does, in detail. Back to the [README](../README.md).
   - Continuous Playing: when a track ends, its deck loads and plays the next one of the list it was loaded from, up to the end of the list. It goes on while the window is covered or minimized, and passes over files that do not open;
   - Sync Type BEAT SYNC or BPM SYNC (the tempo without the beat), and whether synced decks may run at half or double the BPM. Smart Cue and Gate Cue are here as well as in Advanced › Other;
   - Auto Gain: each deck takes its track's gain (rekordbox's or measured), apart from TRIM; the knob on GRID EDIT shows and changes it, a double-click goes back to the measured one;
+  - EQ/ISOLATOR: what HIGH, MID and LOW do on the decks. EQ (the default) goes from −26 to +6 dB, in the way of the DJM-900NXS2 or, with EQ Type, the DJM-900NXS; ISOLATOR goes from silence to +6 dB, each band on its own. DUAL PLAYER always has the isolator;
   - Channel Fader Curve (three), CROSSFADER Curve (smooth to cut) and Output Level of the decks (−21 dB … NONE).
 - **Preferences › Controller › Others**: QUANTIZE, as in rekordbox's manual (p. 238), for the decks of PERFORMANCE whose Q is on:
   - Mode: "Jump before reaching the next beat" (on at first): a hot cue, RELOOP or a jump to the loop in called while playing jumps at once and lands in time, a little before the point when pressed early. Off, the deck plays on and jumps to the point itself when the next beat comes; stopping the deck drops a jump that waits;

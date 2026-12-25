@@ -378,8 +378,8 @@ Controller (MIDI/HID), Keyboard, Advanced.
   - У нас плавно стартуют и встают только PLAY/PAUSE и джог; в rekordbox разгон есть и при
     вызове точки на стоящей деке, это не сверено.
 - **[есть] Controller > Mixer** (стр. 235): Auto Gain с ручкой в GRID EDIT, Channel Fader Curve,
-  CROSSFADER Curve, Output Level (−21 дБ…NONE). Форма кривых своя, с rekordbox не сверена. Нет:
-  - EQ / ISOLATOR и EQ Type (DJM-900NXS / NXS2);
+  CROSSFADER Curve, Output Level (−21 дБ…NONE). Форма кривых своя, с rekordbox не сверена.
+  EQ / ISOLATOR и EQ Type сделаны 2026-12-25, см. `performance.md`. Нет:
   - Output Level до +9 дБ (режим микшера External, которого у нас нет).
 - **[есть] Controller > Effect** (стр. 235, доделано 2026-12-25): RELEASE FX Unit Number (по умолчанию
   2) и Apply RELEASE FX on CFX (по умолчанию выключено: CFX гаснут, когда RELEASE FX включается),
