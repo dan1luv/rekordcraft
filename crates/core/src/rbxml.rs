@@ -625,9 +625,23 @@ impl Library {
     fn import_rb_tracks(&mut self, rb: &RbCollection, report: &mut ImportReport, grids_once: bool, base: Option<&crate::rbsync::Base>) -> HashMap<String, u32> {
         let mut by_key: HashMap<String, u32> = HashMap::new();
         let mut by_path: HashMap<PathBuf, u32> = self.tracks.iter().map(|t| (t.path.clone(), t.id)).collect();
+        // A track whose file was found again on one side only: known by rekordbox's id.
+        let by_id: HashMap<String, u32> = if grids_once { self.tracks.iter().filter_map(|t| Some((t.rekordbox_id.clone()?, t.id))).collect() } else { HashMap::new() };
         for x in &rb.tracks {
             let path = x.location.canonicalize().unwrap_or_else(|_| x.location.clone());
-            let known = by_path.get(&path).copied();
+            let mut known = by_path.get(&path).copied();
+            if known.is_none() {
+                known = by_id.get(&x.id).copied().filter(|id| {
+                    let Some(t) = self.track_mut(*id) else { return false };
+                    if t.path.is_file() {
+                        return !path.is_file();
+                    }
+                    if path.is_file() {
+                        t.path = path.clone();
+                    }
+                    true
+                });
+            }
             // A track that is new here has nothing edited here, even if both once agreed on it
             // (it was removed here since): rekordbox's data is taken, not overwritten.
             let base = base.filter(|_| known.is_some());

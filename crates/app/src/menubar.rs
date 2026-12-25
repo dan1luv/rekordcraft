@@ -506,7 +506,10 @@ impl App {
                 self.status = format!("{} missing track(s)", self.missing.len());
                 self.set_view(View::Missing);
             }
-            Cmd::RelocateMissing => self.relocate(self.prefs.settings.relocate_search_folders()),
+            Cmd::RelocateMissing => {
+                let ids: Vec<u32> = self.selection.iter().copied().collect();
+                self.relocate(&ids);
+            }
             Cmd::Duplicates => {
                 self.dupes = self.lib.duplicates();
                 self.status = format!("{} group(s) of duplicates", self.dupes.len());

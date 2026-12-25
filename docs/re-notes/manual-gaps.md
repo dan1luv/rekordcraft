@@ -268,8 +268,10 @@ One Shot.
   всё окно. **[нет]** обложка трека не передаётся в `master.db` rekordbox: там её возьмёт
   Reload Tag.
 - **[проверить] Reload Tag:** кнопка в окне информации.
-- **[часть] Missing files:** есть. **[проверить]** окно «Missing File Manager»:
-  Auto Relocate, Relocate, Delete.
+- **[есть] Missing files** (стр. 23–24, сделано 2026-12-25): кнопки Missing File Manager (Auto Relocate,
+  Relocate, Delete) под списком в браузере, работают с выделенными треками. После ручного Relocate
+  остальные ненайденные файлы ищутся по тому, куда переехала папка: выделенные сразу, прочие после
+  вопроса. Новый путь в `master.db` rekordbox не пишется, но трек узнаётся по его id.
 - **[есть] Duplicates** (стр. 246, сделано 2026-12-25): Delete и Merge Duplicate Files под списком, окно
   «Select Representative File» (`app/src/duplicates.rs`). rekordbox группирует по точному совпадению
   названия и артиста, у нас сверх того похожие написания при равной длине и одинаковые файлы. Как и

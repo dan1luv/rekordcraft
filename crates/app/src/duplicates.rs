@@ -1,8 +1,9 @@
 //! Duplicates, after rekordbox's Duplicated File Manager: Delete and Merge Duplicate Files
 //! under the list, and the "Select Representative File" window. Merging puts the chosen track
-//! into the playlists of the others and takes those out of the collection.
+//! into the playlists of the others and takes those out of the collection. The buttons of the
+//! Missing File Manager are here too.
 
-use crate::{theme, App};
+use crate::{browser::RowAction, theme, App};
 use eframe::egui::{self, RichText};
 use egui_extras::{Column, TableBuilder};
 
@@ -33,6 +34,31 @@ impl App {
                     .on_disabled_hover_text("Select two or more tracks of the same group");
                 if merge.clicked() {
                     self.open_merge(groups);
+                }
+            });
+        });
+    }
+
+    /// The row under the Missing files list, after rekordbox's Missing File Manager. Auto
+    /// Relocate looks for the selected tracks, or for all in the list when none is selected.
+    pub(crate) fn missing_bar(&mut self, ui: &mut egui::Ui, rows: &[u32], actions: &mut Vec<RowAction>) {
+        let editable = !self.prefs.settings.library_protection;
+        let first = rows.iter().copied().find(|id| self.selection.contains(id));
+        egui::Panel::bottom("missing-bar").frame(theme::side_frame().inner_margin(6)).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                let auto = ui
+                    .add_enabled(editable && !rows.is_empty(), egui::Button::new("Auto Relocate"))
+                    .on_hover_text("Search the folders of Preferences › Advanced › Auto Relocate Search Folders for the selected files, or for all when none is selected");
+                if auto.clicked() {
+                    let shown: Vec<u32> = rows.iter().copied().filter(|id| first.is_none() || self.selection.contains(id)).collect();
+                    self.relocate(&shown);
+                }
+                if ui.add_enabled(editable && first.is_some(), egui::Button::new("Relocate…")).clicked() {
+                    actions.extend(first.map(RowAction::Relocate));
+                }
+                if ui.add_enabled(editable && first.is_some(), egui::Button::new("Delete")).clicked() {
+                    actions.push(RowAction::RemoveFromCollection);
                 }
             });
         });
@@ -194,6 +220,35 @@ impl App {
 mod tests {
     use super::*;
     use rekordcraft_core::library::{Library, Track};
+
+    #[test]
+    fn relocating_one_track_leads_to_the_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let mut app = App::test_app();
+        app.lib = Library::open(&root.join("lib")).unwrap();
+        std::fs::create_dir_all(root.join("new")).unwrap();
+        let ids: Vec<u32> = (0..4)
+            .map(|n| {
+                if n < 3 {
+                    std::fs::write(root.join(format!("new/{n}.mp3")), b"x").unwrap();
+                }
+                app.lib.add_track(Track { path: root.join(format!("old/{n}.mp3")), ..Default::default() })
+            })
+            .collect();
+        app.refresh_missing();
+        assert_eq!(app.missing.len(), 4);
+        app.relocate_to(ids[0], &root.join("new/0.mp3"), &[ids[0], ids[1]]);
+        assert_eq!(app.lib.track(ids[1]).unwrap().path, root.join("new/1.mp3"), "a selected one goes along");
+        assert_eq!(app.lib.track(ids[2]).unwrap().path, root.join("old/2.mp3"), "the others are asked about");
+        let Some(crate::Confirm::RelocateMore(files)) = app.confirm.take() else { panic!("no question") };
+        assert_eq!(files, [(ids[2], root.join("new/2.mp3"))]);
+        app.apply_confirmed(crate::Confirm::RelocateMore(files));
+        assert_eq!(app.missing, [ids[3]].into());
+        // A file another track has is refused.
+        app.relocate_to(ids[3], &root.join("new/0.mp3"), &[]);
+        assert!(app.status.starts_with("Could not relocate"), "{}", app.status);
+    }
 
     fn frame(app: &mut App, ctx: &egui::Context, events: Vec<egui::Event>) -> Vec<(String, egui::Rect)> {
         let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0))), events, ..Default::default() };
