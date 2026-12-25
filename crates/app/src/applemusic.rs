@@ -346,7 +346,7 @@ impl App {
     /// Add Music tracks to the collection (saved, new ones analysed when set) and say so.
     pub(crate) fn am_add(&mut self, pids: &[String]) -> Option<AmImport> {
         let am = self.am.lib.as_ref()?;
-        let r = self.lib.add_apple_music_tracks(am, pids);
+        let r = self.lib.add_apple_music_tracks(am, pids, self.prefs.settings.grouping_label);
         let mut msg = format!("{} track(s) in the collection ({} new)", r.ids.len(), r.added.len());
         if r.skipped > 0 {
             msg.push_str(&format!(", {} left out: file not found", r.skipped));
@@ -363,7 +363,7 @@ impl App {
     /// export it to a drive when one is given.
     pub(crate) fn am_import(&mut self, pid: &str, device: Option<PathBuf>) {
         let Some(am) = &self.am.lib else { return };
-        let r = self.lib.import_apple_music(am, pid);
+        let r = self.lib.import_apple_music(am, pid, self.prefs.settings.grouping_label);
         let mut msg = format!(
             "Imported into \"{}\": {} track(s), {} new",
             rekordcraft_core::applemusic::APPLE_MUSIC_FOLDER,

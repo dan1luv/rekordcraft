@@ -539,7 +539,7 @@ fn follow(port: u16, path: &str, stems: &Stems, names: &[&str], ratio: f64, fram
 
 /// The frames `out` of stereo `src` converted to `ratio` times its rate; `src` starts at its
 /// frame `first`. A windowed sinc, silent beyond the ends.
-fn resample(src: &[f32], first: usize, ratio: f64, out: std::ops::Range<usize>) -> Vec<f32> {
+pub(crate) fn resample(src: &[f32], first: usize, ratio: f64, out: std::ops::Range<usize>) -> Vec<f32> {
     const LOBES: f64 = 24.0;
     const STEPS: usize = 256;
     let cut = ratio.min(1.0) * 0.97;
