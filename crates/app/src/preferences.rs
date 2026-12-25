@@ -217,9 +217,9 @@ fn padfx_colors(ui: &mut egui::Ui, chosen: &mut std::collections::BTreeMap<Strin
                         for row in 0..4 {
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 3.0;
-                                for n in row * 4..row * 4 + 4 {
+                                for (n, color) in PAD_COLORS.iter().enumerate().skip(row * 4).take(4) {
                                     let (r, cell) = ui.allocate_exact_size(egui::Vec2::splat(18.0), egui::Sense::click());
-                                    ui.painter().rect_filled(r, 1.5, PAD_COLORS[n]);
+                                    ui.painter().rect_filled(r, 1.5, *color);
                                     if cell.hovered() {
                                         ui.painter().rect_stroke(r, 1.5, egui::Stroke::new(1.5, Color32::WHITE), egui::StrokeKind::Inside);
                                     }
@@ -1521,7 +1521,7 @@ fn the_view_pages_draw_and_reset_what_is_drawn() {
     let mut app = App::test_app();
     let ctx = egui::Context::default();
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(760.0, 3000.0));
-    let mut shows = |app: &mut App, tab: usize, texts: &[&str]| {
+    let shows = |app: &mut App, tab: usize, texts: &[&str]| {
         (app.prefs_cat, app.prefs_tab) = (0, tab);
         let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| app.prefs_page(ui));
         out.textures_delta.clear();
