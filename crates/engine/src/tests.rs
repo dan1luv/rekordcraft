@@ -2403,3 +2403,42 @@ fn auto_loop_has_its_own_length() {
     run(&mut core, 64);
     assert!(d.loop_enabled.get_bool() && (len() - 4.0).abs() < 0.01, "{}", len());
 }
+
+/// LOOP IN held during playback: the controller reports the hold half a second later, and the
+/// loop still starts at the loop in (where the cue point is), not at the beat reached by then.
+#[test]
+fn a_held_loop_in_loops_from_where_it_was_pressed() {
+    let (e, mut core) = setup();
+    let d = e.deck(Channel::Deck(1));
+    let s = f64::from(RATE);
+    e.send(Channel::Deck(1), DeckCmd::Beats(Arc::new((0..20).map(|i| (f64::from(i) * 0.48 * s, i % 4 == 0)).collect())));
+    e.set(&d.file_bpm, 125.0);
+    for (beats, held) in [(4.0, &d.auto_loop_activate), (1.0, &d.auto_loop_activate), (4.0, &d.auto_loop_toggle)] {
+        e.set(&d.auto_loop_beats, beats);
+        e.set(&d.loop_enabled, 0.0);
+        e.set(&d.playposition, 0.0);
+        e.set(&d.play, 1.0);
+        moved(&e, &mut core, 0.97);
+        e.set(&d.loop_in, 1.0);
+        moved(&e, &mut core, 0.55);
+        e.set(held, 1.0);
+        run(&mut core, 64);
+        let at = |c: &Control| c.get() / 2.0 / s;
+        assert!((at(&d.cue_point) - 0.96).abs() < 0.001);
+        assert!((at(&d.loop_start) - 0.96).abs() < 0.001, "{beats}: the loop starts at {}, the cue is at 0.96", at(&d.loop_start));
+        assert!((at(&d.loop_end) - 0.96 - beats * 0.48).abs() < 0.001);
+        // A loop shorter than the hold: the deck is back in it, in time.
+        let pos = d.playposition.get() * d.duration.get();
+        assert!(d.loop_enabled.get_bool() && (0.96..0.96 + beats * 0.48).contains(&pos), "{pos}");
+        assert!(((pos - 1.52) / 0.48 - ((pos - 1.52) / 0.48).round()).abs() < 0.02, "off the beat: {pos}");
+        e.set(&d.loop_in, 0.0);
+    }
+    // A loop in set long ago is not the one held now.
+    e.set(&d.loop_enabled, 0.0);
+    e.set(&d.playposition, 0.0);
+    e.set(&d.loop_in, 1.0);
+    moved(&e, &mut core, 5.0);
+    e.set(&d.auto_loop_activate, 1.0);
+    run(&mut core, 64);
+    assert!(d.loop_start.get() / 2.0 / s > 4.0);
+}

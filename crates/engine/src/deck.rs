@@ -439,6 +439,9 @@ struct Keylock {
     past_tail: usize,
 }
 
+/// A loop in set this recently (seconds of the track) is that of the LOOP IN button held now.
+const HOLD_S: f64 = 2.0;
+
 /// Multiply `buf`, and `past` alike, by a gain eased from `now` towards `target`.
 fn ramp(buf: &mut [f32], past: Option<&mut [f32]>, now: &mut f32, target: f32, ease: f32) {
     let from = *now;
@@ -753,7 +756,10 @@ impl Deck {
             return;
         }
         // From the nearest beat, as rekordbox (a stopped deck shows it best).
-        let start = self.loop_start_at(self.pos);
+        self.beatloop_from(self.loop_start_at(self.pos), beats);
+    }
+
+    fn beatloop_from(&mut self, start: f64, beats: f64) {
         let end = self.beat_index(start).and_then(|i| self.beat_pos(i + beats));
         let end = end.unwrap_or_else(|| {
             let bpm = self.c.file_bpm.get();
@@ -976,7 +982,15 @@ impl Deck {
         } else if (id == c.auto_loop_activate.id || id == c.auto_loop_toggle.id) && on {
             let n = c.auto_loop_beats.get();
             let n = if n > 0.0 { n } else { c.beatloop_size.get() };
-            self.beatloop(n, id == c.auto_loop_toggle.id);
+            // LOOP IN held down: its press set the loop in, and the controller reports the hold only
+            // half a second or so later. The loop starts at that point, not where the deck is now.
+            let a = c.loop_start.get() / 2.0;
+            let since = (self.pos - a).abs() / f64::from(self.rate.max(1));
+            if self.looping.is_none() && a >= 0.0 && c.loop_end.get() < 0.0 && since < HOLD_S {
+                self.beatloop_from(a, n);
+            } else {
+                self.beatloop(n, id == c.auto_loop_toggle.id);
+            }
         } else if (id == c.beatloop_activate.id || id == c.beatloop_toggle.id) && on {
             let n = c.beatloop_size.get();
             self.beatloop(n, id == c.beatloop_toggle.id);
