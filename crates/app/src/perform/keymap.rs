@@ -612,6 +612,8 @@ impl App {
             "zoom_in" => self.zoom_waves(0.5),
             "zoom_out" => self.zoom_waves(2.0),
             "zoom_reset" => self.zoom_waves(0.0),
+            // One function of rekordbox's for both.
+            "toggle_layout" if self.is_split() => self.switch_window(),
             "toggle_layout" => {
                 self.prefs.perf_browse = !self.prefs.perf_browse;
                 self.save_prefs();

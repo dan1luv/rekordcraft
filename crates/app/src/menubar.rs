@@ -38,6 +38,7 @@ enum Cmd {
     Side(Side),
     /// The sub browser beside the list (true) or under it (false).
     SubBrowser(bool),
+    SplitScreen,
     AnalyzeTrack,
     LockAnalysis(bool),
     ReloadTag,
@@ -80,6 +81,7 @@ pub struct MenuBar {
     information: CheckMenuItem,
     dark: CheckMenuItem,
     light: CheckMenuItem,
+    split: CheckMenuItem,
     sub_vertical: CheckMenuItem,
     sub_horizontal: CheckMenuItem,
     /// Track ▸ Add to Playlist and Export Track, filled from the library and the devices
@@ -198,6 +200,7 @@ impl MenuBar {
             items.push((c.id().0.clone(), cmd));
             c
         };
+        let split = check(&mut items, "Show Split Screen", Cmd::SplitScreen);
         let my_tag = check(&mut items, "My Tag Configuration Window", Cmd::Side(Side::MyTag));
         let related = check(&mut items, "\"Related tracks\" on Subpanel", Cmd::Side(Side::Related));
         let suggestion = check(&mut items, "\"Track Suggestion\" on Subpanel", Cmd::Side(Side::Sampler));
@@ -205,7 +208,7 @@ impl MenuBar {
         let sub_vertical = check(&mut items, "Vertical sub-browser", Cmd::SubBrowser(true));
         let sub_horizontal = check(&mut items, "Horizontal sub-browser", Cmd::SubBrowser(false));
         let automix = check(&mut items, "Automix", Cmd::Side(Side::Automix));
-        view.append_items(&[&my_tag, &related, &suggestion, &information, &PredefinedMenuItem::separator(), &sub_vertical, &sub_horizontal, &PredefinedMenuItem::separator(), &automix]).ok()?;
+        view.append_items(&[&split, &PredefinedMenuItem::separator(), &my_tag, &related, &suggestion, &information, &PredefinedMenuItem::separator(), &sub_vertical, &sub_horizontal, &PredefinedMenuItem::separator(), &automix]).ok()?;
 
         let mut track_items = Vec::new();
         let mut item = |label: &str, cmd: Cmd, key: Option<Accelerator>| {
@@ -309,6 +312,7 @@ impl MenuBar {
             information,
             dark,
             light,
+            split,
             sub_vertical,
             sub_horizontal,
             add_to,
@@ -375,7 +379,7 @@ impl App {
             })
             .collect();
         let devices = self.devices.clone();
-        let performance = self.performance();
+        let (performance, split) = (self.performance(), self.is_split());
         let Some(bar) = self.menubar.as_mut() else { return };
         if bar.filled.0 != lists || bar.filled.1 != devices {
             bar.refill(lists, devices);
@@ -391,6 +395,8 @@ impl App {
         bar.automix.set_enabled(performance);
         bar.information.set_checked(self.prefs.side == Some(Side::Info));
         bar.related.set_checked(self.prefs.side == Some(crate::browser::Side::Related));
+        bar.split.set_checked(split);
+        bar.split.set_enabled(performance);
         bar.sub_vertical.set_checked(self.prefs.sub_browser && self.prefs.sub_vertical);
         bar.sub_horizontal.set_checked(self.prefs.sub_browser && !self.prefs.sub_vertical);
         let has_selection = !self.selection.is_empty();
@@ -500,6 +506,7 @@ impl App {
                 self.save_prefs();
             }
             Cmd::Side(side) => self.toggle_side(Some(side)),
+            Cmd::SplitScreen => self.toggle_split(),
             Cmd::SubBrowser(vertical) => self.toggle_sub_browser(vertical),
             Cmd::AddTo(pid) => row(self, RowAction::AddTo(pid)),
             Cmd::ExportTo(n) => {

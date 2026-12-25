@@ -335,6 +335,7 @@ impl App {
             return;
         }
         self.dual_neutral();
+        self.close_split();
         self.prefs.mode = m;
         self.save_prefs();
         match m {

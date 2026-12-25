@@ -29,6 +29,7 @@ mod perform;
 mod platform;
 mod sidebar;
 mod smart_ui;
+mod split;
 mod stems;
 mod theme;
 mod thumbs;
@@ -244,6 +245,9 @@ pub struct Prefs {
     pub sub_browser: bool,
     /// The sub browser beside the list rather than under it.
     pub sub_vertical: bool,
+    /// Where the browser's own window was last (split screen).
+    #[serde(default)]
+    pub split_place: Option<split::Place>,
     /// Layout menu toggles: the deck, the playlist palette, the tree, the Related Tracks panel.
     #[serde(default = "yes")]
     pub show_deck: bool,
@@ -832,6 +836,7 @@ impl Default for Prefs {
             palette_open: false,
             sub_browser: false,
             sub_vertical: false,
+            split_place: None,
             show_deck: true,
             show_palette: true,
             related_lists: rekordcraft_core::related::default_lists(),
@@ -1162,6 +1167,7 @@ pub struct App {
     tag_renaming: Option<(bool, u32, String)>,
     /// The sub browser's own view, selection and so on, swapped in while it is drawn.
     sub: SubBrowser,
+    split: split::Split,
     /// Drawing the sub browser now.
     in_sub: bool,
     /// The keyboard goes to the sub browser (it was clicked last).
@@ -1374,6 +1380,7 @@ impl App {
             category: filters::CategoryFilter::default(),
             tag_renaming: None,
             sub: SubBrowser::default(),
+            split: Default::default(),
             in_sub: false,
             sub_focus: false,
             sub_rect: None,
@@ -2337,6 +2344,7 @@ impl App {
             }
             let status = self.status.clone();
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                self.split_buttons(ui);
                 if !matches!(self.view, View::Device(_) | View::AppleMusic(_)) {
                     let rows = self.visible_track_rows();
                     let text = footer_totals(&rows, &self.selection);
@@ -2346,6 +2354,15 @@ impl App {
                 ui.add(egui::Label::new(egui::RichText::new(status).size(11.0).color(theme::DIM)).truncate());
             });
         });
+    }
+
+    /// The dialogs the browser opens.
+    pub(crate) fn dialogs(&mut self, ctx: &egui::Context) {
+        self.track_editor(ctx);
+        self.confirm_dialog(ctx);
+        self.device_update_window(ctx);
+        self.device_import_window(ctx);
+        self.automix_windows(ctx);
     }
 
     /// Records status messages in the log as they change.
@@ -2573,9 +2590,14 @@ pub fn format_time(s: f32) -> String {
 }
 
 impl eframe::App for App {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        self.split_input(ctx, raw);
+    }
+
     /// Before each frame, and in place of it while the window is covered or minimized.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        let hidden = ctx.input(|i| i.viewport().visible()) == Some(false);
+        // With the browser in a window of its own, frames go on while either is seen.
+        let hidden = ctx.input(|i| i.raw.viewports.values().all(|v| v.visible() == Some(false)));
         if self.continuous_hidden(hidden) {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
@@ -2585,6 +2607,7 @@ impl eframe::App for App {
         // Settings edited just before quitting are still being written to the drive.
         if ui.ctx().input(|i| i.viewport().close_requested()) {
             self.flush_device_settings();
+            self.close_split();
         }
         self.handle_messages();
         if self.perf.recorder.as_ref().is_some_and(|r| !r.is_active()) {
@@ -2636,53 +2659,20 @@ impl eframe::App for App {
             egui::Panel::top("deck").frame(theme::deck_frame()).show(ui, |ui| self.decks(ui));
         }
         egui::Panel::bottom("status").frame(theme::status_frame()).show(ui, |ui| self.status_bar(ui));
-        self.browser_strip(ui);
-        // The horizontal browser spans both trees. Side panels start below the palette.
-        let horizontal = self.prefs.sub_browser && !self.prefs.sub_vertical && self.prefs.side.is_none();
-        if horizontal {
-            self.right_panels(ui);
-        }
-        if self.prefs.tree_collapsed {
-            egui::Panel::left("sidebar_strip")
-                .exact_size(34.0)
-                .resizable(false)
-                .frame(theme::side_frame())
-                .show(ui, |ui| self.sidebar_strip_only(ui));
+        if self.is_split() {
+            egui::CentralPanel::default().frame(theme::central_frame()).show(ui, |_| {});
         } else {
-            egui::Panel::left(format!("sidebar-{}", self.prefs.layout_gen))
-                .resizable(true)
-                .default_size(self.prefs.sidebar_width.unwrap_or(305.0))
-                .frame(theme::side_frame())
-                .show(ui, |ui| {
-                    self.sidebar_w = ui.available_width();
-                    self.sidebar(ui)
-                });
+            self.browser_area(ui);
         }
-        if self.prefs.show_palette && !matches!(self.view, View::Bank(_) | View::AppleMusic(_)) {
-            egui::Panel::top("playlist-palette").frame(theme::side_frame()).show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                self.palette_area(ui);
-            });
-        }
-        if !horizontal {
-            self.right_panels(ui);
-        }
-        egui::CentralPanel::default().frame(theme::central_frame()).show(ui, |ui| match self.view.clone() {
-            View::Device(d) => self.device_view(ui, d),
-            View::Bank(b) => self.bank_view(ui, b),
-            View::AppleMusic(p) => self.apple_music_view(ui, p),
-            _ => self.browser(ui),
-        });
 
-        self.track_editor(&ctx);
-        self.confirm_dialog(&ctx);
-        self.device_update_window(&ctx);
-        self.device_import_window(&ctx);
+        if !self.split_active() {
+            self.dialogs(&ctx);
+        }
+        self.split_window(&ctx);
         self.recording_windows(&ctx);
         self.preferences_window(&ctx);
         self.related_window(&ctx);
         self.midi_window(&ctx);
-        self.automix_windows(&ctx);
         self.merge_window(&ctx);
         if !self.prefs_open {
             let before = self.prefs.settings.stems.clone();
