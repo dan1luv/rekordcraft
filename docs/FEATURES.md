@@ -100,6 +100,7 @@ Everything rekordcraft does, in detail. Back to the [README](../README.md).
   - audio goes to `/Contents/Artist/Album/`; two files whose paths differ only in case get their own names (` (2)`), since FAT32 and exFAT ignore case;
   - ANLZ `.DAT`/`.EXT`/`.2EX` files hold the beat grid, waveforms, hot cues, memory cues and loops (PCOB plus PCO2 with comments);
   - `export.pdb` holds the playlist tree with folders, artwork (`PIONEER/Artwork`) and keys.
+- **Track artwork:** the info panel's Artwork tab shows the cover of the selected track. Drop a JPEG or PNG file on the window while the tab is open, or use its buttons, to change or delete the cover of all selected tracks. With "Write Track Information edits to the audio files' tags" on, the picture goes into (or out of) the files as well, unchanged; Reload Tag takes the cover from the file again.
 - **Playlist artwork:** right-click a playlist → Add Artwork… (JPEG or PNG; then Change Artwork… and Delete Artwork). The menu shows the picture, as in rekordbox. A picture set in rekordbox comes in with its library and one changed there replaces the one here; one chosen or deleted here is changed in rekordbox's library too, with the other changes. An export puts it into `exportLibrary.db` for the newer players; `export.pdb` has no place for it.
   - `exportExt.pdb` holds My Tag;
   - history recorded by players in `export.pdb` survives a re-export;

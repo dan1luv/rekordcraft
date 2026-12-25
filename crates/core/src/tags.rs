@@ -38,38 +38,93 @@ pub fn write(t: &Track, fields: &[Field]) -> Result<()> {
     if fields.is_empty() {
         return Ok(());
     }
-    let path = &t.path;
+    change(&t.path, &|tag| fill(tag, t, fields), &|_| Ok(()))
+}
+
+/// Put a picture (a JPEG or PNG file's bytes) into the file's tag as its cover, or take the
+/// file's pictures out. Other pictures than a cover stay when a new one comes in.
+pub fn write_artwork(path: &Path, picture: Option<&[u8]>) -> Result<()> {
+    use lofty::ogg::OggPictureStorage;
+    use lofty::picture::{MimeType, Picture, PictureInformation, PictureType};
+    let picture = picture
+        .map(|bytes| {
+            let mime = match image::guess_format(bytes)? {
+                image::ImageFormat::Jpeg => MimeType::Jpeg,
+                image::ImageFormat::Png => MimeType::Png,
+                _ => bail!("not a JPEG or PNG picture"),
+            };
+            Ok(Picture::unchecked(bytes.to_vec()).pic_type(PictureType::CoverFront).mime_type(mime).build())
+        })
+        .transpose()?;
+    // MP4 has no kinds of pictures: all read as Other.
+    let goes = |kind: PictureType| picture.is_none() || matches!(kind, PictureType::CoverFront | PictureType::Other);
+    let tag = |tag: &mut Tag| {
+        for i in (0..tag.pictures().len()).rev() {
+            if goes(tag.pictures()[i].pic_type()) {
+                tag.remove_picture(i);
+            }
+        }
+        if let Some(p) = &picture {
+            tag.push_picture(p.clone());
+        }
+    };
+    // FLAC keeps its pictures beside the tag, in blocks of their own.
+    let flac = |f: &mut lofty::flac::FlacFile| {
+        for i in (0..f.pictures().len()).rev() {
+            if goes(f.pictures()[i].0.pic_type()) {
+                f.remove_picture(i);
+            }
+        }
+        if let Some(p) = &picture {
+            f.insert_picture(p.clone(), Some(PictureInformation::from_picture(p).unwrap_or_default()))?;
+        }
+        Ok(())
+    };
+    if crate::library::extension(path) == "flac" {
+        change(path, &|_| (), &flac)
+    } else {
+        change(path, &tag, &|_| Ok(()))
+    }
+}
+
+/// Change the file's tag with `fill`, or a FLAC file's blocks outside it with `flac`. A WAV or
+/// AIFF file without an ID3 tag gets one with the format's own texts in it: the new tag is read
+/// instead of them.
+fn change(path: &Path, fill: &dyn Fn(&mut Tag), flac: &dyn Fn(&mut lofty::flac::FlacFile) -> Result<()>) -> Result<()> {
     let ext = crate::library::extension(path);
     let mut file = std::fs::File::open(path).with_context(|| format!("open {}", path.display()))?;
     let opts = ParseOptions::new();
     match ext.as_str() {
         "mp3" => {
             let mut f = lofty::mpeg::MpegFile::read_from(&mut file, opts)?;
-            let tag = edited(f.remove_id3v2(), t, fields);
+            let tag = edited(f.remove_id3v2(), fill);
             f.set_id3v2(tag);
             save(f, path)
         }
         "flac" => {
             let mut f = lofty::flac::FlacFile::read_from(&mut file, opts)?;
-            let tag = edited(f.remove_vorbis_comments(), t, fields);
+            let tag = edited(f.remove_vorbis_comments(), fill);
             f.set_vorbis_comments(tag);
+            flac(&mut f)?;
             save(f, path)
         }
         "m4a" | "aac" | "mp4" | "alac" => {
             let mut f = lofty::mp4::Mp4File::read_from(&mut file, opts)?;
-            let tag = edited(f.remove_ilst(), t, fields);
+            let tag = edited(f.remove_ilst(), fill);
             f.set_ilst(tag);
             save(f, path)
         }
         "wav" | "wave" => {
             let mut f = lofty::iff::wav::WavFile::read_from(&mut file, opts)?;
-            let tag = edited(f.remove_id3v2(), t, fields);
+            let own = f.riff_info().cloned().map(Tag::from);
+            let tag = edited(f.remove_id3v2().or(own.map(Into::into)), fill);
             f.set_id3v2(tag);
             save(f, path)
         }
         "aif" | "aiff" | "aifc" => {
             let mut f = lofty::iff::aiff::AiffFile::read_from(&mut file, opts)?;
-            let tag = edited(f.remove_id3v2(), t, fields);
+            let own = f.text_chunks().cloned().map(Tag::from);
+            let tag = edited(f.remove_id3v2().or(own.map(Into::into)), fill);
             f.set_id3v2(tag);
             save(f, path)
         }
@@ -82,13 +137,13 @@ fn save(f: impl AudioFile, path: &Path) -> Result<()> {
 }
 
 /// The format's tag (or a new one) with the fields changed and everything else kept.
-fn edited<T>(old: Option<T>, t: &Track, fields: &[Field]) -> T
+fn edited<T>(old: Option<T>, fill: &dyn Fn(&mut Tag)) -> T
 where
     T: SplitTag + Default,
     T::Remainder: MergeTag<Merged = T>,
 {
     let (rest, mut tag) = old.unwrap_or_default().split_tag();
-    fill(&mut tag, t, fields);
+    fill(&mut tag);
     rest.merge_tag(tag)
 }
 
@@ -230,5 +285,88 @@ mod tests {
         let bytes = std::fs::read(&path).unwrap();
         assert!(bytes.windows(secret.len()).any(|w| w == secret), "GEOB frame lost");
         assert!(bytes.windows(4).any(|w| w == [0xFF, 0xFB, 0x90, 0x64]), "audio lost");
+        // So does a new cover.
+        write_artwork(&path, Some(&picture(9, image::ImageFormat::Jpeg))).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(bytes.windows(secret.len()).any(|w| w == secret), "GEOB frame lost");
+        assert_eq!(crate::library::read_tags(&path).title, "New");
+    }
+
+    fn picture(shade: u8, format: image::ImageFormat) -> Vec<u8> {
+        let mut b = std::io::Cursor::new(Vec::new());
+        image::RgbImage::from_pixel(8, 8, image::Rgb([shade; 3])).write_to(&mut b, format).unwrap();
+        b.into_inner()
+    }
+
+    /// A FLAC file with a stream header and a comment, and bytes in the place of audio.
+    fn flac(path: &Path) {
+        let mut b = b"fLaC".to_vec();
+        b.extend([0, 0, 0, 34]);
+        b.extend([0x10, 0, 0x10, 0, 0, 0, 0, 0, 0, 0, 0x0A, 0xC4, 0x42, 0xF0, 0, 0, 0, 0]);
+        b.extend([0; 16]);
+        // A Vorbis comment block: no vendor, one comment.
+        let c = b"TITLE=Old";
+        b.extend([0x84, 0, 0, (4 + 4 + 4 + c.len()) as u8]);
+        b.extend([0, 0, 0, 0, 1, 0, 0, 0, c.len() as u8, 0, 0, 0]);
+        b.extend(c);
+        b.extend([0xFF, 0xF8].repeat(200));
+        std::fs::write(path, b).unwrap();
+    }
+
+    #[test]
+    fn a_new_id3_tag_keeps_the_wav_files_own_texts() {
+        let dir = tempfile::tempdir().unwrap();
+        for cover in [true, false] {
+            let path = dir.path().join(format!("{cover}.wav"));
+            wav(&path);
+            let mut b = std::fs::read(&path).unwrap();
+            b.extend(b"LIST\x1c\0\0\0INFOINAM\x04\0\0\0NameIART\x04\0\0\0Band");
+            let len = (b.len() as u32 - 8).to_le_bytes();
+            b[4..8].copy_from_slice(&len);
+            std::fs::write(&path, b).unwrap();
+            let mut t = crate::library::read_tags(&path);
+            assert_eq!((t.title.as_str(), t.artist.as_str()), ("Name", "Band"));
+            if cover {
+                write_artwork(&path, Some(&picture(1, image::ImageFormat::Png))).unwrap();
+            } else {
+                t.title = "New".into();
+                write(&t, &[Field::Title]).unwrap();
+            }
+            let back = crate::library::read_tags(&path);
+            assert_eq!((back.title.as_str(), back.artist.as_str()), (if cover { "Name" } else { "New" }, "Band"));
+        }
+    }
+
+    #[test]
+    fn a_cover_goes_into_the_file_and_out_of_it() {
+        use image::ImageFormat::{Jpeg, Png};
+        let dir = tempfile::tempdir().unwrap();
+        let of = |p: &Path| crate::library::extract_artwork(p);
+        for name in ["t.mp3", "t.wav", "t.flac"] {
+            let path = dir.path().join(name);
+            match name {
+                "t.mp3" => mp3(&path, b"x"),
+                "t.wav" => wav(&path),
+                _ => flac(&path),
+            }
+            let mut t = crate::library::read_tags(&path);
+            t.title = "Kept".into();
+            write(&t, &[Field::Title]).unwrap();
+            assert_eq!(of(&path), None);
+            for (shade, format) in [(10, Jpeg), (200, Png)] {
+                let p = picture(shade, format);
+                write_artwork(&path, Some(&p)).unwrap();
+                assert_eq!(of(&path), Some(p.clone()), "{name}: the picture as it is");
+                // The text and the picture leave each other alone.
+                assert_eq!(crate::library::read_tags(&path).title, "Kept", "{name}");
+                write(&t, &[Field::Title]).unwrap();
+                assert_eq!(of(&path), Some(p), "{name}");
+            }
+            let before = std::fs::read(&path).unwrap();
+            assert!(write_artwork(&path, Some(b"GIF89a")).is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+            write_artwork(&path, None).unwrap();
+            assert_eq!((of(&path), crate::library::read_tags(&path).title.as_str()), (None, "Kept"), "{name}");
+        }
     }
 }
