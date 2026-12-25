@@ -1277,6 +1277,10 @@ impl App {
             ui.add_space(2.0);
         }
 
+        if self.view == View::Duplicates && !self.in_sub {
+            self.duplicates_bar(ui);
+        }
+
         let mut actions: Vec<RowAction> = Vec::new();
         // A click in the list gives it the keyboard (Alphabet Search); one elsewhere takes it.
         let list_rect = ui.available_rect_before_wrap();

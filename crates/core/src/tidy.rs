@@ -74,9 +74,22 @@ impl Library {
         Ok(())
     }
 
-    /// Groups of tracks that are probably the same recording: the same artist and title
-    /// (ignoring case, punctuation and spacing) and length within two seconds, or the same
-    /// file size and length. Each group is in collection order; groups come in the order of
+    /// Put `keep` where the `others` are in playlists; one that has it already just loses them.
+    /// The others stay in the collection.
+    pub fn stand_in(&mut self, keep: u32, others: &[u32]) {
+        for p in self.playlists.iter_mut().filter(|p| p.editable()) {
+            if !p.track_ids.contains(&keep) {
+                if let Some(first) = p.track_ids.iter_mut().find(|id| others.contains(id)) {
+                    *first = keep;
+                }
+            }
+            p.track_ids.retain(|id| !others.contains(id));
+        }
+    }
+
+    /// Groups of tracks that are probably the same recording: exactly the same artist and
+    /// title, as rekordbox groups them; the same ones ignoring case, punctuation and spacing
+    /// and length within two seconds; or the same file size and length. Each group is in collection order; groups come in the order of
     /// their first track.
     pub fn duplicates(&self) -> Vec<Vec<u32>> {
         let n = self.tracks.len();
@@ -108,7 +121,8 @@ impl Library {
         for group in by_name.values() {
             for (k, &a) in group.iter().enumerate() {
                 for &b in &group[k + 1..] {
-                    if same_length(&self.tracks[a], &self.tracks[b]) {
+                    let (x, y) = (&self.tracks[a], &self.tracks[b]);
+                    if (&x.title, &x.artist) == (&y.title, &y.artist) || same_length(x, y) {
                         join(&mut parent, a, b);
                     }
                 }
@@ -378,7 +392,20 @@ mod tests {
             track(5, "X", "Y", 200.0, 555, "/e/1.mp3"),
             track(6, "", "1", 200.4, 555, "/f/1.mp3"),
         ];
-        assert_eq!(lib.duplicates(), vec![vec![1, 2], vec![5, 6]]);
+        assert_eq!(lib.duplicates(), vec![vec![1, 2, 4], vec![5, 6]]);
+    }
+
+    #[test]
+    fn one_track_stands_in_for_its_duplicates_in_playlists() {
+        let mut lib = Library::default();
+        let lists = [vec![1, 2, 3], vec![9, 3, 8, 2], vec![2, 1], vec![8]];
+        let ids: Vec<u32> = lists.iter().map(|_| lib.create_playlist("p")).collect();
+        for (id, l) in ids.iter().zip(lists) {
+            lib.playlist_mut(*id).unwrap().track_ids = l;
+        }
+        lib.stand_in(1, &[2, 3]);
+        let after: Vec<Vec<u32>> = ids.iter().map(|id| lib.playlist_mut(*id).unwrap().track_ids.clone()).collect();
+        assert_eq!(after, [vec![1], vec![9, 1, 8], vec![1], vec![8]]);
     }
 
     #[test]

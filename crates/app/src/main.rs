@@ -15,6 +15,7 @@ mod device_settings;
 mod device_update;
 mod diag;
 mod drives;
+mod duplicates;
 mod filters;
 mod hold_menu;
 mod playlist_files;
@@ -1216,6 +1217,8 @@ pub struct App {
     missing_checked: f64,
     /// The Duplicates view's groups, found when it is opened.
     pub dupes: Vec<Vec<u32>>,
+    /// The "Select Representative File" window.
+    merge: Option<duplicates::Merge>,
     /// The macOS menu bar.
     menubar: Option<menubar::MenuBar>,
 }
@@ -1410,6 +1413,7 @@ impl App {
             missing: Default::default(),
             missing_checked: 0.0,
             dupes: Vec::new(),
+            merge: None,
             menubar: None,
         }
     }
@@ -2365,6 +2369,7 @@ impl App {
     pub(crate) fn dialogs(&mut self, ctx: &egui::Context) {
         self.track_editor(ctx);
         self.confirm_dialog(ctx);
+        self.representative_window(ctx);
         self.device_update_window(ctx);
         self.device_import_window(ctx);
         self.automix_windows(ctx);
