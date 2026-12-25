@@ -134,6 +134,7 @@ impl App {
                     };
                     row.col(|ui| {
                         shade(ui);
+                        ui.visuals_mut().widgets.inactive.bg_fill = egui::Color32::from_gray(0x60);
                         ui.add_enabled_ui(!missing, |ui| ui.radio_value(&mut m.groups[n].1, Some(id), "")).response.on_hover_text(if missing { "The file is missing" } else { "Representative file" });
                     });
                     row.col(|ui| {

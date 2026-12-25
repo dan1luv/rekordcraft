@@ -89,7 +89,7 @@ impl Library {
 
     /// Groups of tracks that are probably the same recording: exactly the same artist and
     /// title, as rekordbox groups them; the same ones ignoring case, punctuation and spacing
-    /// and length within two seconds; or the same file size and length. Each group is in collection order; groups come in the order of
+    /// and length within two seconds; or the same file under another name (see [`same_file`]). Each group is in collection order; groups come in the order of
     /// their first track.
     pub fn duplicates(&self) -> Vec<Vec<u32>> {
         let n = self.tracks.len();
@@ -129,8 +129,12 @@ impl Library {
             }
         }
         for group in by_size.values() {
-            for w in group.windows(2) {
-                join(&mut parent, w[0], w[1]);
+            for (k, &a) in group.iter().enumerate() {
+                for &b in &group[k + 1..] {
+                    if find(&mut parent, a) != find(&mut parent, b) && same_file(&self.tracks[a].path, &self.tracks[b].path) {
+                        join(&mut parent, a, b);
+                    }
+                }
             }
         }
         let mut groups: HashMap<usize, Vec<u32>> = HashMap::new();
@@ -369,6 +373,23 @@ fn normalize(s: &str) -> String {
     out.trim_end().to_string()
 }
 
+/// Whether two files of one size hold the same: blocks from four places in them are compared.
+/// The size alone says little, uncompressed files of one length all have the same.
+fn same_file(a: &Path, b: &Path) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    let blocks = |p: &Path| -> std::io::Result<Vec<u8>> {
+        let mut f = std::fs::File::open(p)?;
+        let len = f.metadata()?.len();
+        let mut out = Vec::new();
+        for k in 1..=4 {
+            f.seek(SeekFrom::Start(len * k / 5))?;
+            (&mut f).take(16 * 1024).read_to_end(&mut out)?;
+        }
+        Ok(out)
+    };
+    matches!((blocks(a), blocks(b)), (Ok(a), Ok(b)) if a == b)
+}
+
 fn same_length(a: &Track, b: &Track) -> bool {
     a.duration_s <= 0.0 || b.duration_s <= 0.0 || (a.duration_s - b.duration_s).abs() <= 2.0
 }
@@ -383,14 +404,22 @@ mod tests {
 
     #[test]
     fn finds_duplicates() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = |name: &str, byte: u8| {
+            let p = dir.path().join(name);
+            std::fs::write(&p, [byte; 555]).unwrap();
+            p.to_string_lossy().into_owned()
+        };
         let mut lib = Library::default();
         lib.tracks = vec![
             track(1, "Daft Punk", "One More Time", 320.0, 100, "/a/1.mp3"),
             track(2, "daft punk", "One more time!", 321.5, 200, "/b/1.mp3"),
             track(3, "Daft Punk", "One More Time (Remix)", 320.0, 300, "/c/1.mp3"),
             track(4, "Daft Punk", "One More Time", 250.0, 400, "/d/1.mp3"),
-            track(5, "X", "Y", 200.0, 555, "/e/1.mp3"),
-            track(6, "", "1", 200.4, 555, "/f/1.mp3"),
+            track(5, "X", "Y", 200.0, 555, &file("5.wav", 1)),
+            track(6, "", "1", 200.4, 555, &file("6.wav", 1)),
+            track(7, "", "Other sound", 200.0, 555, &file("7.wav", 2)),
+            track(8, "", "Gone", 200.0, 555, "/g/1.wav"),
         ];
         assert_eq!(lib.duplicates(), vec![vec![1, 2, 4], vec![5, 6]]);
     }
