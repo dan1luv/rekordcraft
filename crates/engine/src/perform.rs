@@ -51,6 +51,10 @@ pub struct PerfControls {
     pub beatsync_phase: Arc<Control>,
     pub scratch2: Arc<Control>,
     pub scratch2_enable: Arc<Control>,
+    /// The jog turned on a stopped deck and let go: back to the cue point (on at first).
+    pub jog_return: Arc<Control>,
+    /// JOG Rotation Speed: a turn is one of a record at 45 rpm, not 33⅓.
+    pub jog_45: Arc<Control>,
     /// Accumulated jog wheel movement; the engine reads and clears it each buffer.
     pub jog: Arc<Control>,
     pub wheel: Arc<Control>,
@@ -112,6 +116,8 @@ impl PerfControls {
             // Mixxx's range for mappings, but a hard spin goes past it: not clamped.
             scratch2: ev("scratch2", Behavior::Pot { min: -3.0, max: 3.0, oob: true }, 0.0),
             scratch2_enable: tog("scratch2_enable"),
+            jog_return: r.add(group, "rekordcraft_jog_return", Behavior::Plain, 1.0, false),
+            jog_45: r.add(group, "rekordcraft_jog_45", Behavior::Plain, 0.0, false),
             jog: r.add(group, "jog", Behavior::pot(-3.0, 3.0), 0.0, false),
             wheel: r.add(group, "wheel", Behavior::pot(-3.0, 3.0), 0.0, false),
             slip_enabled: tog("slip_enabled"),
@@ -169,6 +175,15 @@ pub struct SyncState {
     pub realign: bool,
 }
 
+/// Vinyl Speed Adjust at work: the speed now, whether it is on its way to playing, and where the
+/// deck should be at the next buffer.
+#[derive(Clone, Copy)]
+pub struct Glide {
+    pub speed: f64,
+    pub playing: bool,
+    pub pos: f64,
+}
+
 /// What the deck keeps for these features between buffers.
 #[derive(Default)]
 pub struct PerfState {
@@ -194,6 +209,7 @@ pub struct PerfState {
     pub turned: bool,
     pub turned_at: Option<f64>,
     pub sync: SyncState,
+    pub glide: Option<Glide>,
 }
 
 /// Hot cue control roles, as indices into [`Hotcue`] fields.
@@ -362,7 +378,7 @@ impl Deck {
             // Read each buffer; a scratch on a stopped deck returns to the cue point when it ends.
             if on {
                 self.perf.scratch_from_stop = !self.playing;
-            } else if std::mem::take(&mut self.perf.scratch_from_stop) && !self.playing {
+            } else if std::mem::take(&mut self.perf.scratch_from_stop) && !self.playing && p.jog_return.get_bool() {
                 let cue = self.c.cue_point.get();
                 if cue >= 0.0 {
                     self.jump(cue / 2.0);

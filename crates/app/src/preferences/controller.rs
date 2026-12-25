@@ -12,6 +12,21 @@ const LEVELS: [i8; 8] = [-21, -18, -15, -12, -9, -6, -3, 0];
 /// The channel fader curves: their names and the power the fader's gain is taken to.
 const FADER_CURVES: [(&str, f64); 3] = [("Slow rise, then steep near the top", 2.0), ("Normal", 1.0), ("Steep rise near the bottom", 0.5)];
 
+/// Vinyl Speed Adjust: the milliseconds between standing and normal speed at every 16th place of
+/// its knobs (0–255), as rekordbox's; close to at once up to 11.
+const VINYL_MS: [f64; 17] = [1.0, 10.0, 20.0, 40.0, 60.0, 110.0, 150.0, 240.0, 330.0, 510.0, 690.0, 1040.0, 1410.0, 2110.0, 2850.0, 4240.0, 5630.0];
+/// AUTO BEAT LOOP: the button's loop in beats, 0 the length set on the deck.
+const AUTO_LOOPS: [(u8, &str); 7] = [(0, "Loop for specified beats"), (1, "1 Beat Loop"), (2, "2 Beat Loop"), (4, "4 Beat Loop"), (8, "8 Beat Loop"), (16, "16 Beat Loop"), (32, "32 Beat Loop")];
+
+/// A Vinyl Speed Adjust knob's time in milliseconds, 0 for at once.
+fn vinyl_ms(knob: u8) -> f64 {
+    if knob < 12 {
+        return 0.0;
+    }
+    let (k, part) = (usize::from(knob / 16), f64::from(knob % 16) / 16.0);
+    ((VINYL_MS[k] + (VINYL_MS[k + 1] - VINYL_MS[k]) * part) / 10.0).round() * 10.0
+}
+
 /// One kind of quantize: whether it is on, and its beat length, as the 1/`part` of a beat.
 #[derive(Clone, Copy, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Beats {
@@ -66,6 +81,15 @@ pub struct ControllerSettings {
     pub memory_lock: bool,
     /// Load Setting: a loaded track starts at its first memory or hot cue.
     pub load_first_cue: bool,
+    /// Vinyl Speed Adjust, Touch/Brake and Release/Start, of decks 1 and 3 and of 2 and 4.
+    pub vinyl_brake: [u8; 2],
+    pub vinyl_start: [u8; 2],
+    /// JOG Rotation Speed: 45 rpm instead of 33⅓.
+    pub jog_45: bool,
+    /// The jog turned on a stopped deck and let go: back to the cue point.
+    pub jog_return: bool,
+    /// AUTO BEAT LOOP, a length of `AUTO_LOOPS`.
+    pub auto_loop: u8,
     /// Continuous Playing.
     pub continuous: bool,
     /// Sync Type: BPM SYNC instead of BEAT SYNC.
@@ -93,6 +117,11 @@ impl Default for ControllerSettings {
             needle_lock: false,
             memory_lock: false,
             load_first_cue: false,
+            vinyl_brake: [0; 2],
+            vinyl_start: [0; 2],
+            jog_45: false,
+            jog_return: true,
+            auto_loop: 0,
             continuous: false,
             bpm_sync: false,
             sync_multiples: true,
@@ -152,6 +181,32 @@ impl App {
         self.card_auto_cue(ui);
         let s = &mut self.prefs.settings;
         let c = &mut s.controller;
+        card(ui, "Vinyl Speed Adjust", |ui| {
+            for (title, knobs, about) in [
+                ("Touch/Brake", &mut c.vinyl_brake, "How long the deck takes to stop when PLAY/PAUSE is pressed or the top of the jog is touched"),
+                ("Release/Start", &mut c.vinyl_start, "How long it takes to get up to speed when PLAY/PAUSE is pressed or the jog is let go"),
+            ] {
+                sub(ui, title);
+                for (name, v) in ["Deck1,3", "Deck2,4"].into_iter().zip(knobs) {
+                    ui.horizontal(|ui| {
+                        ui.add_space(30.0);
+                        ui.spacing_mut().item_spacing.x = 10.0;
+                        ui.label(name);
+                        ui.spacing_mut().slider_width = 220.0;
+                        ui.add(egui::Slider::new(v, 0..=255).show_value(false)).on_hover_text(about);
+                        let ms = vinyl_ms(*v);
+                        ui.label(RichText::new(if ms > 0.0 { format!("{:.2} s", ms / 1000.0) } else { "at once".into() }).size(12.0).color(Color32::from_gray(0x90)));
+                    });
+                }
+            }
+            note(ui, "A deck in BEAT SYNC with another one starts at once, to come in on the beat.");
+        });
+        card(ui, "JOG", |ui| {
+            sub(ui, "JOG Rotation Speed");
+            radio(ui, &mut c.jog_45, false, "33rpm");
+            radio(ui, &mut c.jog_45, true, "45rpm");
+            check(ui, &mut c.jog_return, "After turning on the cue button and spinning the jog,\nthe track returns to the cue point and pause.");
+        });
         card(ui, "Continuous Playing", |ui| {
             check(ui, &mut c.continuous, "Automatically load tracks in a list and have them play continuously one after another");
             note(ui, "When a track ends, its deck loads and plays the next one of the list it was loaded from.");
@@ -165,6 +220,19 @@ impl App {
         card(ui, "HOT CUE", |ui| {
             toggle(ui, &mut s.smart_cue, "Overwrite the current Cue with a Hot Cue (Smart Cue)");
             toggle(ui, &mut s.gate_cue, "Gate playback during Pause (Gate Cue)");
+        });
+        let c = &mut s.controller;
+        card(ui, "AUTO BEAT LOOP", |ui| {
+            ui.horizontal(|ui| {
+                ui.add_space(30.0);
+                let name = |beats: u8| AUTO_LOOPS.iter().find(|l| l.0 == beats).map_or("", |l| l.1);
+                egui::ComboBox::from_id_salt("auto_beat_loop").width(200.0).selected_text(name(c.auto_loop)).show_ui(ui, |ui| {
+                    for (beats, name) in AUTO_LOOPS {
+                        ui.selectable_value(&mut c.auto_loop, beats, name);
+                    }
+                });
+            });
+            note(ui, "The loop of the controller's auto beat loop button. For specified beats is the length shown on the deck.");
         });
     }
 
@@ -359,7 +427,18 @@ impl App {
             e().set(&m.xfader_curve, crossfader_slope(c.crossfader_curve));
         }
         for n in 1..=4 {
-            set(&e().deck(rekordcraft_engine::Channel::Deck(n)).needle_lock, f64::from(u8::from(c.needle_lock)));
+            let d = e().deck(rekordcraft_engine::Channel::Deck(n));
+            let side = usize::from(n - 1) % 2;
+            set(&d.needle_lock, f64::from(u8::from(c.needle_lock)));
+            set(&d.vinyl_brake, vinyl_ms(c.vinyl_brake[side]));
+            set(&d.vinyl_start, vinyl_ms(c.vinyl_start[side]));
+            set(&d.p.jog_45, f64::from(u8::from(c.jog_45)));
+            set(&d.p.jog_return, f64::from(u8::from(c.jog_return)));
+            set(&d.auto_loop_beats, f64::from(c.auto_loop));
+            // The waveform runs out with the sound.
+            if d.gliding.get_bool() {
+                self.ctx.request_repaint();
+            }
         }
         self.quantize_together();
     }
@@ -691,6 +770,35 @@ mod tests {
         assert!(app.prefs.settings.controller == ControllerSettings { auto_gain: false, output_level: 0, ..all });
         // Settings saved before these were there.
         assert!(serde_json::from_str::<crate::Settings>("{}").unwrap().controller == Default::default());
+    }
+
+    #[test]
+    fn vinyl_jog_and_auto_loop_reach_the_decks() {
+        assert_eq!([0, 11, 12, 64, 128, 255].map(vinyl_ms), [0.0, 0.0, 10.0, 60.0, 330.0, 5540.0]);
+        assert!((12..255).all(|k| vinyl_ms(k) <= vinyl_ms(k + 1)));
+        let _guard = crate::audio::ENGINE_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let mut app = App::test_app();
+        app.set_mode(crate::perform::Mode::Performance);
+        let d = |n: u8| e().deck(rekordcraft_engine::Channel::Deck(n));
+        let now = |n: u8| [&d(n).vinyl_brake, &d(n).vinyl_start, &d(n).p.jog_45, &d(n).p.jog_return, &d(n).auto_loop_beats].map(|c| c.get());
+        app.sync_controller_prefs();
+        assert_eq!(now(1), [0.0, 0.0, 0.0, 1.0, 0.0]);
+        let c = &mut app.prefs.settings.controller;
+        (c.vinyl_brake, c.vinyl_start, c.jog_45, c.jog_return, c.auto_loop) = ([128, 0], [0, 64], true, false, 8);
+        app.sync_controller_prefs();
+        assert_eq!([1, 2, 3, 4].map(now), [[330.0, 0.0, 1.0, 0.0, 8.0], [0.0, 60.0, 1.0, 0.0, 8.0], [330.0, 0.0, 1.0, 0.0, 8.0], [0.0, 60.0, 1.0, 0.0, 8.0]]);
+        (app.prefs_cat, app.prefs_tab) = (4, 0);
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 2000.0));
+        let out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| app.prefs_page(ui));
+        for text in ["Vinyl Speed Adjust", "0.33 s", "at once", "45rpm", "8 Beat Loop"] {
+            assert!(out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == text)), "{text}");
+        }
+        // EXPORT's players keep their own ways.
+        app.set_mode(crate::perform::Mode::Export);
+        app.sync_controller_prefs();
+        assert_eq!(now(1), [0.0, 0.0, 0.0, 1.0, 0.0]);
+        done(app);
     }
 
     #[test]

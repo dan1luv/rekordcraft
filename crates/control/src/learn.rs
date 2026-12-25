@@ -393,7 +393,7 @@ fn deck_functions(l: &mut List) {
     l.button("PitchBendDown", "PitchBend Down", "rate_temp_down", "", "Slower while held");
     l.at(Tab::Deck, "Loop");
     for (id, label, item, lit, about) in [
-        ("4BeatLoop", "4BeatLoop", "beatloop_4_toggle", "beatloop_4_enabled", "4 beat loop"),
+        ("4BeatLoop", "4BeatLoop", "rekordcraft_auto_loop_toggle", "loop_enabled", "Auto beat loop of the length set in Preferences › Controller › Deck"),
         ("LoopHalf", "Loop Half", "loop_halve", "", "Loop 1/2X"),
         ("LoopDouble", "Loop Double", "loop_double", "", "Loop 2X"),
         ("LoopIn", "Loop In", "loop_in", "loop_enabled", "Loop in/Loop in adjust"),

@@ -342,8 +342,10 @@ impl Player {
         let raw = self.c().playposition.get() * self.duration_s();
         let now = std::time::Instant::now();
         let c = self.c();
-        let speed = Smooth::speed(c.rate_ratio.get(), c.reverse.get_bool(), c.p.scratch2_enable.get_bool(), c.p.scratch2.get());
-        let moving = self.is_playing() && self.scrub.is_none() && speed != 0.0;
+        // Stopping or starting with Vinyl Speed Adjust it moves at the platter's speed.
+        let gliding = c.gliding.get_bool();
+        let speed = if gliding { c.glide_speed.get() } else { Smooth::speed(c.rate_ratio.get(), c.reverse.get_bool(), c.p.scratch2_enable.get_bool(), c.p.scratch2.get()) };
+        let moving = (self.is_playing() || gliding) && self.scrub.is_none() && speed != 0.0;
         let mut s = Smooth::step(self.smooth.get(), raw, now, speed, moving);
         s.shown = s.shown.clamp(0.0, self.duration_s());
         self.smooth.set(Some(s));
