@@ -19,7 +19,6 @@ const HEAD_H: f32 = 28.0;
 const ROW_H: f32 = 34.0;
 const PAD: f32 = 25.0;
 const FIELD_H: f32 = 20.0;
-/// rekordbox's colours: a cue is green, a loop orange.
 
 /// A bank list or folder dragged in the tree.
 #[derive(Clone)]
