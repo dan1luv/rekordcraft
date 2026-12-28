@@ -14,7 +14,7 @@ use std::sync::mpsc::{channel, Receiver};
 
 /// What a menu item does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Cmd {
+pub(crate) enum Cmd {
     Preferences,
     ImportRekordbox,
     /// Windows: the window's own Full Screen and Exit (macOS has system items for both).
@@ -455,7 +455,7 @@ impl App {
         }
     }
 
-    fn run_menu(&mut self, ctx: &egui::Context, c: Cmd) {
+    pub(crate) fn run_menu(&mut self, ctx: &egui::Context, c: Cmd) {
         let rows = self.visible_tracks();
         let playlist = self.current_playlist();
         let row = |app: &mut App, a: RowAction| app.apply_row_action(a, &rows, playlist);

@@ -23,6 +23,7 @@ pub mod onelib;
 pub mod pdb;
 pub mod phrase;
 pub mod rbbrowse;
+pub mod rbkeys;
 pub mod rbsync;
 pub mod rbxml;
 pub mod related;

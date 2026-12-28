@@ -189,6 +189,7 @@ static PRESETS: LazyLock<Vec<KeyMap>> = LazyLock::new(|| {
     #[allow(unused_mut)]
     let mut all = vec![
         map("Performance 1 (Preset)", include_str!("../../../../assets/keyboard-performance1.cfg")),
+        map("Performance 2 (Preset)", include_str!("../../../../assets/keyboard-performance2.cfg")),
         map("Mixxx (Preset)", include_str!("../../../../assets/keyboard.cfg")),
         map("None (Preset)", ""),
     ];
@@ -364,7 +365,7 @@ fn functions() -> Vec<(String, Vec<Function>)> {
     };
     all.push(("All Decks".into(), list("[App]", &[
         ("Zoom In", "zoom_in"), ("Zoom Out", "zoom_out"), ("Reset Zoom", "zoom_reset"),
-        ("Toggle the layout (decks and browse screen)", "toggle_layout"),
+        ("Toggle the layout (decks and browse screen)", "toggle_layout"), ("Show Split Screen", "split_screen"),
         ("2 Deck Horizontal", "layout_2h"), ("4 Deck Horizontal", "layout_4h"), ("2 Deck Vertical", "layout_2v"), ("4 Deck Vertical", "layout_4v"),
     ])));
     for n in 1..=4 {
@@ -411,7 +412,7 @@ fn functions() -> Vec<(String, Vec<Function>)> {
         ("Delete Mix Point (Mix In)", "mpl_clear_in"), ("Delete Mix Point (Mix Out)", "mpl_clear_out"),
     ])));
     all.push(("Recording".into(), list("[Recording]", &[("Start/Stop Recording", "toggle_recording")])));
-    let mut browse = list("[App]", &[("Search for tracks in Collections", "search_collection"), ("Search for tracks in the track list", "search_list")]);
+    let mut browse = list("[App]", &[("Search for tracks in Collections", "search_collection"), ("Search for tracks in the track list", "search_list"), ("Search playlists/folders", "search_playlists")]);
     for n in 1..=4 {
         browse.extend(list(&format!("[Channel{n}]"), &[(&format!("Load track to Deck {n}"), "LoadSelectedTrack")]));
     }
@@ -421,6 +422,7 @@ fn functions() -> Vec<(String, Vec<Function>)> {
     browse.extend(list("[App]", &[
         ("Undo track load", "undo_load"), ("Find the last loaded track", "find_loaded"), ("Create New Playlist", "new_playlist"),
         ("Switch to Tag List", "tag_list"), ("Information Window", "information"), ("Display in bold", "bold"),
+        ("Show in Finder", "show_in_finder"),
     ]));
     browse.extend(list("[PreviewDeck1]", &[("Preview: Play", "LoadSelectedTrackAndPlay"), ("Preview: Play/Stop", "start_stop"), ("Preview: Forward", "fwd"), ("Preview: Back", "back")]));
     all.push(("Browse".into(), browse));
@@ -477,6 +479,7 @@ fn deck_functions(n: u8) -> Vec<Function> {
         ("Metronome", "rekordcraft_metronome"), ("Metronome Volume", "rekordcraft_metronome_volume"),
         ("Shift Beatgrid to the center", "rekordcraft_grid_center"), ("Fine Shift Beatgrid right", "rekordcraft_grid_right"), ("Fine Shift Beatgrid left", "rekordcraft_grid_left"),
         ("Expand beat intervals", "rekordcraft_grid_widen"), ("Shrink beat intervals", "rekordcraft_grid_narrow"),
+        ("Halve the BPM value", "rekordcraft_grid_halve"), ("Double the BPM value", "rekordcraft_grid_double"),
         ("Show GRID Panel", "rekordcraft_grid_panel"), ("Show PAD Panel", "rekordcraft_pad_panel"),
         ("Slicer Capture", "rekordcraft_slicer_capture"),
     ]);
@@ -627,6 +630,12 @@ impl App {
                 self.focus_search = true;
             }
             "search_list" => self.focus_search = true,
+            "search_playlists" => self.search_playlists(),
+            "split_screen" => self.toggle_split(),
+            "show_in_finder" => {
+                let ctx = self.ctx.clone();
+                self.run_menu(&ctx, crate::menubar::Cmd::ShowInFinder);
+            }
             "undo_load" => {
                 if let Some((n, id)) = self.perf.replaced {
                     self.perf_load(n, id);
@@ -721,6 +730,13 @@ impl App {
                 let by = if item.ends_with("widen") { -0.01 } else { 0.01 };
                 self.key_grid(i, |s, k, t| {
                     let bpm = s[k].bpm + by;
+                    an::set_section_bpm(s, k, t, bpm)
+                });
+            }
+            "rekordcraft_grid_halve" | "rekordcraft_grid_double" => {
+                let by = if item.ends_with("halve") { 0.5 } else { 2.0 };
+                self.key_grid(i, |s, k, t| {
+                    let bpm = s[k].bpm * by;
                     an::set_section_bpm(s, k, t, bpm)
                 });
             }
@@ -900,7 +916,7 @@ impl App {
                 self.perf.keys.ask = Some(Ask::Delete);
             }
             if ui.button("Import").on_hover_text("Import Key Mapping").clicked() {
-                if let Some(f) = rfd::FileDialog::new().add_filter("Key mapping", &["cfg"]).pick_file() {
+                if let Some(f) = rfd::FileDialog::new().add_filter("Key mapping", &["mappings", "cfg"]).pick_file() {
                     self.status = import(maps, &f);
                 }
             }
@@ -960,14 +976,230 @@ fn import(maps: &mut KeyMaps, file: &std::path::Path) -> String {
         Ok(t) => t,
         Err(err) => return format!("Import Key Mapping failed: {err}"),
     };
-    let keys = parse_keys(&text);
+    let mut stem = file.file_stem().map_or("Key mapping".into(), |s| s.to_string_lossy().trim().to_string());
+    let mut lacking = 0;
+    let keys = match rekordcraft_core::rbkeys::parse(&text) {
+        Some(m) if m.keys.is_empty() => return format!("Import Key Mapping failed: rekordbox writes no keys into \"{}\", as nobody changed them.", m.name),
+        Some(m) => {
+            let keys = from_rekordbox(&m.keys);
+            lacking = m.keys.len() - keys.len();
+            // A preset's name stays the preset's.
+            let name = m.name.trim().replace(" (Preset)", " (rekordbox)");
+            if !name.is_empty() {
+                stem = name;
+            }
+            keys
+        }
+        None => parse_keys(&text),
+    };
     if keys.is_empty() {
         return "Import Key Mapping failed: there are no keys in the file.".into();
     }
-    let stem = file.file_stem().map_or("Key mapping".into(), |s| s.to_string_lossy().trim().to_string());
     let name = (1..).map(|k| if k == 1 { stem.clone() } else { format!("{stem} {k}") }).find(|n| !maps.has(n) && !n.is_empty()).unwrap_or_default();
     maps.add(&name, to_text(&keys));
-    format!("Key mapping \"{name}\" imported: {} keys", keys.len())
+    let left_out = if lacking > 0 { format!(", {lacking} left out (functions rekordcraft lacks)") } else { String::new() };
+    format!("Key mapping \"{name}\" imported: {} keys{left_out}", keys.len())
+}
+
+/// The keys of one of rekordbox's mappings that are for functions rekordcraft has.
+fn from_rekordbox(keys: &[(u32, String)]) -> Vec<KeyBind> {
+    let mut out: Vec<KeyBind> = Vec::new();
+    for (id, key) in keys {
+        let (Some((group, item)), Some(combo)) = (rekordbox_command(*id), rekordbox_key(key)) else { continue };
+        let listed = FUNCTIONS.iter().any(|c| c.1.iter().any(|f| f.group == group && f.item == item));
+        if listed && combo.allowed() && !out.iter().any(|b| b.combo == combo) {
+            out.push(KeyBind { combo, group, item });
+        }
+    }
+    // One group after another, as a mapping's text has them.
+    let mut groups: Vec<String> = Vec::new();
+    for b in &out {
+        if !groups.contains(&b.group) {
+            groups.push(b.group.clone());
+        }
+    }
+    out.sort_by_key(|b| groups.iter().position(|g| *g == b.group));
+    out
+}
+
+/// `ctrl + shift + cursor left`, as rekordbox writes a key.
+fn rekordbox_key(text: &str) -> Option<Combo> {
+    let mut rest = text.trim();
+    let mut spec = String::new();
+    while let Some((m, after)) = rest.split_once(" + ") {
+        spec.push_str(match m {
+            "ctrl" => "Control+",
+            "command" => "Ctrl+",
+            "option" | "alt" => "Alt+",
+            "shift" => "Shift+",
+            _ => return None,
+        });
+        rest = after.trim_start();
+    }
+    spec.push_str(match rest {
+        "spacebar" => "Space",
+        "cursor left" => "Left",
+        "cursor right" => "Right",
+        "cursor up" => "Up",
+        "cursor down" => "Down",
+        "page up" => "PageUp",
+        "page down" => "PageDown",
+        "return" => "Return",
+        "home" => "Home",
+        "end" => "End",
+        "insert" => "Insert",
+        k => k,
+    });
+    parse_combo(&spec)
+}
+
+/// The function rekordbox's command `id` is here; not all of them are in rekordcraft. A deck's
+/// commands are 3000 (hexadecimal) up, 100 apart for each deck.
+fn rekordbox_command(id: u32) -> Option<(String, String)> {
+    let at = |group: &str, item: &str| Some((group.to_string(), item.to_string()));
+    let app = |item: &str| at("[App]", item);
+    // The deck of commands that are repeated for each.
+    let deck = (id >> 8 & 0xf) + 1;
+    let load = |n: u32, item: &str| at(&format!("[Channel{n}]"), item);
+    match id {
+        0x3000..=0x33ff => {
+            let zoom = match id & 0xff {
+                0 => Some("zoom_in"),
+                1 => Some("zoom_out"),
+                2 => Some("zoom_reset"),
+                _ => None,
+            };
+            zoom.map_or_else(|| load(deck, &rekordbox_deck_command(id & 0xff)?), app)
+        }
+        0x400d => app("show_in_finder"),
+        0x500a => app("new_playlist"),
+        0x7000 => app("search_collection"),
+        0x7001 => at("[PreviewDeck1]", "start_stop"),
+        0x7003 => app("search_list"),
+        0x7005 => app("search_playlists"),
+        0xb044 => app("layout_2h"),
+        0xb045 => app("layout_4h"),
+        0xb046 => app("layout_2v"),
+        0xb047 => app("layout_4v"),
+        0xb04c => app("split_screen"),
+        0xb04d => app("toggle_layout"),
+        0xb103 => app("information"),
+        0xb11b => app("tag_list"),
+        0xb129..=0xb12c => load(id - 0xb128, "LoadSelectedTrack"),
+        // Left Deck and Right Deck.
+        0xb12d..=0xb12e => load(id - 0xb12c, "LoadSelectedTrack"),
+        0xb12f..=0xb132 => load(id - 0xb12e, "rekordcraft_instant_double"),
+        0xb133..=0xb134 => load(id - 0xb132, "rekordcraft_instant_double"),
+        0xb137 => app("undo_load"),
+        0xb138 => app("bold"),
+        0xb139 => app("find_loaded"),
+        0xd000 => at("[Master]", "crossfader_down_small"),
+        0xd001 => at("[Master]", "crossfader_down"),
+        0xd003 => at("[Master]", "crossfader_up_small"),
+        0xd004 => at("[Master]", "crossfader_up"),
+        0xd014 | 0xd114 | 0xd214 | 0xd314 => load(deck, "pfl"),
+        0xd0f0 => at("[Recording]", "toggle_recording"),
+        0xe000..=0xe003 | 0xe100..=0xe103 => at(&format!("[EffectRack1_EffectUnit{deck}]"), &format!("group_[Channel{}]_enable", (id & 0xff) + 1)),
+        0xe007..=0xe009 | 0xe107..=0xe109 => at(&format!("[EffectRack1_EffectUnit{deck}_Effect{}]", (id & 0xff) - 6), "next_effect"),
+        0xe00a..=0xe00c | 0xe10a..=0xe10c => at(&format!("[EffectRack1_EffectUnit{deck}_Effect{}]", (id & 0xff) - 9), "enabled"),
+        0xf000..=0xf00f => at(&format!("[Sampler{}]", id - 0xefff), "rekordcraft_play"),
+        0xf010..=0xf01f => at(&format!("[Sampler{}]", id - 0xf00f), "rekordcraft_stop"),
+        0xf020..=0xf023 => app(&format!("sampler_bank_{}", id - 0xf01f)),
+        0xf03d => at("[Sequencer]", "play"),
+        0xf03f => at("[Sequencer]", "previous"),
+        0xf040 => at("[Sequencer]", "next"),
+        _ => None,
+    }
+}
+
+/// A deck's function by the last two digits of its command.
+fn rekordbox_deck_command(id: u32) -> Option<String> {
+    let beatloop = |power: i32| Some(format!("beatloop_{}_toggle", 2f64.powi(power)));
+    let hotcue = |k: u32, what: &str| format!("hotcue_{k}_{what}");
+    let jump = |k: u32, side: &str| format!("beatjump_{}_{side}", ["0.5", "1", "2", "4", "8", "16", "32"][k as usize]);
+    let mode = |name: &str| PAD_MODES.iter().find(|m| m.0 == name).map(|m| format!("rekordcraft_pad_mode_{}", m.1));
+    let item = match id {
+        0x06 => "play",
+        0x07 => "cue_default",
+        0x08 => "fwd",
+        0x09 => "back",
+        0x0a => "loop_in",
+        0x0b => "loop_out",
+        0x0c => "reloop_toggle",
+        0x0d..=0x17 => return beatloop(id as i32 - 0x12),
+        0xbf => return beatloop(-6),
+        0xc0..=0xc3 => return beatloop(id as i32 - 0xba),
+        0x18 => "loop_halve",
+        0x19 => "loop_double",
+        0x1a => "rekordcraft_next_track",
+        0x1b => "rekordcraft_prev_track",
+        0x1c => "quantize",
+        0x1e..=0x20 => return Some(hotcue(id - 0x1d, "activate")),
+        0x54 => return Some(hotcue(4, "activate")),
+        0x7f..=0x8a => return Some(hotcue(id - 0x7a, "activate")),
+        0x21..=0x23 => return Some(hotcue(id - 0x20, "clear")),
+        0x55 => return Some(hotcue(4, "clear")),
+        0x8b..=0x96 => return Some(hotcue(id - 0x86, "clear")),
+        0x24 => "rekordcraft_memory_3",
+        0x25..=0x2e => return Some(format!("rekordcraft_memory_call_{}", id - 0x24)),
+        0x39 => "rekordcraft_memory_1",
+        0x3a => "rekordcraft_memory_2",
+        0x3b => "rekordcraft_memory_4",
+        0x43 => "rekordcraft_grid_right",
+        0x44 => "rekordcraft_grid_left",
+        0x45 => "rekordcraft_grid_center",
+        0x46 => "rekordcraft_grid_widen",
+        0x47 => "rekordcraft_grid_narrow",
+        0x4b => "sync_enabled",
+        0x4c => "rekordcraft_sync_master",
+        0x4d => "keylock",
+        0x4e => "rate_set_zero",
+        0x4f => "rate_temp_up",
+        0x50 => "rate_temp_down",
+        0x57 => "start",
+        0x58 => "slip_enabled",
+        0x59 => "rekordcraft_tempo_range",
+        0x5a => "rate_perm_up_small",
+        0x5b => "rate_perm_up",
+        0x5d => "rate_perm_down_small",
+        0x5e => "rate_perm_down",
+        0x60 => "reverse",
+        0x61 => "reverseroll",
+        0x63 => return mode("Hot Cue"),
+        0x64 => return mode("Pad FX 1"),
+        0x65 => return mode("Pad FX 2"),
+        0x66 => return mode("Beat Jump"),
+        0x69 => return mode("Slicer"),
+        0x6a => return mode("Slicer Loop"),
+        0xb7 => return mode("Sequence Call"),
+        0xbd => return mode("Keyboard"),
+        0xbe => return mode("Beat Loop"),
+        0xc7 => return mode("Key Shift"),
+        0xe3 => return mode("Sample Scratch"),
+        0xf3 => return mode("Stems"),
+        0x6b..=0x72 => return Some(format!("rekordcraft_pad_{}", id - 0x6a)),
+        0x7b => "rekordcraft_page_back",
+        0x7c => "rekordcraft_page_next",
+        0x97..=0x9d => return Some(jump(id - 0x97, "forward")),
+        0x9e..=0xa4 => return Some(jump(id - 0x9e, "backward")),
+        0xa5 => "beatloop_toggle",
+        0xa6 => "rekordcraft_metronome",
+        0xa7 => "rekordcraft_metronome_volume",
+        0xac => "rekordcraft_grid_halve",
+        0xad => "rekordcraft_grid_double",
+        0xae => "rekordcraft_pad_panel",
+        0xaf => "rekordcraft_grid_panel",
+        0xb9 => "rekordcraft_key_up",
+        0xba => "rekordcraft_key_down",
+        0xbb => "rekordcraft_key_reset",
+        0xbc => "rekordcraft_key_sync",
+        0xe5 => "rekordcraft_active_part_2",
+        0xe6 => "rekordcraft_active_part_1",
+        0xe7 => "rekordcraft_active_part_4",
+        0xf2 => "rekordcraft_active_part_3",
+        _ => return None,
+    };
+    Some(item.into())
 }
 
 #[cfg(test)]
@@ -993,6 +1225,10 @@ mod tests {
         assert_eq!(find(&k, "[Recording]", "toggle_recording"), Combo { key: Key::Enter, ctrl: true, ..PLAIN });
         assert_eq!(find(&k, "[App]", "zoom_reset"), Combo { key: Key::Equals, shift: true, ..PLAIN });
         let k = keys(1);
+        assert_eq!(find(&k, "[Channel1]", "play"), Combo { key: Key::W, ..PLAIN });
+        assert_eq!(find(&k, "[Channel2]", "hotcue_5_clear"), Combo { key: Key::Num0, shift: true, cmd: MAC, ctrl: !MAC, ..PLAIN });
+        assert_eq!(find(&k, "[Channel2]", "keylock"), Combo { key: Key::F10, ..PLAIN });
+        let k = keys(2);
         assert_eq!(find(&k, "[Channel2]", "cue_default"), Combo { key: Key::Semicolon, ..PLAIN });
         // Shift+@ is Shift and the 2 key.
         assert_eq!(find(&k, "[Channel1]", "loop_in_goto"), Combo { key: Key::Num2, shift: true, ..PLAIN });
@@ -1030,7 +1266,7 @@ mod tests {
             let base = ["_up_small", "_down_small", "_up", "_down", "_set_zero"].iter().find_map(|s| f.item.strip_suffix(s)).unwrap_or(&f.item);
             assert!(app || engine.controls.find(&f.group, &f.item).is_some() || engine.controls.find(&f.group, base).is_some(), "{} {}", f.group, f.item);
         }
-        for b in keys(0).iter().chain(&keys(1)) {
+        for b in (0..PRESETS.len()).flat_map(keys) {
             assert!(listed.iter().any(|f| f.group == b.group && f.item == b.item), "{} {} cannot be changed", b.group, b.item);
         }
     }
@@ -1150,6 +1386,65 @@ mod tests {
         app.run_key("[Master]", "crossfader_up");
         assert!(c.get() > 0.0);
         e().set(&c, 0.0);
+    }
+
+    /// rekordbox's `.mappings`: its functions by number, its words for the keys.
+    #[test]
+    fn a_mapping_of_rekordbox_is_imported() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("x.mappings");
+        let rows = [
+            ("3006", "Z"), ("310a", "K"), ("3112", "ctrl + 7"), ("3019", "shift + G"), ("3119", "shift + :"), ("307f", "5"), ("b04d", "spacebar"),
+            ("b130", "ctrl + shift + cursor right"), ("f013", "option + V"), ("d0f0", "command + return"), ("30a4", "F9"), ("30bf", "F8"), ("30b3", "F2"),
+        ];
+        let list: String = rows.iter().map(|(id, k)| format!("<MAPPING commandId=\"{id}\" description=\"\" key=\"{k}\"/>")).collect();
+        let write = |name: &str, list: &str| std::fs::write(&file, format!("<PROPERTIES><VALUE name=\"keyMappingName\" val=\"{name}\"/><VALUE name=\"keyMappingXml\"><KEYMAPPINGS>{list}</KEYMAPPINGS></VALUE></PROPERTIES>")).unwrap();
+        write("Performance 1 (Preset)", &list);
+        let mut m = KeyMaps::default();
+        let said = import(&mut m, &file);
+        assert!(said.contains("12 keys, 1 left out"), "{said}");
+        assert_eq!(m.current(), "Performance 1 (rekordbox)");
+        let k = parse_keys(m.text());
+        assert_eq!(k.len(), 12);
+        assert_eq!(find(&k, "[Channel1]", "play"), Combo { key: Key::Z, ..PLAIN });
+        assert_eq!(find(&k, "[Channel2]", "beatloop_1_toggle"), Combo { key: Key::Num7, ctrl: true, ..PLAIN });
+        assert_eq!(find(&k, "[Channel2]", "loop_double"), Combo { key: Key::Semicolon, shift: true, ..PLAIN });
+        assert_eq!(find(&k, "[Channel1]", "hotcue_5_activate"), Combo { key: Key::Num5, ..PLAIN });
+        assert_eq!(find(&k, "[App]", "toggle_layout"), Combo { key: Key::Space, ..PLAIN });
+        assert_eq!(find(&k, "[Channel2]", "rekordcraft_instant_double"), Combo { key: Key::ArrowRight, shift: true, ctrl: true, ..PLAIN });
+        assert_eq!(find(&k, "[Sampler4]", "rekordcraft_stop"), Combo { key: Key::V, alt: true, ..PLAIN });
+        assert_eq!(find(&k, "[Recording]", "toggle_recording"), Combo { key: Key::Enter, cmd: MAC, ctrl: !MAC, ..PLAIN });
+        assert_eq!(find(&k, "[Channel1]", "beatjump_32_backward"), Combo { key: Key::F9, ..PLAIN });
+        assert_eq!(find(&k, "[Channel1]", "beatloop_0.015625_toggle"), Combo { key: Key::F8, ..PLAIN });
+        // A preset nobody changed has no keys in its file.
+        write("Performance 2 (Preset)", "");
+        assert!(import(&mut m, &file).contains("no keys into"));
+        assert_eq!(m.current(), "Performance 1 (rekordbox)");
+    }
+
+    /// Every number leads to a function of the list, or to none.
+    #[test]
+    fn rekordbox_commands_are_functions_of_the_list() {
+        let lacking: Vec<String> = (0x3000..0x10000)
+            .filter_map(|id| rekordbox_command(id).map(|f| (id, f)))
+            .filter(|(_, (g, i))| !FUNCTIONS.iter().any(|c| c.1.iter().any(|f| f.group == *g && f.item == *i)))
+            .map(|(id, (g, i))| format!("{id:x} {g} {i}"))
+            .collect();
+        assert!(lacking.is_empty(), "{lacking:?}");
+    }
+
+    #[test]
+    fn keys_open_the_split_screen_and_the_playlist_search() {
+        let _guard = crate::audio::ENGINE_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let mut app = App::test_app();
+        app.prefs.settings.perf_keys.current = "Performance 2 (Preset)".into();
+        send(&mut app, vec![key(Key::Backtick, true, Modifiers::NONE)]);
+        assert!(app.is_split());
+        send(&mut app, vec![key(Key::Backtick, true, Modifiers::NONE)]);
+        assert!(!app.is_split());
+        app.prefs.tree_search = false;
+        send(&mut app, vec![key(Key::F, true, Modifiers { shift: true, ctrl: true, command: !MAC, ..Modifiers::NONE })]);
+        assert!(app.prefs.tree_search);
     }
 
     #[test]
