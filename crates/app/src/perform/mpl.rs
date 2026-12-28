@@ -4,6 +4,9 @@
 //! point arrives together with the MIX OUT point. With SILENT on, the MIX IN deck is muted
 //! up to its Silent end point, which SILENT EDIT moves (at first it is the MIX IN point).
 //!
+//! Up to four links wait or run at once, A to D after their MIX OUT decks: the MIX IN deck of
+//! one can be the MIX OUT deck of the next, so deck 1 leads into 2 and that into 3.
+//!
 //! The panel takes the enlarged waveforms' place: the toolbar (MIX IN / MIX OUT, MIX POINT
 //! SELECT < >, SILENT and its EDIT, ↔ and MIX POINT LINK), the tracks as lines with a frame
 //! round the part shown, a lane per deck with its [ ] marks and its waveform lined up on the mix
@@ -48,11 +51,9 @@ impl Default for MplSettings {
     }
 }
 
-#[derive(Default)]
-pub struct Mpl {
-    /// The toolbar's MIX IN (true) or MIX OUT: which point MIX POINT SELECT and a click on a
-    /// cue set.
-    pub mode_in: bool,
+/// A MIX OUT and a MIX IN point, and the link between them.
+#[derive(Clone, Default)]
+pub struct Pair {
     /// (deck, seconds) of the MIX OUT and MIX IN points.
     pub out: Option<(usize, f64)>,
     pub inn: Option<(usize, f64)>,
@@ -61,12 +62,35 @@ pub struct Mpl {
     silent_edit: bool,
     /// The Silent end point (seconds), when it is not the MIX IN point.
     silent_end: Option<f64>,
-    /// The tracks the points were set on: another one on the deck clears its point.
+    /// The tracks the points were set on, MIX IN first: another one on the deck clears its point.
     tracks: [Option<u32>; 2],
     /// MIX POINT LINK is set: the MIX IN deck waits to start, or plays toward its point.
     pub linked: bool,
     started: bool,
     muted: Option<usize>,
+}
+
+impl Pair {
+    /// Its name, after its MIX OUT deck.
+    fn letter(&self) -> &'static str {
+        self.out.map_or("", |(d, _)| ["A", "B", "C", "D"][d.min(3)])
+    }
+
+    /// The seconds of its MIX IN (true) or MIX OUT point, if that is on deck `i`.
+    fn on(&self, inn: bool, i: usize) -> Option<f64> {
+        if inn { self.inn } else { self.out }.filter(|(d, _)| *d == i).map(|(_, t)| t)
+    }
+}
+
+#[derive(Default)]
+pub struct Mpl {
+    /// The toolbar's MIX IN (true) or MIX OUT: which point MIX POINT SELECT and a click on a
+    /// cue set.
+    pub mode_in: bool,
+    /// The points the toolbar works on.
+    pub cur: Pair,
+    /// The other links, all set.
+    rest: Vec<Pair>,
     /// Where the lanes' still view starts, in the first lane's track (seconds): set by dragging
     /// the overview frame, back to the start when another track is loaded there.
     start: f64,
@@ -75,6 +99,43 @@ pub struct Mpl {
     wheel: f32,
     /// The Default MIX POINT Setting has been taken over (or changed since).
     default_in: Option<bool>,
+}
+
+impl Mpl {
+    fn pairs(&self) -> impl Iterator<Item = &Pair> {
+        std::iter::once(&self.cur).chain(&self.rest)
+    }
+
+    /// The set link with deck `i` as its MIX IN (true) or MIX OUT deck.
+    fn link_on(&self, inn: bool, i: usize) -> Option<&Pair> {
+        self.pairs().find(|p| p.linked && p.on(inn, i).is_some())
+    }
+
+    /// The toolbar turns to the set link with deck `i` as its MIX IN (true) or MIX OUT deck,
+    /// unless points not linked yet would be lost; false if it did not.
+    fn select(&mut self, inn: bool, i: usize) -> bool {
+        if self.cur.on(inn, i).is_some() {
+            return true;
+        }
+        let Some(k) = self.rest.iter().position(|p| p.on(inn, i).is_some()) else { return false };
+        if !self.cur.linked && self.cur.inn.or(self.cur.out).is_some() {
+            return false;
+        }
+        let was = std::mem::replace(&mut self.cur, self.rest.remove(k));
+        if was.linked {
+            self.rest.push(was);
+        }
+        true
+    }
+
+    /// The toolbar's link is over: on to the one that follows it, or another.
+    fn next(&mut self) {
+        let deck = std::mem::take(&mut self.cur).inn.map(|(d, _)| d);
+        if !self.rest.is_empty() {
+            let k = self.rest.iter().position(|p| deck.is_some_and(|d| p.on(false, d).is_some())).unwrap_or(0);
+            self.cur = self.rest.remove(k);
+        }
+    }
 }
 
 /// A track without a constant BPM: its tempo changes on the way.
@@ -100,35 +161,51 @@ impl App {
         self.perf.decks[i].track.and_then(|id| self.analysis_for(id)).is_some_and(|a| !a.beats.is_empty())
     }
 
-    /// Where the MIX IN deck would be now, lined up with the MIX OUT deck: its point less the
+    /// The seconds until `p`'s points meet. A MIX OUT deck that itself waits for its link gets
+    /// there after that one's.
+    fn mpl_left(&self, p: &Pair) -> Option<f64> {
+        let (mut left, mut at) = (0.0, p.out?);
+        // Four decks: no chain is longer.
+        for _ in 0..4 {
+            let (d, t) = at;
+            let player = &self.perf.decks[d].player;
+            let before = self.perf.mpl.link_on(true, d).filter(|q| !q.started && !player.is_playing());
+            match before.and_then(|q| q.out.zip(q.inn)) {
+                Some((out, (_, ip))) => {
+                    left += (t - ip) / speed(player.controls());
+                    at = out;
+                }
+                None => return Some(left + (t - player.position_s()) / speed(player.controls())),
+            }
+        }
+        None
+    }
+
+    /// Where `p`'s MIX IN deck would be now, lined up with its MIX OUT deck: its point less the
     /// time left to the MIX OUT point at its own speed.
-    fn mpl_virtual_in(&self) -> Option<f64> {
-        let (od, op) = self.perf.mpl.out?;
-        let (id, ip) = self.perf.mpl.inn?;
-        let o = &self.perf.decks[od];
-        let left = (op - o.player.position_s()) / speed(o.c());
-        Some(ip - left * speed(self.perf.decks[id].c()))
+    fn mpl_virtual_in(&self, p: &Pair) -> Option<f64> {
+        let (id, ip) = p.inn?;
+        Some(ip - self.mpl_left(p)? * speed(self.perf.decks[id].c()))
     }
 
     /// Where lane `i`'s still view starts in its track: the first lane's start, the same real
-    /// time on the other decks; with both points set, the MIX IN and MIX OUT decks lined up so
-    /// the points meet.
+    /// time on the other decks; decks with points set are lined up so the points meet.
     fn mpl_lane_start(&self, i: usize, order: &[u8]) -> f64 {
         let m = &self.perf.mpl;
+        let mut starts = [None; 4];
         let Some(&n0) = order.first() else { return m.start };
-        let f = usize::from(n0 - 1);
-        if i == f {
-            return m.start;
-        }
-        if let (Some((od, op)), Some((id, ip))) = (m.out, m.inn) {
-            let pair = |a: usize, b: usize| (a == od && b == id) || (a == id && b == od);
-            if pair(f, i) {
-                let (pf, pi) = if f == od { (op, ip) } else { (ip, op) };
-                let (sf, si) = (speed(self.perf.decks[f].c()), speed(self.perf.decks[i].c()));
-                return pi + (m.start - pf) / sf * si;
+        starts[usize::from(n0 - 1)] = Some(m.start);
+        // From one deck to the next along the links.
+        for _ in 1..starts.len() {
+            for (o, n) in m.pairs().filter_map(|p| p.out.zip(p.inn)) {
+                for ((a, ta), (b, tb)) in [(o, n), (n, o)] {
+                    if let (Some(from), None) = (starts[a], starts[b]) {
+                        starts[b] = Some(tb + (from - ta) / speed(self.perf.decks[a].c()) * speed(self.perf.decks[b].c()));
+                    }
+                }
             }
         }
-        m.start
+        starts[i].unwrap_or(m.start)
     }
 
     /// The start and the end of deck `i`'s track and its position, in the first lane's time.
@@ -161,7 +238,7 @@ impl App {
 
     /// Both points set: the view goes to where they meet, if that is out of it.
     fn mpl_reveal(&mut self, order: &[u8], visible: f64) {
-        let (Some((od, op)), Some(_), Some(&n0)) = (self.perf.mpl.out, self.perf.mpl.inn, order.first()) else { return };
+        let (Some((od, op)), Some(_), Some(&n0)) = (self.perf.mpl.cur.out, self.perf.mpl.cur.inn, order.first()) else { return };
         let first = speed(self.perf.decks[usize::from(n0 - 1)].c());
         let start = self.perf.mpl.start;
         let at = start + (op - self.mpl_lane_start(od, order)) / speed(self.perf.decks[od].c()) * first;
@@ -171,26 +248,28 @@ impl App {
         }
     }
 
-    /// The link's name, after its MIX OUT deck.
-    fn mpl_letter(&self) -> &'static str {
-        self.perf.mpl.out.map_or("", |(d, _)| ["A", "B", "C", "D"][d.min(3)])
-    }
-
     /// Set a point on deck `i` at `t`, with rekordbox's checks; false (and the message) if not.
+    /// With the toolbar's link set, it is the first point of another one.
     fn mpl_set(&mut self, i: usize, t: f64) -> bool {
-        let m = &self.perf.mpl;
-        let refuse = if m.linked {
+        let m = &mut self.perf.mpl;
+        let inn = m.mode_in;
+        let after = m.link_on(true, i).and_then(|p| p.on(true, i));
+        let refuse = if m.link_on(inn, i).is_some() {
+            // The toolbar goes to that link, to switch it off.
+            m.select(inn, i);
             Some("Invalid operation. Cannot operate since MIX POINT is set.")
-        } else if m.mode_in && m.out.is_some_and(|(d, _)| d == i) {
+        } else if inn && m.pairs().any(|p| p.on(false, i).is_some()) {
             Some("Invalid operation. MIX POINT (MIX IN) cannot be set on a deck with a MIX POINT (MIX OUT).")
-        } else if m.mode_in && self.perf.decks[i].player.is_playing() {
+        } else if inn && self.perf.decks[i].player.is_playing() {
             Some("Invalid operation. MIX POINT SELECT cannot be used with deck currently being played. Use a deck currently being paused.")
-        } else if !m.mode_in && m.inn.is_some_and(|(d, _)| d == i) {
+        } else if !inn && !m.cur.linked && m.cur.on(true, i).is_some() {
             Some("Invalid operation. When changing the deck for a MIX POINT, first clear the current MIX POINT (MIX IN).")
-        } else if !m.mode_in && m.out.is_some_and(|(d, _)| d != i) {
+        } else if !inn && !m.cur.linked && m.cur.out.is_some_and(|(d, _)| d != i) {
             Some("Invalid operation. When changing the deck for a MIX POINT, first clear the current MIX POINT (MIX OUT).")
-        } else if m.mode_in && m.inn.is_some_and(|(d, _)| d != i) {
+        } else if inn && !m.cur.linked && m.cur.inn.is_some_and(|(d, _)| d != i) {
             Some("Invalid operation. When changing the deck for a MIX POINT, first clear the current MIX POINT (MIX IN).")
+        } else if !inn && after.is_some_and(|ip| t <= ip) {
+            Some("Invalid operation. Set MIX POINT (MIX OUT) after MIX POINT (MIX IN).")
         } else {
             None
         };
@@ -204,27 +283,78 @@ impl App {
         }
         let track = self.perf.decks[i].track;
         let m = &mut self.perf.mpl;
-        if m.mode_in {
-            m.inn = Some((i, t));
-            m.tracks[0] = track;
-            m.silent_end = None;
+        if m.cur.linked {
+            let set = std::mem::take(&mut m.cur);
+            m.rest.push(set);
+        }
+        if inn {
+            m.cur.inn = Some((i, t));
+            m.cur.tracks[0] = track;
+            m.cur.silent_end = None;
         } else {
-            m.out = Some((i, t));
-            m.tracks[1] = track;
+            m.cur.out = Some((i, t));
+            m.cur.tracks[1] = track;
         }
         true
     }
 
-    /// Clear the MIX IN (true) or the MIX OUT point, and the link with it.
+    /// Clear the toolbar's MIX IN (true) or MIX OUT point, and the link with it.
     fn mpl_clear(&mut self, inn: bool) {
-        let m = &mut self.perf.mpl;
+        self.mpl_unlink();
+        let p = &mut self.perf.mpl.cur;
         if inn {
-            (m.inn, m.silent_end, m.silent_edit) = (None, None, false);
+            (p.inn, p.silent_end, p.silent_edit) = (None, None, false);
         } else {
-            m.out = None;
+            p.out = None;
         }
-        m.linked = false;
-        self.mpl_unmute();
+    }
+
+    /// Clear deck `i`'s MIX IN (true) or MIX OUT point, whichever link it is of.
+    fn mpl_clear_on(&mut self, inn: bool, i: usize) {
+        if self.perf.mpl.select(inn, i) {
+            self.mpl_clear(inn);
+        } else if let Some(k) = self.perf.mpl.rest.iter().position(|p| p.on(inn, i).is_some()) {
+            self.mpl_drop(k);
+        }
+    }
+
+    /// The toolbar's link is off, its points stay.
+    fn mpl_unlink(&mut self) {
+        let mut p = std::mem::take(&mut self.perf.mpl.cur);
+        let was = std::mem::take(&mut p.linked);
+        self.mpl_unmute(&mut p);
+        let next = p.inn.map(|(d, _)| d).filter(|_| was);
+        self.perf.mpl.cur = p;
+        self.mpl_unfollow(next);
+    }
+
+    /// One of the other links goes, points and all.
+    fn mpl_drop(&mut self, k: usize) {
+        let mut p = self.perf.mpl.rest.remove(k);
+        self.mpl_unmute(&mut p);
+        self.mpl_unfollow(p.inn.map(|(d, _)| d));
+    }
+
+    /// Deck `i` is not started by a link any more: the one that goes on from there goes too,
+    /// unless the deck plays already.
+    fn mpl_unfollow(&mut self, i: Option<usize>) {
+        let Some(i) = i.filter(|i| !self.perf.decks[*i].player.is_playing()) else { return };
+        if self.perf.mpl.cur.linked && self.perf.mpl.cur.on(false, i).is_some() {
+            self.mpl_unlink();
+        } else if let Some(k) = self.perf.mpl.rest.iter().position(|p| p.on(false, i).is_some()) {
+            self.mpl_drop(k);
+        } else {
+            return;
+        }
+        self.status = "MIX POINT LINK setting has been disabled.".into();
+    }
+
+    /// Every link is off; the toolbar's points stay.
+    fn mpl_unlink_all(&mut self) {
+        while !self.perf.mpl.rest.is_empty() {
+            self.mpl_drop(0);
+        }
+        self.mpl_unlink();
     }
 
     /// Whether the panel is there: the function can be switched off.
@@ -234,8 +364,7 @@ impl App {
 
     /// The link and the panel go when something starts that they do not go together with.
     pub(super) fn mpl_close(&mut self) {
-        self.perf.mpl.linked = false;
-        self.mpl_unmute();
+        self.mpl_unlink_all();
         if std::mem::take(&mut self.prefs.perf_show_mpl) {
             self.save_prefs();
         }
@@ -273,8 +402,8 @@ impl App {
             Some(t) => t,
             None => self.mpl_snap(i, t).clamp(0.0, self.perf.decks[i].player.duration_s()),
         };
-        if let Some((_, ip)) = self.perf.mpl.inn.filter(|(d, _)| self.perf.mpl.silent_edit && *d == i) {
-            self.perf.mpl.silent_end = Some(to.min(ip));
+        if let Some((_, ip)) = self.perf.mpl.cur.inn.filter(|(d, _)| self.perf.mpl.cur.silent_edit && *d == i) {
+            self.perf.mpl.cur.silent_end = Some(to.min(ip));
             return;
         }
         if self.mpl_set(i, to) && self.prefs.settings.mpl.auto_switch {
@@ -283,15 +412,17 @@ impl App {
     }
 
     fn mpl_silent(&mut self) {
-        self.perf.mpl.silent ^= true;
-        if !self.perf.mpl.silent {
-            self.perf.mpl.silent_edit = false;
-            self.mpl_unmute();
+        self.perf.mpl.cur.silent ^= true;
+        if !self.perf.mpl.cur.silent {
+            let mut p = std::mem::take(&mut self.perf.mpl.cur);
+            p.silent_edit = false;
+            self.mpl_unmute(&mut p);
+            self.perf.mpl.cur = p;
         }
     }
 
     fn mpl_silent_edit(&mut self) {
-        let m = &mut self.perf.mpl;
+        let m = &mut self.perf.mpl.cur;
         if m.linked {
             self.status = "Invalid operation. Cannot turn on SILENT EDIT because the track is set to start playing automatically.".into();
         } else if m.silent && m.inn.is_some() {
@@ -322,20 +453,47 @@ impl App {
         }
     }
 
+    /// A controller's button on deck `n`: of the link that deck is the MIX IN deck of, or else
+    /// as on screen.
+    pub(crate) fn mpl_control(&mut self, n: u8, what: &str) {
+        let i = usize::from(n) - 1;
+        if matches!(what, "link" | "silent") && self.mpl_shown() && self.perf.mpl.link_on(true, i).is_some() && !self.perf.mpl.select(true, i) {
+            // Other points are being set, and stay: that link can only go.
+            match what {
+                "link" => self.mpl_clear_on(true, i),
+                _ => self.status = "Invalid operation. Cannot operate since MIX POINT is set.".into(),
+            }
+            return;
+        }
+        self.mpl_key(what);
+    }
+
+    /// Whether deck `i`'s MIX POINT LINK and SILENT lights are on.
+    pub(super) fn mpl_lit(&self, i: usize) -> [bool; 2] {
+        let set = self.perf.mpl.pairs().find(|p| p.on(true, i).is_some());
+        [set.is_some_and(|p| p.linked), set.is_some_and(|p| p.silent)]
+    }
+
     /// MIX POINT SELECT < or >: the deck's previous or next cue as the point being set.
     fn mpl_select(&mut self, next: bool, order: &[u8]) {
         let m = &self.perf.mpl;
         let decks: Vec<usize> = order.iter().map(|n| usize::from(n - 1)).filter(|&i| self.perf.decks[i].player.is_ready()).collect();
-        let held = if m.mode_in { m.inn } else { m.out };
+        // With the toolbar's link set, the next one: on from a deck a link starts, or a playing one.
+        let held = if m.cur.linked { None } else if m.mode_in { m.cur.inn } else { m.cur.out };
         let deck = held.map(|(d, _)| d).or_else(|| {
+            let mut free = decks.iter().copied().filter(|&i| m.link_on(m.mode_in, i).is_none());
             if m.mode_in {
-                decks.iter().copied().find(|&i| !self.perf.decks[i].player.is_playing() && m.out.is_none_or(|(d, _)| d != i))
+                free.find(|&i| !self.perf.decks[i].player.is_playing() && m.pairs().all(|p| p.on(false, i).is_none()))
             } else {
-                decks.iter().copied().find(|&i| self.perf.decks[i].player.is_playing())
+                let last = m.cur.inn.map(|(d, _)| d).filter(|_| m.cur.linked);
+                let can: Vec<usize> = free.filter(|&i| self.perf.decks[i].player.is_playing() || m.link_on(true, i).is_some()).collect();
+                last.filter(|i| can.contains(i)).or(can.first().copied())
             }
         });
         let Some(i) = deck else {
-            self.status = if m.mode_in {
+            self.status = if m.cur.linked {
+                "Invalid operation. Cannot operate since MIX POINT is set.".into()
+            } else if m.mode_in {
                 "Invalid operation. MIX POINT SELECT cannot be used with deck currently being played. Use a deck currently being paused.".into()
             } else {
                 "Invalid operation. MIX POINT SELECT can be used while tracks on another decks are playing.".into()
@@ -343,9 +501,10 @@ impl App {
             return;
         };
         let cues = self.mpl_cues(i);
-        let from = held.map_or(self.perf.decks[i].player.position_s(), |(_, t)| t);
+        let started = m.link_on(true, i).filter(|_| !m.mode_in).and_then(|p| p.on(true, i));
+        let from = held.map(|(_, t)| t).or(started).unwrap_or_else(|| self.perf.decks[i].player.position_s());
         let pick = if next { cues.iter().copied().find(|t| *t > from + 0.01) } else { cues.iter().rev().copied().find(|t| *t < from - 0.01) };
-        match pick.or(if held.is_none() { cues.first().copied() } else { None }) {
+        match pick.or(if held.is_none() && started.is_none() { cues.first().copied() } else { None }) {
             Some(t) => {
                 self.mpl_set(i, t);
             }
@@ -354,24 +513,23 @@ impl App {
         }
     }
 
-    fn mpl_unmute(&mut self) {
-        if let Some(i) = self.perf.mpl.muted.take() {
+    fn mpl_unmute(&self, p: &mut Pair) {
+        if let Some(i) = p.muted.take() {
             e().set(&self.perf.decks[i].c().mute, 0.0);
         }
     }
 
     fn mpl_link(&mut self) {
-        if self.perf.mpl.linked {
+        if self.perf.mpl.cur.linked {
             // Again to edit: the link is off, the points stay.
-            self.perf.mpl.linked = false;
-            self.mpl_unmute();
+            self.mpl_unlink();
             return;
         }
         if self.link_on() {
             self.status = "Invalid operation. MIX POINT LINK function is not available while Ableton Link is operating.".into();
             return;
         }
-        let (Some((od, _)), Some((id, _))) = (self.perf.mpl.out, self.perf.mpl.inn) else {
+        let (Some((od, _)), Some((id, _))) = (self.perf.mpl.cur.out, self.perf.mpl.cur.inn) else {
             self.status = "Invalid operation. Specify a deck currently being played or a deck with MIX POINT (MIX IN).".into();
             return;
         };
@@ -384,7 +542,10 @@ impl App {
         // if set so.
         let (o, i) = (self.perf.decks[od].c(), self.perf.decks[id].c());
         if i.p.sync_enabled.get_bool() {
-            e().set(&o.p.sync_leader, 1.0);
+            // A MIX OUT deck that waits for its own link leads once it plays.
+            if self.perf.mpl.link_on(true, od).is_none() {
+                e().set(&o.p.sync_leader, 1.0);
+            }
             if self.prefs.settings.mpl.bpm_sync && !self.prefs.settings.controller.bpm_sync {
                 let varies = [od, id].into_iter().any(|k| self.perf.decks[k].track.and_then(|t| self.analysis_for(t)).is_some_and(|a| tempo_varies(&a)));
                 if varies {
@@ -393,63 +554,97 @@ impl App {
                 }
             }
         }
-        let m = &mut self.perf.mpl;
+        let m = &mut self.perf.mpl.cur;
         m.linked = true;
         m.started = false;
         m.silent_edit = false;
     }
 
-    /// Per frame: a linked MIX IN deck starts when its point is due, muted until its point with
-    /// SILENT; the link ends there.
+    /// Per frame: the MIX IN deck of a link starts when its point is due, muted until its point
+    /// with SILENT; the link ends there.
     pub(super) fn mpl_tick(&mut self, ctx: &egui::Context) {
         let s = &self.prefs.settings.mpl;
         if self.perf.mpl.default_in != Some(s.default_in) {
             self.perf.mpl.default_in = Some(s.default_in);
             self.perf.mpl.mode_in = s.default_in;
         }
-        if !s.enable && (self.perf.mpl.linked || self.perf.mpl.inn.or(self.perf.mpl.out).is_some()) {
+        if !s.enable && self.perf.mpl.pairs().any(|p| p.inn.or(p.out).is_some()) {
+            self.mpl_unlink_all();
             self.mpl_clear(true);
             self.mpl_clear(false);
         }
-        for (k, inn) in [true, false].into_iter().enumerate() {
-            let point = if inn { self.perf.mpl.inn } else { self.perf.mpl.out };
-            if point.is_some_and(|(d, _)| self.perf.decks[d].track != self.perf.mpl.tracks[k]) {
+        // Another track on a deck.
+        let changed = |app: &App, p: &Pair, inn: bool| {
+            let (point, track) = if inn { (p.inn, p.tracks[0]) } else { (p.out, p.tracks[1]) };
+            point.is_some_and(|(d, _)| app.perf.decks[d].track != track)
+        };
+        for inn in [true, false] {
+            if changed(self, &self.perf.mpl.cur, inn) {
                 self.mpl_clear(inn);
             }
         }
-        if !self.perf.mpl.linked {
+        while let Some(k) = self.perf.mpl.rest.iter().position(|p| changed(self, p, true) || changed(self, p, false)) {
+            self.mpl_drop(k);
+        }
+        if !self.perf.mpl.pairs().any(|p| p.linked) {
             return;
         }
-        let (Some((od, _)), Some((id, ip))) = (self.perf.mpl.out, self.perf.mpl.inn) else {
-            self.perf.mpl.linked = false;
-            return;
-        };
         ctx.request_repaint();
-        let at = self.mpl_virtual_in().unwrap_or(0.0);
-        let playing_out = self.perf.decks[od].player.is_playing();
+        let mut k = 0;
+        while k < self.perf.mpl.rest.len() {
+            let mut p = self.perf.mpl.rest[k].clone();
+            self.mpl_run(&mut p);
+            if p.linked {
+                self.perf.mpl.rest[k] = p;
+                k += 1;
+            } else {
+                self.perf.mpl.rest.remove(k);
+            }
+        }
+        if self.perf.mpl.cur.linked {
+            let mut p = self.perf.mpl.cur.clone();
+            let reached = self.mpl_run(&mut p);
+            self.perf.mpl.cur = p;
+            if reached {
+                self.perf.mpl.next();
+            }
+        }
+    }
+
+    /// Link `p`'s part of a frame; true when it reached its point.
+    fn mpl_run(&mut self, p: &mut Pair) -> bool {
+        let (Some((od, _)), Some((id, ip))) = (p.out, p.inn) else {
+            p.linked = false;
+            return false;
+        };
         let d = &self.perf.decks[id];
-        if !self.perf.mpl.started {
-            if playing_out && at >= 0.0 {
+        if !p.started {
+            let at = self.mpl_virtual_in(p).unwrap_or(-1.0);
+            if self.perf.decks[od].player.is_playing() && at >= 0.0 {
+                if d.c().p.sync_enabled.get_bool() {
+                    e().set(&self.perf.decks[od].c().p.sync_leader, 1.0);
+                }
                 d.player.seek(at);
                 e().set(&d.c().play, 1.0);
-                if self.perf.mpl.silent && at < self.perf.mpl.silent_end.unwrap_or(ip) {
+                if p.silent && at < p.silent_end.unwrap_or(ip) {
                     e().set(&d.c().mute, 1.0);
-                    self.perf.mpl.muted = Some(id);
+                    p.muted = Some(id);
                 }
-                self.perf.mpl.started = true;
+                p.started = true;
             }
-            return;
+            return false;
         }
-        let playing = d.player.is_playing();
-        if self.perf.mpl.muted.is_some() && d.player.position_s() >= self.perf.mpl.silent_end.unwrap_or(ip) {
-            self.mpl_unmute();
+        let at = d.player.position_s();
+        if p.muted.is_some() && at >= p.silent_end.unwrap_or(ip) {
+            self.mpl_unmute(p);
         }
-        // At its point the link is done.
-        let d = &self.perf.decks[id];
-        if d.player.position_s() >= ip || !playing {
-            self.mpl_unmute();
-            self.perf.mpl.linked = false;
+        // At its point the link is done; stopped before, only its points stay.
+        let reached = at >= ip;
+        if reached || !d.player.is_playing() {
+            self.mpl_unmute(p);
+            p.linked = false;
         }
+        reached
     }
 
     /// The panel in `r` (the enlarged waveforms' place).
@@ -478,7 +673,7 @@ impl App {
         let sep = |x: f32| p.line_segment([Pos2::new(r.left() + x * u, y0 + 2.0 * u), Pos2::new(r.left() + x * u, y1 - 2.0 * u)], Stroke::new(1.0, Color32::from_gray(0x40)));
         sep(158.0);
         // SILENT, and its end point's EDIT.
-        let silent = self.perf.mpl.silent;
+        let silent = self.perf.mpl.cur.silent;
         let sr = at(166.0, 16.0);
         let resp = ui.interact(sr, ui.scope_id().with("mpl-silent"), Sense::click()).on_hover_text("When turned on, the tracks in the MIX IN deck are muted from the start of a track to the Silent end point.");
         let col = if silent { POINT } else if resp.hovered() { Color32::WHITE } else { DIM_TEXT };
@@ -495,9 +690,9 @@ impl App {
             self.mpl_silent();
         }
         let er = at(186.0, 34.0);
-        let can = silent && self.perf.mpl.inn.is_some() && !self.perf.mpl.linked;
+        let can = silent && self.perf.mpl.cur.inn.is_some() && !self.perf.mpl.cur.linked;
         let resp = ui.interact(er, ui.scope_id().with("mpl-edit"), Sense::click()).on_hover_text("SILENT EDIT on/off:\nWhen turned on, the Silent end point can be changed: click the MIX IN deck's waveform between the start of the track and the MIX POINT.");
-        let col = if self.perf.mpl.silent_edit { POINT } else if !can { Color32::from_gray(0x60) } else if resp.hovered() { Color32::WHITE } else { DIM_TEXT };
+        let col = if self.perf.mpl.cur.silent_edit { POINT } else if !can { Color32::from_gray(0x60) } else if resp.hovered() { Color32::WHITE } else { DIM_TEXT };
         p.text(er.center(), egui::Align2::CENTER_CENTER, "– EDIT", egui::FontId::proportional(size), col);
         if resp.clicked() {
             self.mpl_silent_edit();
@@ -517,8 +712,8 @@ impl App {
             self.perf.mpl.mode_in = !mode_in;
         }
         sep(270.0);
-        let ready = self.perf.mpl.out.is_some() && self.perf.mpl.inn.is_some();
-        let linked = self.perf.mpl.linked;
+        let ready = self.perf.mpl.cur.out.is_some() && self.perf.mpl.cur.inn.is_some();
+        let linked = self.perf.mpl.cur.linked;
         let lr = at(278.0, 80.0);
         let resp = ui.interact(lr, ui.scope_id().with("mpl-link"), Sense::click()).on_hover_text(if linked {
             "If the MIX POINT is not in the correct place after the track has begun playing automatically, click this again to edit."
@@ -616,22 +811,21 @@ impl App {
             // [ ] : this deck's MIX IN and MIX OUT; a lit one clears it.
             let pill = Rect::from_center_size(Pos2::new(tag.left() + 44.0 * u, tag.center().y), Vec2::new(46.0 * u, 18.0 * u));
             p.rect_filled(pill, 9.0 * u, Color32::from_gray(0x24));
-            let is_in = self.perf.mpl.inn.is_some_and(|(d, _)| d == i);
-            let is_out = self.perf.mpl.out.is_some_and(|(d, _)| d == i);
             // Named after the MIX OUT deck: A for deck 1 … D for deck 4. Grey: set; blue: linked.
-            let letter = self.mpl_letter();
-            let marked = if self.perf.mpl.linked { POINT } else { SET };
-            for (j, (glyph, lit)) in [(if is_in { format!("{letter}[") } else { "[".into() }, is_in), (if is_out { format!("]{letter}") } else { "]".into() }, is_out)].into_iter().enumerate() {
+            let sets = [true, false].map(|inn| self.perf.mpl.pairs().find(|p| p.on(inn, i).is_some()).cloned());
+            for (j, set) in sets.iter().enumerate() {
+                let letter = set.as_ref().map_or("", Pair::letter);
+                let glyph = if j == 0 { format!("{letter}[") } else { format!("]{letter}") };
                 let br = Rect::from_center_size(Pos2::new(pill.center().x + (j as f32 - 0.5) * 20.0 * u, pill.center().y), Vec2::new(18.0 * u, 16.0 * u));
                 let resp = ui.interact(br, ui.scope_id().with(("mpl-mark", i, j)), Sense::click()).on_hover_text(
                     "Displays that the MIX POINT has been set.\nThe MIX POINT setting can be canceled by clicking this button after the MIX POINT has been set.",
                 );
-                if lit {
-                    p.rect_filled(br, 8.0 * u, marked);
+                if let Some(set) = set {
+                    p.rect_filled(br, 8.0 * u, if set.linked { POINT } else { SET });
                 }
                 p.text(br.center(), egui::Align2::CENTER_CENTER, glyph, theme::bold(9.0 * u), Color32::WHITE);
-                if resp.clicked() && lit {
-                    self.mpl_clear(j == 0);
+                if resp.clicked() && set.is_some() {
+                    self.mpl_clear_on(j == 0, i);
                 }
             }
             // The waveform, lined up: the MIX IN deck where it would be against the MIX OUT one.
@@ -663,22 +857,22 @@ impl App {
             let dur = self.perf.decks[i].player.duration_s();
             let clip = p.with_clip_rect(wave_r);
             // The part muted by SILENT.
-            if let Some((_, ip)) = self.perf.mpl.inn.filter(|(d, _)| *d == i && self.perf.mpl.silent) {
-                let end = x_of(self.perf.mpl.silent_end.unwrap_or(ip));
+            if let Some((silent, ip)) = sets[0].as_ref().filter(|s| s.silent).and_then(|s| Some((s, s.on(true, i)?))) {
+                let end = x_of(silent.silent_end.unwrap_or(ip));
                 clip.rect_filled(Rect::from_min_max(Pos2::new(x_of(0.0), wave_r.top()), Pos2::new(end, wave_r.bottom())), 0.0, Color32::from_black_alpha(0xa0));
-                let edit = if self.perf.mpl.silent_edit { POINT } else { SET };
+                let edit = if silent.silent_edit { POINT } else { SET };
                 clip.line_segment([Pos2::new(end, wave_r.top()), Pos2::new(end, wave_r.bottom())], Stroke::new(1.0, edit));
             }
             // A frame round what is played: up to the MIX OUT point, from the MIX IN point on. The
             // point has a round mark at the bottom.
-            for (pt, out) in [(self.perf.mpl.inn.filter(|(d, _)| *d == i), false), (self.perf.mpl.out.filter(|(d, _)| *d == i), true)] {
-                if let Some((_, t)) = pt {
+            for (set, out) in sets.iter().zip([false, true]) {
+                if let Some((set, t)) = set.as_ref().and_then(|s| Some((s, s.on(!out, i)?))) {
                     let (from, to) = if out { (0.0, t) } else { (t, dur) };
                     let frame = Rect::from_min_max(Pos2::new(x_of(from), wave_r.top()), Pos2::new(x_of(to), wave_r.bottom()));
                     clip.rect_stroke(frame, 0.0, Stroke::new(1.5, POINT), egui::StrokeKind::Inside);
                     let c = Pos2::new(x_of(t) + if out { 6.0 } else { -6.0 } * u, wave_r.bottom() - 7.0 * u);
-                    clip.circle_filled(c, 5.5 * u, if self.perf.mpl.linked { POINT } else { SET });
-                    clip.text(c, egui::Align2::CENTER_CENTER, self.mpl_letter(), theme::bold(7.5 * u), Color32::WHITE);
+                    clip.circle_filled(c, 5.5 * u, if set.linked { POINT } else { SET });
+                    clip.text(c, egui::Align2::CENTER_CENTER, set.letter(), theme::bold(7.5 * u), Color32::WHITE);
                 }
             }
             // A click sets the point being chosen: on a cue marker near it, else where it is.
@@ -705,7 +899,7 @@ impl App {
         for (x, name, inn) in [(12.0, "MIX IN", true), (160.0, "MIX OUT", false)] {
             let at = Pos2::new(r.left() + x * u, fy);
             let label = p.text(at, egui::Align2::LEFT_CENTER, format!("{name} :"), small.clone(), DIM_TEXT);
-            let Some((d, t)) = (if inn { self.perf.mpl.inn } else { self.perf.mpl.out }) else { continue };
+            let Some((d, t)) = (if inn { self.perf.mpl.cur.inn } else { self.perf.mpl.cur.out }) else { continue };
             let secs = t as u32;
             let text = p.text(Pos2::new(label.right() + 6.0 * u, fy), egui::Align2::LEFT_CENTER, format!("DECK{}  {}:{:02}", d + 1, secs / 60, secs % 60), small.clone(), Color32::WHITE);
             let x = Rect::from_center_size(Pos2::new(text.right() + 10.0 * u, fy), Vec2::splat(10.0 * u));
@@ -718,9 +912,8 @@ impl App {
                 self.mpl_clear(inn);
             }
         }
-        if let (true, Some((od, op))) = (self.perf.mpl.linked, self.perf.mpl.out) {
-            let o = &self.perf.decks[od];
-            let left = ((op - o.player.position_s()) / speed(o.c())).max(0.0);
+        if let Some(left) = self.mpl_left(&self.perf.mpl.cur).filter(|_| self.perf.mpl.cur.linked) {
+            let left = left.max(0.0);
             p.text(Pos2::new(r.left() + 320.0 * u, fy), egui::Align2::LEFT_CENTER, format!("MIX POINT LINK:  -{}", clock(left)), small, POINT);
         }
     }
@@ -763,11 +956,16 @@ mod tests {
     /// Two silent tracks of 200 s at 120 BPM on decks 1 and 2, the second one's tempo changing
     /// if `varies`; deck 1 has a memory cue at 20 s.
     fn app(dir: &Path, varies: bool) -> (App, egui::Context) {
+        app_with(dir, varies, 2)
+    }
+
+    /// The same with `decks` decks.
+    fn app_with(dir: &Path, varies: bool, decks: u8) -> (App, egui::Context) {
         let mut app = App::test_app();
         app.lib = Library::open(&dir.join("lib")).unwrap();
         app.prefs.settings.auto_cue = Some([false; 4]);
         let samples = vec![0.0; (LEN * f64::from(RATE)) as usize * 2];
-        for n in 1..=2u8 {
+        for n in 1..=decks {
             let path = crate::audio::write_wav(dir, &format!("{n}.wav"), RATE, &samples).unwrap();
             let id = app.lib.add_track(Track { path, title: format!("Track {n}"), bpm: 120.0, duration_s: LEN as f32, analyzed: true, ..Default::default() });
             let mut a = Analysis { bpm: 120.0, duration_s: LEN, three_band: vec![1; 3600], color_detail: vec![Default::default(); 30_000], wave: rekordcraft_core::analysis::WAVE, ..Default::default() };
@@ -787,8 +985,8 @@ mod tests {
             let ui_ctx = ctx.clone();
             let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 900.0));
             ui_ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| app.perf_tick(ui)).textures_delta.clear();
-            if app.perf.decks[..2].iter().all(|d| d.player.is_ready()) {
-                for d in &app.perf.decks[..2] {
+            if app.perf.decks[..usize::from(decks)].iter().all(|d| d.player.is_ready()) {
+                for d in &app.perf.decks[..usize::from(decks)] {
                     let c = d.c();
                     c.file_bpm.publish(120.0);
                     c.bpm.publish(120.0);
@@ -805,7 +1003,7 @@ mod tests {
     }
 
     fn done(mut app: App) {
-        for d in &mut app.perf.decks[..2] {
+        for d in &mut app.perf.decks {
             let c = d.c();
             for x in [&c.play, &c.mute, &c.p.sync_enabled, &c.p.sync_leader, &c.playposition] {
                 x.publish(0.0);
@@ -829,10 +1027,10 @@ mod tests {
         assert!(!app.perf.mpl.mode_in, "MIX OUT at first");
         // By the memory cue it is the cue; anywhere else the nearest beat, half a second apart.
         click(&mut app, &ctx, lane(0, 20.2));
-        assert_eq!(app.perf.mpl.out, Some((0, 20.0)));
+        assert_eq!(app.perf.mpl.cur.out, Some((0, 20.0)));
         assert!(app.perf.mpl.mode_in, "the other point is next");
         click(&mut app, &ctx, lane(1, 10.1));
-        let (d, t) = app.perf.mpl.inn.expect("MIX IN");
+        let (d, t) = app.perf.mpl.cur.inn.expect("MIX IN");
         assert!(d == 1 && (t - 10.0).abs() < 1e-6, "{t}");
         assert!(!app.perf.mpl.mode_in);
         // Deck 2's lane is moved so that the points meet: its 40.3 s are 50.3 s along.
@@ -840,18 +1038,18 @@ mod tests {
         app.prefs.settings.mpl.auto_switch = false;
         app.perf.decks[1].c().quantize.publish(0.0);
         click(&mut app, &ctx, lane(1, 50.3));
-        let (_, t) = app.perf.mpl.inn.unwrap();
+        let (_, t) = app.perf.mpl.cur.inn.unwrap();
         assert!((t - 40.3).abs() < 0.05, "Q off: where it was clicked, {t}");
         assert!(app.perf.mpl.mode_in, "it stays without the setting");
         let out = frame(&mut app, &ctx, vec![]);
         assert!(shows(&out, "DECK1  0:20") && shows(&out, "DECK2  0:40") && shows(&out, "A["));
         app.prefs.perf_show_mpl = true;
         app.mpl_key("clear_in");
-        assert!(app.perf.mpl.inn.is_none());
+        assert!(app.perf.mpl.cur.inn.is_none());
         // Another track on the deck: its point goes.
         app.perf.decks[0].track = None;
         frame(&mut app, &ctx, vec![]);
-        assert!(app.perf.mpl.out.is_none());
+        assert!(app.perf.mpl.cur.out.is_none());
         done(app);
     }
 
@@ -860,37 +1058,130 @@ mod tests {
         let _guard = crate::audio::ENGINE_TEST.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
         let (mut app, ctx) = app(dir.path(), false);
-        app.perf.mpl.out = Some((0, 20.0));
-        app.perf.mpl.inn = Some((1, 20.0));
-        app.perf.mpl.tracks = [app.perf.decks[1].track, app.perf.decks[0].track];
+        app.perf.mpl.cur.out = Some((0, 20.0));
+        app.perf.mpl.cur.inn = Some((1, 20.0));
+        app.perf.mpl.cur.tracks = [app.perf.decks[1].track, app.perf.decks[0].track];
         app.mpl_silent_edit();
-        assert!(!app.perf.mpl.silent_edit, "SILENT is off");
+        assert!(!app.perf.mpl.cur.silent_edit, "SILENT is off");
         app.mpl_silent();
         app.mpl_silent_edit();
         click(&mut app, &ctx, lane(1, 12.1));
-        assert!((app.perf.mpl.silent_end.unwrap() - 12.0).abs() < 1e-6);
-        assert_eq!(app.perf.mpl.inn, Some((1, 20.0)), "the point stays");
+        assert!((app.perf.mpl.cur.silent_end.unwrap() - 12.0).abs() < 1e-6);
+        assert_eq!(app.perf.mpl.cur.inn, Some((1, 20.0)), "the point stays");
         click(&mut app, &ctx, lane(1, 60.0));
-        assert_eq!(app.perf.mpl.silent_end, Some(20.0), "up to the point");
+        assert_eq!(app.perf.mpl.cur.silent_end, Some(20.0), "up to the point");
         click(&mut app, &ctx, lane(1, 12.1));
         let (o, i) = (app.perf.decks[0].c(), app.perf.decks[1].c());
         app.mpl_link();
-        assert!(app.perf.mpl.linked && !app.perf.mpl.silent_edit);
+        assert!(app.perf.mpl.cur.linked && !app.perf.mpl.cur.silent_edit);
         assert!(!i.p.sync_enabled.get_bool(), "SYNC is the user's");
         o.play.publish(1.0);
         o.playposition.publish(5.0 / LEN);
         app.mpl_tick(&ctx);
-        assert!(app.perf.mpl.started && app.perf.mpl.muted == Some(1));
+        assert!(app.perf.mpl.cur.started && app.perf.mpl.cur.muted == Some(1));
         i.play.publish(1.0);
         i.playposition.publish(11.0 / LEN);
         app.mpl_tick(&ctx);
-        assert!(app.perf.mpl.muted.is_some());
+        assert!(app.perf.mpl.cur.muted.is_some());
         i.playposition.publish(12.5 / LEN);
         app.mpl_tick(&ctx);
-        assert!(app.perf.mpl.muted.is_none() && app.perf.mpl.linked, "heard, still on its way to the point");
+        assert!(app.perf.mpl.cur.muted.is_none() && app.perf.mpl.cur.linked, "heard, still on its way to the point");
         i.playposition.publish(20.5 / LEN);
         app.mpl_tick(&ctx);
-        assert!(!app.perf.mpl.linked);
+        assert!(!app.perf.mpl.cur.linked);
+        done(app);
+    }
+
+    /// Decks 1 → 2 and 2 → 3 linked: 1 at 20 s meets 2 at 10 s, 2 at 30 s meets 3 at 5 s.
+    fn chain(app: &mut App) {
+        for (inn, i, t) in [(false, 0, 20.0), (true, 1, 10.0), (false, 1, 30.0), (true, 2, 5.0)] {
+            app.perf.mpl.mode_in = inn;
+            assert!(app.mpl_set(i, t), "{}", app.status);
+            if inn {
+                app.mpl_link();
+                assert!(app.perf.mpl.cur.linked, "{}", app.status);
+            }
+        }
+    }
+
+    #[test]
+    fn one_link_leads_into_the_next() {
+        let _guard = crate::audio::ENGINE_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, ctx) = app_with(dir.path(), false, 3);
+        chain(&mut app);
+        assert_eq!(app.perf.mpl.rest.len(), 1);
+        assert_eq!((0..4).map(|i| app.mpl_lit(i)[0]).collect::<Vec<_>>(), [false, true, true, false]);
+        // Both are named and lined up: deck 2 starts 10 s after deck 1, deck 3 35 s after it.
+        let out = frame(&mut app, &ctx, vec![]);
+        assert!(shows(&out, "]A") && shows(&out, "A[") && shows(&out, "]B"));
+        let order = [1, 2, 3];
+        assert!((app.mpl_lane_start(1, &order) + 10.0).abs() < 1e-6 && (app.mpl_lane_start(2, &order) + 35.0).abs() < 1e-6);
+        // The second mix is 20 s after the first, 20 s away.
+        assert!((app.mpl_left(&app.perf.mpl.cur).unwrap() - 40.0).abs() < 1e-6);
+        let c: Vec<_> = app.perf.decks[..3].iter().map(|d| d.c()).collect();
+        let at = |k: usize, t: f64| c[k].playposition.publish(t / LEN);
+        c[0].play.publish(1.0);
+        at(0, 15.0);
+        app.mpl_tick(&ctx);
+        assert!(c[1].play.get_bool() && !c[2].play.get_bool(), "only the first is due");
+        assert!((c[1].playposition.get() * LEN - 5.0).abs() < 0.1);
+        c[1].play.publish(1.0);
+        at(1, 10.5);
+        app.mpl_tick(&ctx);
+        assert!(app.perf.mpl.rest.is_empty() && app.perf.mpl.cur.linked, "the first is done");
+        at(1, 24.0);
+        app.mpl_tick(&ctx);
+        assert!(!c[2].play.get_bool());
+        at(1, 26.0);
+        app.mpl_tick(&ctx);
+        assert!(c[2].play.get_bool(), "4 s before the point, 1 s into the track");
+        c[2].play.publish(1.0);
+        at(2, 5.5);
+        app.mpl_tick(&ctx);
+        assert!(!app.perf.mpl.cur.linked && app.perf.mpl.cur.out.is_none(), "free for the next points");
+        done(app);
+    }
+
+    #[test]
+    fn a_chain_is_kept_in_order_and_taken_apart() {
+        let _guard = crate::audio::ENGINE_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _) = app_with(dir.path(), false, 3);
+        chain(&mut app);
+        // The first link's MIX OUT deck: the toolbar goes to it instead of a new point.
+        app.perf.mpl.mode_in = false;
+        assert!(!app.mpl_set(0, 50.0) && app.perf.mpl.cur.out == Some((0, 20.0)));
+        app.perf.mpl.mode_in = true;
+        assert!(!app.mpl_set(0, 50.0) && app.status.contains("with a MIX POINT (MIX OUT)"), "{}", app.status);
+        assert_eq!(app.perf.mpl.rest.len(), 1);
+        // Off with the first, and what goes on from its deck goes too; its own points stay.
+        app.mpl_link();
+        assert!(app.perf.mpl.rest.is_empty() && !app.perf.mpl.cur.linked && app.perf.mpl.cur.inn == Some((1, 10.0)));
+        // A deck leaves after it has come in.
+        app.mpl_link();
+        app.perf.mpl.mode_in = false;
+        assert!(!app.mpl_set(1, 8.0) && app.status.contains("after MIX POINT (MIX IN)"), "{}", app.status);
+        assert!(app.mpl_set(1, 30.0));
+        // The other link's mark clears that one while new points are being set.
+        app.mpl_clear_on(true, 1);
+        assert!(app.perf.mpl.rest.is_empty() && app.perf.mpl.cur.out == Some((1, 30.0)));
+        app.mpl_clear(false);
+        // A controller's button switches its own deck's link.
+        app.prefs.perf_show_mpl = true;
+        app.prefs.settings.mpl.enable = true;
+        chain(&mut app);
+        app.mpl_control(3, "link");
+        assert_eq!([1, 2].map(|i| app.mpl_lit(i)[0]), [true, false]);
+        app.mpl_control(2, "link");
+        assert!(!app.mpl_lit(1)[0]);
+        // Another track on a deck of the chain: nothing stays waiting for it.
+        app.mpl_clear(true);
+        app.mpl_clear(false);
+        chain(&mut app);
+        app.perf.decks[1].track = None;
+        app.mpl_tick(&egui::Context::default());
+        assert!(!app.perf.mpl.pairs().any(|p| p.linked));
         done(app);
     }
 
@@ -899,11 +1190,11 @@ mod tests {
         let _guard = crate::audio::ENGINE_TEST.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
         let (mut app, _) = app(dir.path(), true);
-        app.perf.mpl.out = Some((0, 20.0));
-        app.perf.mpl.inn = Some((1, 20.0));
+        app.perf.mpl.cur.out = Some((0, 20.0));
+        app.perf.mpl.cur.inn = Some((1, 20.0));
         app.perf.decks[1].c().p.sync_enabled.publish(1.0);
         app.mpl_link();
-        assert!(app.perf.mpl.linked && !app.prefs.settings.controller.bpm_sync, "off at first");
+        assert!(app.perf.mpl.cur.linked && !app.prefs.settings.controller.bpm_sync, "off at first");
         app.mpl_link();
         app.prefs.settings.mpl.bpm_sync = true;
         app.mpl_link();
@@ -936,10 +1227,10 @@ mod tests {
         assert!(bars(&mut app) + 50 < with, "the grid is still there");
         // Switched off, the function takes its panel and its points along.
         app.prefs.perf_show_mpl = true;
-        app.perf.mpl.out = Some((0, 20.0));
+        app.perf.mpl.cur.out = Some((0, 20.0));
         app.prefs.settings.mpl.enable = false;
         app.mpl_tick(&ctx);
-        assert!(!app.mpl_shown() && app.perf.mpl.out.is_none());
+        assert!(!app.mpl_shown() && app.perf.mpl.cur.out.is_none());
         done(app);
     }
 

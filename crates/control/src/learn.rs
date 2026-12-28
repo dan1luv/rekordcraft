@@ -363,6 +363,12 @@ fn functions() -> Vec<Function> {
     for (id, column) in [("SortBPM", 15.0), ("SortTRACK", 2.0), ("SortARTIST", 1.0), ("SortKEY", 20.0)] {
         l.add(id, id, Kind::Button, library("sort_column_toggle"), Light::None, &id.replace("Sort", "Sort by ")).act = Act::Value(column);
     }
+    l.at(Tab::Other, "MixPointLink");
+    l.button("MixPointLink", "MixPointLink", "rekordcraft_mpl_link", "rekordcraft_mpl_linked", "MIX POINT LINK On/Off");
+    l.button("MixPointLinkSilent", "MixPointLink Silent", "rekordcraft_mpl_silent", "rekordcraft_mpl_silent_on", "MIX POINT LINK: SILENT On/Off");
+    l.button("MixPointSelectPrev", "MixPointSelect Prev", "rekordcraft_mpl_back", "", "MIX POINT SELECT <");
+    l.button("MixPointSelectNext", "MixPointSelect Next", "rekordcraft_mpl_next", "", "MIX POINT SELECT >");
+    l.button("MixPointLinkExit", "MixPointLink Exit", "rekordcraft_mpl_panel", "", "Show/Hide MIX POINT LINK panel");
     l.at(Tab::Other, "AbletonLink");
     for (id, label, kind, item, about) in [
         ("AbletonLinkTapBpm", "AbletonLink TapBpm", Kind::Button, "tap", "Ableton Link: tap the BPM"),
