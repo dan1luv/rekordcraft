@@ -18,6 +18,7 @@ pub mod dsp;
 pub mod fx;
 pub mod link;
 pub mod merge;
+pub mod mic;
 mod output;
 pub mod perform;
 pub mod quantize;
@@ -262,6 +263,7 @@ pub struct Core {
     fx: fx::FxCore,
     cfx: cfx::CfxCore,
     merge: merge::MergeCore,
+    mic: mic::MicCore,
     /// The sampler players not routed to an effect unit, summed for the sampler's CFX.
     sampler_bus: Vec<f32>,
     seq: seq::SeqCore,
@@ -307,6 +309,7 @@ impl Core {
         let head_at = head_at.filter(|&h| h != main_at);
         self.master.head_enabled.publish(head_at.is_some() as u8 as f64);
         let total = out.len() / channels;
+        self.mic.block = total;
         let mut done = 0;
         while done < total {
             // A block ends where the sequencer's next hit is, or the beat a quantized slot
@@ -756,6 +759,7 @@ impl Core {
                 *o += s;
             }
         }
+        self.mic.run(mix, rate, lead);
         // Master: balance and gain (eased).
         let bal = m.balance.get() as f32;
         let (bl, br) = (if bal > 0.0 { 1.0 - bal } else { 1.0 }, if bal < 0.0 { 1.0 + bal } else { 1.0 });
@@ -898,6 +902,12 @@ pub struct Engine {
     pub cfx: Arc<cfx::CfxControls>,
     /// MERGE FX: its two units and what MERGE FX1–4 are made of.
     pub merge: Arc<merge::MergeControls>,
+    /// The microphone.
+    pub mic: Arc<mic::MicControls>,
+    mic_input: Arc<mic::Input>,
+    mic_stream: Mutex<Option<output::Capture>>,
+    /// Why the microphone's stream did not open, or stopped.
+    mic_error: Arc<Mutex<Option<String>>>,
     /// The sampler deck's sequencer.
     pub seq: Arc<seq::SeqControls>,
     /// Ableton Link.
@@ -957,6 +967,8 @@ impl Engine {
         let fxc = Arc::new(fx::FxControls::new(&reg));
         let cfxc = Arc::new(cfx::CfxControls::new(&reg, &decks[..NUM_DECKS]));
         let mergec = Arc::new(merge::MergeControls::new(&reg));
+        let micc = Arc::new(mic::MicControls::new(&reg));
+        let mic_input = Arc::new(mic::Input::new());
         let seqc = Arc::new(seq::SeqControls::new(&reg));
         let seq_recorded = Arc::new(ArrayQueue::new(seq::MAX_HITS));
         let shared = Arc::new(Shared {
@@ -1005,12 +1017,13 @@ impl Engine {
             fx: fx::FxCore::new(fxc.clone()),
             cfx: cfx::CfxCore::new(cfxc.clone()),
             merge: merge::MergeCore::new(mergec.clone()),
+            mic: mic::MicCore::new(micc.clone(), mic_input.clone()),
             sampler_bus: vec![0.0; MAX_FRAMES * 2],
             seq: seq::SeqCore::new(seqc.clone(), seq_recorded.clone()),
             clicker: seq::Clicker::default(),
         };
         let stretched = decks.iter().map(|_| AtomicBool::new(false)).collect();
-        let engine = Engine { controls: reg, master, decks, fx: fxc, cfx: cfxc, merge: mergec, seq: seqc, link, seq_recorded, shared, output: Mutex::new(None), mirror_out: Mutex::new(None), core: Mutex::new(None), error: Mutex::new(None), stretched };
+        let engine = Engine { controls: reg, master, decks, fx: fxc, cfx: cfxc, merge: mergec, mic: micc, mic_input, mic_stream: Mutex::new(None), mic_error: Default::default(), seq: seqc, link, seq_recorded, shared, output: Mutex::new(None), mirror_out: Mutex::new(None), core: Mutex::new(None), error: Mutex::new(None), stretched };
         (engine, core)
     }
 
@@ -1070,6 +1083,31 @@ impl Engine {
         self.shared.mirroring.store(true, Relaxed);
         *m = Some(o);
         Ok(())
+    }
+
+    /// Listen to `channel` (from 0) of the input `device` (None: the system's default), or, with
+    /// no input, to nothing. This may wait for the system to ask whether the app may use the
+    /// microphone, so not on the UI's thread. A failure is told by [`Engine::take_mic_error`].
+    pub fn set_mic(&self, input: Option<(Option<&str>, u16)>) {
+        let mut stream = self.mic_stream.lock().unwrap();
+        *stream = None;
+        self.mic_input.begin(0);
+        *self.mic_error.lock().unwrap() = None;
+        let Some((device, channel)) = input else { return };
+        match output::Capture::open(device, channel, self.mic_input.clone(), self.mic_error.clone()) {
+            Ok(s) => *stream = Some(s),
+            Err(e) => *self.mic_error.lock().unwrap() = Some(e),
+        }
+    }
+
+    /// Why the microphone does not work, told once.
+    pub fn take_mic_error(&self) -> Option<String> {
+        self.mic_error.lock().unwrap().take()
+    }
+
+    #[cfg(test)]
+    fn mic_input(&self) -> &mic::Input {
+        &self.mic_input
     }
 
     /// Output channels of the open stream.
@@ -1187,7 +1225,7 @@ impl Engine {
     }
 }
 
-pub use output::{default_output, output_channels, output_devices, output_info};
+pub use output::{default_output, input_channels, input_devices, output_channels, output_devices, output_info};
 
 /// Where the engine plays.
 #[derive(Clone, Debug, Default)]

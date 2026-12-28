@@ -483,6 +483,7 @@ pub struct Settings {
     // Audio
     pub output_device: Option<String>,
     pub record_source: u8,
+    pub mic: perform::mic::MicSettings,
     /// Buffer size in frames (0: the device's default).
     pub buffer: u32,
     /// Output pair of the master (0 = channels 1–2) and of the headphones (None: no phones).
@@ -637,6 +638,7 @@ impl Default for Settings {
             tree_counts: true,
             output_device: None,
             record_source: 0,
+            mic: Default::default(),
             buffer: 0,
             main_pair: 0,
             head_pair: None,
@@ -2820,6 +2822,7 @@ impl eframe::App for App {
         }
         self.sync_hot_cue_prefs();
         self.sync_controller_prefs();
+        self.mic_tick();
         self.sync_look();
         self.sync_hold_menu(&ctx);
         self.controllers_tick(now);
