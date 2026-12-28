@@ -1542,13 +1542,11 @@ impl App {
         };
         let ov = Rect::from_min_size(Pos2::new(r.left() + 4.0 * sx, r.top() + hy), Vec2::new(r.width() - 8.0 * sx, oy - 2.0 * sx));
         // The vocals over the overview (Preferences › View › Layout › Vocal).
-        let ov = match a.as_deref().filter(|a| self.prefs.settings.vocal_overview && loaded && waveform::has_vocal(Some(a))) {
-            Some(a) => {
-                let (strip, rest) = ov.split_top_bottom_at_y(ov.top() + waveform::VOCAL_H.min(ov.height() * 0.2));
-                waveform::vocal_strip(ui.painter(), strip, a, 0.0, a.duration_s);
-                rest
-            }
-            None => ov,
+        let (vocal_r, ov) = if self.prefs.settings.vocal_overview && loaded && waveform::has_vocal(a.as_deref()) {
+            let (strip, rest) = ov.split_top_bottom_at_y(ov.top() + waveform::VOCAL_H.min(ov.height() * 0.2));
+            (Some(strip), rest)
+        } else {
+            (None, ov)
         };
         // The phrases under the overview, as rekordbox's (when the track has them).
         let phrases = a.as_ref().is_some_and(|a| a.phrases.is_some()) && loaded;
@@ -1728,6 +1726,9 @@ impl App {
         }
 
         // ---- overview
+        if let (Some(strip), Some(an)) = (vocal_r, a.as_deref()) {
+            waveform::vocal_strip(ui.painter(), strip, an, 0.0, an.duration_s);
+        }
         if let (Some(strip), Some(an)) = (phrase_r, a.as_deref()) {
             waveform::phrase_strip(&ui.painter().with_clip_rect(strip), strip, an);
         }
