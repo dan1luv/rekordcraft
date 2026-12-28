@@ -599,6 +599,56 @@ fn envelope(p: &egui::Painter, mid: f32, pts: impl Iterator<Item = (f32, f32, Co
     }
 }
 
+/// Points of a vocal strip, with the black line over it.
+pub const VOCAL_H: f32 = 7.0;
+
+/// Whether a strip with the vocals goes over a waveform.
+pub fn has_vocal(a: Option<&Analysis>) -> bool {
+    a.is_some_and(|a| !a.vocal.is_empty())
+}
+
+/// Where the vocals are between two times (seconds), as rekordbox shows them over its
+/// waveforms: a blue band, the brighter the surer.
+pub fn vocal_strip(p: &egui::Painter, rect: Rect, a: &Analysis, from: f64, to: f64) {
+    use rekordcraft_core::vocal::{MAX, STEP_S};
+    p.rect_filled(rect, 0.0, Color32::BLACK);
+    let (top, bottom) = (Color32::from_rgb(0, 0x7d, 0xe1), Color32::from_rgb(0x32, 0xb4, 0xc8));
+    let band = rect.with_min_y(rect.top() + 1.5).with_max_y(rect.bottom() - 0.5);
+    let per_px = (to - from) / f64::from(rect.width().max(1.0));
+    let mut mesh = egui::Mesh::default();
+    let mut block = |x0: f32, x1: f32, level: f32| {
+        if level > 0.0 {
+            let i = mesh.vertices.len() as u32;
+            for (x, y, c) in [(x0, band.top(), top), (x1, band.top(), top), (x0, band.bottom(), bottom), (x1, band.bottom(), bottom)] {
+                mesh.colored_vertex(Pos2::new(x, y), c.gamma_multiply(level / f32::from(MAX)));
+            }
+            mesh.add_triangle(i, i + 1, i + 2);
+            mesh.add_triangle(i + 1, i + 2, i + 3);
+        }
+    };
+    // The mean of the levels under each point; a run of equal ones is one block.
+    let mean = |px: usize| {
+        let t = from + px as f64 * per_px;
+        let (i0, i1) = ((t / STEP_S).floor(), ((t + per_px) / STEP_S).ceil());
+        if i1 <= 0.0 || t < 0.0 {
+            return 0.0;
+        }
+        let v = a.vocal.get(i0 as usize..(i1 as usize).min(a.vocal.len())).unwrap_or_default();
+        v.iter().map(|l| f32::from(*l)).sum::<f32>() / v.len().max(1) as f32
+    };
+    let n = rect.width().ceil().max(0.0) as usize;
+    let x = |px: usize| (rect.left() + px as f32).min(rect.right());
+    let (mut start, mut level) = (0, 0.0);
+    for px in 0..=n {
+        let l = if px < n { mean(px) } else { -1.0 };
+        if l != level {
+            block(x(start), x(px), level);
+            (start, level) = (px, l);
+        }
+    }
+    p.add(egui::Shape::mesh(mesh));
+}
+
 /// The phrases of the whole track as rekordbox shows them under the overview: a block per
 /// phrase in its colour, named in capitals (shortened with "…" when the block is narrow).
 pub fn phrase_strip(p: &egui::Painter, rect: Rect, a: &Analysis) {
@@ -1471,4 +1521,25 @@ mod tests {
         let flag = text(&shapes, "A").expect("the flag's letter");
         assert!((flag.center().x - x).abs() < 1.0, "{flag:?} on {x}");
     }
+}
+
+#[test]
+fn a_vocal_strip_covers_only_the_vocals_and_nothing_outside_the_track() {
+    let step = rekordcraft_core::vocal::STEP_S;
+    let mut vocal = vec![0; 100];
+    vocal[40..60].fill(4);
+    let a = Analysis { vocal, ..Default::default() };
+    let ctx = egui::Context::default();
+    let drawn = |from: f64, to: f64| {
+        let mut out = ctx.run_ui(Default::default(), |ui| vocal_strip(ui.painter(), Rect::from_min_size(Pos2::new(10.0, 0.0), Vec2::new(100.0, VOCAL_H)), &a, from * step, to * step));
+        out.textures_delta.clear();
+        let v = out.shapes.into_iter().filter_map(|s| if let egui::Shape::Mesh(m) = s.shape { Some(m) } else { None }).flat_map(|m| m.vertices.iter().map(|v| v.pos.x).collect::<Vec<_>>());
+        v.fold((f32::MAX, f32::MIN), |(lo, hi), x| (lo.min(x), hi.max(x)))
+    };
+    let near = |(lo, hi): (f32, f32), want: (f32, f32)| assert!((lo - want.0).abs() <= 1.0 && (hi - want.1).abs() <= 1.0, "{lo} {hi}, not {want:?}");
+    near(drawn(0.0, 100.0), (50.0, 70.0));
+    // Enlarged, from before the track's start and past its end.
+    near(drawn(-50.0, 50.0), (100.0, 110.0));
+    near(drawn(50.0, 150.0), (10.0, 20.0));
+    assert_eq!(drawn(60.0, 300.0), (f32::MAX, f32::MIN));
 }

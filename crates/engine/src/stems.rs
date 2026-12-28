@@ -82,6 +82,13 @@ impl Stems {
         k * PIECE..((k + 1) * PIECE).min(self.frames)
     }
 
+    /// Part `part` of piece `k` as sound (interleaved stereo), when it is there.
+    pub fn part(&self, k: usize, part: usize) -> Option<impl Iterator<Item = f32> + '_> {
+        let scale = *self.scale.get()?;
+        let p = self.pieces.get(k)?.get()?.get(part)?;
+        Some(p.iter().map(move |x| f32::from(*x) * scale))
+    }
+
     pub fn has(&self, k: usize) -> bool {
         self.pieces.get(k).is_some_and(|p| p.get().is_some())
     }

@@ -75,6 +75,10 @@ pub struct Analysis {
     /// Auto gain in dB ([`crate::loudness`]); `None` in analyses made before it was measured.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_gain: Option<f32>,
+    /// Where the vocals are ([`crate::vocal`]): a level of 0–4 per step; empty when the track
+    /// was not analysed for them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub vocal: Vec<u8>,
 }
 
 /// The current [`Analysis::timeline`].

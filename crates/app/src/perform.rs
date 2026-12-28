@@ -1256,6 +1256,16 @@ impl App {
         // beats come closer.
         let speed = d.c().rate_ratio.get();
         let speed = if speed.is_finite() && speed > 0.0 { speed as f32 } else { 1.0 };
+        // The vocals, over the waveform (Preferences › View › Layout › Vocal).
+        let area = match a.as_deref().filter(|a| self.prefs.settings.vocal_enlarged && waveform::has_vocal(Some(a))) {
+            Some(a) => {
+                let (strip, rest) = area.split_top_bottom_at_y(area.top() + waveform::VOCAL_H);
+                let half = f64::from(d.visible_s * speed) / 2.0;
+                waveform::vocal_strip(ui.painter(), strip, a, pos - half, pos + half);
+                rest
+            }
+            None => area,
+        };
         let mut c = ui.new_child(egui::UiBuilder::new().max_rect(area));
         let input = waveform::detail(
             &mut c,
@@ -1531,6 +1541,15 @@ impl App {
             Grid { o: r.min, sx, sy: hy / 90.0, warp: None }
         };
         let ov = Rect::from_min_size(Pos2::new(r.left() + 4.0 * sx, r.top() + hy), Vec2::new(r.width() - 8.0 * sx, oy - 2.0 * sx));
+        // The vocals over the overview (Preferences › View › Layout › Vocal).
+        let ov = match a.as_deref().filter(|a| self.prefs.settings.vocal_overview && loaded && waveform::has_vocal(Some(a))) {
+            Some(a) => {
+                let (strip, rest) = ov.split_top_bottom_at_y(ov.top() + waveform::VOCAL_H.min(ov.height() * 0.2));
+                waveform::vocal_strip(ui.painter(), strip, a, 0.0, a.duration_s);
+                rest
+            }
+            None => ov,
+        };
         // The phrases under the overview, as rekordbox's (when the track has them).
         let phrases = a.as_ref().is_some_and(|a| a.phrases.is_some()) && loaded;
         let (ov, phrase_r) = if phrases {

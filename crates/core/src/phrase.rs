@@ -289,7 +289,7 @@ fn boundaries(bars: &[Bar]) -> Vec<usize> {
 
 /// The phrase key rekordbox masks `PSSI` with: "Kanzen-niRikaishita", each byte with its top
 /// bit flipped and the entry count added.
-const MASK: &[u8; 19] = b"Kanzen-niRikaishita";
+pub(crate) const MASK_KEY: &[u8; 19] = b"Kanzen-niRikaishita";
 
 /// The `PSSI` section body after its 0x0C-byte common header: entry size, count, mood, the
 /// end beat, bank, then 24-byte entries; masked from the mood on, as rekordbox writes it.
@@ -324,7 +324,7 @@ pub fn pssi_payload(p: &Phrases) -> Vec<u8> {
     }
     let c = n as u8;
     for (i, byte) in b[masked_from..].iter_mut().enumerate() {
-        *byte ^= MASK[i % 19].wrapping_add(c) ^ 0x80;
+        *byte ^= MASK_KEY[i % 19].wrapping_add(c) ^ 0x80;
     }
     b
 }
@@ -346,7 +346,7 @@ pub(crate) mod tests {
         let mut b = pssi_payload(&p);
         let c = p.phrases.len() as u8;
         for (i, byte) in b[6..].iter_mut().enumerate() {
-            *byte ^= MASK[i % 19].wrapping_add(c) ^ 0x80;
+            *byte ^= MASK_KEY[i % 19].wrapping_add(c) ^ 0x80;
         }
         let flags: Vec<(u8, u8, u8)> = (0..p.phrases.len()).map(|k| {
             let e = &b[20 + 24 * k..44 + 24 * k];

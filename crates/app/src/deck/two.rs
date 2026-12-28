@@ -383,6 +383,15 @@ impl App {
 
         // --- Overview ----------------------------------------------------------------------
         let ov = egui::Rect::from_min_max(egui::pos2(cl + 6.0, top + pl.ov_y), egui::pos2(cr - 10.0, top + pl.ov_y + OV_H));
+        // Where the vocals are, over it (Preferences › View › Layout › Vocal).
+        let ov = match v.analysis.as_deref().filter(|a| self.prefs.settings.vocal_overview && waveform::has_vocal(Some(a))) {
+            Some(a) => {
+                let (strip, rest) = ov.split_top_bottom_at_y(ov.top() + waveform::VOCAL_H);
+                waveform::vocal_strip(ui.painter(), strip, a, 0.0, a.duration_s);
+                rest
+            }
+            None => ov,
+        };
         let mut c = ui.new_child(egui::UiBuilder::new().max_rect(ov));
         let wave = self.player.wave.clone().filter(|_| self.player.track_id == self.deck.track_id);
         if let Some(t) = waveform::overview(&mut c, ov.size(), v.analysis.as_deref(), v.pos, &v.cues, v.loop_marks, self.prefs.wave_color(), wave.as_deref()) {
@@ -399,6 +408,22 @@ impl App {
         // centre of the deck.
         let detail = egui::Rect::from_min_max(egui::pos2(cl + 6.0, top + DETAIL.0), egui::pos2(cr, top + DETAIL.1));
         let half = if n == 1 { Half::Top } else { Half::Bottom };
+        // The vocals, at the outer edge of each player's half.
+        let vocals = self.prefs.settings.vocal_enlarged && {
+            let other = self.other_deck.track_id.and_then(|id| self.analysis_for(id));
+            waveform::has_vocal(v.analysis.as_deref()) || waveform::has_vocal(other.as_deref())
+        };
+        let detail = if vocals {
+            if let Some(a) = v.analysis.as_deref().filter(|a| waveform::has_vocal(Some(a))) {
+                let y = if n == 1 { detail.top() } else { detail.bottom() - waveform::VOCAL_H };
+                let strip = egui::Rect::from_min_size(egui::pos2(detail.left(), y), Vec2::new(detail.width(), waveform::VOCAL_H));
+                let half = f64::from(self.deck.visible_s) / 2.0;
+                waveform::vocal_strip(ui.painter(), strip, a, v.pos - half, v.pos + half);
+            }
+            detail.shrink2(Vec2::new(0.0, waveform::VOCAL_H))
+        } else {
+            detail
+        };
         let input = waveform::detail(
             ui,
             detail.size(),

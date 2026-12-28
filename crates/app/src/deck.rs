@@ -928,6 +928,15 @@ impl App {
 
         // Overview under the title.
         let ov = egui::Rect::from_min_max(egui::pos2(l + 120.0, top + 27.0), egui::pos2(r - 223.0, top + 55.0));
+        // Where the vocals are, over it (Preferences › View › Layout › Vocal).
+        let ov = match v.analysis.as_deref().filter(|a| self.prefs.settings.vocal_overview && waveform::has_vocal(Some(a))) {
+            Some(a) => {
+                let (strip, rest) = ov.split_top_bottom_at_y(ov.top() + waveform::VOCAL_H);
+                waveform::vocal_strip(ui.painter(), strip, a, 0.0, a.duration_s);
+                rest
+            }
+            None => ov,
+        };
         let mut c = ui.new_child(egui::UiBuilder::new().max_rect(ov));
         let wave = self.player.wave.clone().filter(|_| self.player.track_id == self.deck.track_id);
         if let Some(t) = waveform::overview(&mut c, ov.size(), v.analysis.as_deref(), v.pos, &v.cues, v.loop_marks, self.prefs.wave_color(), wave.as_deref()) {
@@ -1104,6 +1113,15 @@ impl App {
             }
         }
         let ov = egui::Rect::from_min_max(egui::pos2(cl + 83.0, top + 21.0), egui::pos2(cr - 14.0, top + 57.0));
+        // Where the vocals are, over it (Preferences › View › Layout › Vocal).
+        let ov = match v.analysis.as_deref().filter(|a| self.prefs.settings.vocal_overview && waveform::has_vocal(Some(a))) {
+            Some(a) => {
+                let (strip, rest) = ov.split_top_bottom_at_y(ov.top() + waveform::VOCAL_H);
+                waveform::vocal_strip(ui.painter(), strip, a, 0.0, a.duration_s);
+                rest
+            }
+            None => ov,
+        };
         let mut ov_ui = ui.new_child(egui::UiBuilder::new().max_rect(ov));
         let wave = self.player.wave.clone().filter(|_| self.player.track_id == self.deck.track_id);
         if let Some(t) = waveform::overview(&mut ov_ui, ov.size(), v.analysis.as_deref(), v.pos, &v.cues, v.loop_marks, self.prefs.wave_color(), wave.as_deref()) {
@@ -1140,21 +1158,30 @@ impl App {
                     }
                 });
             });
-            let size = Vec2::new(w - ZOOM_W, self.detail_h());
-            let input = waveform::detail(
-                ui,
-                size,
-                v.analysis.as_deref(),
-                v.pos,
-                self.deck.visible_s,
-                &v.cues,
-                v.track.as_ref().map(|_| self.deck.cue_point),
-                v.loop_marks,
-                self.prefs.wave_color(),
-                &waveform::GridView { editing: self.deck.mode == DeckMode::Grid, marker: self.deck.grid_marker, area: None, count: self.prefs.beat_count, phrases: self.prefs.settings.phrase_enlarged, perf: false, at: 0.5, still: None, no_beats: false, clicks: self.prefs.click_wave_cue },
-                self.player.wave.clone().filter(|_| self.player.track_id == self.deck.track_id).as_deref(),
-            );
-            self.detail_input(input, v);
+            let mut size = Vec2::new(w - ZOOM_W, self.detail_h());
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                if let Some(a) = v.analysis.as_deref().filter(|a| self.prefs.settings.vocal_enlarged && waveform::has_vocal(Some(a))) {
+                    let (strip, _) = ui.allocate_exact_size(Vec2::new(size.x, waveform::VOCAL_H), egui::Sense::hover());
+                    let half = f64::from(self.deck.visible_s) / 2.0;
+                    waveform::vocal_strip(ui.painter(), strip, a, v.pos - half, v.pos + half);
+                    size.y -= waveform::VOCAL_H;
+                }
+                let input = waveform::detail(
+                    ui,
+                    size,
+                    v.analysis.as_deref(),
+                    v.pos,
+                    self.deck.visible_s,
+                    &v.cues,
+                    v.track.as_ref().map(|_| self.deck.cue_point),
+                    v.loop_marks,
+                    self.prefs.wave_color(),
+                    &waveform::GridView { editing: self.deck.mode == DeckMode::Grid, marker: self.deck.grid_marker, area: None, count: self.prefs.beat_count, phrases: self.prefs.settings.phrase_enlarged, perf: false, at: 0.5, still: None, no_beats: false, clicks: self.prefs.click_wave_cue },
+                    self.player.wave.clone().filter(|_| self.player.track_id == self.deck.track_id).as_deref(),
+                );
+                self.detail_input(input, v);
+            });
         });
 
         // --- CUE/LOOP or GRID ------------------------------------------------------------

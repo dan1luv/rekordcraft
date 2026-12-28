@@ -31,6 +31,7 @@ pub mod smart;
 pub mod suggestion;
 pub mod tags;
 pub mod tidy;
+pub mod vocal;
 pub mod wave_creator;
 #[cfg(windows)]
 pub mod windrive;

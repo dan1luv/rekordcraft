@@ -573,6 +573,10 @@ impl App {
             check(ui, &mut s.phrase_enlarged, "Phrase on the enlarged waveform");
             check(ui, &mut s.phrase_overview, "Phrase on the full waveform");
             check(ui, &mut s.phrase_names, "Always show types of phrases");
+            ui.separator();
+            sub(ui, "Vocal");
+            check(ui, &mut s.vocal_enlarged, "Vocal (Enlarged Waveform)");
+            check(ui, &mut s.vocal_overview, "Vocal (Full Waveform)");
         });
         // rekordbox's PAD Mode: Auto switches to the PAD Display when a DJ controller is
         // connected; Custom picks LIST Display or PAD Display.
@@ -902,6 +906,8 @@ impl App {
             check(ui, &mut s.analyze_grid, "BPM / Grid");
             check(ui, &mut s.analyze_key, "Key");
             check(ui, &mut s.analyze_phrase, "Phrase");
+            check(ui, &mut s.stems.vocal, "Vocal");
+            note(ui, "Found with the STEMS Engine (Stemd) after the rest of the analysis, one track at a time: about 10 to 20 s each with the Fast model on Apple silicon. Tracks that have it already are left as they are.");
             ui.separator();
             sub(ui, "Auto Analysis");
             toggle(ui, &mut s.auto_analyze, "Analyze tracks when they are added");
@@ -971,7 +977,7 @@ impl App {
             ui.spacing_mut().item_spacing.x = 0.0;
             let was = s.enabled;
             toggle(ui, &mut s.enabled, "Enable the STEMS Function");
-            if was && !s.enabled {
+            if was && !s.needed() {
                 // Its models take a gigabyte of memory.
                 std::thread::spawn(stems::shutdown);
             }
@@ -1444,6 +1450,7 @@ impl App {
                 s.phrase_enlarged = d.phrase_enlarged;
                 s.phrase_overview = d.phrase_overview;
                 s.phrase_names = d.phrase_names;
+                (s.vocal_enlarged, s.vocal_overview) = (d.vocal_enlarged, d.vocal_overview);
                 s.hidden_sections.clear();
                 s.hot_cue_bank_lists = true;
                 s.playlist_search = true;
@@ -1483,6 +1490,7 @@ impl App {
                 s.write_key = false;
                 s.analysis_process = Default::default();
                 s.analyze_phrase = true;
+                s.stems.vocal = false;
                 s.auto_analyze = true;
             }
             (3, 0) => {
@@ -1531,7 +1539,7 @@ impl App {
             }
             (5, _) if performance => s.perf_keys.reset(),
             (5, _) => s.export_keys = Default::default(),
-            (7, _) => s.stems = crate::StemsSettings { enabled: s.stems.enabled, program: s.stems.program.take(), ..d.stems },
+            (7, _) => s.stems = crate::StemsSettings { enabled: s.stems.enabled, program: s.stems.program.take(), vocal: s.stems.vocal, ..d.stems },
             (6, 2) => (s.recordings_folder, s.recording) = (None, Default::default()),
             (6, _) => {
                 s.color_names = d.color_names;
