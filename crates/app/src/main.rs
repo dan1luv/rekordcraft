@@ -1262,7 +1262,7 @@ pub enum Confirm {
     RemoveRecording(PathBuf),
     RemoveFromDevice { root: PathBuf, tracks: Vec<String>, playlists: Vec<(Vec<String>, String)> },
     /// Export to an exFAT drive, which not every player reads. `quiet`: do not ask again.
-    ExFat { root: PathBuf, req: ExportRequest, quiet: bool },
+    ExFat { root: PathBuf, req: Box<ExportRequest>, quiet: bool },
 }
 
 fn export_players() -> [audio::Player; 2] {
@@ -1833,7 +1833,7 @@ impl App {
             return;
         }
         if self.file_system(&device) == rekordcraft_core::export::FileSystem::ExFat && !self.prefs.settings.exfat_note_off {
-            self.confirm = Some(Confirm::ExFat { root: device, req, quiet: false });
+            self.confirm = Some(Confirm::ExFat { root: device, req: Box::new(req), quiet: false });
             return;
         }
         self.jobs.export(self.lib.clone(), device, req);
@@ -2616,7 +2616,7 @@ impl App {
                 if let Some(why) = self.export_refused(&root) {
                     self.status = why;
                 } else {
-                    self.jobs.export(self.lib.clone(), root, req);
+                    self.jobs.export(self.lib.clone(), root, *req);
                 }
             }
             Confirm::RemoveRecording(path) => {

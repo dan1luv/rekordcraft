@@ -80,6 +80,9 @@ const PERF_LAYOUTS: [(Option<(bool, bool)>, &str); 5] = [
     (None, "Browse"),
 ];
 
+/// A drive in Export Track: its name, and whether it can be exported to at all.
+type MenuDrive = (String, bool);
+
 /// The menu bar and the items whose state follows the app.
 pub struct MenuBar {
     _menu: Menu,
@@ -102,7 +105,7 @@ pub struct MenuBar {
     /// whenever those change (the key says what they were filled from).
     add_to: Submenu,
     export_to: Submenu,
-    filled: (Vec<(u32, String)>, Vec<(String, bool)>),
+    filled: (Vec<(u32, String)>, Vec<MenuDrive>),
     /// Items that need a selected track, a playlist, or a device.
     track_items: Vec<MenuItem>,
     playlist_items: Vec<MenuItem>,
@@ -350,7 +353,7 @@ impl MenuBar {
     }
 
     /// Put the current playlists and devices into Add to Playlist and Export Track.
-    fn refill(&mut self, lists: Vec<(u32, String)>, devices: Vec<(String, bool)>) {
+    fn refill(&mut self, lists: Vec<(u32, String)>, devices: Vec<MenuDrive>) {
         for sub in [&self.add_to, &self.export_to] {
             while sub.remove_at(0).is_some() {}
         }
@@ -403,7 +406,7 @@ impl App {
                 (p.id, path.join(" / "))
             })
             .collect();
-        let devices: Vec<(String, bool)> = self.devices.iter().map(|d| (self.device_label(d), self.file_system(d).supported())).collect();
+        let devices: Vec<MenuDrive> = self.devices.iter().map(|d| (self.device_label(d), self.file_system(d).supported())).collect();
         let can_export = self.devices.iter().any(|d| self.can_export(d));
         let (performance, split, pads) = (self.performance(), self.is_split(), self.pads_can_hide());
         let perf_layout = (!self.perf_browse()).then(|| (self.perf_four(), self.perf_vertical()));
