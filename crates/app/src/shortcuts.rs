@@ -82,7 +82,7 @@ impl App {
     /// The name of what `to` leads to, and whether it is a folder; none while it is not there.
     fn shortcut_name(&self, to: &Target) -> Option<(String, bool)> {
         match to {
-            Target::Section(s) => (Section::ALL.contains(s) && !self.prefs.settings.hidden_sections.contains(s)).then(|| (s.title().into(), *s != Section::Collection)),
+            Target::Section(s) => (Section::ALL.contains(s) && !self.hidden_sections().contains(s)).then(|| (s.title().into(), *s != Section::Collection)),
             Target::Category(c, None) => Some((c.name().into(), false)),
             Target::Category(c, Some(v)) => Some((format!("{}-{}", c.name(), if v.is_empty() { "(none)" } else { v }), false)),
             Target::Playlist(id) => self.lib.playlists.iter().find(|p| p.id == *id).map(|p| (p.name.clone(), p.is_folder)),

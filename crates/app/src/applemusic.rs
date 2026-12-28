@@ -1,10 +1,14 @@
 //! Apple Music: Music.app's playlists in the sidebar tree and the chosen node's tracks in the
 //! list. Tracks go to the collection, playlists to the collection or a drive, and plain
 //! Music playlists are edited in Music.app (add, remove, reorder).
+//!
+//! The iTunes section is the same over a library XML (rekordbox's manual, pp. 15-16, 45), without
+//! the edits. Its ids say so ([`is_xml`]), so tracks and playlists sent anywhere find their library.
 
 use eframe::egui::{self, RichText, Sense};
 use egui_extras::{Column, TableBuilder};
 use rekordcraft_core::applemusic::edit::Edit;
+use rekordcraft_core::applemusic::xml::is_xml;
 use rekordcraft_core::applemusic::{AmImport, AmKind, AmLibrary};
 use rekordcraft_core::export::ExportRequest;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -24,6 +28,15 @@ pub struct AmState {
     /// Selected rows: positions in the shown list (a track can be in a playlist twice).
     pub selection: BTreeSet<usize>,
     pub anchor: Option<usize>,
+    /// iTunes: the file `lib` or `error` came from.
+    file: Option<PathBuf>,
+    /// iTunes: collection tracks that wait for the library to take its information.
+    info: Vec<u32>,
+}
+
+/// The view of a node: All Tracks (None), a playlist or a folder of the one library or the other.
+fn view(xml: bool, node: Option<String>) -> View {
+    if xml { View::Itunes(node) } else { View::AppleMusic(node) }
 }
 
 /// Music tracks being dragged; `from` is set when they come from an editable playlist's
@@ -57,6 +70,8 @@ enum Row {
     Remove,
     SelectAll,
     Reveal(PathBuf),
+    /// Get Info from iTunes.
+    Info(Vec<String>),
 }
 
 /// `list` with the tracks at `moved` put before position `target` (positions in `list`;
@@ -72,31 +87,120 @@ pub fn reorder(list: &[String], moved: &[usize], target: usize) -> Vec<String> {
 }
 
 impl App {
+    /// The library the ids of are `xml`'s or Music's.
+    fn music(&self, xml: bool) -> &AmState {
+        if xml { &self.itunes } else { &self.am }
+    }
+
+    fn music_mut(&mut self, xml: bool) -> &mut AmState {
+        if xml { &mut self.itunes } else { &mut self.am }
+    }
+
+    /// The iTunes library file: the chosen one, or iTunes' own where it keeps it.
+    pub(crate) fn itunes_file(&self) -> Option<PathBuf> {
+        static OWN: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+        let own = || {
+            let dir = dirs::audio_dir().filter(|_| !cfg!(test))?.join("iTunes");
+            ["iTunes Music Library.xml", "iTunes Library.xml"].iter().map(|n| dir.join(n)).find(|f| f.is_file())
+        };
+        self.prefs.settings.itunes_xml.clone().or_else(|| OWN.get_or_init(own).clone())
+    }
+
+    /// Read the iTunes library when it is not there yet, or another file was chosen.
+    fn itunes_wanted(&mut self) {
+        let file = self.itunes_file();
+        if file.is_none() || self.itunes.file == file {
+            return;
+        }
+        self.itunes = AmState { info: std::mem::take(&mut self.itunes.info), ..Default::default() };
+        self.itunes_reload();
+    }
+
+    pub(crate) fn itunes_reload(&mut self) {
+        let Some(file) = self.itunes_file() else { return };
+        self.itunes.file = Some(file.clone());
+        self.itunes.loading = true;
+        self.jobs.itunes_read(file);
+    }
+
+    pub(crate) fn itunes_loaded(&mut self, file: PathBuf, r: Result<AmLibrary, String>) {
+        // Another file was chosen meanwhile.
+        if self.itunes.file.as_ref() != Some(&file) {
+            return;
+        }
+        let info = std::mem::take(&mut self.itunes.info);
+        let read = r.is_ok();
+        self.music_loaded(true, r);
+        if !info.is_empty() && read {
+            self.itunes_info(&info);
+        } else if let Some(e) = self.itunes.error.as_ref().filter(|_| !read) {
+            self.status = format!("iTunes library: {e}");
+        }
+    }
+
+    /// Get Info from iTunes: the information iTunes has, into tracks of the collection.
+    pub(crate) fn itunes_info(&mut self, ids: &[u32]) {
+        if self.protected() {
+            return;
+        }
+        if self.itunes_file().is_none() {
+            self.status = "Settings must be configured to display the iTunes library: Preferences › Advanced › Database".into();
+            return;
+        }
+        self.itunes_wanted();
+        let Some(am) = self.itunes.lib.as_ref().filter(|_| !self.itunes.loading) else {
+            if self.itunes.loading {
+                self.itunes.info = ids.to_vec();
+            }
+            return;
+        };
+        let n = self.lib.itunes_info(am, ids, self.prefs.settings.grouping_label);
+        self.status = format!("Information of {n} track(s) taken from iTunes");
+        if n < ids.len() {
+            self.status.push_str(&format!(", {} not in its library", ids.len() - n));
+        }
+        if n > 0 {
+            self.save();
+        }
+    }
+
     /// The sidebar body: Refresh, All Tracks and Music's playlist tree.
     pub(crate) fn apple_music_section(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         if self.am.lib.is_none() && !self.am.loading && self.am.error.is_none() {
             self.am_reload();
         }
-        let r = tree_row_ex(ui, 0, None, "↻ Refresh", None, false, Sense::click()).on_hover_text("Read the Music library again");
+        self.music_section(ui, false, actions);
+    }
+
+    /// The same for the iTunes library.
+    pub(crate) fn itunes_section(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        self.itunes_wanted();
+        self.music_section(ui, true, actions);
+    }
+
+    fn music_section(&mut self, ui: &mut egui::Ui, xml: bool, actions: &mut Vec<Action>) {
+        let m = self.music(xml);
+        let r = tree_row_ex(ui, 0, None, "↻ Refresh", None, false, Sense::click()).on_hover_text(if xml { "Reload iTunes library" } else { "Read the Music library again" });
         if r.clicked() {
-            actions.push(Action::AmRefresh);
+            actions.push(if xml { Action::ItunesRefresh } else { Action::AmRefresh });
         }
-        if self.am.loading {
-            empty_note(ui, "Reading the Music library…");
+        if m.loading {
+            empty_note(ui, if xml { "Loading iTunes Library…" } else { "Reading the Music library…" });
         }
-        if let Some(e) = &self.am.error {
+        if let Some(e) = &m.error {
             empty_note(ui, e);
         }
-        let Some(am) = &self.am.lib else { return };
-        let r = tree_row_ex(ui, 0, None, "♪ All Tracks", Some(am.all.len()), self.view == View::AppleMusic(None), Sense::click());
+        let Some(am) = &m.lib else { return };
+        let all = view(xml, None);
+        let r = tree_row_ex(ui, 0, None, if xml { "♪ All Audio" } else { "♪ All Tracks" }, Some(am.all.len()), self.view == all, Sense::click());
         if r.clicked() {
-            actions.push(Action::Select(View::AppleMusic(None)));
+            actions.push(Action::Select(all));
         }
         let ctx = TreeCtx {
             am,
             view: &self.view,
             devices: &self.devices,
-            editing: &self.am.editing,
+            editing: &m.editing,
             busy: self.jobs.busy(),
         };
         am_tree(ui, &ctx, None, 0, actions);
@@ -105,7 +209,7 @@ impl App {
     /// "Analyze" on a playlist or folder: its tracks with a file join the collection, and
     /// those not analysed yet are analysed (whatever the auto analysis setting says).
     pub(crate) fn am_analyze(&mut self, pid: &str) {
-        let Some(am) = &self.am.lib else { return };
+        let Some(am) = &self.music(is_xml(pid)).lib else { return };
         let pids = am.node_tracks(Some(pid));
         let Some(r) = self.am_add(&pids) else { return };
         // `am_add` already sent the new ones when auto analysis is on.
@@ -120,10 +224,21 @@ impl App {
 
     /// The list of the chosen node: All Tracks, a playlist, or every track under a folder.
     pub(crate) fn apple_music_view(&mut self, ui: &mut egui::Ui, node: Option<String>) {
-        let Some(am) = &self.am.lib else {
+        self.music_view(ui, false, node);
+    }
+
+    pub(crate) fn itunes_view(&mut self, ui: &mut egui::Ui, node: Option<String>) {
+        self.itunes_wanted();
+        self.music_view(ui, true, node);
+    }
+
+    fn music_view(&mut self, ui: &mut egui::Ui, xml: bool, node: Option<String>) {
+        let m = self.music(xml);
+        let Some(am) = &m.lib else {
             ui.add_space(20.0);
             ui.vertical_centered(|ui| {
-                let text = self.am.error.clone().unwrap_or_else(|| "Reading the Music library…".into());
+                let wait = if xml { "Loading iTunes Library…" } else { "Reading the Music library…" };
+                let text = m.error.clone().unwrap_or_else(|| wait.into());
                 ui.label(RichText::new(text).color(theme::DIM));
             });
             return;
@@ -131,31 +246,34 @@ impl App {
         let rows = am.node_tracks(node.as_deref());
         let playlist = node.as_deref().and_then(|p| am.playlist(p));
         let editable = playlist.is_some_and(|p| p.editable());
-        let title = playlist.map(|p| p.name.clone()).unwrap_or_else(|| "All Tracks".into());
-        let saving = node.as_ref().is_some_and(|p| self.am.editing.contains(p));
+        let title = playlist.map(|p| p.name.clone()).unwrap_or_else(|| if xml { "All Audio" } else { "All Tracks" }.into());
+        let saving = node.as_ref().is_some_and(|p| m.editing.contains(p));
         let missing = rows.iter().filter(|p| am.tracks.get(*p).is_some_and(|t| !t.available)).count();
         let mut actions: Vec<Row> = Vec::new();
 
         let head = Head {
+            xml,
             title,
             count: rows.len(),
             saving,
-            selected: self.am.selection.len(),
+            selected: m.selection.len(),
             missing,
             skipped: if node.is_none() { am.skipped } else { 0 },
-            locked: !editable && playlist.is_some(),
+            locked: !xml && !editable && playlist.is_some(),
         };
         am_header(ui, &head);
 
-        // Music has no key: show the one our analysis found for files already in the collection.
+        // Music has no key: show the one our analysis found for files already in the collection,
+        // and its BPM.
         // shortcut: rebuilt each frame over the whole collection, cache it if big libraries lag.
-        let keys: HashMap<&Path, String> = self.lib.tracks.iter().filter(|t| !t.key.is_empty()).map(|t| (t.path.as_path(), self.key_display(&t.key))).collect();
+        let known: HashMap<&Path, (String, f32)> = self.lib.tracks.iter().map(|t| (t.path.as_path(), (if t.key.is_empty() { String::new() } else { self.key_display(&t.key) }, t.bpm))).collect();
         let load_to = self.load_targets();
         let table = TableCtx {
             am,
-            keys: &keys,
+            xml,
+            known: &known,
             rows: &rows,
-            sel: &self.am.selection,
+            sel: &m.selection,
             node: &node,
             editable,
             saving,
@@ -170,21 +288,22 @@ impl App {
             if select_all {
                 actions.push(Row::SelectAll);
             }
-            if delete && editable && !saving && !self.am.selection.is_empty() {
+            if delete && editable && !saving && !self.music(xml).selection.is_empty() {
                 actions.push(Row::Remove);
             }
         }
         let pid = node.unwrap_or_default();
         for a in actions {
-            self.am_row_action(&pid, &rows, a);
+            self.am_row_action(xml, &pid, &rows, a);
         }
     }
 
-    fn am_row_action(&mut self, playlist: &str, rows: &[String], a: Row) {
+    fn am_row_action(&mut self, xml: bool, playlist: &str, rows: &[String], a: Row) {
         match a {
             Row::Click(k, cmd, shift) => {
-                let s = &mut self.am.selection;
-                match (shift, self.am.anchor) {
+                let m = self.music_mut(xml);
+                let s = &mut m.selection;
+                match (shift, m.anchor) {
                     (true, Some(a)) => {
                         s.clear();
                         s.extend(a.min(k)..=a.max(k));
@@ -193,18 +312,25 @@ impl App {
                         if !s.remove(&k) {
                             s.insert(k);
                         }
-                        self.am.anchor = Some(k);
+                        m.anchor = Some(k);
                     }
                     _ => {
                         s.clear();
                         s.insert(k);
-                        self.am.anchor = Some(k);
+                        m.anchor = Some(k);
                     }
                 }
             }
-            Row::SelectAll => self.am.selection = (0..rows.len()).collect(),
+            Row::SelectAll => self.music_mut(xml).selection = (0..rows.len()).collect(),
             Row::Reveal(p) => crate::platform::reveal(&p),
-            Row::To(pids, target) => self.am_to_collection(&pids, target),
+            // As from the tree: Library Protection is looked at there.
+            Row::To(pids, target) => self.sidebar_action(&self.ctx.clone(), Action::AmTo(pids, target)),
+            Row::Info(pids) => {
+                let Some(am) = &self.itunes.lib else { return };
+                let files = pids.iter().filter_map(|p| am.tracks.get(p)).filter(|t| t.available);
+                let ids: Vec<u32> = files.filter_map(|t| self.lib.track_by_path(&t.path.canonicalize().unwrap_or_else(|_| t.path.clone()))).collect();
+                self.itunes_info(&ids);
+            }
             Row::Remove => {
                 let at = self.am.selection.iter().filter_map(|i| rows.get(*i).map(|p| (*i, p.clone()))).collect();
                 let edit = Edit::RemoveAt {
@@ -238,18 +364,24 @@ impl App {
 
     /// The library arrived from its thread.
     pub(crate) fn am_loaded(&mut self, r: Result<AmLibrary, String>) {
-        self.am.loading = false;
+        self.music_loaded(false, r);
+    }
+
+    fn music_loaded(&mut self, xml: bool, r: Result<AmLibrary, String>) {
+        let m = self.music_mut(xml);
+        m.loading = false;
         match r {
             Ok(lib) => {
-                self.am.lib = Some(lib);
-                self.am.error = None;
+                m.lib = Some(lib);
+                m.error = None;
             }
-            Err(e) => self.am.error = Some(e),
+            Err(e) => m.error = Some(e),
         }
-        self.am.selection.clear();
-        if let View::AppleMusic(Some(p)) = &self.view {
-            if self.am.lib.as_ref().is_some_and(|am| am.playlist(p).is_none()) {
-                self.set_view(View::AppleMusic(None));
+        m.selection.clear();
+        if let View::AppleMusic(Some(p)) | View::Itunes(Some(p)) = &self.view {
+            let gone = is_xml(p) == xml && self.music(xml).lib.as_ref().is_some_and(|am| am.playlist(p).is_none());
+            if gone {
+                self.set_view(view(xml, None));
             }
         }
     }
@@ -345,7 +477,8 @@ impl App {
 
     /// Add Music tracks to the collection (saved, new ones analysed when set) and say so.
     pub(crate) fn am_add(&mut self, pids: &[String]) -> Option<AmImport> {
-        let am = self.am.lib.as_ref()?;
+        let from = if pids.first().is_some_and(|p| is_xml(p)) { &self.itunes } else { &self.am };
+        let am = from.lib.as_ref()?;
         let r = self.lib.add_apple_music_tracks(am, pids, self.prefs.settings.grouping_label);
         let mut msg = format!("{} track(s) in the collection ({} new)", r.ids.len(), r.added.len());
         if r.skipped > 0 {
@@ -359,17 +492,25 @@ impl App {
         Some(r)
     }
 
-    /// Import a Music playlist or folder under the collection's "Apple Music" folder, and
+    /// Import a playlist or folder of Music or iTunes under the collection's folder for them, and
     /// export it to a drive when one is given.
     pub(crate) fn am_import(&mut self, pid: &str, device: Option<PathBuf>) {
-        let Some(am) = &self.am.lib else { return };
+        let from = if is_xml(pid) { &self.itunes } else { &self.am };
+        let Some(am) = &from.lib else { return };
         let r = self.lib.import_apple_music(am, pid, self.prefs.settings.grouping_label);
-        let mut msg = format!(
-            "Imported into \"{}\": {} track(s), {} new",
-            rekordcraft_core::applemusic::APPLE_MUSIC_FOLDER,
-            r.ids.len(),
-            r.added.len()
-        );
+        self.am_imported(rekordcraft_core::applemusic::import_folder(pid), r, device);
+    }
+
+    /// One dropped on Playlists or a folder (0: the top) becomes a new playlist there.
+    pub(crate) fn am_drop(&mut self, pid: &str, folder: u32) {
+        let from = if is_xml(pid) { &self.itunes } else { &self.am };
+        let Some(am) = &from.lib else { return };
+        let r = self.lib.import_apple_music_to(am, pid, folder, self.prefs.settings.grouping_label);
+        self.am_imported("Playlists", r, None);
+    }
+
+    fn am_imported(&mut self, into: &str, r: AmImport, device: Option<PathBuf>) {
+        let mut msg = format!("Imported into \"{into}\": {} track(s), {} new", r.ids.len(), r.added.len());
         if r.skipped > 0 {
             msg.push_str(&format!(", {} left out: file not found", r.skipped));
         }
@@ -390,9 +531,10 @@ impl App {
 
 /// What the track table needs from the app while it is borrowed.
 struct TableCtx<'a> {
+    xml: bool,
     am: &'a AmLibrary,
-    /// Keys of collection tracks by file, in the chosen notation.
-    keys: &'a HashMap<&'a Path, String>,
+    /// The collection's tracks by file: the key in the chosen notation, and the BPM.
+    known: &'a HashMap<&'a Path, (String, f32)>,
     rows: &'a [String],
     sel: &'a BTreeSet<usize>,
     node: &'a Option<String>,
@@ -407,12 +549,13 @@ struct TableCtx<'a> {
 /// The track rows: selection, double-click, drag out, drops for reorder and adding, menu.
 fn am_table(ui: &mut egui::Ui, c: &TableCtx, actions: &mut Vec<Row>) {
     TableBuilder::new(ui)
-        .id_salt("apple-music-tracks")
+        .id_salt(if c.xml { "itunes-tracks" } else { "apple-music-tracks" })
         .striped(true)
         .resizable(true)
         .sense(Sense::click_and_drag())
         .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
         .column(Column::initial(36.0))
+        .column(Column::exact(16.0))
         .column(Column::initial(260.0).clip(true))
         .column(Column::initial(170.0).clip(true))
         .column(Column::initial(150.0).clip(true))
@@ -422,7 +565,7 @@ fn am_table(ui: &mut egui::Ui, c: &TableCtx, actions: &mut Vec<Row>) {
         .column(Column::initial(50.0))
         .column(Column::remainder().clip(true))
         .header(20.0, |mut h| {
-            for n in ["#", "Track Title", "Artist", "Album", "Genre", "BPM", "Time", "Key", "Location"] {
+            for n in ["#", "", "Track Title", "Artist", "Album", "Genre", "BPM", "Time", "Key", "Location"] {
                 h.col(|ui| {
                     ui.label(RichText::new(n).color(theme::DIM).size(12.0));
                 });
@@ -434,15 +577,25 @@ fn am_table(ui: &mut egui::Ui, c: &TableCtx, actions: &mut Vec<Row>) {
                 let Some(t) = c.am.tracks.get(&c.rows[k]) else { return };
                 let color = if t.available { theme::TEXT } else { theme::DIM };
                 row.set_selected(c.sel.contains(&k));
+                let known = c.known.get(t.path.as_path());
+                row.col(|ui| {
+                    ui.label(RichText::new((k + 1).to_string()).color(color));
+                });
+                row.col(|ui| {
+                    if known.is_some() {
+                        let (r, resp) = ui.allocate_exact_size(egui::vec2(8.0, 14.0), Sense::hover());
+                        ui.painter().circle_filled(r.center(), 3.0, theme::ACCENT);
+                        resp.on_hover_text("In the collection");
+                    }
+                });
                 let cells = [
-                    (k + 1).to_string(),
                     t.title.clone(),
                     t.artist.clone(),
                     t.album.clone(),
                     t.genre.clone(),
-                    format_bpm(t.bpm),
+                    format_bpm(known.map(|k| k.1).filter(|b| *b > 0.0).unwrap_or(t.bpm)),
                     format_time(t.duration_s),
-                    c.keys.get(t.path.as_path()).cloned().unwrap_or_default(),
+                    known.map(|k| k.0.clone()).unwrap_or_default(),
                 ];
                 for c in cells {
                     row.col(|ui| {
@@ -488,6 +641,7 @@ fn am_table(ui: &mut egui::Ui, c: &TableCtx, actions: &mut Vec<Row>) {
                     }
                 }
                 let menu = RowMenu {
+                    info: c.xml && picked.iter().any(|i| c.am.tracks.get(&c.rows[*i]).is_some_and(|t| c.known.contains_key(t.path.as_path()))),
                     row: k,
                     pid: t.pid.clone(),
                     pids,
@@ -506,6 +660,7 @@ fn am_table(ui: &mut egui::Ui, c: &TableCtx, actions: &mut Vec<Row>) {
 
 /// What the list's header shows.
 struct Head {
+    xml: bool,
     title: String,
     count: usize,
     saving: bool,
@@ -519,7 +674,7 @@ struct Head {
 /// The title row (with the edit in progress and the selection) and the notes under it.
 fn am_header(ui: &mut egui::Ui, h: &Head) {
     ui.horizontal(|ui| {
-        ui.label(RichText::new(format!("Apple Music  ›  {}  ({} tracks)", h.title, h.count)).size(14.5).color(theme::TEXT));
+        ui.label(RichText::new(format!("{}  ›  {}  ({} tracks)", if h.xml { "iTunes" } else { "Apple Music" }, h.title, h.count)).size(14.5).color(theme::TEXT));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if h.saving {
                 ui.spinner();
@@ -532,10 +687,11 @@ fn am_header(ui: &mut egui::Ui, h: &Head) {
     });
     let mut notes = Vec::new();
     if h.missing > 0 {
-        notes.push(format!("{} file(s) not found (grey): connect their drive or relink them in Music", h.missing));
+        notes.push(format!("{} file(s) not found (grey): connect their drive or relink them in {}", h.missing, if h.xml { "iTunes, then refresh" } else { "Music" }));
     }
     if h.skipped > 0 {
-        notes.push(format!("{} item(s) without a file on this Mac (streaming, cloud, DRM) are not listed", h.skipped));
+        let what = if h.xml { "without an audio file here (cloud, protected, video)" } else { "without a file on this Mac (streaming, cloud, DRM)" };
+        notes.push(format!("{} item(s) {what} are not listed", h.skipped));
     }
     if h.locked {
         notes.push("Read only here: a smart playlist, a folder, or a playlist with streaming tracks".into());
@@ -550,6 +706,10 @@ fn row_menu(ui: &mut egui::Ui, m: &RowMenu, actions: &mut Vec<Row>) {
     theme::rb_menu_style(ui);
     if ui.button("Add to Collection").clicked() {
         actions.push(Row::To(m.pids.clone(), AmTarget::Collection));
+        ui.close();
+    }
+    if m.info && ui.button("Get Info from iTunes").on_hover_text("Put the information iTunes has into the collection's track; what was changed here is replaced").clicked() {
+        actions.push(Row::Info(m.pids.clone()));
         ui.close();
     }
     ui.menu_button("Load", |ui| {
@@ -591,6 +751,8 @@ fn row_menu(ui: &mut egui::Ui, m: &RowMenu, actions: &mut Vec<Row>) {
 
 /// What a row's menu needs.
 struct RowMenu<'a> {
+    /// Get Info from iTunes: one of the tracks is in the collection.
+    info: bool,
     row: usize,
     pid: String,
     pids: Vec<String>,
@@ -623,14 +785,15 @@ fn am_tree(ui: &mut egui::Ui, c: &TreeCtx, parent: Option<&str>, depth: usize, a
             AmKind::Smart => "⚙",
             AmKind::Playlist => "♫",
         };
-        let selected = *c.view == View::AppleMusic(Some(p.pid.clone()));
+        let here = view(is_xml(&p.pid), Some(p.pid.clone()));
+        let selected = *c.view == here;
         let count = (!folder).then_some(p.tracks.len());
         let r = tree_row_ex(ui, depth, open, &format!("{icon} {}", p.name), count, selected, Sense::click_and_drag());
         if r.clicked() {
             if let Some(o) = open {
                 ui.ctx().data_mut(|x| x.insert_persisted(open_key, !o));
             }
-            actions.push(Action::Select(View::AppleMusic(Some(p.pid.clone()))));
+            actions.push(Action::Select(here));
         }
         if r.drag_started() {
             r.dnd_set_drag_payload(DragAmNode(p.pid.clone()));
@@ -654,7 +817,13 @@ fn am_tree(ui: &mut egui::Ui, c: &TreeCtx, parent: Option<&str>, depth: usize, a
         }
         r.context_menu(|ui| {
             theme::rb_menu_style(ui);
-            if ui.button("Import to Collection").on_hover_text("Copy it into the collection's \"Apple Music\" folder; importing again updates it").clicked() {
+            let label = match (is_xml(&p.pid), folder) {
+                (false, _) => "Import to Collection",
+                (true, false) => "Import Playlist",
+                (true, true) => "Import Folder",
+            };
+            let hint = format!("Copy it into the collection's \"{}\" folder; importing again updates it", rekordcraft_core::applemusic::import_folder(&p.pid));
+            if ui.button(label).on_hover_text(hint).clicked() {
                 actions.push(Action::AmImport(p.pid.clone(), None));
                 ui.close();
             }
@@ -898,7 +1067,7 @@ mod music_playlist_drop_tests {
     fn on_list<T: std::any::Any + Send + Sync>(payload: T) -> Vec<Row> {
         let (am, keys, sel) = (music(), HashMap::new(), BTreeSet::new());
         let (rows, node) = (["A".to_string()], Some("P".to_string()));
-        let c = TableCtx { am: &am, keys: &keys, rows: &rows, sel: &sel, node: &node, editable: true, saving: false, devices: &[], load_to: &[], busy: false };
+        let c = TableCtx { xml: false, am: &am, known: &keys, rows: &rows, sel: &sel, node: &node, editable: true, saving: false, devices: &[], load_to: &[], busy: false };
         let mut actions = vec![];
         drop_at(payload, pos2(100.0, 42.0), |ui| am_table(ui, &c, &mut actions));
         actions
@@ -915,5 +1084,114 @@ mod music_playlist_drop_tests {
         let dropped = |rows: Vec<Row>| rows.into_iter().filter(|r| matches!(r, Row::Drop(..) | Row::DropFiles(_))).collect::<Vec<_>>();
         assert!(matches!(&dropped(on_list(from_music()))[..], [Row::Drop(_, d)] if d.pids[0] == "B"), "Music tracks");
         assert!(matches!(&dropped(on_list(DragTracks(vec![7])))[..], [Row::DropFiles(t)] if t[..] == [7]), "collection tracks");
+    }
+}
+
+#[cfg(test)]
+mod itunes_tests {
+    use super::*;
+    use crate::sidebar::Section;
+
+    const LIBRARY: &str = r#"<plist version="1.0"><dict><key>Tracks</key><dict>
+        <key>1</key><dict><key>Track ID</key><integer>1</integer><key>Name</key><string>Salt</string><key>Grouping</key><string>Peak</string><key>Persistent ID</key><string>A</string><key>Location</key><string>file://FILE</string></dict>
+        </dict><key>Playlists</key><array>
+        <dict><key>Name</key><string>Friday</string><key>Playlist Persistent ID</key><string>P</string><key>Playlist Items</key><array><dict><key>Track ID</key><integer>1</integer></dict></array></dict>
+        </array></dict></plist>"#;
+
+    /// An app with an iTunes library of one track in one playlist, everything in `dir`.
+    fn app(dir: &Path) -> App {
+        let mut app = App::test_app();
+        app.lib = rekordcraft_core::library::Library::open(&dir.join("lib")).unwrap();
+        app.prefs.settings.auto_analyze = false;
+        let song = dir.join("song.mp3");
+        std::fs::write(&song, b"").unwrap();
+        let xml = dir.join("Library.xml");
+        std::fs::write(&xml, LIBRARY.replace("FILE", &song.display().to_string())).unwrap();
+        app.prefs.settings.itunes_xml = Some(xml);
+        app
+    }
+
+    fn wait(app: &mut App) {
+        for _ in 0..500 {
+            app.handle_messages();
+            if !app.itunes.loading {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("the library was not read");
+    }
+
+    fn texts(app: &mut App, mut draw: impl FnMut(&mut App, &mut egui::Ui)) -> Vec<String> {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let mut out = vec![];
+        for _ in 0..2 {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 500.0))), ..Default::default() };
+            let mut o = ctx.run_ui(input, |ui| draw(app, ui));
+            o.textures_delta.clear();
+            out = o.shapes.iter().filter_map(|s| if let egui::Shape::Text(t) = &s.shape { Some(t.galley.text().to_string()) } else { None }).collect();
+        }
+        out
+    }
+
+    #[test]
+    fn the_section_is_there_with_a_library_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app(dir.path());
+        assert!(!app.hidden_sections().contains(&Section::Itunes));
+        let file = app.prefs.settings.itunes_xml.take();
+        assert!(app.hidden_sections().contains(&Section::Itunes));
+        app.prefs.settings.itunes_xml = file;
+
+        let _ = texts(&mut app, |a, ui| a.itunes_section(ui, &mut vec![]));
+        wait(&mut app);
+        let tree = texts(&mut app, |a, ui| a.itunes_section(ui, &mut vec![]));
+        assert!(tree.iter().any(|t| t.contains("All Audio")) && tree.iter().any(|t| t.contains("Friday")), "{tree:?}");
+        let list = texts(&mut app, |a, ui| a.itunes_view(ui, Some("xml:P".into())));
+        assert!(list.iter().any(|t| t.starts_with("iTunes  ›  Friday")) && list.iter().any(|t| t == "Salt"), "{list:?}");
+
+        // A file that is no library says so and is not read over and over.
+        let bad = dir.path().join("bad.xml");
+        std::fs::write(&bad, "<DJ_PLAYLISTS/>").unwrap();
+        app.prefs.settings.itunes_xml = Some(bad);
+        let _ = texts(&mut app, |a, ui| a.itunes_section(ui, &mut vec![]));
+        wait(&mut app);
+        assert!(app.itunes.error.is_some() && app.itunes.lib.is_none());
+        let _ = texts(&mut app, |a, ui| a.itunes_section(ui, &mut vec![]));
+        assert!(!app.itunes.loading);
+    }
+
+    #[test]
+    fn playlists_and_information_come_into_the_collection() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app(dir.path());
+        app.itunes_wanted();
+        wait(&mut app);
+        let ctx = egui::Context::default();
+        // Library Protection holds for the tree and for the list.
+        app.prefs.settings.library_protection = true;
+        app.sidebar_action(&ctx, Action::AmDrop("xml:P".into(), 0));
+        app.am_row_action(true, "xml:P", &[], Row::To(vec!["xml:A".into()], AmTarget::Collection));
+        assert!(app.lib.tracks.is_empty() && app.lib.playlists.is_empty());
+        app.prefs.settings.library_protection = false;
+
+        app.sidebar_action(&ctx, Action::AmDrop("xml:P".into(), 0));
+        assert_eq!(app.lib.playlists.iter().map(|p| (p.name.as_str(), p.parent, p.track_ids.len())).collect::<Vec<_>>(), [("Friday", 0, 1)]);
+        let id = app.lib.tracks[0].id;
+        assert_eq!((app.lib.tracks[0].title.as_str(), app.lib.tracks[0].label.as_str()), ("Salt", ""));
+
+        app.lib.track_mut(id).unwrap().title = "Mine".into();
+        app.prefs.settings.grouping_label = true;
+        app.am_row_action(true, "xml:P", &[], Row::Info(vec!["xml:A".into()]));
+        assert_eq!((app.lib.tracks[0].title.as_str(), app.lib.tracks[0].label.as_str()), ("Salt", "Peak"));
+
+        // From the menu, before the library was ever opened.
+        app.itunes = AmState::default();
+        app.lib.track_mut(id).unwrap().title = "Mine".into();
+        app.itunes_info(&[id]);
+        assert_eq!(app.lib.tracks[0].title, "Mine");
+        wait(&mut app);
+        assert_eq!(app.lib.tracks[0].title, "Salt", "{}", app.status);
     }
 }

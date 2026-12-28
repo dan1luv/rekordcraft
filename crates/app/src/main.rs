@@ -105,6 +105,8 @@ pub enum View {
     Duplicates,
     /// Apple Music: All Tracks (None) or a Music playlist / folder by persistent ID.
     AppleMusic(Option<String>),
+    /// The same of an iTunes library XML.
+    Itunes(Option<String>),
 }
 
 impl View {
@@ -594,6 +596,8 @@ pub struct Settings {
     pub controller: preferences::controller::ControllerSettings,
     // Advanced
     pub rekordbox_xml: Option<PathBuf>,
+    /// Advanced › Database: iTunes Library File; without one, iTunes' own where it is.
+    pub itunes_xml: Option<PathBuf>,
     /// A custom folder for new recordings, or the default Music folder.
     pub recordings_folder: Option<PathBuf>,
     pub recording: recordings::RecordingSettings,
@@ -708,6 +712,7 @@ impl Default for Settings {
             sampler: Default::default(),
             mpl: Default::default(),
             rekordbox_xml: None,
+            itunes_xml: None,
             recordings_folder: None,
             recording: Default::default(),
             device_import_folder: None,
@@ -1161,6 +1166,8 @@ pub struct App {
     drives: drives::Drives,
     /// Apple Music: Music's library, read when the section first opens.
     am: applemusic::AmState,
+    /// The iTunes library XML, likewise.
+    itunes: applemusic::AmState,
     device_selection: BTreeSet<String>,
     waveform_cache: HashMap<u32, Arc<Analysis>>,
     artwork: HashMap<u32, Option<egui::TextureHandle>>,
@@ -1428,6 +1435,7 @@ impl App {
             devices_cache: HashMap::new(),
             drives: drives::Drives::default(),
             am: applemusic::AmState::default(),
+            itunes: applemusic::AmState::default(),
             device_selection: BTreeSet::new(),
             waveform_cache: HashMap::new(),
             artwork: HashMap::new(),
@@ -1997,6 +2005,7 @@ impl App {
                 Msg::DeviceImported(r) => self.device_imported(r),
                 Msg::DeviceMarked(root, r) => self.device_marked(&root, r),
                 Msg::AppleMusicLoaded(r) => self.am_loaded(r),
+                Msg::ItunesLoaded(f, r) => self.itunes_loaded(f, r),
                 Msg::AppleMusicEdited(p, r) => self.am_edited(p, r),
                 Msg::ThreeBand(id, Ok(w)) => {
                     // The same track's analysis: older waveforms may differ in length by a point.
@@ -2178,6 +2187,7 @@ impl App {
             View::Device(d) => self.device_view(&mut l, d),
             View::Bank(b) => self.bank_view(&mut l, b),
             View::AppleMusic(p) => self.apple_music_view(&mut l, p),
+            View::Itunes(p) => self.itunes_view(&mut l, p),
             _ => self.browser(&mut l),
         }
         self.in_sub = false;
@@ -2206,6 +2216,8 @@ impl App {
             self.device_selection.clear();
             self.am.selection.clear();
             self.am.anchor = None;
+            self.itunes.selection.clear();
+            self.itunes.anchor = None;
         }
         self.view = v;
     }
@@ -2517,7 +2529,7 @@ impl App {
             let status = self.status.clone();
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 self.split_buttons(ui);
-                if !matches!(self.view, View::Device(_) | View::AppleMusic(_)) {
+                if !matches!(self.view, View::Device(_) | View::AppleMusic(_) | View::Itunes(_)) {
                     let rows = self.visible_track_rows();
                     let text = footer_totals(&rows, &self.selection);
                     ui.label(egui::RichText::new(text).size(11.0).color(theme::DIM));

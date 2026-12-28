@@ -45,6 +45,7 @@ pub(crate) enum Cmd {
     AnalyzeTrack,
     LockAnalysis(bool),
     ReloadTag,
+    ItunesInfo,
     AddTo(u32),
     /// Export the selected tracks to this device (an index into the app's devices).
     ExportTo(usize),
@@ -65,7 +66,7 @@ pub(crate) enum Cmd {
 }
 
 fn track_menu_requires_selection(cmd: Cmd) -> bool {
-    matches!(cmd, Cmd::ImportToCollection | Cmd::LockAnalysis(_) | Cmd::RelocateMissing | Cmd::AnalyzeTrack | Cmd::ReloadTag | Cmd::RemoveFromCollection | Cmd::ShowInFinder | Cmd::Relocate)
+    matches!(cmd, Cmd::ImportToCollection | Cmd::LockAnalysis(_) | Cmd::RelocateMissing | Cmd::AnalyzeTrack | Cmd::ReloadTag | Cmd::ItunesInfo | Cmd::RemoveFromCollection | Cmd::ShowInFinder | Cmd::Relocate)
 }
 
 const LAYOUTS: [(PlayerLayout, &str); 5] =
@@ -256,6 +257,7 @@ impl MenuBar {
             item("Remove from Collection…", Cmd::RemoveFromCollection, None),
             item("Show in Finder", Cmd::ShowInFinder, None),
             item("Relocate…", Cmd::Relocate, None),
+            item("Get Info from iTunes", Cmd::ItunesInfo, None),
         ];
         track
             .append_items(&[
@@ -266,6 +268,7 @@ impl MenuBar {
                 &PredefinedMenuItem::separator(),
                 &add_to,
                 &row_items[1],
+                &row_items[5],
                 &PredefinedMenuItem::separator(),
                 &export_to,
                 &PredefinedMenuItem::separator(),
@@ -576,6 +579,10 @@ impl App {
                 }
                 self.status = format!("{} the analysis of {} track(s)", if lock { "Locked" } else { "Unlocked" }, ids.len());
                 self.save();
+            }
+            Cmd::ItunesInfo => {
+                let ids: Vec<u32> = self.selection.iter().copied().collect();
+                self.itunes_info(&ids);
             }
             Cmd::ReloadTag => {
                 let ids: Vec<u32> = self.selection.iter().copied().collect();
