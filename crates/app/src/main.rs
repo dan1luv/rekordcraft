@@ -528,6 +528,9 @@ pub struct Settings {
     /// View › Layout › Phrases: the phrase strip on the enlarged (detail) and full (overview) waveforms.
     pub phrase_enlarged: bool,
     pub phrase_overview: bool,
+    /// View › Layout › Vocal: where the vocals are, over the enlarged and the full waveforms.
+    pub vocal_enlarged: bool,
+    pub vocal_overview: bool,
     /// Always show types of phrases: their names stay; else only under the pointer.
     pub phrase_names: bool,
     /// View › Display Type: keep the selected track in the centre of the list.
@@ -679,6 +682,8 @@ impl Default for Settings {
             intelligent_cue: Default::default(),
             phrase_enlarged: true,
             phrase_overview: true,
+            vocal_enlarged: true,
+            vocal_overview: true,
             phrase_names: true,
             selected_center: false,
             highlight_played: false,
@@ -767,17 +772,24 @@ pub struct StemsSettings {
     pub capture_folder: Option<PathBuf>,
     /// The Stemd program, when it is not in the usual place.
     pub program: Option<PathBuf>,
+    /// Track Analysis Setting › Vocal, on the Analysis page: it needs the same engine.
+    pub vocal: bool,
 }
 
 impl Default for StemsSettings {
     fn default() -> Self {
-        StemsSettings { enabled: false, four: true, model: Default::default(), solo: false, reset: true, layout: Default::default(), custom_layout: stems::layout::DEFAULT, waveform: true, groove: false, swap_lock: false, swap_titles: true, capture_original: false, capture_folder: None, program: None }
+        StemsSettings { enabled: false, four: true, model: Default::default(), solo: false, reset: true, layout: Default::default(), custom_layout: stems::layout::DEFAULT, waveform: true, groove: false, swap_lock: false, swap_titles: true, capture_original: false, capture_folder: None, program: None, vocal: false }
     }
 }
 
 impl StemsSettings {
     pub fn config(&self) -> stems::Config {
         stems::Config { path: self.program.clone(), model: self.model }
+    }
+
+    /// Whether anything needs the engine.
+    pub fn needed(&self) -> bool {
+        self.enabled || self.vocal
     }
 
     /// Whether ACTIVE STEM, STEM ISO and STEM FX are on screen.
@@ -1262,6 +1274,8 @@ pub struct App {
     /// The Preferences window: open, its category and tab, and its search field.
     prefs_open: bool,
     stems_setup: stems::engine::Setup,
+    /// Whether vocals were being found at the last frame.
+    finding_vocals: bool,
     /// The Related Tracks conditions being edited, with the list's place in the prefs.
     /// The order of the other kind of list (ranked or not) while one is shown.
     other_sort: (browser::Col, bool),
@@ -1492,6 +1506,7 @@ impl App {
             sidebar_w: 305.0,
             prefs_open: false,
             stems_setup: Default::default(),
+            finding_vocals: false,
             other_sort: (browser::Col::Index, true),
             related_edit: None,
             cue_text: None,
@@ -1930,6 +1945,14 @@ impl App {
                 a.bpm = self.lib.track(id).map_or(0.0, |t| t.bpm);
             }
         }
+        // The vocals found before stay with the same recording.
+        if a.vocal.is_empty() {
+            a.vocal = self.lib.load_analysis(id).filter(|o| (o.duration_s - a.duration_s).abs() < 1.0).map_or_else(Vec::new, |o| o.vocal);
+        }
+        let find_vocals = a.vocal.is_empty() && self.prefs.settings.stems.vocal && !Library::is_drive_track(id);
+        if let Some(t) = self.lib.track(id).filter(|t| find_vocals && !t.capture) {
+            self.jobs.vocal(id, t.path.clone());
+        }
         // A beat grid imported from rekordbox replaces the detected one.
         if let Err(e) = self.lib.save_analysis_result(id, &mut a) {
             self.status = format!("Could not store analysis: {e:#}");
@@ -2035,6 +2058,19 @@ impl App {
                     let name = self.lib.track(id).map(|t| t.display_title()).unwrap_or_default();
                     self.status = format!("Could not measure the level of {name}: {e}");
                 }
+                Msg::Vocal(id, Ok(levels)) => {
+                    if let Some(mut a) = self.lib.load_analysis(id) {
+                        a.vocal = levels;
+                        match self.lib.store_analysis(id, &a) {
+                            Ok(()) => self.cache_waveform(id, Arc::new(a)),
+                            Err(e) => self.status = format!("Could not store analysis: {e:#}"),
+                        }
+                    }
+                }
+                Msg::Vocal(id, Err(e)) => {
+                    let name = self.lib.track(id).map(|t| t.display_title()).unwrap_or_default();
+                    self.status = format!("Could not find the vocals of {name}: {e}");
+                }
                 Msg::RelatedRead(Ok(lists)) => self.related_read(lists),
                 Msg::RelatedRead(Err(e)) => self.status = format!("Could not read rekordbox's Related Tracks lists: {e}"),
                 Msg::RekordboxRead(r) => self.rekordbox_read(r),
@@ -2044,6 +2080,23 @@ impl App {
         }
         if dirty {
             self.save();
+        }
+    }
+
+    /// Track Analysis Setting › Vocal: go through the tracks waiting for it, while the STEMS
+    /// Engine is there.
+    fn vocal_tick(&mut self) {
+        let s = &self.prefs.settings.stems;
+        if !s.vocal {
+            self.jobs.stop_vocals();
+        } else if self.stems_setup.there(s) {
+            let config = s.config();
+            self.jobs.run_vocals(move |f, wanted| stems::vocal::find(f, &config, wanted));
+        }
+        let runs = self.jobs.vocals_progress().is_some();
+        if std::mem::replace(&mut self.finding_vocals, runs) && !runs && !s.enabled {
+            // Its models take a gigabyte of memory: not kept when the decks do not need it.
+            std::thread::spawn(stems::shutdown);
         }
     }
 
@@ -2517,6 +2570,12 @@ impl App {
             if let Some(p) = self.jobs.progress() {
                 ui.add(egui::ProgressBar::new(p.fraction()).desired_width(180.0).desired_height(12.0).text(egui::RichText::new(p.text.clone()).size(10.0)));
             }
+            if let Some(p) = self.jobs.vocals_progress() {
+                ui.add(egui::ProgressBar::new(p.fraction()).desired_width(180.0).desired_height(12.0).text(egui::RichText::new(&p.text).size(10.0))).on_hover_text(&p.text);
+                if ui.add(egui::Button::new(egui::RichText::new("×").size(12.0)).frame(false)).on_hover_text("Stop finding vocals (Analyze Track goes on with the tracks left)").clicked() {
+                    self.jobs.stop_vocals();
+                }
+            }
             for d in self.jobs.drive_jobs() {
                 let name = device::device_name(&d.root);
                 let text = if d.cancelled() { format!("{name}: stopping…") } else { format!("{name}: {}", d.progress.text) };
@@ -2897,6 +2956,7 @@ impl eframe::App for App {
         self.related_window(&ctx);
         self.midi_window(&ctx);
         self.merge_window(&ctx);
+        self.vocal_tick();
         if !self.prefs_open {
             let before = self.prefs.settings.stems.clone();
             self.stems_window(&ctx);
@@ -3088,4 +3148,47 @@ fn tests_do_not_write_to_the_users_settings() {
     app.lib = Library::open(dir.path()).unwrap();
     app.save_prefs();
     assert!(dir.path().join("ui.json").is_file(), "saved beside the test's library");
+}
+
+#[test]
+fn vocals_are_kept_with_a_track_and_looked_for_only_when_asked() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = App::test_app();
+    app.lib = Library::open(dir.path()).unwrap();
+    for id in [1, 2] {
+        app.lib.tracks.push(Track { id, path: dir.path().join(format!("{id}.mp3")), ..Default::default() });
+    }
+    let a = || Analysis { duration_s: 60.0, ..Default::default() };
+    let run = |app: &App| {
+        app.jobs.run_vocals(|_, _| Ok(Some(vec![0, 4, 2])));
+        for _ in 0..500 {
+            if app.jobs.vocals_progress().is_none() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("not in time");
+    };
+    assert!(app.analyzed(1, a()));
+    run(&app);
+    app.handle_messages();
+    assert!(app.analysis_for(1).unwrap().vocal.is_empty(), "Vocal is off");
+
+    app.prefs.settings.stems.vocal = true;
+    assert!(app.analyzed(1, a()));
+    run(&app);
+    app.handle_messages();
+    assert_eq!(app.analysis_for(1).unwrap().vocal, [0, 4, 2]);
+    assert_eq!(app.lib.load_analysis(1).unwrap().vocal, [0, 4, 2]);
+    // Analysed again: they stay, and are not looked for a second time.
+    assert!(app.analyzed(1, a()));
+    assert_eq!(app.lib.load_analysis(1).unwrap().vocal, [0, 4, 2]);
+    app.jobs.run_vocals(|_, _| panic!("nothing waits"));
+    // Another recording in its place: looked for anew.
+    assert!(app.analyzed(1, Analysis { duration_s: 90.0, ..a() }));
+    assert!(app.lib.load_analysis(1).unwrap().vocal.is_empty());
+    // Vocal switched off: nothing waits any more.
+    app.prefs.settings.stems.vocal = false;
+    app.vocal_tick();
+    app.jobs.run_vocals(|_, _| panic!("nothing waits"));
 }

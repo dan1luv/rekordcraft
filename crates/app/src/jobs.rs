@@ -9,6 +9,8 @@ use rekordcraft_core::device_import::ImportPlan;
 use rekordcraft_core::device_update::{DeviceUpdate, Infos, TrackUpdate};
 use rekordcraft_core::export::{export_to_device, sync_device, ExportReport, ExportRequest, SyncPlan};
 use rekordcraft_core::library::{Library, Track};
+use crate::stems::vocal::Failed;
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -73,6 +75,8 @@ pub enum Msg {
     DeviceMarked(PathBuf, Result<(), String>),
     /// Changes written into rekordbox's library, with the signature of its files after.
     RekordboxWritten(Result<(rekordcraft_core::rbsync::Written, String), String>),
+    /// Where the vocals of a track are ([`rekordcraft_core::vocal`]).
+    Vocal(u32, Result<Vec<u8>, String>),
 }
 
 #[derive(Clone, Default)]
@@ -109,6 +113,16 @@ impl DriveJob {
     }
 }
 
+/// Tracks waiting for their vocals to be found, one at a time.
+#[derive(Default)]
+struct Vocals {
+    queue: VecDeque<(u32, PathBuf)>,
+    /// Finished since the queue was last empty.
+    done: usize,
+    /// The track being worked on, and what stops it.
+    now: Option<(String, Arc<AtomicBool>)>,
+}
+
 pub struct Jobs {
     ctx: egui::Context,
     tx: Sender<Msg>,
@@ -118,12 +132,13 @@ pub struct Jobs {
     /// Something else than an export or sync writes to a drive right now.
     writing: Arc<Mutex<usize>>,
     drives: Arc<Mutex<Vec<DriveJob>>>,
+    vocals: Arc<Mutex<Vocals>>,
 }
 
 impl Jobs {
     pub fn new(ctx: egui::Context) -> Self {
         let (tx, rx) = channel();
-        Jobs { ctx, tx, rx, progress: Arc::default(), running: Arc::default(), writing: Arc::default(), drives: Arc::default() }
+        Jobs { ctx, tx, rx, progress: Arc::default(), running: Arc::default(), writing: Arc::default(), drives: Arc::default(), vocals: Arc::default() }
     }
 
     pub fn busy(&self) -> bool {
@@ -139,6 +154,7 @@ impl Jobs {
     pub fn restore(&mut self, lib: &Library, path: &std::path::Path, keep: usize) -> anyhow::Result<Library> {
         anyhow::ensure!(!self.busy(), "Wait for the current job to finish before restoring");
         let restored = lib.restore(path, keep)?;
+        self.stop_vocals();
         // Discard queued results and disconnect outstanding waveform workers.
         *self = Self::new(self.ctx.clone());
         Ok(restored)
@@ -242,6 +258,75 @@ impl Jobs {
                 ctx.request_repaint();
             });
         }
+    }
+
+    /// Have the vocals of a track found, after those already waiting.
+    pub fn vocal(&self, id: u32, path: PathBuf) {
+        let mut v = self.vocals.lock().unwrap();
+        if !v.queue.iter().any(|(i, _)| *i == id) {
+            v.queue.push_back((id, path));
+        }
+    }
+
+    /// Forget the tracks waiting for their vocals, and leave the one being worked on.
+    pub fn stop_vocals(&self) {
+        let mut v = self.vocals.lock().unwrap();
+        v.queue.clear();
+        if let Some((_, stop)) = &v.now {
+            stop.store(true, Ordering::Relaxed);
+        }
+    }
+
+    pub fn vocals_progress(&self) -> Option<Progress> {
+        let v = self.vocals.lock().unwrap();
+        let (name, stop) = v.now.as_ref()?;
+        let total = v.done + 1 + v.queue.len();
+        let text = if stop.load(Ordering::Relaxed) { "Vocal: stopping…".into() } else { format!("Vocal {}/{total}: {name}", v.done + 1) };
+        Some(Progress { done: v.done, total, text })
+    }
+
+    /// Work on the tracks waiting for their vocals. Nothing happens while it runs already or
+    /// when none waits.
+    pub fn run_vocals(&self, find: impl Fn(&Path, &dyn Fn() -> bool) -> Result<Option<Vec<u8>>, Failed> + Send + 'static) {
+        // The next track, or the end: under one lock, so that none is left waiting.
+        fn next(v: &Mutex<Vocals>) -> Option<(u32, PathBuf, Arc<AtomicBool>)> {
+            let mut v = v.lock().unwrap();
+            let Some((id, path)) = v.queue.pop_front() else {
+                (v.done, v.now) = (0, None);
+                return None;
+            };
+            let stop = Arc::new(AtomicBool::new(false));
+            v.now = Some((path.file_name().unwrap_or_default().to_string_lossy().into_owned(), stop.clone()));
+            Some((id, path, stop))
+        }
+        if self.vocals.lock().unwrap().now.is_some() {
+            return;
+        }
+        let Some(first) = next(&self.vocals) else { return };
+        let (vocals, tx, ctx) = (self.vocals.clone(), self.tx.clone(), self.ctx.clone());
+        std::thread::spawn(move || {
+            let mut at = Some(first);
+            while let Some((id, path, stop)) = at {
+                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| find(&path, &|| !stop.load(Ordering::Relaxed))));
+                let r = r.unwrap_or_else(|_| Err(Failed::Track("the analysis crashed".into())));
+                let sent = match r {
+                    Ok(Some(levels)) => tx.send(Msg::Vocal(id, Ok(levels))),
+                    Ok(None) => Ok(()),
+                    Err(Failed::Track(e)) => tx.send(Msg::Vocal(id, Err(e))),
+                    Err(Failed::Engine(e)) => {
+                        vocals.lock().unwrap().queue.clear();
+                        tx.send(Msg::Vocal(id, Err(e)))
+                    }
+                };
+                if sent.is_err() {
+                    // The library was replaced.
+                    vocals.lock().unwrap().queue.clear();
+                }
+                vocals.lock().unwrap().done += 1;
+                at = next(&vocals);
+                ctx.request_repaint();
+            }
+        });
     }
 
     /// Compute 3-band waveforms for a track whose analysis predates them.
@@ -402,6 +487,41 @@ fn guarded<T>(f: impl FnOnce() -> anyhow::Result<T>) -> Result<T, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vocals_are_found_one_track_after_another_until_stopped() {
+        let wait = |f: &dyn Fn() -> bool| {
+            for _ in 0..500 {
+                if f() { return; }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            panic!("not in time");
+        };
+        let jobs = Jobs::new(egui::Context::default());
+        let got = |jobs: &Jobs| jobs.poll().into_iter().filter_map(|m| if let Msg::Vocal(id, r) = m { Some((id, r)) } else { None }).collect::<Vec<_>>();
+        jobs.run_vocals(|_, _| panic!("nothing waits"));
+        assert!(jobs.vocals_progress().is_none());
+        for id in [1, 2, 2, 3] {
+            jobs.vocal(id, format!("/{id}.mp3").into());
+        }
+        // The second cannot be read; the rest goes on. Other work may start meanwhile.
+        jobs.run_vocals(|p, _| if p.ends_with("2.mp3") { Err(Failed::Track("bad".into())) } else { Ok(Some(vec![4])) });
+        assert!(!jobs.busy());
+        wait(&|| jobs.vocals_progress().is_none());
+        assert_eq!(got(&jobs), [(1, Ok(vec![4])), (2, Err("bad".into())), (3, Ok(vec![4]))]);
+        // Stopped: the one at work ends, the others are not begun.
+        (4..9).for_each(|id| jobs.vocal(id, "/x.mp3".into()));
+        jobs.run_vocals(|_, wanted| { while wanted() { std::thread::sleep(std::time::Duration::from_millis(5)); } Ok(None) });
+        assert_eq!(jobs.vocals_progress().unwrap().text, "Vocal 1/5: x.mp3");
+        jobs.stop_vocals();
+        wait(&|| jobs.vocals_progress().is_none());
+        assert!(got(&jobs).is_empty());
+        // Without the engine no other track is tried.
+        (4..9).for_each(|id| jobs.vocal(id, "/x.mp3".into()));
+        jobs.run_vocals(|_, _| Err(Failed::Engine("gone".into())));
+        wait(&|| jobs.vocals_progress().is_none());
+        assert_eq!(got(&jobs), [(4, Err("gone".into()))]);
+    }
 
     #[test]
     fn two_drives_at_once_each_with_its_own_progress_and_cancel() {

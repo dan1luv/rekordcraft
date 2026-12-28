@@ -127,8 +127,12 @@ pub fn build_2ex(device_path: &str, a: &Analysis) -> Vec<u8> {
     let pwv7 = Section::new(b"PWV7").h_u32(3).h_u32(cols).h_u32(0x0096_0000).body(a.three_band.clone());
     let pwv6 = Section::new(b"PWV6").h_u32(3).h_u32((a.three_band_preview.len() / 3) as u32).body(a.three_band_preview.clone());
     let pwvc = Section::new(b"PWVC").h_u16(0).body(a.wave_gain.unwrap_or([80, 100, 100]).iter().flat_map(|x| x.to_be_bytes()).collect());
-    // Present, with these values, in every .2EX rekordbox 7.3 writes.
-    let pvdi = Section::new(b"PVDI").h_u32(0x400).h_u32(0x5622_0001).h_u32(0);
+    // Present, without levels, in every .2EX rekordbox 7.3 writes. The levels of a track
+    // analysed for vocals ([`crate::vocal`]) are masked, which the top bit says.
+    let mut levels = a.vocal.clone();
+    crate::vocal::mask(&mut levels);
+    let masked = if levels.is_empty() { 0 } else { 0x8000 };
+    let pvdi = Section::new(b"PVDI").h_u16(masked).h_u16(0x400).h_u32(0x5622_0001).h_u32(levels.len() as u32).body(levels);
     file(&[ppth(device_path), pwv7, pwv6, pwvc, pvdi])
 }
 
@@ -375,7 +379,7 @@ pub fn read_device(dat: &[u8], ext: &[u8], two_ex: &[u8]) -> (Analysis, Vec<Cue>
     let mut cues = Vec::new();
     let mut pcob = Vec::new();
     for bytes in [dat, ext, two_ex] {
-        for (tag, _, body) in sections(bytes) {
+        for (tag, head, body) in sections(bytes) {
             match &tag {
                 b"PWAV" => a.preview = body.to_vec(),
                 b"PWV2" => a.tiny_preview = body.to_vec(),
@@ -389,6 +393,14 @@ pub fn read_device(dat: &[u8], ext: &[u8], two_ex: &[u8]) -> (Analysis, Vec<Cue>
                     if let [low, mid, high] = g[..] {
                         a.wave_gain = Some([low, mid, high]);
                     }
+                }
+                b"PVDI" => {
+                    // One byte per 1024 samples at 22 050 Hz is all there has been so far.
+                    a.vocal = if head.get(2..8) == Some(&[4, 0, 0x56, 0x22, 0, 1]) { body.to_vec() } else { Vec::new() };
+                    if head.first().is_some_and(|b| b & 0x80 != 0) {
+                        crate::vocal::mask(&mut a.vocal);
+                    }
+                    a.vocal.iter_mut().for_each(|l| *l = (*l & 7).min(crate::vocal::MAX));
                 }
                 b"PQTZ" => {
                     a.beats = body
@@ -519,6 +531,7 @@ mod tests {
         a.detail = vec![9; 150 * 4];
         a.color_detail = vec![0x1234; 150 * 4];
         a.three_band = vec![5; 150 * 4 * 3];
+        a.vocal = (0..87).map(|i| i % 5).collect();
         let cues = vec![
             Cue { comment: "Drop".into(), color: 42, ..Cue::point(1, 1500) },
             Cue { loop_end_ms: Some(9000), ..Cue::point(5, 8000) },
@@ -534,6 +547,18 @@ mod tests {
         assert_eq!(back.color_detail, a.color_detail);
         assert_eq!(back.three_band, a.three_band);
         assert_eq!(back.wave_gain, Some([80, 100, 100]));
+        assert_eq!(back.vocal, a.vocal);
+        // The section as rekordbox writes it: its head, then a byte per step, masked.
+        let at = two.windows(4).position(|w| w == b"PVDI").unwrap();
+        assert_eq!(two[at + 4..at + 0x18], [0, 0, 0, 0x18, 0, 0, 0, 0x18 + 87, 0x80, 0, 4, 0, 0x56, 0x22, 0, 1, 0, 0, 0, 87]);
+        assert_eq!((two.len(), two[at + 0x18]), (at + 0x18 + 87, 0x1e));
+        // As it stands in rekordbox's own library: not masked.
+        let mut plain = two.clone();
+        plain[at + 12] = 0;
+        plain[at + 0x18..].copy_from_slice(&a.vocal);
+        assert_eq!(read_device(&[], &[], &plain).0.vocal, a.vocal);
+        let none = build_2ex("/Contents/a.mp3", &Analysis::default());
+        assert_eq!(none[none.len() - 12..], [0, 0, 4, 0, 0x56, 0x22, 0, 1, 0, 0, 0, 0]);
         assert_eq!(back.preview, a.preview);
         assert_eq!(back.color_preview, a.color_preview);
         assert_eq!(back.three_band_preview.len(), 1200 * 3);

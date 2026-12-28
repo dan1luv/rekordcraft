@@ -105,13 +105,18 @@ impl Default for Setup {
 impl Setup {
     /// Whether the decks may use Stemd: nothing is downloaded before the user agreed.
     pub fn ready(&self, s: &StemsSettings) -> bool {
-        s.enabled && self.seen.as_ref() == Some(&s.config()) && *lock(&self.state) == State::Hidden
+        s.enabled && self.there(s)
+    }
+
+    /// Whether Stemd may be used, by the decks or for the vocal analysis.
+    pub fn there(&self, s: &StemsSettings) -> bool {
+        s.needed() && self.seen.as_ref() == Some(&s.config()) && *lock(&self.state) == State::Hidden
     }
 
     /// Look for Stemd and the model when STEMS is switched on or one of them is changed, and
     /// ask when something is missing.
     fn look(&mut self, s: &StemsSettings, missing: impl Fn(&Config) -> Missing) {
-        if !s.enabled {
+        if !s.needed() {
             (self.seen, self.before) = (None, None);
             return;
         }
@@ -136,7 +141,7 @@ impl Setup {
         self.seen = None;
         match self.before {
             Some(m) if m != s.model => s.model = m,
-            _ => s.enabled = false,
+            _ => (s.enabled, s.vocal) = (false, false),
         }
     }
 
@@ -185,7 +190,7 @@ impl Setup {
                     }
                     small(ui, &format!("{} The model is {}.", s.model.about(), s.model.licence()));
                     ui.add_space(4.0);
-                    small(ui, &back.map_or("*Selecting [No] changes the STEMS function to disabled.".into(), |b| format!("*Selecting [No] keeps the {b:?} model.")));
+                    small(ui, &back.map_or("*Selecting [No] changes the STEMS function and the Vocal analysis to disabled.".into(), |b| format!("*Selecting [No] keeps the {b:?} model.")));
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         yes = ui.button("Yes").clicked();
@@ -387,6 +392,19 @@ mod tests {
         setup.refuse(&mut s);
         setup.look(&s, fast);
         assert!(s.enabled && s.model == Model::Fast && setup.ready(&s));
+
+        // The vocal analysis needs it too, without STEMS on the decks.
+        s.enabled = false;
+        setup.look(&s, none);
+        s.vocal = true;
+        setup.look(&s, none);
+        assert!(asks(&setup) && !setup.there(&s));
+        setup.refuse(&mut s);
+        assert!(!s.vocal);
+        setup.look(&s, none);
+        s.vocal = true;
+        setup.look(&s, fast);
+        assert!(setup.there(&s) && !setup.ready(&s));
     }
 
     #[test]

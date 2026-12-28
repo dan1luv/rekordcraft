@@ -297,7 +297,7 @@ One Shot.
   в переменной сетке один темп на такт; из 1202 его сеток таких 6. По умолчанию Normal. Auto у
   rekordbox доступен только с «high precision BeatGrid», у нас анализ один и галочки нет.
 - **[нет] Analysis:** «high precision BeatGrid»,
-  Vocal-анализ, Cloud / Radar. «[?]» и «Add New Analysis Data» для старых треков.
+  Cloud / Radar. «[?]» и «Add New Analysis Data» для старых треков.
 - **[нет] Импорт библиотеки rekordbox 5 и My Tag в Intelligent Playlist** (File > Library).
 
 ## 8. EXPORT-режим (стр. 60–120)
@@ -373,7 +373,7 @@ Controller (MIDI/HID), Keyboard, Advanced.
   - SEARCH MOBILE;
   - CUE Analysis Playlist;
   - Display Cue Markers on Preview, Display SYNC RATE, Always show types of phrases — **[есть]**;
-  - Vocal (Enlarged / Full);
+  - Vocal (Enlarged / Full) — **[есть]** (2026-12-28), в вертикальных раскладках только на полной волне;
   - Effect Panel;
   - Enlarged Waveform (порядок 4 дек), PAD Mode — **[есть]**.
 - **View > Color:**
@@ -390,7 +390,7 @@ Controller (MIDI/HID), Keyboard, Advanced.
 - **Analysis:**
   - Track Analysis Mode (Normal / Dynamic / Auto) — **[есть]** (2026-12-28);
   - high precision BeatGrid;
-  - Vocal;
+  - Vocal — **[есть]** (2026-12-28): свой поиск по вокальной части от Stemd (нужен STEMS Engine), формат PVDI — в `anlz.md`. Условия Vocal в Track Suggestion нет: в rekordbox оно у режимов, которым нужен его сервер;
   - BPM / Grid, Write the value to the ID3 tag (ключ) — **[есть]** (2026-12-28). В rekordbox 7.2.14 галочку
     записи ключа читает только сама страница настроек, поэтому сделано по руководству;
   - Analysis Process (Performance / Normal / Power saving) — **[есть]**: все ядра, половина, четверть

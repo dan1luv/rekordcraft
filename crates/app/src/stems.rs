@@ -9,6 +9,7 @@
 
 pub mod engine;
 pub mod layout;
+pub mod vocal;
 
 use rekordcraft_engine::stems::Stems;
 use serde_json::Value;
@@ -383,7 +384,7 @@ impl Track {
                     return Err(format!("Tracks longer than {MAX_MINUTES} minutes are not separated"));
                 }
                 let port = ensure(&config, false, &|| Arc::strong_count(&stems) > 1)?;
-                separate(port, samples, rate, &stems, &|| ctx.request_repaint())
+                separate(port, samples, rate, &stems, 0, &|| Arc::strong_count(&stems) > 1, &|| ctx.request_repaint())
             };
             if let Err(e) = run() {
                 *lock(&error) = Some(e);
@@ -433,9 +434,11 @@ impl Ready {
 /// Extra samples fetched around a piece for the rate conversion.
 const TAPS: usize = 64;
 
-fn separate(port: u16, samples: Arc<Vec<f32>>, rate: u32, stems: &Arc<Stems>, repaint: &dyn Fn()) -> Result<(), String> {
+/// Have a track separated into `stems`, as long as it is `wanted`; `later`: how far behind the
+/// decks' tracks (Stemd takes the lowest first).
+#[allow(clippy::too_many_arguments)]
+fn separate(port: u16, samples: Arc<Vec<f32>>, rate: u32, stems: &Stems, later: u32, wanted: &dyn Fn() -> bool, repaint: &dyn Fn()) -> Result<(), String> {
     let names: &[&str] = if stems.parts() == 3 { &["vocals", "other", "bass"] } else { &["vocals", "harmonics"] };
-    let wanted = || Arc::strong_count(stems) > 1;
     let ratio = f64::from(MODEL_RATE) / f64::from(rate);
     let frames = (stems.frames() as f64 * ratio).ceil() as usize;
     if frames == 0 {
@@ -463,7 +466,7 @@ fn separate(port: u16, samples: Arc<Vec<f32>>, rate: u32, stems: &Arc<Stems>, re
     let gain = session["output"]["gain"].as_f64().filter(|g| *g > 0.0).unwrap_or(1.0);
     stems.set_scale((1.0 / 32_767.0 / gain) as f32);
     let path = format!("/v2/sessions/{id}");
-    let done = follow(port, &path, stems, names, ratio, frames, &wanted, repaint);
+    let done = follow(port, &path, stems, names, ratio, frames, later, wanted, repaint);
     let _ = request(port, "DELETE", &path, Body::Empty);
     done
 }
@@ -478,7 +481,7 @@ fn refused(code: u16, v: &Value) -> String {
 
 /// Ask for the parts around the playhead and fetch the pieces as they get ready.
 #[allow(clippy::too_many_arguments)]
-fn follow(port: u16, path: &str, stems: &Stems, names: &[&str], ratio: f64, frames: usize, wanted: &dyn Fn() -> bool, repaint: &dyn Fn()) -> Result<(), String> {
+fn follow(port: u16, path: &str, stems: &Stems, names: &[&str], ratio: f64, frames: usize, later: u32, wanted: &dyn Fn() -> bool, repaint: &dyn Fn()) -> Result<(), String> {
     let mut asked: Option<usize> = None;
     let mut missing: Vec<usize> = (0..stems.pieces()).collect();
     while !missing.is_empty() && wanted() {
@@ -486,7 +489,7 @@ fn follow(port: u16, path: &str, stems: &Stems, names: &[&str], ratio: f64, fram
         let at = ((head as f64 * ratio) as usize).min(frames - 1);
         // From the playhead on, then backwards from it; again when it moved elsewhere.
         if asked.is_none_or(|a| a.abs_diff(at) > 5 * MODEL_RATE as usize) {
-            let w = serde_json::json!({"regions": [{"at": at, "ahead": frames - at, "priority": 0}, {"at": at, "ahead": 0, "behind": at, "priority": 60}]});
+            let w = serde_json::json!({"regions": [{"at": at, "ahead": frames - at, "priority": later}, {"at": at, "ahead": 0, "behind": at, "priority": later + 60}]});
             let (code, v) = json(port, "PUT", &format!("{path}/window"), Body::Json(&w.to_string()))?;
             if code != 200 {
                 return Err(refused(code, &v));
@@ -664,7 +667,7 @@ mod tests {
         });
         let stems = Arc::new(Stems::new(n, false));
         let deck = stems.clone();
-        separate(port, Arc::new(vec![0.25; n * 2]), MODEL_RATE, &stems, &|| ()).unwrap();
+        separate(port, Arc::new(vec![0.25; n * 2]), MODEL_RATE, &stems, 0, &|| true, &|| ()).unwrap();
         assert_eq!(deck.done(), 1.0);
         let log = lock(&log);
         assert!(log[0].starts_with("POST /v2/sessions?frames=") && log[0].contains("parts=vocals,harmonics") && log[0].contains("peak=0.25"), "{}", log[0]);
