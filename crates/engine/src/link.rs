@@ -57,7 +57,7 @@ impl State {
         let turn = self.turn.load(Acquire);
         let t = Timeline { tempo: self.tempo.load(Relaxed), beat: self.beat.load(Relaxed), time: self.time.load(Relaxed) };
         fence(Acquire);
-        (turn % 2 == 0 && self.turn.load(Relaxed) == turn).then_some(t)
+        (turn.is_multiple_of(2) && self.turn.load(Relaxed) == turn).then_some(t)
     }
 }
 
