@@ -9,6 +9,7 @@ mod bank_ui;
 mod browser;
 mod controllers;
 mod cue_menu;
+mod cue_trend;
 mod deck;
 mod device;
 mod device_import;
@@ -271,6 +272,9 @@ pub struct Prefs {
     pub show_deck: bool,
     #[serde(default = "yes")]
     pub show_palette: bool,
+    /// Where the user puts cues, learnt from the CUE Analysis Playlist.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cue_trend: Option<rekordcraft_core::intelligent_cue::Trend>,
     #[serde(default)]
     pub tree_collapsed: bool,
     /// The tree's shortcuts, by place, and whether their column is shown.
@@ -525,6 +529,8 @@ pub struct Settings {
     pub auto_analyze: bool,
     /// CUE Analysis: cues set when a track is analysed.
     pub intelligent_cue: rekordcraft_core::intelligent_cue::Settings,
+    /// View › Layout › CUE Analysis Playlist: shown in the tree.
+    pub cue_playlist: bool,
     /// View › Layout › Phrases: the phrase strip on the enlarged (detail) and full (overview) waveforms.
     pub phrase_enlarged: bool,
     pub phrase_overview: bool,
@@ -680,6 +686,7 @@ impl Default for Settings {
             analyze_phrase: true,
             auto_analyze: true,
             intelligent_cue: Default::default(),
+            cue_playlist: true,
             phrase_enlarged: true,
             phrase_overview: true,
             vocal_enlarged: true,
@@ -928,6 +935,7 @@ impl Default for Prefs {
             split_place: None,
             show_deck: true,
             show_palette: true,
+            cue_trend: None,
             related_lists: rekordcraft_core::related::default_lists(),
             related_current: 0,
             related_rekordbox: Vec::new(),
@@ -1276,6 +1284,8 @@ pub struct App {
     stems_setup: stems::engine::Setup,
     /// Whether vocals were being found at the last frame.
     finding_vocals: bool,
+    /// The CUE Analysis Playlist is being learnt from.
+    learning_cues: bool,
     /// The Related Tracks conditions being edited, with the list's place in the prefs.
     /// The order of the other kind of list (ranked or not) while one is shown.
     other_sort: (browser::Col, bool),
@@ -1507,6 +1517,7 @@ impl App {
             prefs_open: false,
             stems_setup: Default::default(),
             finding_vocals: false,
+            learning_cues: false,
             other_sort: (browser::Col::Index, true),
             related_edit: None,
             cue_text: None,
@@ -1888,7 +1899,7 @@ impl App {
             return;
         }
         if let Some(t) = self.lib.track_mut(id) {
-            rekordcraft_core::intelligent_cue::set(a, &mut t.cues, s);
+            rekordcraft_core::intelligent_cue::set(a, &mut t.cues, s, self.prefs.cue_trend.as_ref());
         }
     }
 
@@ -2058,6 +2069,7 @@ impl App {
                     let name = self.lib.track(id).map(|t| t.display_title()).unwrap_or_default();
                     self.status = format!("Could not measure the level of {name}: {e}");
                 }
+                Msg::CuesLearnt(r) => self.cues_learnt(r),
                 Msg::Vocal(id, Ok(levels)) => {
                     if let Some(mut a) = self.lib.load_analysis(id) {
                         a.vocal = levels;

@@ -557,6 +557,7 @@ impl App {
             check(ui, &mut s.hot_cue_bank_lists, "Hot Cue Bank Lists (Devices)");
             ui.separator();
             sub(ui, "Browser panel");
+            check(ui, &mut s.cue_playlist, "CUE Analysis Playlist");
             check(ui, &mut self.prefs.show_palette, "Playlist Palette");
             check(ui, &mut s.preview_cue_markers, "Display Cue Markers on Preview");
             check(ui, &mut s.playlist_search, "Playlist search filter");
@@ -926,11 +927,17 @@ impl App {
 
     fn page_cue_analysis(&mut self, ui: &mut egui::Ui) {
         use rekordcraft_core::intelligent_cue::{MAX_HOT, MAX_MEMORY};
+        let trend = self.prefs.cue_trend.as_ref().map(|t| t.tracks);
         let s = &mut self.prefs.settings.intelligent_cue;
         card(ui, "Intelligent Cue Creation", |ui| {
             toggle(ui, &mut s.enabled, "Set CUE during analysis");
             radio(ui, &mut s.auto, true, "Auto");
             note(ui, "Cues on the starts of the track's phrases, the most important ones first.");
+            let personal = match &trend {
+                Some(n) => format!("Your own CUE points count too, learnt from {n} track(s) of the CUE Analysis Playlist."),
+                None => "To have them where you put them yourself, add 30 or more tracks with your CUE points to the CUE Analysis Playlist and click Start beside it.".into(),
+            };
+            note(ui, &personal);
             radio(ui, &mut s.auto, false, "Manual");
             note(ui, "Cues on 1.1Bars and at equal distances from it.");
             ui.separator();
@@ -1457,6 +1464,7 @@ impl App {
                 s.preview_cue_markers = true;
                 s.all_tracks_in_playlists = true;
                 s.tree_counts = true;
+                s.cue_playlist = true;
                 self.prefs.show_palette = true;
             }
             (0, _) => {

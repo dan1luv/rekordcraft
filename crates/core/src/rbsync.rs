@@ -408,7 +408,8 @@ pub fn wanted(lib: &Library) -> Wanted {
         }
     }
     w.state.matching = Some(lib.matching.iter().filter_map(|(a, b)| Some(pair(content.get(a)?, content.get(b)?))).collect());
-    let pushable = |p: &&crate::library::Playlist| p.smart.is_none();
+    // rekordbox makes its CUE Analysis Playlist itself: ours would be a second one.
+    let pushable = |p: &&crate::library::Playlist| p.smart.is_none() && (p.rekordbox_id.is_some() || p.is_folder || p.name != crate::library::CUE_PLAYLIST);
     fn walk(lib: &Library, parent: u32, rb_parent: Result<String, u32>, content: &HashMap<u32, String>, w: &mut Wanted, pushable: &dyn Fn(&&crate::library::Playlist) -> bool) {
         for (index, p) in lib.children(parent).into_iter().filter(|p| pushable(p)).enumerate() {
             let tracks: Vec<String> = if p.is_folder { Vec::new() } else { p.track_ids.iter().filter_map(|id| content.get(id).cloned()).collect() };
@@ -1478,6 +1479,22 @@ mod tests {
 
     fn shade(path: &Path) -> Option<u8> {
         image::open(path).ok().map(|i| i.to_rgb8()).map(|i| i.get_pixel(i.width() / 2, i.height() / 2)[0])
+    }
+
+    #[test]
+    fn our_cue_analysis_playlist_is_not_added_to_rekordboxs() {
+        use crate::library::CUE_PLAYLIST;
+        let dir = tempfile::tempdir().unwrap();
+        let mut lib = Library::open(dir.path()).unwrap();
+        lib.create_playlist("Set");
+        let ours = lib.create_playlist(CUE_PLAYLIST);
+        assert_eq!(lib.cue_playlist(), Some(ours));
+        assert_eq!(wanted(&lib).new.iter().map(|n| n.name.as_str()).collect::<Vec<_>>(), ["Set"]);
+        // rekordbox's own, whatever it is called, comes before it.
+        let theirs = lib.create_playlist("CUE");
+        lib.playlist_mut(theirs).unwrap().rekordbox_id = Some("200000".into());
+        assert_eq!(lib.cue_playlist(), Some(theirs));
+        assert!(wanted(&lib).state.playlists.contains_key("200000"));
     }
 
     #[test]

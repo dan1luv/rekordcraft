@@ -257,11 +257,14 @@ One Shot.
 - **[часть] Track Suggestion** (стр. 35–38): Era, Mood и Association считаются локально, меню в
   заголовке панели и раздел в дереве (`core/src/suggestion.rs`, там же веса и точность). Нет:
   Collection Radar и Streaming Radar (данные анализа на сервере rekordbox).
-- **[часть] INTELLIGENT CUE CREATION** (стр. 41–44): CUE Analysis Auto / Manual, «Set to
+- **[есть] INTELLIGENT CUE CREATION** (стр. 41–44): CUE Analysis Auto / Manual, «Set to
   1.1 Bars», повтор через N тактов, запрет перезаписи, комментарии к cue
   (`core/src/intelligent_cue.rs`). Auto ставит метки по нашим фразам: у rekordbox для этого своя
   нейросеть (`detect_cue_model`), места будут отличаться. Список значений Bars Setting не сверен.
-  Нет: CUE Analysis Playlist (личные привычки, `cue_personal_trend.json`).
+  **[есть]** CUE Analysis Playlist (стр. 43, 2026-12-28, `app/src/cue_trend.rs`): строка первой в дереве с
+  кнопкой Start. В rekordbox это плейлист с id 200000, он один на обе программы. Личные данные rekordbox
+  лежат в `cue_personal_trend.json`: таблица 3 × 36 × 6 (`personal_trend_matrix`) и распределение по месту
+  в треке из трёх чисел; у нас счёт свой (переход между частями × сдвиг в тактах), файл не читаем и не пишем.
 - **[есть] Playlist** (стр. 40, 45, 53, 249–250): экспорт в .txt и .m3u8, импорт .pls, Sort Items, плейлист из
   папки Explorer (`app/src/playlist_files.rs`). .txt — UTF-16 с BOM, колонки списка через табуляцию, рейтинг
   звёздочками, строки через LF, без колонки «Просмотр»; .m3u8 — UTF-8 без BOM, CRLF, секунды без
@@ -371,7 +374,7 @@ Controller (MIDI/HID), Keyboard, Advanced.
 - **View > Layout:**
   - Inflyte и стриминги;
   - SEARCH MOBILE;
-  - CUE Analysis Playlist;
+  - CUE Analysis Playlist — **[есть]** (2026-12-28);
   - Display Cue Markers on Preview, Display SYNC RATE, Always show types of phrases — **[есть]**;
   - Vocal (Enlarged / Full) — **[есть]** (2026-12-28), в вертикальных раскладках только на полной волне;
   - Effect Panel;
