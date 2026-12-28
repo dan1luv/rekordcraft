@@ -718,6 +718,10 @@ pub struct StemsSettings {
     pub solo: bool,
     /// Reset the MUTE/SOLO state while loading.
     pub reset: bool,
+    /// Layout: the order ACTIVE STEM, STEM ISO and STEM FX show the parts in, or none of them.
+    pub layout: stems::layout::StemLayout,
+    /// The Custom layout, 1–6.
+    pub custom_layout: u8,
     /// STEM Waveform Display: the enlarged waveform shows the parts that sound.
     pub waveform: bool,
     /// Enable the GROOVE CIRCUIT Function (it needs STEMS).
@@ -736,13 +740,18 @@ pub struct StemsSettings {
 
 impl Default for StemsSettings {
     fn default() -> Self {
-        StemsSettings { enabled: false, four: true, model: Default::default(), solo: false, reset: true, waveform: true, groove: false, swap_lock: false, swap_titles: true, capture_original: false, capture_folder: None, program: None }
+        StemsSettings { enabled: false, four: true, model: Default::default(), solo: false, reset: true, layout: Default::default(), custom_layout: stems::layout::DEFAULT, waveform: true, groove: false, swap_lock: false, swap_titles: true, capture_original: false, capture_folder: None, program: None }
     }
 }
 
 impl StemsSettings {
     pub fn config(&self) -> stems::Config {
         stems::Config { path: self.program.clone(), model: self.model }
+    }
+
+    /// Whether ACTIVE STEM, STEM ISO and STEM FX are on screen.
+    pub fn shown(&self) -> bool {
+        self.enabled && self.layout != stems::layout::StemLayout::Hidden
     }
 
     pub fn capture_dir(&self) -> PathBuf {

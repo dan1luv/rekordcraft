@@ -214,6 +214,8 @@ pub struct Perf {
     pub decks: Vec<PerfDeck>,
     /// The deck a double-click in the browser loads into (1–4).
     pub focus: u8,
+    /// STEMS › Layout, as it is now.
+    pub(crate) stem_order: crate::stems::layout::StemOrder,
     pub(crate) keys: keymap::Keys,
     /// The track loaded last, and the deck and track it replaced (Undo Track Load).
     last_loaded: Option<u32>,
@@ -245,7 +247,7 @@ pub struct Perf {
 
 impl Default for Perf {
     fn default() -> Self {
-        Perf { decks: (1..=4).map(PerfDeck::new).collect(), focus: 1, keys: Default::default(), last_loaded: None, replaced: None, recorder: None, mpl: mpl::Mpl::default(), sampler: sampler::Sampler::default(), groove: groove::Groove::default(), capture: Default::default(), sequences: Default::default(), automix: Default::default(), merge: Default::default(), single: Default::default(), wave_page: 0, crossfader_curve: 0, quantize_was: None, sampler_decks: 0, hidden_tick: None, ctl_seen: false }
+        Perf { decks: (1..=4).map(PerfDeck::new).collect(), focus: 1, stem_order: Default::default(), keys: Default::default(), last_loaded: None, replaced: None, recorder: None, mpl: mpl::Mpl::default(), sampler: sampler::Sampler::default(), groove: groove::Groove::default(), capture: Default::default(), sequences: Default::default(), automix: Default::default(), merge: Default::default(), single: Default::default(), wave_page: 0, crossfader_curve: 0, quantize_was: None, sampler_decks: 0, hidden_tick: None, ctl_seen: false }
     }
 }
 
@@ -758,6 +760,7 @@ impl App {
     /// For each deck: finished loads, the grid and cues to the engine, cue changes back to the
     /// library, play history (`dt`: seconds since the last time).
     pub(crate) fn perf_decks_tick(&mut self, dt: f64) {
+        self.stem_order_tick();
         for i in 0..4 {
             if let Some(err) = self.perf.decks[i].player.poll() {
                 self.status = format!("Could not play track: {err}");
@@ -936,7 +939,7 @@ impl App {
         self.perf_tick(ui);
         self.key_sync();
         self.stem_fx_force();
-        let stem_on = self.prefs.settings.stems.enabled;
+        let stem_on = self.prefs.settings.stems.shown();
         let four = self.perf_four();
         let st = &self.prefs.settings;
         let four_order = wave_order(self.perf_vertical(), st.wave_order_custom, st.wave_order_h, st.wave_order_v);
@@ -1019,7 +1022,7 @@ impl App {
             let locked = !self.ctl.manager.as_ref().is_some_and(|m| m.any_open());
             let vertical = self.perf_vertical();
             let rows = if four { 2.0 } else { 1.0 };
-            let stem = self.prefs.settings.stems.enabled.then_some(StemStrip { four: self.prefs.settings.stems.four, extra: (sz.stem_h + sz.groove_h) * rows });
+            let stem = self.prefs.settings.stems.enabled.then_some(StemStrip { four: self.prefs.settings.stems.four, inst_first: self.perf.stem_order.iso_inst_first, shown: stem_on, extra: (sz.stem_h + sz.groove_h) * rows });
             ui.push_id("perf-mixer", |ui| if vertical { perf_vmixer(ui, mixer, four, locked, stem) } else { perf_mixer(ui, mixer, four, locked, stem) });
         }
         let bottom = Rect::from_min_size(Pos2::new(rect.left(), mixer.bottom()), Vec2::new(w, bottom_h));
@@ -1072,7 +1075,7 @@ impl App {
             };
         }
         let slim = self.perf_slim();
-        let stem_h = if self.prefs.settings.stems.enabled && !slim { stems::ROW * u } else { 0.0 };
+        let stem_h = if self.prefs.settings.stems.shown() && !slim { stems::ROW * u } else { 0.0 };
         let groove_h = if self.groove_on() && !slim && !self.prefs.perf_hide_groove { groove::HEIGHT * u } else { 0.0 };
         let mfx_h = if self.prefs.settings.controller.merge_fx && !self.prefs.perf_hide_fx { mergefx::HEIGHT * u } else { 0.0 };
         if self.perf_vertical() {
@@ -2045,13 +2048,14 @@ impl App {
                 }
                 PadMode::Stems => {
                     // The parts on their pads; the second four choose the parts for the effects.
-                    let (part, name, color) = stems::PARTS[k % 4];
+                    let at = self.stem_at(k);
+                    let (part, name, color) = stems::PARTS[at % 4];
                     let s = &self.prefs.settings.stems;
                     let on = s.enabled && (s.four || part != rekordcraft_engine::stems::BASS);
                     let lit = on && if k < 4 { !c.stem_mute[part].get_bool() } else { stems::fx_on(part) };
                     // On the press, as rekordbox's.
                     if on && resp.hovered() && ui.input(|inp| inp.pointer.primary_pressed()) {
-                        self.stem_pad(i, k);
+                        self.stem_part(i, at);
                     }
                     if !s.enabled {
                         resp.clone().on_hover_text("Turn on Preferences > Extensions > STEMS > Enable the STEMS Function");
@@ -2224,7 +2228,7 @@ impl App {
                 // A STEMS pad: the part's colour chip and its name at the left; blue and framed
                 // while the part sounds.
                 p.rect_filled(b, 1.5, if resp.hovered() { Color32::from_gray(0x1e) } else { PAD_BG });
-                let off = fill != stems::PARTS[k % 4].2;
+                let off = fill != stems::PARTS[self.stem_at(k) % 4].2;
                 let col = if off { Color32::from_gray(0x5a) } else if lit { theme::ACCENT } else { Color32::WHITE };
                 if lit {
                     p.rect_stroke(b, 1.5, Stroke::new(1.5, theme::ACCENT), egui::StrokeKind::Inside);
@@ -3824,8 +3828,8 @@ impl App {
                 }
             }
             PadKind::Memory if down => self.memory_pad(i, pad),
-            PadKind::Stem if down && pad < 4 => self.stem_pad(i, pad.into()),
-            PadKind::StemFx if down && pad < 4 => self.stem_pad(i, usize::from(pad) + 4),
+            PadKind::Stem if down && pad < 4 => self.stem_part(i, pad.into()),
+            PadKind::StemFx if down && pad < 4 => self.stem_part(i, usize::from(pad) + 4),
             PadKind::SeqCall if down => self.seq_call(pad),
             PadKind::SeqStop if down => e().set(&e().seq.play, 0.0),
             PadKind::Slicer => {
@@ -4609,6 +4613,7 @@ fn perf_mixer(ui: &mut egui::Ui, r: Rect, four: bool, locked: bool, stem: Option
     let (uw, uh) = if four { (280.0, 594.0) } else { (180.0, 383.0) };
     // STEMS: the mixer grows with the decks' rows, and STEM goes under the faders.
     let uh = uh * r.height() / (r.height() - stem.map_or(0.0, |s| s.extra)).max(1.0);
+    let stem = stem.filter(|s| s.shown);
     let g = Grid { o: r.min, sx: r.width() / uw, sy: r.height() / uh, warp: None };
     let s = g.s();
     // rekordbox's four strips are 64 units apart, 2.5 right of the middle; two fill their halves.
@@ -4721,6 +4726,10 @@ fn perf_mixer(ui: &mut egui::Ui, r: Rect, four: bool, locked: bool, stem: Option
 #[derive(Clone, Copy)]
 struct StemStrip {
     four: bool,
+    /// STEM ISO has INST over VOCAL.
+    inst_first: bool,
+    /// The mixer shows STEM and its knobs.
+    shown: bool,
     extra: f32,
 }
 
@@ -4731,7 +4740,10 @@ fn mixer_knobs(c: &DeckControls, iso: Option<StemStrip>) -> [(&Arc<Control>, &'s
     match iso {
         Some(s) => {
             let part = |k: usize| Some(stems::PARTS[k].2);
-            [trim, (&c.stem_iso[0], "VOCAL", part(0)), (&c.stem_iso[1], if s.four { "INST/BA." } else { "INST" }, part(1)), (&c.stem_iso[2], "DRUMS", part(3))]
+            let vocal = (&c.stem_iso[0], "VOCAL", part(0));
+            let inst = (&c.stem_iso[1], if s.four { "INST/BA." } else { "INST" }, part(1));
+            let (first, second) = if s.inst_first { (inst, vocal) } else { (vocal, inst) };
+            [trim, first, second, (&c.stem_iso[2], "DRUMS", part(3))]
         }
         None => [trim, (&c.eq[2], "HIGH", None), (&c.eq[1], "MID", None), (&c.eq[0], "LOW", None)],
     }
@@ -4754,6 +4766,7 @@ type Spot = (f32, f32, f32);
 /// rekordbox 7 in a column 192 points across (locked, without a controller).
 fn perf_vmixer(ui: &mut egui::Ui, r: Rect, four: bool, locked: bool, stem: Option<StemStrip>) {
     ui.painter().rect_filled(r, 0.0, DECK_BG);
+    let stem = stem.filter(|s| s.shown);
     if locked {
         ui.interact(r, ui.scope_id().with("mixer-locked"), Sense::hover()).on_hover_text("The mixer works with a DJ controller connected, as in rekordbox");
     }

@@ -218,6 +218,11 @@ impl Controllers {
         let _ = self.tx.send(Cmd::Close(key.to_string()));
     }
 
+    /// Whether a working controller's name has one of `names` in it.
+    pub fn any_named(&self, names: &[&str]) -> bool {
+        self.status.lock().unwrap().values().any(|s| s.error.is_none() && names.iter().any(|n| s.device.contains(n)))
+    }
+
     /// Open controllers by device key.
     /// Whether some controller is open and working (no copy of the logs, for every frame).
     pub fn any_open(&self) -> bool {

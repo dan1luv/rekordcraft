@@ -3,6 +3,7 @@
 //! choose the parts the effects are for; and the waveform of the parts that sound.
 
 use super::e;
+use crate::stems::layout::{StemLayout, StemOrder, DRUMS_FIRST};
 use crate::stems::{Status, Track};
 use crate::App;
 use crate::wave::{Frame, WaveData};
@@ -35,6 +36,11 @@ pub(super) const PARTS: [(usize, &str, Color32); 4] = [
     (BASS, "BASS", Color32::from_rgb(0xd6, 0x00, 0x94)),
     (DRUMS, "DRUMS", Color32::from_rgb(0x46, 0x55, 0xff)),
 ];
+
+/// The buttons in `order`; with three Stems the bass has none.
+fn shown(order: [usize; 4], four: bool) -> Vec<(usize, &'static str, Color32)> {
+    order.into_iter().filter(|&p| four || p != BASS).map(|p| PARTS[p]).collect()
+}
 
 /// The mutes after a click on part `k`. SOLO: that part alone, or all again when it was alone.
 fn clicked(mutes: [bool; 4], k: usize, solo: bool, four: bool) -> [bool; 4] {
@@ -160,6 +166,23 @@ fn colours(w: &WaveData) -> (Vec<Frame>, Waves) {
 }
 
 impl App {
+    /// The Layout setting's order now; STEM ISO's part of it is for the controllers too. Without
+    /// the display the pads keep Auto's order.
+    pub(super) fn stem_order_tick(&mut self) {
+        let s = &self.prefs.settings.stems;
+        let layout = match s.layout {
+            StemLayout::Custom => s.custom_layout,
+            _ if self.ctl.manager.as_ref().is_some_and(|m| m.any_named(&DRUMS_FIRST)) => 1,
+            _ => crate::stems::layout::DEFAULT,
+        };
+        self.perf.stem_order = StemOrder::of(layout);
+        let c = &e().master.stem_iso_inst_first;
+        let first = f64::from(u8::from(self.perf.stem_order.iso_inst_first));
+        if c.get() != first {
+            e().set(c, first);
+        }
+    }
+
     /// STEMS: have deck `i`'s track separated, while the function is on.
     pub(super) fn stems_tick(&mut self, i: usize) {
         let s = &self.prefs.settings.stems;
@@ -229,7 +252,7 @@ impl App {
     /// (measured on rekordbox 7). With the FX row hidden they stand in the CFX row, side by side.
     pub(super) fn stem_fx_panel(&self, ui: &mut egui::Ui, r: Rect, u: f32, tall: bool) {
         let four = self.prefs.settings.stems.four;
-        let parts: Vec<_> = PARTS.into_iter().filter(|p| four || p.0 != BASS).collect();
+        let parts = shown(self.perf.stem_order.fx, four);
         let cols = match (tall, four) {
             (true, true) => 2,
             (true, false) => 1,
@@ -287,7 +310,7 @@ impl App {
         let d = &self.perf.decks[i];
         let (error, done) = d.stems.as_ref().map_or((None, 0.0), |t| (t.error(), t.stems.done()));
         let loaded = d.player.is_ready();
-        let parts: Vec<_> = PARTS.into_iter().filter(|p| four || p.0 != BASS).collect();
+        let parts = shown(self.perf.stem_order.active, four);
         let font = egui::FontId::proportional(7.6 * u);
         let p = ui.painter().clone();
         p.rect_filled(Rect::from_min_max(Pos2::new(row.left(), row.bottom() - LINE * u), row.max), 0.0, Color32::BLACK);
@@ -410,4 +433,59 @@ fn the_waveform_follows_the_parts_that_sound() {
     let (lows, highs) = (colours(&b).1, colours(&whole).1);
     assert!(sum(&lows, 0) > 0);
     assert!(sum(&lows, 1) + sum(&lows, 2) < sum(&highs, 1) + sum(&highs, 2));
+}
+
+/// Layout: the buttons and the pads follow it, a key for a part does not, and "Do not display"
+/// takes the rows away.
+#[test]
+fn the_layout_orders_the_buttons_and_the_pads() {
+    let _guard = crate::audio::ENGINE_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    fn texts(s: &egui::Shape, v: &mut Vec<(String, Pos2)>) {
+        match s {
+            egui::Shape::Text(t) => v.push((t.galley.text().to_string(), t.visual_bounding_rect().center())),
+            egui::Shape::Vec(l) => l.iter().for_each(|s| texts(s, v)),
+            _ => {}
+        }
+    }
+    let mut app = App::test_app();
+    app.prefs.settings.stems.enabled = true;
+    let ctx = egui::Context::default();
+    let drawn = |app: &mut App| {
+        app.stem_order_tick();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1383.0, 900.0));
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| app.perf_panel(ui));
+        out.textures_delta.clear();
+        let mut v = Vec::new();
+        out.shapes.iter().for_each(|s| texts(&s.shape, &mut v));
+        v
+    };
+    let names = ["VOCAL", "INST", "BASS", "DRUMS"];
+    // ACTIVE STEM's row on deck 1: right of its MUTE.
+    let row = |v: &[(String, Pos2)]| -> Vec<String> {
+        let mute = v.iter().find(|t| t.0 == "MUTE").expect("the row").1;
+        let mut on: Vec<_> = v.iter().filter(|t| names.contains(&t.0.as_str()) && (t.1.y - mute.y).abs() < 2.0 && (0.0..250.0).contains(&(t.1.x - mute.x))).collect();
+        on.sort_by(|a, b| a.1.x.total_cmp(&b.1.x));
+        on.iter().map(|t| t.0.clone()).collect()
+    };
+    assert_eq!(row(&drawn(&mut app)), ["VOCAL", "INST", "BASS", "DRUMS"]);
+    let tall = app.perf_height(1383.0);
+    app.prefs.settings.stems.layout = StemLayout::Custom;
+    app.prefs.settings.stems.custom_layout = 1;
+    assert_eq!(row(&drawn(&mut app)), ["DRUMS", "VOCAL", "INST", "BASS"]);
+    assert_eq!(e().master.stem_iso_inst_first.get(), 1.0);
+    assert_eq!([0, 1, 4, 5].map(|k| app.stem_at(k)), [DRUMS, VOCAL, DRUMS + 4, VOCAL + 4]);
+    // The fifth pad is the effects for the drums; MIDI's FX VOCAL stays the vocal's.
+    app.stem_part(0, app.stem_at(4));
+    assert!(!fx_on(DRUMS) && fx_on(VOCAL));
+    app.stem_part(0, app.stem_at(4));
+    app.stem_part(0, VOCAL + 4);
+    assert!(fx_on(DRUMS) && !fx_on(VOCAL));
+    app.stem_part(0, VOCAL + 4);
+    app.prefs.settings.stems.four = false;
+    assert_eq!(row(&drawn(&mut app)), ["DRUMS", "VOCAL", "INST"]);
+    app.prefs.settings.stems.layout = StemLayout::Hidden;
+    let v = drawn(&mut app);
+    assert!(!v.iter().any(|t| names.contains(&t.0.as_str()) || t.0 == "STEM"));
+    assert!(app.perf_height(1383.0) < tall);
+    assert_eq!(e().master.stem_iso_inst_first.get(), 0.0);
 }

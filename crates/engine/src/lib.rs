@@ -110,6 +110,8 @@ pub struct MasterControls {
     pub sync_multiples: Arc<Control>,
     /// How many slots the sampler has, 16 or 8: with 8, a controller's slots 9–16 are 1–8.
     pub sampler_slots: Arc<Control>,
+    /// STEM ISO's knobs from the top are INST, VOCAL, DRUMS instead of VOCAL, INST, DRUMS.
+    pub stem_iso_inst_first: Arc<Control>,
     pub quantize: quantize::QuantizeControls,
 }
 
@@ -143,6 +145,7 @@ impl MasterControls {
             bpm_sync: r.add(m, "rekordcraft_bpm_sync", Behavior::Plain, 0.0, false),
             sync_multiples: r.add(m, "rekordcraft_sync_multiples", Behavior::Plain, 1.0, false),
             sampler_slots: r.add(m, "rekordcraft_sampler_slots", Behavior::Plain, 16.0, false),
+            stem_iso_inst_first: r.add(m, "rekordcraft_stem_iso_inst_first", Behavior::Plain, 0.0, false),
             quantize: quantize::QuantizeControls::new(r),
             limiter_active: out(m, "limiter_active"),
             latency_usage: out("[App]", "audio_latency_usage"),
