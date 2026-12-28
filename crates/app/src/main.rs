@@ -91,6 +91,10 @@ pub enum View {
     Bank(u32),
     /// Sampler › Capture: the samples cut out of tracks.
     Captures,
+    /// What a Related Tracks list (by its ID) finds for a deck's track, best first.
+    Related(String),
+    /// Every track as Track Suggestion ranks it for a deck's track.
+    Suggestion(rekordcraft_core::suggestion::Mode),
     /// Tracks whose audio file is not found.
     Missing,
     /// Groups of probable duplicates.
@@ -100,6 +104,11 @@ pub enum View {
 }
 
 impl View {
+    /// Whether the list is made for a loaded track; its "#" column is then "Rank".
+    pub fn ranked(&self) -> bool {
+        matches!(self, View::Related(_) | View::Suggestion(_))
+    }
+
     /// Whether the list has an order of its own, so its "#" column means something. rekordbox
     /// has no such column in All Tracks and the collection's other nodes.
     pub fn numbered(&self) -> bool {
@@ -1069,6 +1078,7 @@ pub struct SubBrowser {
     range_end: Option<(u32, u32)>,
     search: String,
     sort: (browser::Col, bool),
+    other_sort: (browser::Col, bool),
     section: sidebar::Section,
     column_view: bool,
     device_selection: BTreeSet<String>,
@@ -1083,6 +1093,7 @@ impl Default for SubBrowser {
             range_end: None,
             search: String::new(),
             sort: (browser::Col::Index, true),
+            other_sort: (browser::Col::Index, true),
             section: sidebar::Section::Playlists,
             column_view: false,
             device_selection: BTreeSet::new(),
@@ -1206,9 +1217,13 @@ pub struct App {
     prefs_open: bool,
     stems_setup: stems::engine::Setup,
     /// The Related Tracks conditions being edited, with the list's place in the prefs.
+    /// The order of the other kind of list (ranked or not) while one is shown.
+    other_sort: (browser::Col, bool),
     related_edit: Option<RelatedList>,
     /// The Related Tracks and Track Suggestion panels: what they go by and where they look.
     related_options: [browser::RelatedOptions; 2],
+    /// The same for the two as lists in the browser.
+    related_main: [browser::RelatedOptions; 2],
     /// A folder of Related Tracks being named.
     related_renaming: Option<(String, String)>,
     /// The row of Related Tracks clicked last: Delete takes it away until something else is clicked.
@@ -1428,8 +1443,10 @@ impl App {
             sidebar_w: 305.0,
             prefs_open: false,
             stems_setup: Default::default(),
+            other_sort: (browser::Col::Index, true),
             related_edit: None,
             related_options: Default::default(),
+            related_main: Default::default(),
             related_renaming: None,
             related_key: None,
             related_asked: false,
@@ -2067,6 +2084,7 @@ impl App {
         std::mem::swap(&mut self.range_end, &mut self.sub.range_end);
         std::mem::swap(&mut self.search, &mut self.sub.search);
         std::mem::swap(&mut self.sort, &mut self.sub.sort);
+        std::mem::swap(&mut self.other_sort, &mut self.sub.other_sort);
         std::mem::swap(&mut self.prefs.column_view, &mut self.sub.column_view);
         std::mem::swap(&mut self.prefs.sidebar_section, &mut self.sub.section);
         std::mem::swap(&mut self.device_selection, &mut self.sub.device_selection);
@@ -2135,6 +2153,10 @@ impl App {
         if self.view != v {
             if let View::Device(root) = &self.view {
                 self.last_browsed_device = Some(root.clone());
+            }
+            // The ranked lists keep an order of their own: by rank at first.
+            if self.view.ranked() != v.ranked() {
+                std::mem::swap(&mut self.sort, &mut self.other_sort);
             }
             self.selection.clear();
             self.anchor = None;

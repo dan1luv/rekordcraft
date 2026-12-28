@@ -1078,6 +1078,7 @@ impl App {
             View::Category(c, Some(v)) => self.lib.collection().filter(|t| c.value(t) == *v).map(|t| t.id).collect(),
             View::Folder(dir) => self.lib.tracks.iter().filter(|t| t.path.parent() == Some(dir.as_path())).map(|t| t.id).collect(),
             View::TagList => self.prefs.tag_list.iter().copied().filter(|id| self.lib.track(*id).is_some()).collect(),
+            View::Related(_) | View::Suggestion(_) => self.ranked_ids(),
             View::Captures => self.lib.tracks.iter().filter(|t| t.capture).map(|t| t.id).collect(),
             View::Missing => self.lib.tracks.iter().filter(|t| self.missing.contains(&t.id)).map(|t| t.id).collect(),
             View::Duplicates => self.dupes.iter().flatten().copied().filter(|id| self.lib.track(*id).is_some()).collect(),
@@ -1184,6 +1185,8 @@ impl App {
             View::Folder(d) => d.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| d.display().to_string()),
             View::TagList => "Tag List".into(),
             View::Bank(b) => self.lib.hot_cue_banks.iter().find(|x| x.id == *b).map(|x| x.name.clone()).unwrap_or_default(),
+            View::Related(id) => self.related(id).map(|l| l.name.clone()).unwrap_or_default(),
+            View::Suggestion(mode) => mode.name().into(),
             View::Captures => "Capture".into(),
             View::Missing => "Missing files".into(),
             View::Duplicates => "Duplicates".into(),
@@ -1212,7 +1215,7 @@ impl App {
             let title = format!("{} ({} {suffix})", self.view_title(), rows.len());
             let available = ui.available_width();
             let compact = self.in_sub || available < 530.0;
-            let title_width = if compact { (available * 0.27).min(180.0) } else { (available - 510.0).clamp(80.0, 340.0) };
+            let title_width = if compact { (available * 0.27).min(180.0) } else { (available - if self.view.ranked() { 740.0 } else { 510.0 }).clamp(80.0, 340.0) };
             let (bx, _) = ui.allocate_exact_size(egui::vec2(title_width, 26.0), Sense::hover());
             let p = ui.painter();
             p.rect_filled(bx, 0.0, theme::BG);
@@ -1282,9 +1285,16 @@ impl App {
                     self.save_prefs();
                 }
                 ui.add_space(20.0);
-                self.player_target(ui);
+                if self.view.ranked() {
+                    self.ranked_controls(ui);
+                } else {
+                    self.player_target(ui);
+                }
             });
         });
+        if self.view.ranked() {
+            self.ranked_bar(ui);
+        }
         if !self.in_sub && self.smart_edit.as_ref().is_some_and(|e| self.view == View::Playlist(e.pid)) {
             self.smart_panel(ui);
             ui.add_space(4.0);
@@ -1336,6 +1346,11 @@ impl App {
         let mut cols = if tall { ARTWORK_COLS.to_vec() } else { self.prefs.columns.clone() };
         let numbered = self.view.numbered();
         cols.retain(|c| numbered || *c != Col::Index);
+        // A ranked list always shows its ranks, whatever it is sorted by.
+        let ranks: Option<HashMap<u32, usize>> = self.view.ranked().then(|| self.view_ids().into_iter().zip(1..).collect());
+        if ranks.is_some() && !cols.contains(&Col::Index) {
+            cols.insert(0, Col::Index);
+        }
         let mut col_menu: Option<ColMenu> = None;
         let fit = self.col_fit.take();
         if fit.is_some() {
@@ -1401,7 +1416,7 @@ impl App {
             let order_key: Vec<u8> = cols.iter().map(|c| *c as u8).collect();
             let mut table = TableBuilder::new(ui)
                 .cell_margin(egui::Margin::symmetric(3, 0))
-                .id_salt(("tracks", order_key, self.prefs.layout_gen))
+                .id_salt(("tracks", order_key, self.prefs.layout_gen, ranks.is_some()))
                 .striped(true)
                 .resizable(true)
                 .sense(Sense::click_and_drag())
@@ -1421,6 +1436,7 @@ impl App {
                 table = table.column(match c {
                     Col::Artwork if tall => Column::exact(TALL_ROW_H - 6.0),
                     Col::Preview if tall => Column::exact(194.0),
+                    Col::Index if ranks.is_some() => Column::exact(46.0),
                     c if c.fits() && fit.is_some_and(|f| f.is_none_or(|f| f == *c)) => c.column().auto_size_this_frame(true),
                     c => c.column_at(self.prefs.column_widths.iter().find(|w| w.0 == *c).map(|w| (w.1 - 6.0).max(10.0))),
                 });
@@ -1441,7 +1457,8 @@ impl App {
                             // The column the list is sorted by is blue, with a thin ↑ or ↓
                             // at the cell's right, as rekordbox's.
                             let sorted = this.sort.0 == *c;
-                            ui.label(RichText::new(c.name()).color(if sorted { theme::ACCENT } else { theme::HEADER_TEXT }).size(14.0));
+                            let name = if *c == Col::Index && ranks.is_some() { "Rank" } else { c.name() };
+                            ui.label(RichText::new(name).color(if sorted { theme::ACCENT } else { theme::HEADER_TEXT }).size(14.0));
                             if sorted && *c != Col::Index {
                                 let r = ui.max_rect();
                                 ui.painter().text(egui::pos2(r.right() - 8.0, r.center().y), egui::Align2::RIGHT_CENTER, if this.sort.1 { "↑" } else { "↓" }, egui::FontId::proportional(14.0), theme::ACCENT);
@@ -1492,6 +1509,10 @@ impl App {
                                     return;
                                 }
                                 match c {
+                                Col::Index if ranks.is_some() => {
+                                    let rank = ranks.as_ref().and_then(|r| r.get(&id)).copied().unwrap_or(i + 1);
+                                    ui.centered_and_justified(|ui| ui.label(RichText::new(rank.to_string()).color(in_perf.map_or(theme::TEXT, |_| LOADED_GREEN))));
+                                }
                                 Col::Index => {
                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                         if Some(id) == deck_id {
