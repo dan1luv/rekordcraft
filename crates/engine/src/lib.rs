@@ -16,6 +16,7 @@ pub mod control;
 pub mod deck;
 pub mod dsp;
 pub mod fx;
+pub mod link;
 pub mod merge;
 mod output;
 pub mod perform;
@@ -265,6 +266,9 @@ pub struct Core {
     sampler_bus: Vec<f32>,
     seq: seq::SeqCore,
     clicker: seq::Clicker,
+    /// Ableton Link, and the session's tempo and beat for this buffer while it is on.
+    link: link::LinkCore,
+    link_now: Option<(f64, f64)>,
     /// Sampler slots pressed with the sampler's Q on, waiting for the next beat (bit per slot).
     q_pending: u32,
 }
@@ -280,14 +284,20 @@ fn sum<'a>(to: &'a mut [f32], buf: &'a [f32], past: Option<&[f32]>) -> &'a [f32]
 }
 
 impl Core {
+    /// How long after a buffer is rendered it is heard (for Ableton Link).
+    pub(crate) fn set_latency(&mut self, t: std::time::Duration) {
+        self.link.latency_us = t.as_secs_f64() * 1e6;
+    }
+
     /// Render `out` (interleaved, `channels` per frame) at `rate`.
     pub fn process(&mut self, out: &mut [f32], channels: usize, rate: u32) {
         let t0 = std::time::Instant::now();
         self.master.samplerate.publish(f64::from(rate));
         self.shared.rate.store(rate, Relaxed);
         self.drain();
-        self.sync();
         let channels = channels.max(1);
+        self.link_now = self.link.begin(out.len() / channels, rate);
+        self.sync();
         // Output pairs: master on its pair, headphones on theirs when the device has it.
         let main_at = 2 * self.shared.main_pair.load(Relaxed) as usize;
         let head = self.shared.head_pair.load(Relaxed);
@@ -347,6 +357,10 @@ impl Core {
             .or_else(|| (0..n).find(|&i| synced(&self.decks[i]) && self.decks[i].is_playing()))
             .or_else(|| (0..n).find(|&i| synced(&self.decks[i])));
         self.leader = leader;
+        if let Some(now) = self.link_now {
+            self.sync_to_link(now, bpm_only, multiples);
+            return;
+        }
         for (i, d) in self.decks.iter().enumerate().take(n) {
             let on = d.c.p.sync_enabled.get_bool();
             let (lead, mode) = match (Some(i) == leader, on) {
@@ -453,6 +467,66 @@ impl Core {
             }
             // Not while one of them plays backwards: there is no phase to keep.
             d.perf.sync.nudge = if lplay && d.is_playing() && !lturned && !d.perf.turned { 1.0 + (e * 0.5).clamp(-0.03, 0.03) } else { 1.0 };
+        }
+    }
+
+    /// Ableton Link leads: synced decks take the session's tempo and beat, and with Start Stop
+    /// Sync start and stop with it.
+    fn sync_to_link(&mut self, (bpm, beat): (f64, f64), bpm_only: bool, multiples: bool) {
+        let n = NUM_DECKS.min(self.decks.len());
+        let follows = |d: &Deck| d.c.p.sync_enabled.get_bool() && d.bpm_now().is_some();
+        let mut decks: [Option<bool>; link::PLAYERS] = std::array::from_fn(|i| self.decks.get(i).filter(|d| i < n && follows(d) && !d.ended()).map(|d| d.is_playing() && !d.previewing()));
+        decks[NUM_DECKS] = self.seq.c.link.get_bool().then(|| self.seq.playing());
+        if let Some(on) = self.link.start_stop(decks) {
+            for (d, _) in self.decks.iter_mut().take(n).zip(decks).filter(|(_, follows)| follows.is_some()) {
+                if d.is_playing() != on {
+                    d.set_playing(on);
+                    d.perf.sync.snap = on;
+                }
+            }
+            if decks[NUM_DECKS].is_some() {
+                self.seq.c.play.publish(u8::from(on).into());
+            }
+        }
+        for d in &mut self.decks[..n] {
+            // The one-shot sync is to the session too.
+            let req = std::mem::take(&mut d.perf.sync.request);
+            let once = req != perform::SyncRequest::None;
+            let on = follows(d);
+            d.c.p.sync_leader.publish(0.0);
+            d.c.p.sync_mode.publish(u8::from(on).into());
+            let snap = std::mem::take(&mut d.perf.sync.snap) && on;
+            d.perf.sync.nudge = 1.0;
+            if on || (once && req != perform::SyncRequest::Phase) {
+                follow_tempo(d, bpm, multiples);
+            }
+            let phase = match req {
+                perform::SyncRequest::None => on,
+                perform::SyncRequest::Tempo => false,
+                _ => true,
+            };
+            if bpm_only && req != perform::SyncRequest::Phase || !phase {
+                continue;
+            }
+            let (Some(m), Some(own)) = (tempo_multiple(d, bpm, multiples), d.beat_now()) else { continue };
+            // Stopped, there is no beat to be on; it is found when the deck starts.
+            if !d.is_playing() {
+                continue;
+            }
+            if std::mem::take(&mut d.perf.sync.realign) || snap || once {
+                d.perf.sync.offset = 0.0;
+            }
+            if snap || once {
+                d.snap_phase((beat * m).rem_euclid(1.0));
+                continue;
+            }
+            let mut e = (beat * m + d.perf.sync.offset).rem_euclid(1.0) - own.rem_euclid(1.0);
+            if e > 0.5 {
+                e -= 1.0;
+            } else if e < -0.5 {
+                e += 1.0;
+            }
+            d.perf.sync.nudge = if d.perf.turned { 1.0 } else { 1.0 + (e * 0.5).clamp(-0.03, 0.03) };
         }
     }
 
@@ -580,12 +654,16 @@ impl Core {
         };
         // The sequencer starts its slots before they render.
         let decks = &mut self.decks;
-        self.seq.advance(frames, rate, |slot| {
+        self.seq.advance(frames, rate, self.link_now, |slot| {
             if let Some(d) = decks.get_mut(sampler0 + slot as usize) {
                 let id = d.c.start_play.id;
                 d.event(id, 1.0);
             }
         });
+        // The next part of the buffer is heard later.
+        if let Some((bpm, beat)) = &mut self.link_now {
+            *beat += frames as f64 / f64::from(rate.max(1)) * *bpm / 60.0;
+        }
         for (i, d) in self.decks.iter_mut().enumerate() {
             let buf = &mut self.buf[..frames * 2];
             // STEM FX: the parts the effects are not for go past them.
@@ -822,6 +900,8 @@ pub struct Engine {
     pub merge: Arc<merge::MergeControls>,
     /// The sampler deck's sequencer.
     pub seq: Arc<seq::SeqControls>,
+    /// Ableton Link.
+    pub link: link::Link,
     seq_recorded: Arc<ArrayQueue<(u8, f64)>>,
     decks: Vec<Arc<DeckControls>>,
     shared: Arc<Shared>,
@@ -898,7 +978,10 @@ impl Engine {
             mirroring: AtomicBool::new(false),
             rate: AtomicU32::new(48_000),
         });
+        let (link, link_core) = link::Link::new();
         let core = Core {
+            link: link_core,
+            link_now: None,
             reg: reg.clone(),
             shared: shared.clone(),
             decks: cores,
@@ -927,7 +1010,7 @@ impl Engine {
             clicker: seq::Clicker::default(),
         };
         let stretched = decks.iter().map(|_| AtomicBool::new(false)).collect();
-        let engine = Engine { controls: reg, master, decks, fx: fxc, cfx: cfxc, merge: mergec, seq: seqc, seq_recorded, shared, output: Mutex::new(None), mirror_out: Mutex::new(None), core: Mutex::new(None), error: Mutex::new(None), stretched };
+        let engine = Engine { controls: reg, master, decks, fx: fxc, cfx: cfxc, merge: mergec, seq: seqc, link, seq_recorded, shared, output: Mutex::new(None), mirror_out: Mutex::new(None), core: Mutex::new(None), error: Mutex::new(None), stretched };
         (engine, core)
     }
 

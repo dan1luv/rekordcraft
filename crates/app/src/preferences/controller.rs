@@ -116,6 +116,9 @@ pub struct ControllerSettings {
     /// Stop playing the operating deck after MERGE FX finishes.
     pub merge_stop: bool,
     pub quantize: QuantizeSettings,
+    /// Ableton Link: Start Stop Sync, and the small window shown as Link is turned on.
+    pub link_start_stop: bool,
+    pub link_panel: bool,
 }
 
 impl Default for ControllerSettings {
@@ -144,6 +147,8 @@ impl Default for ControllerSettings {
             merge_fx: false,
             merge_stop: false,
             quantize: Default::default(),
+            link_start_stop: false,
+            link_panel: false,
         }
     }
 }
@@ -455,6 +460,13 @@ impl App {
             radio(ui, &mut q.all_decks, true, "All Decks");
             radio(ui, &mut q.all_decks, false, "Each Deck / Sampler Deck");
             note(ui, "Whether a deck's or the sampler's Q is for all of them or for itself.");
+        });
+        let s = &mut self.prefs.settings.controller;
+        card(ui, "Ableton Link", |ui| {
+            check(ui, &mut s.link_start_stop, "Enable Start Stop Sync.");
+            note(ui, "The decks and the sampler sequence that are on LINK start and stop together, with the other apps on Ableton Link that have it on too.");
+            check(ui, &mut s.link_panel, "Show the Ableton Link subscreen when Ableton Link is enabled.");
+            note(ui, "LINK in the top bar of PERFORMANCE turns Ableton Link on; a right-click on it shows or hides the subscreen.");
         });
     }
 

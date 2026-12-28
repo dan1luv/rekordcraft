@@ -270,6 +270,20 @@ fn fmt_clock(s: f64) -> String {
     format!("{:02}:{:02}.{}", t / 600, t / 10 % 60, t % 10)
 }
 
+/// A tap at `now`: the tempo from the last taps (at least four, less than two seconds apart).
+pub(crate) fn tap_tempo(taps: &mut Vec<f64>, now: f64) -> Option<f64> {
+    if taps.last().is_some_and(|t| now - t > 2.0) {
+        taps.clear();
+    }
+    taps.push(now);
+    if taps.len() > 8 {
+        taps.remove(0);
+    }
+    let n = taps.len();
+    let long = now - taps[0];
+    (n >= 4 && long > 0.0).then(|| 60.0 * (n - 1) as f64 / long)
+}
+
 impl App {
     /// Over the deck's artwork while a track is loaded: an eject button that takes the track
     /// out of the player (while it is paused).
@@ -577,18 +591,9 @@ impl App {
         self.persist_grid();
     }
 
-    /// TAP: the tempo from the last taps (at least four, less than two seconds apart).
+    /// TAP.
     fn tap(&mut self, now: f64, pos: f64) {
-        if self.deck.taps.last().is_some_and(|t| now - t > 2.0) {
-            self.deck.taps.clear();
-        }
-        self.deck.taps.push(now);
-        if self.deck.taps.len() > 8 {
-            self.deck.taps.remove(0);
-        }
-        let n = self.deck.taps.len();
-        if n >= 4 {
-            let bpm = 60.0 * (n - 1) as f64 / (self.deck.taps[n - 1] - self.deck.taps[0]);
+        if let Some(bpm) = tap_tempo(&mut self.deck.taps, now) {
             self.grid_op(pos, |s, k, t| an::set_section_bpm(s, k, t, bpm as f32));
         }
     }

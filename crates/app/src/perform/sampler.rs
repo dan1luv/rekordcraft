@@ -322,13 +322,16 @@ impl App {
             self.load_pattern(self.prefs.perf_sampler_pattern);
         }
         let q = &e().seq;
+        let link = self.link_on();
         let set = |c: &rekordcraft_engine::control::Control, v: f64| {
             if (c.get() - v).abs() > 1e-9 {
                 e().set(c, v);
             }
         };
         set(&q.bpm, self.prefs.perf_sampler_bpm);
-        set(&q.master, if self.prefs.perf_sampler_master { 1.0 } else { 0.0 });
+        // Link is the sync master while it is on.
+        set(&q.link, if link && self.prefs.perf_sampler_sync { 1.0 } else { 0.0 });
+        set(&q.master, if self.prefs.perf_sampler_master && !link { 1.0 } else { 0.0 });
         set(&q.bars, f64::from(self.prefs.perf_sampler_bars));
         set(&q.quantize, if self.prefs.perf_sampler_q { 1.0 } else { 0.0 });
         while let Some(hit) = e().take_seq_hit() {
@@ -367,7 +370,11 @@ impl App {
             }
         }
         // BPM SYNC: the sampler takes the master deck's tempo (not while it is the master).
-        if self.prefs.perf_sampler_sync && !self.prefs.perf_sampler_master {
+        if self.link_on() {
+            if self.prefs.perf_sampler_sync {
+                self.prefs.perf_sampler_bpm = (e().link.bpm() * 100.0).round() / 100.0;
+            }
+        } else if self.prefs.perf_sampler_sync && !self.prefs.perf_sampler_master {
             if let Some(b) = self.perf_traffic_deck().map(|k| self.perf.decks[k].c().bpm.get()).filter(|b| *b > 0.0) {
                 self.prefs.perf_sampler_bpm = (b * 100.0).round() / 100.0;
             }
@@ -514,12 +521,12 @@ impl App {
         }
         // BPM SYNC (the master deck's tempo), and the tempo a step up or down by hand.
         {
-            let sync = self.prefs.perf_sampler_sync;
+            let (sync, link) = (self.prefs.perf_sampler_sync, self.link_on());
             let b = Rect::from_center_size(Pos2::new(mid - 120.0 * u, by), Vec2::new(40.0 * u, 9.0 * u));
             let resp = ui.interact(b, ui.scope_id().with("sampler-bpm-sync"), Sense::click());
             let col = if sync { theme::ACCENT } else if resp.hovered() { Color32::WHITE } else { dim };
-            ui.painter().text(b.center(), egui::Align2::CENTER_CENTER, "BPM SYNC", theme::bold(7.0 * u), col);
-            if resp.on_hover_text("Sampler BPM follows the master deck").clicked() {
+            ui.painter().text(b.center(), egui::Align2::CENTER_CENTER, if link { "LINK" } else { "BPM SYNC" }, theme::bold(7.0 * u), col);
+            if resp.on_hover_text(if link { "Link: the BPM and beat position of the sampler sequence are automatically synchronised with those of Ableton Link." } else { "Sampler BPM follows the master deck" }).clicked() {
                 self.prefs.perf_sampler_sync ^= true;
                 self.save_prefs();
             }
@@ -545,7 +552,7 @@ impl App {
             ui.painter().text(b.center(), egui::Align2::CENTER_CENTER, label, theme::bold(7.0 * u), col);
             resp.on_hover_text(tip).clicked()
         };
-        if text_btn(ui, mid - 60.0 * u, 30.0, "MASTER", self.prefs.perf_sampler_master.then_some(Color32::from_rgb(0xe0, 0x8a, 0x1e)), "Sets sampler deck as Sync Master to sync the sampler deck with a track in the deck.") {
+        if !self.link_on() && text_btn(ui, mid - 60.0 * u, 30.0, "MASTER", self.prefs.perf_sampler_master.then_some(Color32::from_rgb(0xe0, 0x8a, 0x1e)), "Sets sampler deck as Sync Master to sync the sampler deck with a track in the deck.") {
             self.prefs.perf_sampler_master ^= true;
             if self.prefs.perf_sampler_master {
                 self.prefs.perf_sampler_sync = false;

@@ -51,8 +51,10 @@
 - **[есть] Instant Doubles:** перетащить название трека с одной деки на другую или LOAD дважды
   на контроллере. Копируются позиция, игра, луп, темп, сдвиг ключа, MT, Q, SLIP и режим пэдов;
   KEY SYNC выключается на всех деках, как в rekordbox (стр. 163).
-- **[нет] Ableton Link:** кнопка LINK показывает «not ready yet». Окно Link: число
-  участников, BPM, позиция доли (стр. 148–149).
+- **[есть] Ableton Link:** кнопка LINK включает и выключает, правая кнопка показывает окно:
+  число участников, BPM, позиция доли, TAP, + и − (стр. 148–149). Протокол свой, на Rust
+  (`crates/engine/src/link/`). Окно не выходит за пределы окна программы, у rekordbox это
+  отдельное окно. На слух и с Ableton Live не проверено.
 - **[нет] DVS:** выбор INT / REL / ABS (стр. 126). У нас только INT, остальное заблокировано.
 
 ## 2. PERFORMANCE: пэды (стр. 127–134, рисунки там же)
@@ -410,7 +412,7 @@ Controller (MIDI/HID), Keyboard, Advanced.
   нормализация, автоимпорт, окно тегов (у нас Advanced › Recordings в обоих режимах).
 - **[есть] Controller > MIX POINT LINK** (стр. 237, сделано 2026-12-25), см. п. 6.
 - **[есть] Controller > Others** (стр. 238, сделано 2026-12-24): Mode, Type (SNAP, HOT CUE,
-  LOOP/SAMPLER(LOOP), REVERSE, SEQUENCER) и Setting для Q. Нет Ableton Link (Start Stop Sync, окно).
+  LOOP/SAMPLER(LOOP), REVERSE, SEQUENCER) и Setting для Q.
 - **[есть] Keyboard** (стр. 238, сделано 2026-12-24): в PERFORMANCE — наборы клавиш, переназначение,
   функции Deck 1–4, режимы пэдов и Pad A–H. Клавиши по умолчанию — «Performance 1» rekordbox.
   У rekordbox пресеты правятся и копируются, но не удаляются и не переименовываются — так и у нас.

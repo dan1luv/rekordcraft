@@ -11,6 +11,7 @@ pub mod censor;
 mod ctl_pads;
 mod groove;
 pub mod keymap;
+mod link;
 mod mergefx;
 mod mpl;
 pub mod padfx;
@@ -228,6 +229,7 @@ pub struct Perf {
     capture: capture::Capture,
     sequences: seqload::SeqLoads,
     automix: automix::Automix,
+    link: link::LinkUi,
     merge: mergefx::MergeFx,
     single: singlefx::SingleFx,
     /// What the waveforms' tool column shows: 0 the zoom, 1 Matching and CAPTURE, 2 DRUM CAPTURE.
@@ -247,7 +249,7 @@ pub struct Perf {
 
 impl Default for Perf {
     fn default() -> Self {
-        Perf { decks: (1..=4).map(PerfDeck::new).collect(), focus: 1, stem_order: Default::default(), keys: Default::default(), last_loaded: None, replaced: None, recorder: None, mpl: mpl::Mpl::default(), sampler: sampler::Sampler::default(), groove: groove::Groove::default(), capture: Default::default(), sequences: Default::default(), automix: Default::default(), merge: Default::default(), single: Default::default(), wave_page: 0, crossfader_curve: 0, quantize_was: None, sampler_decks: 0, hidden_tick: None, ctl_seen: false }
+        Perf { decks: (1..=4).map(PerfDeck::new).collect(), focus: 1, stem_order: Default::default(), keys: Default::default(), last_loaded: None, replaced: None, recorder: None, mpl: mpl::Mpl::default(), sampler: sampler::Sampler::default(), groove: groove::Groove::default(), capture: Default::default(), sequences: Default::default(), automix: Default::default(), link: Default::default(), merge: Default::default(), single: Default::default(), wave_page: 0, crossfader_curve: 0, quantize_was: None, sampler_decks: 0, hidden_tick: None, ctl_seen: false }
     }
 }
 
@@ -374,6 +376,7 @@ impl App {
             }
             Mode::Export => {
                 self.automix_stop();
+                self.link_off();
                 release_fx_tick(&self.ctx, true);
                 self.drum_fx_off();
                 self.perf.sampler.stop_all();
@@ -737,6 +740,7 @@ impl App {
     pub(crate) fn perf_tick(&mut self, ui: &egui::Ui) {
         self.sampler_tick(ui.ctx());
         self.mpl_tick(ui.ctx());
+        self.link_tick(ui.ctx());
         release_fx_tick(ui.ctx(), false);
         self.perf_decks_tick(f64::from(ui.input(|i| i.stable_dt).min(0.1)));
         self.groove_tick(ui.ctx());
@@ -1643,10 +1647,15 @@ impl App {
                 p.text(head.p(1243.0, y), egui::Align2::CENTER_CENTER, if shift == 0 { "±0".to_string() } else { format!("{shift:+}") }, theme::bold(17.0 * hs), Color32::WHITE);
             }
         }
-        if flat(ui, head.r(1300.0, 14.0, 1374.0, 53.0), ui.scope_id().with("beatsync"), &[if self.prefs.settings.controller.bpm_sync { "BPM" } else { "BEAT" }, "SYNC"], c.p.sync_enabled.get_bool(), Look::Fill, 14.0 * hs).clicked() {
+        let link = self.link_on();
+        let mut sync = flat(ui, head.r(1300.0, 14.0, 1374.0, 53.0), ui.scope_id().with("beatsync"), if link { &["LINK"] } else if self.prefs.settings.controller.bpm_sync { &["BPM", "SYNC"] } else { &["BEAT", "SYNC"] }, c.p.sync_enabled.get_bool(), Look::Fill, 14.0 * hs);
+        if link {
+            sync = sync.on_hover_text("Link: the BPM and beat position of the track on the deck are automatically synchronised with those of Ableton Link.");
+        }
+        if sync.clicked() {
             press(&c.p.sync_enabled, true);
         }
-        let leader = c.p.sync_mode.get() >= 2.0;
+        let leader = c.p.sync_mode.get() >= 2.0 && !link;
         // SYNC RATE, right of BEAT SYNC while it is on, not on the sync master: ×1 → ×2 → ×½;
         // ×2 is skipped when it would take the tempo past +100 %.
         if c.p.sync_enabled.get_bool() && !leader && !self.prefs.perf_hide_sync_rate {
@@ -1665,7 +1674,8 @@ impl App {
                 e().set(&c.p.sync_rate, next);
             }
         }
-        if flat(ui, head.r(1300.0, 58.0, 1418.0, 80.0), ui.scope_id().with("master"), &["MASTER"], leader, Look::Ring(theme::ACCENT), 14.0 * hs).clicked() {
+        // Link is the sync master while it is on.
+        if !link && flat(ui, head.r(1300.0, 58.0, 1418.0, 80.0), ui.scope_id().with("master"), &["MASTER"], leader, Look::Ring(theme::ACCENT), 14.0 * hs).clicked() {
             e().set(&c.p.sync_leader, if leader { 0.0 } else { 1.0 });
         }
 
@@ -2979,9 +2989,9 @@ impl App {
                 if steps != 0.0 && file > 0.0 {
                     let range = c.rate_range.get().max(1e-6);
                     let step_pct = if range >= 0.99 { 0.5 } else if range > 0.07 { 0.04 } else { 0.02 };
-                    let pct = ((c.bpm.get() / file - 1.0) * 100.0 / step_pct).round() + steps as f64;
+                    let pct = ((self.deck_bpm(i) / file - 1.0) * 100.0 / step_pct).round() + steps as f64;
                     let ratio = (1.0 + pct * step_pct / 100.0).clamp(1.0 - range, 1.0 + range);
-                    e().set(&c.bpm, file * ratio);
+                    self.set_deck_bpm(i, file * ratio);
                 }
                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
             } else if resp.drag_stopped() {
@@ -3114,7 +3124,7 @@ impl App {
         let pr = p.text(Pos2::new(x, ty), egui::Align2::LEFT_CENTER, pct_t, f.clone(), col);
         // A double-click on the rate resets the tempo (tempo reset).
         if ui.interact(pr.expand(3.0 * s), ui.scope_id().with("tempo-reset"), Sense::click()).on_hover_text("Double-click to reset the tempo").double_clicked() && loaded {
-            e().controls.reset(&c.rate);
+            self.reset_tempo(i);
         }
         let rr = p.text(Pos2::new(x + pw, ty), egui::Align2::LEFT_CENTER, range_t, f, if loaded { range_color(range) } else { dim });
         let hit = rr.expand(4.0 * s);
@@ -3162,9 +3172,9 @@ impl App {
             if fire && loaded && file > 0.0 {
                 let range = c.rate_range.get().max(1e-6);
                 // On the step's grid, in percent.
-                let pct = ((c.bpm.get() / file - 1.0) * 100.0 / step_pct).round() + step;
+                let pct = ((self.deck_bpm(i) / file - 1.0) * 100.0 / step_pct).round() + step;
                 let ratio = (1.0 + pct * step_pct / 100.0).clamp(1.0 - range, 1.0 + range);
-                e().set(&c.bpm, file * ratio);
+                self.set_deck_bpm(i, file * ratio);
             }
             if over {
                 let p = ui.painter();
@@ -3365,7 +3375,7 @@ impl App {
             return Some("Invalid Operation. Enter a BPM value within the Tempo Range.".into());
         }
         self.perf.decks[i].key_sync = false;
-        e().set(&c.bpm, v);
+        self.set_deck_bpm(i, v);
         None
     }
 
@@ -3461,7 +3471,7 @@ impl App {
         let c = Pos2::new(mresp.rect.right() - 8.0, mresp.rect.center().y);
         ui.painter().add(egui::Shape::line(vec![c + Vec2::new(-4.0, -2.0), c + Vec2::new(0.0, 2.2), c + Vec2::new(4.0, -2.0)], Stroke::new(1.6, theme::TEXT)));
         if let Some(m) = pick {
-            self.set_mode(m);
+            self.ask_mode(m);
         }
     }
 
@@ -3640,11 +3650,8 @@ impl App {
             }
             ui.add_space(11.0);
         }
-        // LINK, as rekordbox: Ableton Link and PRO DJ LINK; a grey bar under it.
-        ui.add_space(17.0);
-        let resp = ui.label(egui::RichText::new("LINK").font(theme::bold(13.0)).color(theme::TEXT)).on_hover_text("LINK is not ready yet");
-        let b = resp.rect;
-        ui.painter().line_segment([Pos2::new(b.left() - 2.0, b.center().y + 10.5), Pos2::new(b.right() + 2.0, b.center().y + 10.5)], Stroke::new(1.5, Color32::from_gray(0x50)));
+        ui.add_space(15.0);
+        self.link_button(ui);
     }
 }
 

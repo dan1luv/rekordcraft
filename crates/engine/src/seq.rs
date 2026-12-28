@@ -32,6 +32,8 @@ pub struct SeqControls {
     pub mute: Arc<Control>,
     /// The sampler deck leads the decks' sync.
     pub master: Arc<Control>,
+    /// The sequence keeps to Ableton Link's beat while Link is on.
+    pub link: Arc<Control>,
     /// The metronome, on the sequence's beats, or a playing deck's while it does not play.
     pub metronome: Arc<Control>,
     /// Where the pattern is, in beats from its start.
@@ -51,6 +53,7 @@ impl SeqControls {
             grid: crate::quantize::QuantizeControls::new(r).sequencer,
             mute: ev("mute", Behavior::Plain, 0.0),
             master: ev("master", Behavior::TOGGLE, 0.0),
+            link: ev("rekordcraft_link", Behavior::TOGGLE, 0.0),
             metronome: ev("metronome", Behavior::TOGGLE, 0.0),
             beat: r.add(g, "beat", Behavior::Plain, 0.0, false),
         }
@@ -131,6 +134,8 @@ pub(crate) struct SeqCore {
     hits: Vec<(u8, f64)>,
     pos: f64,
     was_playing: bool,
+    /// Its speed against `bpm`: a little off 1 while it catches up with Link's beat.
+    speed: f64,
     /// A hit just recorded ahead of the position: it already sounded, so it is not played again
     /// as the position passes it this time round.
     skip: Option<usize>,
@@ -140,7 +145,7 @@ pub(crate) struct SeqCore {
 
 impl SeqCore {
     pub fn new(c: Arc<SeqControls>, recorded: Arc<ArrayQueue<(u8, f64)>>) -> Self {
-        SeqCore { c, hits: Vec::with_capacity(MAX_HITS), pos: 0.0, was_playing: false, skip: None, recorded }
+        SeqCore { c, hits: Vec::with_capacity(MAX_HITS), pos: 0.0, was_playing: false, speed: 1.0, skip: None, recorded }
     }
 
     pub fn command(&mut self, cmd: SeqCmd, trash: &mut dyn FnMut(Arc<Vec<(u8, f64)>>)) {
@@ -206,14 +211,15 @@ impl SeqCore {
             .iter()
             .map(|h| if h.1 > self.pos + 1e-9 { h.1 - self.pos } else { h.1 + len - self.pos })
             .fold(f64::INFINITY, f64::min);
-        let frames = ahead * 60.0 / self.c.bpm.get().max(1.0) * f64::from(rate);
+        let frames = ahead * 60.0 / (self.c.bpm.get().max(1.0) * self.speed) * f64::from(rate);
         // Rounded down: the block stops at or just before the hit, which then starts the next
         // block (rounded up, it would fall at the end of this one and sound a block early).
         Some((frames.floor() as usize).max(1))
     }
 
-    /// Move on by `frames`; call `hit` for each slot whose hit falls in them.
-    pub fn advance(&mut self, frames: usize, rate: u32, mut hit: impl FnMut(u8)) {
+    /// Move on by `frames`; call `hit` for each slot whose hit falls in them. `link` is Ableton
+    /// Link's tempo and beat, while it is on.
+    pub fn advance(&mut self, frames: usize, rate: u32, link: Option<(f64, f64)>, mut hit: impl FnMut(u8)) {
         let playing = self.playing();
         if !playing {
             if self.was_playing {
@@ -224,8 +230,19 @@ impl SeqCore {
             return;
         }
         let len = self.c.length();
-        self.was_playing = true;
-        let step = frames as f64 / f64::from(rate.max(1)) * self.c.bpm.get().max(1.0) / 60.0;
+        let started = !std::mem::replace(&mut self.was_playing, true);
+        self.speed = 1.0;
+        if let Some((_, beat)) = link.filter(|_| self.c.link.get_bool()) {
+            // How far Link's beat is ahead, by the shortest way.
+            let e = (beat - self.pos + 0.5).rem_euclid(1.0) - 0.5;
+            if started && e < 0.0 {
+                // The pattern begins on the beat about to come.
+                self.pos = len + e;
+            } else {
+                self.speed = 1.0 + (e * 0.5).clamp(-0.03, 0.03);
+            }
+        }
+        let step = frames as f64 / f64::from(rate.max(1)) * self.c.bpm.get().max(1.0) * self.speed / 60.0;
         let (a, b) = (self.pos, self.pos + step);
         let mute = self.c.mute.get() as u64;
         for (k, &(slot, t)) in self.hits.iter().enumerate() {

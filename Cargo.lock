@@ -3987,7 +3987,9 @@ version = "0.15.0"
 dependencies = [
  "cpal",
  "crossbeam-queue",
+ "libc",
  "signalsmith-stretch",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

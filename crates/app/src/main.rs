@@ -2507,6 +2507,7 @@ impl App {
         self.device_update_window(ctx);
         self.device_import_window(ctx);
         self.automix_windows(ctx);
+        self.link_windows(ctx);
     }
 
     /// Records status messages in the log as they change.

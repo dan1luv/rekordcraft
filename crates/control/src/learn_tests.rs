@@ -313,3 +313,19 @@ fn groove_circuit_on_the_pads() {
     r.s.tick();
     assert_eq!(r.s.take_sent(), [[0x90, 0x04, 0x7F]]);
 }
+
+#[test]
+fn links_tempo_from_a_controller() {
+    let mut r = rig(Some("Pioneer DDJ-RB"));
+    for (id, code) in [("AbletonLinkTapBpm", 0x9B40), ("AbletonLinkBpmUp", 0x9B41), ("AbletonLinkBpmDown", 0x9B42), ("AbletonLinkBpmUpDown", 0xBB43)] {
+        r.put(id, 0, code);
+    }
+    r.surface.take_app_actions();
+    for code in [0x9B40, 0x9B41, 0x9B42] {
+        r.send(code, 127);
+        r.send(code, 0);
+    }
+    r.send(0xBB43, 2);
+    r.send(0xBB43, 126);
+    assert_eq!(r.surface.take_app_actions(), [AppAction::LinkTap, AppAction::LinkStep(1), AppAction::LinkStep(-1), AppAction::LinkStep(2), AppAction::LinkStep(-2)]);
+}

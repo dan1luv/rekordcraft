@@ -367,6 +367,7 @@ fn functions() -> Vec<(String, Vec<Function>)> {
     all.push(("All Decks".into(), list("[App]", &[
         ("Zoom In", "zoom_in"), ("Zoom Out", "zoom_out"), ("Reset Zoom", "zoom_reset"),
         ("Toggle the layout (decks and browse screen)", "toggle_layout"), ("Show Split Screen", "split_screen"),
+        ("Enable/disable Ableton Link", "link"), ("Ableton Link BPM Control(TAP)", "link_tap"), ("Ableton Link BPM Control(+)", "link_up"), ("Ableton Link BPM Control(-)", "link_down"),
         ("2 Deck Horizontal", "layout_2h"), ("4 Deck Horizontal", "layout_4h"), ("2 Deck Vertical", "layout_2v"), ("4 Deck Vertical", "layout_4v"),
     ])));
     for n in 1..=4 {
@@ -626,6 +627,10 @@ impl App {
                 self.prefs.perf_browse = !self.prefs.perf_browse;
                 self.save_prefs();
             }
+            "link" => self.link_toggle(),
+            "link_tap" => self.link_tap(),
+            "link_up" => self.link_step(1),
+            "link_down" => self.link_step(-1),
             "layout_2h" => self.set_perf_layout(false, false),
             "layout_4h" => self.set_perf_layout(true, false),
             "layout_2v" => self.set_perf_layout(false, true),
@@ -1102,6 +1107,10 @@ fn rekordbox_command(id: u32) -> Option<(String, String)> {
         0xb137 => app("undo_load"),
         0xb138 => app("bold"),
         0xb139 => app("find_loaded"),
+        0xcb00 => app("link"),
+        0xcb01 => app("link_tap"),
+        0xcb02 => app("link_up"),
+        0xcb03 => app("link_down"),
         0xd000 => at("[Master]", "crossfader_down_small"),
         0xd001 => at("[Master]", "crossfader_down"),
         0xd003 => at("[Master]", "crossfader_up_small"),
