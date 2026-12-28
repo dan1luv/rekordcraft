@@ -301,7 +301,7 @@ impl KeyMaps {
 }
 
 /// What a held key lets go of when it comes up.
-enum Held {
+pub(super) enum Held {
     Control(Arc<Control>),
     /// A deck's pad.
     Pad(u8, u8),
@@ -369,6 +369,8 @@ fn functions() -> Vec<(String, Vec<Function>)> {
         ("Toggle the layout (decks and browse screen)", "toggle_layout"), ("Show Split Screen", "split_screen"),
         ("Enable/disable Ableton Link", "link"), ("Ableton Link BPM Control(TAP)", "link_tap"), ("Ableton Link BPM Control(+)", "link_up"), ("Ableton Link BPM Control(-)", "link_down"),
         ("2 Deck Horizontal", "layout_2h"), ("4 Deck Horizontal", "layout_4h"), ("2 Deck Vertical", "layout_2v"), ("4 Deck Vertical", "layout_4v"),
+        ("Browse", "layout_browse"), ("Show / Hide Pad and Platter", "hide_pads"), ("Full screen", "full_screen"),
+        ("Auto Analysis On", "auto_analysis_on"), ("Auto Analysis Off", "auto_analysis_off"),
     ])));
     for n in 1..=4 {
         all.push((format!("Deck {n}"), deck_functions(n)));
@@ -376,16 +378,38 @@ fn functions() -> Vec<(String, Vec<Function>)> {
     let mut fx = Vec::new();
     for u in 1..=2 {
         for k in 1..=3 {
-            fx.extend(list(&format!("[EffectRack1_EffectUnit{u}_Effect{k}]"), &[(&format!("FX{u}-{k} On/Off"), "enabled"), (&format!("FX{u}-{k} Next Effect"), "next_effect"), (&format!("FX{u}-{k} Previous Effect"), "prev_effect")]));
+            fx.extend(list(&format!("[EffectRack1_EffectUnit{u}_Effect{k}]"), &[(&format!("FX{u}-{k} On/Off"), "enabled"), (&format!("FX{u}-{k} Next Effect"), "next_effect"), (&format!("FX{u}-{k} Previous Effect"), "prev_effect"),
+                (&format!("FX{u}: Increase Parameter {k}"), "meta_up_small"), (&format!("FX{u}: Decrease Parameter {k}"), "meta_down_small"),
+                (&format!("FX{u}-{k} Double the number of beats"), "beats_up"), (&format!("FX{u}-{k} Halve the number of beats"), "beats_down"),
+            ]));
         }
+        let unit = format!("[EffectRack1_EffectUnit{u}]");
         for d in 1..=4 {
-            fx.extend(list(&format!("[EffectRack1_EffectUnit{u}]"), &[(&format!("FX{u} Assign Deck {d}"), &format!("group_[Channel{d}]_enable"))]));
+            fx.extend(list(&unit, &[(&format!("FX{u} Assign Deck {d}"), &format!("group_[Channel{d}]_enable"))]));
         }
+        fx.extend(list(&unit, &[
+            (&format!("FX{u} Assign Sampler"), "group_[Sampler]_enable"), (&format!("FX{u} Assign Master"), "group_[Master]_enable"),
+            (&format!("FX{u} Single/Multi"), "rekordcraft_single"),
+            (&format!("FX{u} Select Release FX"), "rekordcraft_release_next"), (&format!("FX{u} Release FX ON/OFF"), "rekordcraft_release_fire"),
+            (&format!("FX{u} Release FX/Double the number of beats"), "rekordcraft_release_up"), (&format!("FX{u} Release FX/Halve the number of beats"), "rekordcraft_release_down"),
+        ]));
+    }
+    fx.extend(list("[App]", &[("STEM FX: Active Stem INST", "stem_fx_2"), ("STEM FX: Active Stem VOCAL", "stem_fx_1"), ("STEM FX: Active Stem DRUMS", "stem_fx_4"), ("STEM FX: Active Stem BASS(4Stems)", "stem_fx_3")]));
+    for n in 1..=4 {
+        fx.extend(list("[App]", &[(&format!("CFX{n}"), &format!("cfx_{n}"))]));
     }
     all.push(("FX".into(), fx));
     let mut mixer = Vec::new();
     for n in 1..=4 {
-        mixer.extend(list(&format!("[Channel{n}]"), &[(&format!("Headphone CUE {n}"), "pfl")]));
+        mixer.extend(list(&format!("[Channel{n}]"), &[
+            (&format!("Headphone CUE {n}"), "pfl"),
+            (&format!("Increase Trim value {n} (small)"), "rekordcraft_trim_up_small"), (&format!("Increase Trim value {n} (large)"), "rekordcraft_trim_up_large"),
+            (&format!("Decrease Trim value {n} (small)"), "rekordcraft_trim_down_small"), (&format!("Decrease Trim value {n} (large)"), "rekordcraft_trim_down_large"),
+            (&format!("Raise Ch Fader {n} (small)"), "rekordcraft_fader_up_small"), (&format!("Raise Ch Fader {n} (medium)"), "rekordcraft_fader_up_medium"), (&format!("Raise Ch Fader {n} (large)"), "rekordcraft_fader_up_large"),
+            (&format!("Lower Ch Fader {n} (small)"), "rekordcraft_fader_down_small"), (&format!("Lower Ch Fader {n} (medium)"), "rekordcraft_fader_down_medium"), (&format!("Lower Ch Fader {n} (large)"), "rekordcraft_fader_down_large"),
+            (&format!("Increase Auto Gain value {n} (small)"), "rekordcraft_auto_gain_up_small"), (&format!("Increase Auto Gain value {n} (large)"), "rekordcraft_auto_gain_up_large"),
+            (&format!("Decrease Auto Gain value {n} (small)"), "rekordcraft_auto_gain_down_small"), (&format!("Decrease Auto Gain value {n} (large)"), "rekordcraft_auto_gain_down_large"),
+        ]));
         mixer.extend(list(&format!("[EqualizerRack1_[Channel{n}]_Effect1]"), &[
             (&format!("EQ LOW Kill {n}"), "button_parameter1"), (&format!("EQ MID Kill {n}"), "button_parameter2"), (&format!("EQ HIGH Kill {n}"), "button_parameter3"),
         ]));
@@ -394,6 +418,7 @@ fn functions() -> Vec<(String, Vec<Function>)> {
     mixer.extend(list("[Master]", &[
         ("Crossfader Left", "crossfader_down"), ("Crossfader Right", "crossfader_up"),
         ("Crossfader Left (small)", "crossfader_down_small"), ("Crossfader Right (small)", "crossfader_up_small"),
+        ("Crossfader Left (large)", "crossfader_down_large"), ("Crossfader Right (large)", "crossfader_up_large"),
     ]));
     all.push(("Mixer".into(), mixer));
     let mut sampler = Vec::new();
@@ -405,7 +430,14 @@ fn functions() -> Vec<(String, Vec<Function>)> {
     for b in 1..=4 {
         sampler.extend(list("[App]", &[(&format!("Select Sampler Bank {b}"), &format!("sampler_bank_{b}"))]));
     }
-    sampler.extend(list("[Sequencer]", &[("Play Sequence", "play"), ("Previous Sequence", "previous"), ("Next Sequence", "next")]));
+    sampler.extend(list("[App]", &[("Sampler Quantize", "sampler_quantize"), ("Sampler Sync", "sampler_sync"), ("Sampler Sync Master", "sampler_master")]));
+    sampler.extend(list("[Sequencer]", &[
+        ("Play Sequence", "play"), ("Previous Sequence", "previous"), ("Next Sequence", "next"), ("REC Sequence", "record"), ("Save Sequence", "save"),
+        ("Delete Sequence", "delete"), ("Sequence Mute mode", "mute"), ("Sequence Erase mode", "erase"),
+    ]));
+    for n in 1..=4 {
+        sampler.extend(list(&format!("[Channel{n}]"), &[(&format!("Sequence Load (Deck{n})"), "rekordcraft_sequence_load")]));
+    }
     all.push(("Sampler".into(), sampler));
     all.push(("MIX POINT LINK".into(), list("[App]", &[
         ("Show/Hide MIX POINT LINK panel", "mpl_panel"), ("Toggle Mix In and Mix Out", "mpl_toggle"),
@@ -413,7 +445,7 @@ fn functions() -> Vec<(String, Vec<Function>)> {
         ("Silent On/Off", "mpl_silent"), ("Silent Edit On/Off", "mpl_silent_edit"), ("Set MIX POINT LINK", "mpl_link"),
         ("Delete Mix Point (Mix In)", "mpl_clear_in"), ("Delete Mix Point (Mix Out)", "mpl_clear_out"),
     ])));
-    all.push(("Recording".into(), list("[Recording]", &[("Start/Stop Recording", "toggle_recording")])));
+    all.push(("Recording".into(), list("[Recording]", &[("Start/Stop Recording", "toggle_recording"), ("Start REC", "start"), ("Pause REC", "pause")])));
     let mut browse = list("[App]", &[("Search for tracks in Collections", "search_collection"), ("Search for tracks in the track list", "search_list"), ("Search playlists/folders", "search_playlists")]);
     for n in 1..=4 {
         browse.extend(list(&format!("[Channel{n}]"), &[(&format!("Load track to Deck {n}"), "LoadSelectedTrack")]));
@@ -425,7 +457,19 @@ fn functions() -> Vec<(String, Vec<Function>)> {
         ("Undo track load", "undo_load"), ("Find the last loaded track", "find_loaded"), ("Create New Playlist", "new_playlist"),
         ("Switch to Tag List", "tag_list"), ("Information Window", "information"), ("Display in bold", "bold"),
         ("Show in Finder", "show_in_finder"),
+        ("Renumber Track Order", "renumber"), ("Show/Hide Category Filter", "category_filter"), ("Show/Hide Track Filter", "track_filter"),
+        ("Add selected tracks to Tag List", "tag_list_add"),
+        ("Switch to Request Catalog", "request_catalog"), ("Add selected tracks to Request Catalog", "request_catalog_add"),
+        ("Select \"Related tracks\" in Media Browser", "related"), ("Select \"Track Suggestion\" in Media Browser", "suggestion"), ("\"Track Suggestion\" on Subpanel", "suggestion_panel"),
     ]));
+    for k in 1..=3 {
+        browse.extend(list("[App]", &[(&format!("Select palette bank {k}"), &format!("palette_bank_{k}"))]));
+    }
+    for (name, item) in [("Open palette playlist", "palette_open"), ("Add selected tracks to palette playlist", "palette_add")] {
+        for k in 1..=4 {
+            browse.extend(list("[App]", &[(&format!("{name} {k}"), &format!("{item}_{k}"))]));
+        }
+    }
     browse.extend(list("[PreviewDeck1]", &[("Preview: Play", "LoadSelectedTrackAndPlay"), ("Preview: Play/Stop", "start_stop"), ("Preview: Forward", "fwd"), ("Preview: Back", "back")]));
     all.push(("Browse".into(), browse));
     all
@@ -449,6 +493,7 @@ fn deck_functions(n: u8) -> Vec<Function> {
         ("Tempo Reset", "rate_set_zero"), ("Tempo Range", "rekordcraft_tempo_range"),
         ("Increase Tempo (small)", "rate_perm_up_small"), ("Increase Tempo (medium)", "rate_perm_up"),
         ("Decrease Tempo (small)", "rate_perm_down_small"), ("Decrease Tempo (medium)", "rate_perm_down"),
+        ("Increase Tempo (large)", "rekordcraft_tempo_up_large"), ("Decrease Tempo (large)", "rekordcraft_tempo_down_large"),
         ("Pitch Bend +", "rate_temp_up"), ("Pitch Bend -", "rate_temp_down"), ("Pitch Bend + (small)", "rate_temp_up_small"), ("Pitch Bend - (small)", "rate_temp_down_small"),
         ("Semitone Up", "rekordcraft_key_up"), ("Semitone Down", "rekordcraft_key_down"), ("Key Reset", "rekordcraft_key_reset"), ("Key Sync", "rekordcraft_key_sync"),
         ("Set Memory Cue", "rekordcraft_memory_3"), ("Delete Memory Cue", "rekordcraft_memory_4"),
@@ -457,10 +502,20 @@ fn deck_functions(n: u8) -> Vec<Function> {
     for k in 1..=10 {
         add(format!("Memory Cue {k}"), format!("rekordcraft_memory_call_{k}"));
     }
+    for k in 1..=10 {
+        add(format!("Delete Memory Cue {k}"), format!("rekordcraft_memory_delete_{k}"));
+    }
+    some(&mut add, &[("Show Memory Cue Panel", "rekordcraft_memory_panel"), ("Auto Cue", "rekordcraft_auto_cue")]);
+    for k in 1..=10 {
+        add(format!("Memory Loop {k} Active On/Off"), format!("rekordcraft_memory_loop_{k}"));
+    }
     for (name, item) in [("Set", "activate"), ("Clear", "clear")] {
         for k in 1..=16u8 {
             add(format!("{name} Hot Cue {}", char::from(b'A' + k - 1)), format!("hotcue_{k}_{item}"));
         }
+    }
+    for k in 1..=16u8 {
+        add(format!("Hot Cue Loop {} Active On/Off", char::from(b'A' + k - 1)), format!("rekordcraft_hotcue_loop_{k}"));
     }
     some(&mut add, &[
         ("Loop In", "loop_in"), ("Loop Out", "loop_out"), ("Reloop / Exit", "reloop_toggle"), ("Return to the loop and pause", "reloop_andstop"),
@@ -481,6 +536,10 @@ fn deck_functions(n: u8) -> Vec<Function> {
         ("Metronome", "rekordcraft_metronome"), ("Metronome Volume", "rekordcraft_metronome_volume"),
         ("Shift Beatgrid to the center", "rekordcraft_grid_center"), ("Fine Shift Beatgrid right", "rekordcraft_grid_right"), ("Fine Shift Beatgrid left", "rekordcraft_grid_left"),
         ("Expand beat intervals", "rekordcraft_grid_widen"), ("Shrink beat intervals", "rekordcraft_grid_narrow"),
+        ("Shift Beatgrid right", "rekordcraft_grid_right_large"), ("Shift Beatgrid left", "rekordcraft_grid_left_large"),
+        ("Large expand beat intervals", "rekordcraft_grid_widen_large"), ("Large shrink beat intervals", "rekordcraft_grid_narrow_large"),
+        ("Make an adjustment on the whole track", "rekordcraft_grid_whole"), ("Make an adjustment from the current position", "rekordcraft_grid_from"),
+        ("TAP", "rekordcraft_grid_tap"), ("Undo", "rekordcraft_grid_undo"), ("Redo", "rekordcraft_grid_redo"), ("Enable/Disable Track Analysis, Key Analysis, and Beatgrid Adjustment", "rekordcraft_grid_lock"),
         ("Halve the BPM value", "rekordcraft_grid_halve"), ("Double the BPM value", "rekordcraft_grid_double"),
         ("Show GRID Panel", "rekordcraft_grid_panel"), ("Show PAD Panel", "rekordcraft_pad_panel"),
         ("Slicer Capture", "rekordcraft_slicer_capture"),
@@ -552,7 +611,7 @@ impl App {
     }
 
     /// Run a function; what is to be let go with the key comes back.
-    fn run_key(&mut self, group: &str, item: &str) -> Option<Held> {
+    pub(super) fn run_key(&mut self, group: &str, item: &str) -> Option<Held> {
         let deck = channel_no(group);
         // Decks 3 and 4 off the screen do nothing.
         if deck.is_some_and(|n| n > 2 && !self.perf_four()) {
@@ -575,6 +634,10 @@ impl App {
                 self.toggle_recording();
                 return None;
             }
+            ("start" | "pause", _) if group == "[Recording]" => {
+                self.recording_key(item == "start");
+                return None;
+            }
             (_, Some(n)) if item.starts_with("rekordcraft_") => return self.run_deck_key(n, item),
             _ => {}
         }
@@ -591,14 +654,13 @@ impl App {
                 _ => {}
             }
         }
+        let unit = group.strip_prefix("[EffectRack1_EffectUnit").and_then(|g| g.strip_suffix(']')).and_then(|n| n.parse::<usize>().ok()).filter(|n| (1..=2).contains(n));
+        if unit.is_some_and(|n| self.fx_unit_key(n - 1, item)) || (group == "[Master]" && self.crossfader_key(item)) {
+            return None;
+        }
         match group {
             "[App]" => self.run_app_key(item),
-            "[Sequencer]" => match item {
-                "play" => self.play_sequence(),
-                "previous" => self.step_pattern(false),
-                "next" => self.step_pattern(true),
-                _ => {}
-            },
+            "[Sequencer]" => self.sequencer_key(item),
             _ => {
                 // A knob's steps first: a controller's surface has controls of those names, which
                 // only controllers work.
@@ -617,6 +679,9 @@ impl App {
     }
 
     fn run_app_key(&mut self, item: &str) {
+        if self.more_app_keys(item) {
+            return;
+        }
         match item {
             "zoom_in" => self.zoom_waves(0.5),
             "zoom_out" => self.zoom_waves(2.0),
@@ -691,6 +756,9 @@ impl App {
 
     fn run_deck_key(&mut self, n: u8, item: &str) -> Option<Held> {
         let i = usize::from(n - 1);
+        if self.more_deck_keys(i, item) {
+            return None;
+        }
         let c = self.perf.decks[i].c();
         match item {
             "rekordcraft_sequence_load" => self.sequence_load(n),
@@ -785,7 +853,7 @@ impl App {
     }
 
     /// An edit of deck `i`'s beat grid, as GRID EDIT's buttons make it.
-    fn key_grid(&mut self, i: usize, op: impl FnOnce(&mut Vec<an::GridSection>, usize, f64)) {
+    pub(super) fn key_grid(&mut self, i: usize, op: impl FnOnce(&mut Vec<an::GridSection>, usize, f64)) {
         let d = &self.perf.decks[i];
         let pos = d.player.position_s();
         if !d.player.is_ready() || d.track.is_none_or(|id| self.analysis_for(id).is_none()) {
@@ -1069,7 +1137,7 @@ fn rekordbox_key(text: &str) -> Option<Combo> {
 
 /// The function rekordbox's command `id` is here; not all of them are in rekordcraft. A deck's
 /// commands are 3000 (hexadecimal) up, 100 apart for each deck.
-fn rekordbox_command(id: u32) -> Option<(String, String)> {
+pub(super) fn rekordbox_command(id: u32) -> Option<(String, String)> {
     let at = |group: &str, item: &str| Some((group.to_string(), item.to_string()));
     let app = |item: &str| at("[App]", item);
     // The deck of commands that are repeated for each.
@@ -1086,6 +1154,9 @@ fn rekordbox_command(id: u32) -> Option<(String, String)> {
             zoom.map_or_else(|| load(deck, &rekordbox_deck_command(id & 0xff)?), app)
         }
         0x400d => app("show_in_finder"),
+        0x4010 => app("auto_analysis_on"),
+        0x4011 => app("auto_analysis_off"),
+        0x500e => app("renumber"),
         0x500a => app("new_playlist"),
         0x7000 => app("search_collection"),
         0x7001 => at("[PreviewDeck1]", "start_stop"),
@@ -1095,18 +1166,32 @@ fn rekordbox_command(id: u32) -> Option<(String, String)> {
         0xb045 => app("layout_4h"),
         0xb046 => app("layout_2v"),
         0xb047 => app("layout_4v"),
+        0xb048..=0xb049 => app("layout_browse"),
+        0xb04a..=0xb04b => app("hide_pads"),
         0xb04c => app("split_screen"),
         0xb04d => app("toggle_layout"),
+        0xb04e => app("full_screen"),
         0xb103 => app("information"),
+        0xb108 => app("category_filter"),
+        0xb109 => app("track_filter"),
         0xb11b => app("tag_list"),
+        0xb11c => app("tag_list_add"),
+        0xb11d..=0xb11f => app(&format!("palette_bank_{}", id - 0xb11c)),
+        0xb120..=0xb123 => app(&format!("palette_open_{}", id - 0xb11f)),
+        0xb124..=0xb127 => app(&format!("palette_add_{}", id - 0xb123)),
         0xb129..=0xb12c => load(id - 0xb128, "LoadSelectedTrack"),
         // Left Deck and Right Deck.
         0xb12d..=0xb12e => load(id - 0xb12c, "LoadSelectedTrack"),
         0xb12f..=0xb132 => load(id - 0xb12e, "rekordcraft_instant_double"),
         0xb133..=0xb134 => load(id - 0xb132, "rekordcraft_instant_double"),
+        0xb135 => app("related"),
         0xb137 => app("undo_load"),
         0xb138 => app("bold"),
         0xb139 => app("find_loaded"),
+        0xb13a => app("suggestion"),
+        0xb13b => app("suggestion_panel"),
+        0xb13d => app("request_catalog"),
+        0xb13e => app("request_catalog_add"),
         0xcb00 => app("link"),
         0xcb01 => app("link_tap"),
         0xcb02 => app("link_up"),
@@ -1115,17 +1200,70 @@ fn rekordbox_command(id: u32) -> Option<(String, String)> {
         0xd001 => at("[Master]", "crossfader_down"),
         0xd003 => at("[Master]", "crossfader_up_small"),
         0xd004 => at("[Master]", "crossfader_up"),
-        0xd014 | 0xd114 | 0xd214 | 0xd314 => load(deck, "pfl"),
+        0xd002 => at("[Master]", "crossfader_down_large"),
+        0xd005 => at("[Master]", "crossfader_up_large"),
+        0xd010..=0xd01e | 0xd110..=0xd11e | 0xd210..=0xd21e | 0xd310..=0xd31e => load(deck, match id & 0xff {
+            0x10 => "rekordcraft_trim_up_small",
+            0x11 => "rekordcraft_trim_up_large",
+            0x12 => "rekordcraft_trim_down_small",
+            0x13 => "rekordcraft_trim_down_large",
+            0x14 => "pfl",
+            0x15 => "rekordcraft_fader_up_small",
+            0x16 => "rekordcraft_fader_up_medium",
+            0x17 => "rekordcraft_fader_up_large",
+            0x18 => "rekordcraft_fader_down_small",
+            0x19 => "rekordcraft_fader_down_medium",
+            0x1a => "rekordcraft_fader_down_large",
+            0x1b => "rekordcraft_auto_gain_up_small",
+            0x1c => "rekordcraft_auto_gain_up_large",
+            0x1d => "rekordcraft_auto_gain_down_small",
+            _ => "rekordcraft_auto_gain_down_large",
+        }),
         0xd0f0 => at("[Recording]", "toggle_recording"),
-        0xe000..=0xe003 | 0xe100..=0xe103 => at(&format!("[EffectRack1_EffectUnit{deck}]"), &format!("group_[Channel{}]_enable", (id & 0xff) + 1)),
-        0xe007..=0xe009 | 0xe107..=0xe109 => at(&format!("[EffectRack1_EffectUnit{deck}_Effect{}]", (id & 0xff) - 6), "next_effect"),
-        0xe00a..=0xe00c | 0xe10a..=0xe10c => at(&format!("[EffectRack1_EffectUnit{deck}_Effect{}]", (id & 0xff) - 9), "enabled"),
+        0xd0f3 => at("[Recording]", "start"),
+        0xd0f4 => at("[Recording]", "pause"),
+        0xe000..=0xe028 | 0xe100..=0xe128 => rekordbox_fx_command(deck, id & 0xff),
         0xf000..=0xf00f => at(&format!("[Sampler{}]", id - 0xefff), "rekordcraft_play"),
         0xf010..=0xf01f => at(&format!("[Sampler{}]", id - 0xf00f), "rekordcraft_stop"),
         0xf020..=0xf023 => app(&format!("sampler_bank_{}", id - 0xf01f)),
+        0xf028 => app("sampler_quantize"),
+        0xf029 => app("sampler_sync"),
+        0xf02a => app("sampler_master"),
+        0xf03c => at("[Sequencer]", "record"),
         0xf03d => at("[Sequencer]", "play"),
+        0xf03e => at("[Sequencer]", "save"),
         0xf03f => at("[Sequencer]", "previous"),
         0xf040 => at("[Sequencer]", "next"),
+        0xf042 => at("[Sequencer]", "delete"),
+        0xf044 => at("[Sequencer]", "mute"),
+        0xf045 => at("[Sequencer]", "erase"),
+        0xf046..=0xf049 => load(id - 0xf045, "rekordcraft_sequence_load"),
+        _ => None,
+    }
+}
+
+/// Command `id` of FX unit `unit`.
+fn rekordbox_fx_command(unit: u32, id: u32) -> Option<(String, String)> {
+    let whole = |item: &str| Some((format!("[EffectRack1_EffectUnit{unit}]"), item.to_string()));
+    let slot = |k: u32, item: &str| Some((format!("[EffectRack1_EffectUnit{unit}_Effect{k}]"), item.to_string()));
+    match id {
+        0x00..=0x03 => whole(&format!("group_[Channel{}]_enable", id + 1)),
+        0x04 => whole("group_[Sampler]_enable"),
+        0x05 => whole("group_[Master]_enable"),
+        0x06 => whole("rekordcraft_single"),
+        0x07..=0x09 => slot(id - 6, "next_effect"),
+        0x0a..=0x0c => slot(id - 9, "enabled"),
+        0x0d..=0x12 => slot((id - 0x0d) / 2 + 1, if id % 2 == 1 { "meta_up_small" } else { "meta_down_small" }),
+        0x15 => whole("rekordcraft_release_next"),
+        0x16 => whole("rekordcraft_release_fire"),
+        0x17 => whole("rekordcraft_release_up"),
+        0x18 => whole("rekordcraft_release_down"),
+        0x19..=0x1c => Some(("[App]".into(), format!("cfx_{}", id - 0x18))),
+        0x1d..=0x22 => slot((id - 0x1d) / 2 + 1, if id % 2 == 1 { "beats_up" } else { "beats_down" }),
+        // The single mode's: the first slot's here.
+        0x23 => slot(1, "beats_up"),
+        0x24 => slot(1, "beats_down"),
+        0x25..=0x28 => Some(("[App]".into(), format!("stem_fx_{}", [2, 1, 4, 3][id as usize - 0x25]))),
         _ => None,
     }
 }
@@ -1160,27 +1298,35 @@ fn rekordbox_deck_command(id: u32) -> Option<String> {
         0x8b..=0x96 => return Some(hotcue(id - 0x86, "clear")),
         0x24 => "rekordcraft_memory_3",
         0x25..=0x2e => return Some(format!("rekordcraft_memory_call_{}", id - 0x24)),
+        0x2f..=0x38 => return Some(format!("rekordcraft_memory_delete_{}", id - 0x2e)),
         0x39 => "rekordcraft_memory_1",
         0x3a => "rekordcraft_memory_2",
         0x3b => "rekordcraft_memory_4",
+        0x3f => "rekordcraft_memory_panel",
         0x43 => "rekordcraft_grid_right",
         0x44 => "rekordcraft_grid_left",
         0x45 => "rekordcraft_grid_center",
         0x46 => "rekordcraft_grid_widen",
         0x47 => "rekordcraft_grid_narrow",
+        0x48 => "rekordcraft_grid_whole",
+        0x49 => "rekordcraft_grid_from",
+        0x4a => "rekordcraft_grid_tap",
         0x4b => "sync_enabled",
         0x4c => "rekordcraft_sync_master",
         0x4d => "keylock",
         0x4e => "rate_set_zero",
         0x4f => "rate_temp_up",
         0x50 => "rate_temp_down",
+        0x56 => "rekordcraft_grid_lock",
         0x57 => "start",
         0x58 => "slip_enabled",
         0x59 => "rekordcraft_tempo_range",
         0x5a => "rate_perm_up_small",
         0x5b => "rate_perm_up",
+        0x5c => "rekordcraft_tempo_up_large",
         0x5d => "rate_perm_down_small",
         0x5e => "rate_perm_down",
+        0x5f => "rekordcraft_tempo_down_large",
         0x60 => "reverse",
         0x61 => "reverseroll",
         0x63 => return mode("Hot Cue"),
@@ -1203,14 +1349,23 @@ fn rekordbox_deck_command(id: u32) -> Option<String> {
         0xa5 => "beatloop_toggle",
         0xa6 => "rekordcraft_metronome",
         0xa7 => "rekordcraft_metronome_volume",
+        0xa8 => "rekordcraft_grid_right_large",
+        0xa9 => "rekordcraft_grid_left_large",
+        0xaa => "rekordcraft_grid_widen_large",
+        0xab => "rekordcraft_grid_narrow_large",
         0xac => "rekordcraft_grid_halve",
         0xad => "rekordcraft_grid_double",
         0xae => "rekordcraft_pad_panel",
         0xaf => "rekordcraft_grid_panel",
+        0xb8 => "rekordcraft_auto_cue",
         0xb9 => "rekordcraft_key_up",
         0xba => "rekordcraft_key_down",
         0xbb => "rekordcraft_key_reset",
         0xbc => "rekordcraft_key_sync",
+        0xc5 => "rekordcraft_grid_undo",
+        0xc6 => "rekordcraft_grid_redo",
+        0xc8..=0xd1 => return Some(format!("rekordcraft_memory_loop_{}", id - 0xc7)),
+        0xd2..=0xe1 => return Some(format!("rekordcraft_hotcue_loop_{}", id - 0xd1)),
         0xe5 => "rekordcraft_active_part_2",
         0xe6 => "rekordcraft_active_part_1",
         0xe7 => "rekordcraft_active_part_4",
@@ -1284,8 +1439,9 @@ mod tests {
         for (i, f) in listed.iter().enumerate() {
             assert!(!listed[i + 1..].iter().any(|g| g.group == f.group && g.item == f.item), "{} {} is listed twice", f.group, f.item);
             let app = f.group == "[App]" || f.group == "[Sequencer]" || f.item.starts_with("rekordcraft_") || f.item.starts_with("LoadSelected") || f.item == "toggle_recording";
+            let more = matches!(f.item.as_str(), "start" | "pause") && f.group == "[Recording]" || f.item.starts_with("crossfader_");
             let base = ["_up_small", "_down_small", "_up", "_down", "_set_zero"].iter().find_map(|s| f.item.strip_suffix(s)).unwrap_or(&f.item);
-            assert!(app || engine.controls.find(&f.group, &f.item).is_some() || engine.controls.find(&f.group, base).is_some(), "{} {}", f.group, f.item);
+            assert!(app || more || engine.controls.find(&f.group, &f.item).is_some() || engine.controls.find(&f.group, base).is_some(), "{} {}", f.group, f.item);
         }
         for b in (0..PRESETS.len()).flat_map(keys) {
             assert!(listed.iter().any(|f| f.group == b.group && f.item == b.item), "{} {} cannot be changed", b.group, b.item);

@@ -10,6 +10,7 @@ mod capture;
 pub mod censor;
 mod ctl_pads;
 mod groove;
+mod keyfns;
 pub mod keymap;
 mod link;
 mod mergefx;
@@ -4096,11 +4097,7 @@ fn fx_rows(ui: &mut egui::Ui, r: Rect, u: f32, stem: bool, opts: ReleaseOpts) {
             let resp = ui.interact(b, ui.scope_id().with(("fx-assign", n, k)), Sense::click());
             let lit = unit.routes[route].get_bool();
             if resp.clicked() {
-                for (j, on) in fx_assign(&unit.routes.iter().map(|c| c.get_bool()).collect::<Vec<_>>(), route).into_iter().enumerate() {
-                    if on != unit.routes[j].get_bool() {
-                        e().set(&unit.routes[j], on as u8 as f64);
-                    }
-                }
+                assign(unit, route);
             }
             // rekordbox's own tooltips.
             let tip = match route {
@@ -4215,9 +4212,7 @@ fn fx_rows(ui: &mut egui::Ui, r: Rect, u: f32, stem: bool, opts: ReleaseOpts) {
         let tap_bpm = &fx.units[n].tap_bpm;
         if !opts.one {
             if let Some((kind, beats)) = release_box(ui, &g, u, n, bx) {
-                let master = unit.routes.get(4).is_some_and(|c| c.get_bool());
-                let decks: Vec<usize> = (0..4).filter(|&i| master || unit.routes[i].get_bool()).collect();
-                release_fx_fire(ui, &decks, kind, beats, tap_bpm.get(), opts);
+                release_fx_fire(ui, &release_decks(unit), kind, beats, tap_bpm.get(), opts);
             }
         }
         let tx = if opts.one { bx - 2.0 } else { ox + at(588.0, 563.5) };
@@ -4229,7 +4224,7 @@ fn fx_rows(ui: &mut egui::Ui, r: Rect, u: f32, stem: bool, opts: ReleaseOpts) {
         // One release FX, for the whole mix, with a tempo of its own.
         let bx = second + at(692.0 - RELEASE_W.0, 605.4 - RELEASE_W.1) + 4.0;
         p.line_segment([g.p(bx - 5.0, 0.0), g.p(bx - 5.0, 40.0)], Stroke::new(1.0, Color32::BLACK));
-        let id = egui::Id::unique("release-fx-tap");
+        let id = release_tap_id();
         let tap: f64 = ui.data(|d| d.get_temp(id)).unwrap_or_default();
         if let Some((kind, beats)) = release_box(ui, &g, u, 2, bx) {
             release_fx_fire(ui, &[0, 1, 2, 3], kind, beats, tap, opts);
@@ -4243,6 +4238,28 @@ fn fx_rows(ui: &mut egui::Ui, r: Rect, u: f32, stem: bool, opts: ReleaseOpts) {
 /// How much narrower the FX units are without their release FX, with and without room to spare.
 const RELEASE_W: (f32, f32) = (98.0, 93.0);
 
+/// Where release FX `n` (FX1's, FX2's or the master's) keeps its effect and its beats.
+fn release_ids(n: usize) -> (egui::Id, egui::Id) {
+    (egui::Id::unique(("release-fx-kind", n)), egui::Id::unique(("release-fx-beat", n)))
+}
+
+/// The tempo tapped for the master's.
+fn release_tap_id() -> egui::Id {
+    egui::Id::unique("release-fx-tap")
+}
+
+/// The effect and the beats chosen, as indexes.
+fn release_state(ctx: &egui::Context, n: usize) -> (usize, usize) {
+    let (kind, beat) = release_ids(n);
+    ctx.data_mut(|d| ((*d.get_persisted_mut_or(kind, 0usize)).min(RELEASE_FX.len() - 1), (*d.get_persisted_mut_or(beat, 4usize)).min(RELEASE_BEATS.len() - 1)))
+}
+
+/// The decks an FX unit's release FX ends.
+fn release_decks(unit: &rekordcraft_engine::fx::UnitControls) -> Vec<usize> {
+    let master = unit.routes.get(4).is_some_and(|c| c.get_bool());
+    (0..4).filter(|&i| master || unit.routes[i].get_bool()).collect()
+}
+
 /// As rekordbox: a black field framed in grey (the effect; a click fires it), its ⌄ (VINYL BRAKE,
 /// ECHO, BACK SPIN) and ‹ beat › under it (1/16 … 32, 3/4 at first). `n`: FX1's, FX2's or the
 /// master's. The effect and its beats, if it was clicked.
@@ -4250,9 +4267,8 @@ fn release_box(ui: &mut egui::Ui, g: &Grid, u: f32, n: usize, bx: f32) -> Option
     let p = ui.painter().clone();
     let (y1, y2) = (10.0, 29.0);
     let small = theme::bold(7.0 * u);
-    let (kind_id, beat_id) = (egui::Id::unique(("release-fx-kind", n)), egui::Id::unique(("release-fx-beat", n)));
-    let kind: usize = ui.data_mut(|d| *d.get_persisted_mut_or(kind_id, 0usize)).min(RELEASE_FX.len() - 1);
-    let beat_i: usize = ui.data_mut(|d| *d.get_persisted_mut_or(beat_id, 4usize)).min(RELEASE_BEATS.len() - 1);
+    let (kind_id, beat_id) = release_ids(n);
+    let (kind, beat_i) = release_state(ui, n);
     let bfx = g.r(bx, y1 - 7.0, bx + 76.0, y1 + 7.0);
     let fire = ui.interact(bfx, ui.scope_id().with(("fx-release", n)), Sense::click());
     p.rect_filled(bfx, 1.5, if fire.hovered() { BTN_HOVER } else { Color32::from_gray(0x0c) });
@@ -4365,10 +4381,10 @@ struct ReleaseOpts {
 
 /// Fire release FX `kind` on those of `decks` that play: the deck's PAD FX unit runs the effect,
 /// and after `beats` (at the taps' tempo, if any) the deck pauses.
-fn release_fx_fire(ui: &egui::Ui, decks: &[usize], kind: usize, beats: f64, tap: f64, opts: ReleaseOpts) {
+fn release_fx_fire(ctx: &egui::Context, decks: &[usize], kind: usize, beats: f64, tap: f64, opts: ReleaseOpts) {
     let (_, effect, params) = RELEASE_FX[kind];
-    let now = ui.input(|i| i.time);
-    let mut fired = ui.data(|d| d.get_temp::<ReleaseFx>(egui::Id::unique("release-fx"))).unwrap_or_default();
+    let now = ctx.input(|i| i.time);
+    let mut fired = ctx.data(|d| d.get_temp::<ReleaseFx>(egui::Id::unique("release-fx"))).unwrap_or_default();
     let mut last = None;
     for &i in decks {
         let c = e().deck(rekordcraft_engine::Channel::Deck(i as u8 + 1));
@@ -4397,7 +4413,7 @@ fn release_fx_fire(ui: &egui::Ui, decks: &[usize], kind: usize, beats: f64, tap:
             }
         }
     }
-    ui.data_mut(|d| d.insert_temp(egui::Id::unique("release-fx"), fired));
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("release-fx"), fired));
 }
 
 /// Release FX whose beats are over (all of them with `all`, on leaving PERFORMANCE): the deck
@@ -5238,6 +5254,16 @@ fn meter_color(k: usize, n: usize) -> Color32 {
 fn wave_order(vertical: bool, custom: bool, h: u8, v: u8) -> [u8; 4] {
     let pick = if custom { if vertical { v } else { h } } else { vertical as u8 };
     if pick == 1 { [3, 1, 2, 4] } else { [1, 2, 3, 4] }
+}
+
+/// A click on `route` of an FX unit's assign buttons.
+fn assign(unit: &rekordcraft_engine::fx::UnitControls, route: usize) {
+    let now: Vec<bool> = unit.routes.iter().map(|c| c.get_bool()).collect();
+    for (c, on) in unit.routes.iter().zip(fx_assign(&now, route)) {
+        if on != c.get_bool() {
+            e().set(c, f64::from(on));
+        }
+    }
 }
 
 /// An FX unit's routes after its assign button `route` is clicked: decks and the sampler toggle
