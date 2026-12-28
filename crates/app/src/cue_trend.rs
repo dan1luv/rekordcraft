@@ -33,8 +33,8 @@ impl App {
 
     /// Start, at the right of the playlist's row.
     pub(crate) fn cue_start_button(&mut self, ui: &mut egui::Ui, row: egui::Rect, playlist: u32) {
-        let right = row.right() - if self.prefs.settings.tree_counts { 42.0 } else { 8.0 };
-        let r = egui::Rect::from_min_max(egui::pos2(right - 46.0, row.top() + 2.0), egui::pos2(right, row.bottom() - 2.0));
+        let right = row.right() - if self.prefs.settings.tree_counts { 36.0 } else { 8.0 };
+        let r = egui::Rect::from_min_max(egui::pos2(right - 38.0, row.top() + 2.0), egui::pos2(right, row.bottom() - 2.0));
         let on = self.cue_trend_ready(playlist);
         let resp = ui.interact(r, ui.scope_id().with("cue-trend-start"), if on { Sense::click() } else { Sense::hover() });
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, on, "Start"));
