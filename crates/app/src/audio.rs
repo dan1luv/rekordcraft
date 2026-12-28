@@ -336,6 +336,14 @@ impl Player {
         }
     }
 
+    /// Set the channel's volume (a gain), unless it has it.
+    pub fn set_volume(&self, gain: f32) {
+        let (v, gain) = (&self.c().volume, f64::from(gain));
+        if v.get() != gain {
+            self.e().set(v, gain);
+        }
+    }
+
     /// The playhead as the GUI shows it: the engine's position, moving smoothly between its
     /// buffers while playing (see [`Smooth`]).
     pub fn position_s(&self) -> f64 {

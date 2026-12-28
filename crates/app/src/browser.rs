@@ -789,6 +789,34 @@ fn tracks_for_ids<'a>(tracks: &'a [Track], ids: &[u32]) -> Vec<&'a Track> {
     ids.iter().filter_map(|id| by_id.get(id).copied()).collect()
 }
 
+/// The gain of the Preview Volume slider at `x` (0–1): points read off rekordbox's own taper.
+fn preview_gain(x: f32) -> f32 {
+    const POINTS: [(f32, f32); 8] = [(0.0, 0.0), (0.05, 0.0053), (0.1, 0.0227), (0.2, 0.0937), (0.75, 0.591), (0.8, 0.641), (0.9, 0.834), (1.0, 1.0)];
+    let x = x.clamp(0.0, 1.0);
+    let k = POINTS.partition_point(|p| p.0 < x).clamp(1, POINTS.len() - 1);
+    let ((x0, y0), (x1, y1)) = (POINTS[k - 1], POINTS[k]);
+    y0 + (y1 - y0) * (x - x0) / (x1 - x0)
+}
+
+#[test]
+fn preview_volume_works_in_performance_only() {
+    assert_eq!((preview_gain(0.0), preview_gain(1.0)), (0.0, 1.0));
+    assert!((preview_gain(0.5) - 0.367).abs() < 0.003, "rekordbox's default, -8.7 dB");
+    assert!((0..100).all(|i| preview_gain(i as f32 / 100.0) < preview_gain((i + 1) as f32 / 100.0)));
+    let _guard = crate::audio::ENGINE_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    let mut app = crate::App::test_app();
+    let volume = |app: &mut App| {
+        app.poll_preview();
+        app.preview.controls().volume.get() as f32
+    };
+    assert!((volume(&mut app) - preview_gain(0.5)).abs() < 1e-6);
+    app.prefs.settings.preview_volume = 1.0;
+    assert_eq!(volume(&mut app), 1.0);
+    app.prefs.settings.preview_volume = 0.1;
+    app.prefs.mode = crate::perform::Mode::Export;
+    assert_eq!(volume(&mut app), 1.0, "EXPORT plays it at full level");
+}
+
 fn prepare_preview(players: [&crate::audio::Player; 2], live: bool) -> bool {
     // Preview shares the master output. Never interrupt a Performance deck.
     if live {
@@ -917,6 +945,8 @@ impl App {
 
     /// Start a decoded preview, and stop it when the deck starts playing.
     pub fn poll_preview(&mut self) {
+        let performance = self.prefs.mode == crate::perform::Mode::Performance;
+        self.preview.set_volume(if performance { preview_gain(self.prefs.settings.preview_volume) } else { 1.0 });
         if let Some(e) = self.preview.poll() {
             self.status = format!("Could not play the preview: {e}");
             self.preview_start = None;

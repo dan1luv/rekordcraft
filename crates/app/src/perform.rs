@@ -3346,13 +3346,13 @@ impl App {
     /// The deck's key after a key shift, in the library's notation.
     pub(crate) fn shifted_key(&self, key: &str, shift: i32) -> String {
         match rekordcraft_core::key::parse_key(key) {
-            Some((pc, minor)) => {
+            Some((pc, minor)) if shift != 0 || !self.prefs.key_original => {
                 let pc = (pc as i32 + shift).rem_euclid(12) as usize;
                 let major_pc = if minor { (pc + 3) % 12 } else { pc };
                 let n = (7 * major_pc + 7) % 12 + 1;
-                self.key_display(&format!("{n}{}", if minor { 'A' } else { 'B' }))
+                self.key_notation(&format!("{n}{}", if minor { 'A' } else { 'B' }))
             }
-            None => self.key_display(key),
+            _ => self.key_display(key),
         }
     }
 

@@ -449,6 +449,7 @@ impl App {
         card(ui, "Key display format", |ui| {
             radio(ui, &mut self.prefs.camelot, false, "Classic");
             radio(ui, &mut self.prefs.camelot, true, "Alphanumeric");
+            check(ui, &mut self.prefs.key_original, "Display key information on the database");
         });
         card(ui, "Full/Preview Waveform", |ui| {
             // 3Band comes only as the half one.
@@ -732,6 +733,17 @@ impl App {
             radio(ui, &mut s.click_level, 1, "Middle");
             radio(ui, &mut s.click_level, 2, "Large");
         });
+        if self.prefs.mode == crate::perform::Mode::Performance {
+            card(ui, "Preview Volume", |ui| {
+                ui.horizontal(|ui| {
+                    ui.add_space(30.0);
+                    ui.spacing_mut().slider_width = ui.available_width() - 60.0;
+                    if ui.add(egui::Slider::new(&mut s.preview_volume, 0.0..=1.0).show_value(false)).double_clicked() {
+                        s.preview_volume = crate::Settings::default().preview_volume;
+                    }
+                });
+            });
+        }
     }
 
     fn page_analysis(&mut self, ui: &mut egui::Ui) {
@@ -752,11 +764,22 @@ impl App {
             });
             ui.separator();
             sub(ui, "Track Analysis Setting");
+            check(ui, &mut s.analyze_grid, "BPM / Grid");
             check(ui, &mut s.analyze_key, "Key");
             check(ui, &mut s.analyze_phrase, "Phrase");
             ui.separator();
             sub(ui, "Auto Analysis");
             toggle(ui, &mut s.auto_analyze, "Analyze tracks when they are added");
+        });
+        card(ui, "Key Analysis", |ui| {
+            check(ui, &mut s.write_key, "Write the value to the ID3 tag");
+        });
+        card(ui, "Analysis Process", |ui| {
+            use crate::jobs::AnalysisProcess;
+            sub(ui, "Concurrent Process Mode");
+            radio(ui, &mut s.analysis_process, AnalysisProcess::Performance, "Performance");
+            radio(ui, &mut s.analysis_process, AnalysisProcess::Normal, "Normal");
+            radio(ui, &mut s.analysis_process, AnalysisProcess::PowerSaving, "Power saving");
         });
     }
 
@@ -1249,6 +1272,7 @@ impl App {
                 s.traffic_range = d.traffic_range;
                 self.prefs.beat_count = Default::default();
                 self.prefs.camelot = false;
+                self.prefs.key_original = false;
             }
             (0, 1) => {
                 s.phrase_enlarged = d.phrase_enlarged;
@@ -1278,12 +1302,16 @@ impl App {
                 s.buffer = 0;
                 s.click_sound = 0;
                 s.click_level = 1;
+                s.preview_volume = d.preview_volume;
             }
             (2, 1) => s.intelligent_cue = d.intelligent_cue,
             (2, _) => {
                 s.bpm_lo = d.bpm_lo;
                 s.bpm_hi = d.bpm_hi;
+                s.analyze_grid = true;
                 s.analyze_key = true;
+                s.write_key = false;
+                s.analysis_process = Default::default();
                 s.analyze_phrase = true;
                 s.auto_analyze = true;
             }
@@ -1507,6 +1535,56 @@ fn cue_analysis_is_a_tab_of_analysis_and_resets() {
     app.reset_page();
     assert_eq!(app.prefs.settings.intelligent_cue, Default::default());
     assert!(!app.prefs.settings.auto_analyze, "the other tab keeps its settings");
+}
+
+#[test]
+fn an_analysis_keeps_the_grid_and_writes_the_key_as_set() {
+    use rekordcraft_core::{analysis::Analysis, library::{read_tags, Library, Track}};
+    let _guard = crate::audio::ENGINE_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = App::test_app();
+    app.lib = Library::open(dir.path()).unwrap();
+    let file = |name: &str| {
+        let path = dir.path().join(name);
+        let mut b = crate::audio::wav_header(44_100, 8820).to_vec();
+        b.resize(b.len() + 8820, 0);
+        std::fs::write(&path, b).unwrap();
+        path
+    };
+    let result = |bpm: f32| {
+        let mut a = Analysis { duration_s: 60.0, bpm, key: Some("Am".into()), ..Default::default() };
+        a.regrid(250.0, bpm);
+        a
+    };
+    let path = file("a.wav");
+    let id = app.lib.add_track(Track { path: path.clone(), ..Default::default() });
+    app.analyzed(id, result(120.0));
+    assert_eq!((app.lib.track(id).unwrap().key.as_str(), read_tags(&path).key.as_str()), ("Am", ""), "off by default");
+    // BPM / Grid off: the grid stays; the key, already in the collection, goes to the file.
+    app.prefs.settings.write_key = true;
+    app.prefs.settings.analyze_grid = false;
+    app.analyzed(id, result(130.0));
+    assert_eq!((app.lib.track(id).unwrap().bpm, app.lib.load_analysis(id).unwrap().beats[0].tempo), (120.0, 12000));
+    assert_eq!(read_tags(&path).key, "Am");
+    // A new track gets no grid, and a key of its own stays.
+    let path = file("b.wav");
+    let id = app.lib.add_track(Track { path: path.clone(), key: "5A".into(), bpm: 99.0, ..Default::default() });
+    app.analyzed(id, result(130.0));
+    let t = app.lib.track(id).unwrap();
+    assert_eq!((t.bpm, t.key.as_str(), t.analyzed), (99.0, "5A", true));
+    assert!(app.lib.load_analysis(id).unwrap().beats.is_empty());
+    assert_eq!(read_tags(&path).key, "");
+}
+
+#[test]
+fn keys_can_be_shown_as_recorded() {
+    let _guard = crate::audio::ENGINE_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    let mut app = App::test_app();
+    app.prefs.camelot = true;
+    assert_eq!((app.key_display("A minor"), app.shifted_key("Am", 1)), ("8A".into(), "3A".into()));
+    app.prefs.key_original = true;
+    assert_eq!((app.key_display("A minor"), app.shifted_key("Am", 0)), ("A minor".into(), "Am".into()));
+    assert_eq!(app.shifted_key("Am", 1), "3A", "a shifted key is worked out here");
 }
 
 #[test]
