@@ -110,7 +110,25 @@ impl Novelty {
 
     /// The novelty frame (rounded) whose window is centred at `t` seconds.
     fn frame(&self, t: f64) -> usize {
-        ((t * f64::from(self.sr) + WIN as f64 / 2.0) / self.hop as f64 - 1.0).round().max(0.0) as usize
+        self.frame_at(t).round().max(0.0) as usize
+    }
+
+    /// The same, with its fraction (the inverse of [`Self::time`]).
+    pub(crate) fn frame_at(&self, t: f64) -> f64 {
+        (t * f64::from(self.sr) + WIN as f64 / 2.0) / self.hop as f64 - 1.0
+    }
+
+    /// `len` frames of the same curves on another time line: frame `j` is this one's `from(j)`.
+    pub(crate) fn warped(&self, len: usize, from: impl Fn(usize) -> f64) -> Novelty {
+        let mut n = Novelty::new(self.sr);
+        for j in 0..len {
+            let f = from(j).clamp(0.0, self.full.len().saturating_sub(1) as f64);
+            n.full.push(at(&self.full, f));
+            n.low.push(at(&self.low, f));
+            n.bands.push(self.bands[f.round() as usize]);
+            n.chroma.push(self.chroma[f.round() as usize]);
+        }
+        n
     }
 
     pub fn push(&mut self, x: f32) {
@@ -151,7 +169,7 @@ impl Novelty {
 }
 
 /// `x` minus its moving average over ±`w` frames, half-wave rectified.
-fn whiten(x: &[f32], w: usize) -> Vec<f32> {
+pub(crate) fn whiten(x: &[f32], w: usize) -> Vec<f32> {
     let mut prefix = vec![0.0f64; x.len() + 1];
     for (i, v) in x.iter().enumerate() {
         prefix[i + 1] = prefix[i] + f64::from(*v);
@@ -164,7 +182,7 @@ fn whiten(x: &[f32], w: usize) -> Vec<f32> {
         .collect()
 }
 
-fn at(x: &[f32], t: f64) -> f32 {
+pub(crate) fn at(x: &[f32], t: f64) -> f32 {
     let i = t.floor() as usize;
     let f = (t - i as f64) as f32;
     match (x.get(i), x.get(i + 1)) {
@@ -213,7 +231,8 @@ fn best_phase(x: &[f32], period: f64) -> (f64, f64) {
     best
 }
 
-pub(crate) fn tempo(nov: &Novelty) -> Option<f32> {
+#[doc(hidden)]
+pub fn tempo(nov: &Novelty) -> Option<f32> {
     let fps = nov.fps();
     if nov.full.len() < (fps * 8.0) as usize {
         return None;
@@ -390,6 +409,18 @@ fn offbeat_cues(nov: &Novelty, full: &[f32], low: &[f32], phase: f64, off: f64, 
         level(2, phase) - level(2, off),
         first_near(low),
     ]
+}
+
+/// How much the beat at `phase` (frames) is one, not the off-beat half a period later, over the
+/// whole curve (positive: it is). The cues about where the track starts are left out: this is
+/// for a part of one.
+pub(crate) fn beat_margin(nov: &Novelty, period: f64, phase: f64) -> f64 {
+    let fps = nov.fps();
+    let w = (fps * 0.1) as usize;
+    let (full, low) = (whiten(&nov.full, w), whiten(&nov.low, w));
+    let near = |p: f64| attack_near(&full, period, p, 0.02 * fps);
+    let cues = offbeat_cues(nov, &full, &low, near(phase), near(phase + period / 2.0), period);
+    OFFBEAT_WEIGHTS.iter().zip(cues).enumerate().filter(|(i, _)| ![2, 11].contains(i)).map(|(_, (w, v))| w * v).sum()
 }
 
 /// Research helper: [`offbeat_cues`] with the beat at `beat_s` (true beat) against `frac` of a beat

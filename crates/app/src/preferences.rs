@@ -749,7 +749,12 @@ impl App {
     fn page_analysis(&mut self, ui: &mut egui::Ui) {
         let s = &mut self.prefs.settings;
         card(ui, "Track Analysis", |ui| {
+            use rekordcraft_core::dynamic::Mode;
             sub(ui, "Track Analysis Mode");
+            radio(ui, &mut s.analysis_mode, Mode::Normal, "Normal: for tracks with a constant tempo");
+            radio(ui, &mut s.analysis_mode, Mode::Dynamic, "Dynamic: for tracks that change tempo");
+            radio(ui, &mut s.analysis_mode, Mode::Auto, "Auto: chooses one of them for each track");
+            ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.add_space(30.0);
                 ui.label(RichText::new("BPM Range").size(13.0).color(Color32::WHITE));
@@ -1306,6 +1311,7 @@ impl App {
             }
             (2, 1) => s.intelligent_cue = d.intelligent_cue,
             (2, _) => {
+                s.analysis_mode = d.analysis_mode;
                 s.bpm_lo = d.bpm_lo;
                 s.bpm_hi = d.bpm_hi;
                 s.analyze_grid = true;

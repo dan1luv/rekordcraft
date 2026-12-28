@@ -901,7 +901,8 @@ fn build(acc: &Accumulator, duration_s: f64, known_bpm: Option<f32>) -> Analysis
         Some(b) => b,
         None => crate::beat::tempo(nov).unwrap_or(120.0),
     };
-    let beats = crate::beat::grid(nov, bpm, duration_s);
+    let beats = crate::dynamic::grid_as_set(nov, bpm, duration_s);
+    let bpm = if beats.windows(2).any(|w| w[0].tempo != w[1].tempo) { crate::dynamic::typical_bpm(&beats).unwrap_or(bpm) } else { bpm };
 
     Analysis {
         duration_s,
