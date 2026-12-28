@@ -12,6 +12,7 @@ use std::collections::HashMap;
 mod cover;
 mod info;
 mod strip;
+pub(crate) use strip::RelatedOptions;
 mod palette;
 
 use crate::{format_bpm, format_time, theme, App, Confirm, DragTracks, View};
@@ -1033,34 +1034,38 @@ pub const COLOR_NAMES: [&str; 8] = ["Pink", "Red", "Orange", "Yellow", "Green", 
 impl App {
     /// Track ids shown for the current view, filtered and sorted.
     /// Track ids of the current view (playlist, history, folder…) before any filter.
-    pub(crate) fn view_ids(&self) -> Vec<u32> {
-        match &self.view {
-            View::Playlist(pid) => self
-                .lib
-                .playlists
-                .iter()
-                .find(|p| p.id == *pid)
-                .map(|p| {
-                    if p.is_folder {
-                        let mut v = Vec::new();
-                        for sub in self.lib.playlists_under(p.id) {
-                            if let Some(s) = self.lib.playlists.iter().find(|x| x.id == sub) {
-                                for id in &s.track_ids {
-                                    if !v.contains(id) {
-                                        v.push(*id);
-                                    }
+    /// The tracks of a playlist, or of every playlist in a folder.
+    pub(crate) fn playlist_ids(&self, pid: u32) -> Vec<u32> {
+        self.lib
+            .playlists
+            .iter()
+            .find(|p| p.id == pid)
+            .map(|p| {
+                if p.is_folder {
+                    let mut v = Vec::new();
+                    for sub in self.lib.playlists_under(p.id) {
+                        if let Some(s) = self.lib.playlists.iter().find(|x| x.id == sub) {
+                            for id in &s.track_ids {
+                                if !v.contains(id) {
+                                    v.push(*id);
                                 }
                             }
                         }
-                        v
-                    } else if let Some(ed) = self.smart_edit.as_ref().filter(|e| e.pid == p.id) {
-                        // While its conditions are being edited the list shows what they pick.
-                        ed.rules.evaluate(&self.lib)
-                    } else {
-                        p.track_ids.clone()
                     }
-                })
-                .unwrap_or_default(),
+                    v
+                } else if let Some(ed) = self.smart_edit.as_ref().filter(|e| e.pid == p.id) {
+                    // While its conditions are being edited the list shows what they pick.
+                    ed.rules.evaluate(&self.lib)
+                } else {
+                    p.track_ids.clone()
+                }
+            })
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn view_ids(&self) -> Vec<u32> {
+        match &self.view {
+            View::Playlist(pid) => self.playlist_ids(*pid),
             View::History(hid) => {
                 let mut seen = std::collections::HashSet::new();
                 self.lib

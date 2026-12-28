@@ -2,13 +2,13 @@
 //! edits a list's conditions, laid out as rekordbox's. Also Track Suggestion's modes.
 
 use eframe::egui::{self, Color32, RichText, Sense};
-use rekordcraft_core::related::{take_over, Criteria, KeyMatch, Near, RelatedList, FORMATS};
+use rekordcraft_core::related::{self, Criteria, KeyMatch, Near, RelatedList, BITRATES, FORMATS};
 
 use rekordcraft_core::suggestion::Mode;
 
 use crate::browser::{stars, Side};
-use crate::sidebar::tree_row_ex;
-use crate::{theme, App};
+use crate::sidebar::{tree_row_ex, Action};
+use crate::{theme, App, Confirm};
 
 /// rekordbox's modes that compare analysis data kept on its server.
 const RADARS: [&str; 2] = ["Collection Radar", "Streaming Radar"];
@@ -20,23 +20,102 @@ const COL_1: f32 = 230.0;
 const COL_2: f32 = 460.0;
 const BOX: Color32 = Color32::from_gray(0x1e);
 
+/// A condition list or folder dragged in the tree.
+#[derive(Clone)]
+pub(crate) struct DragRelated(String);
+
+/// What the tree of condition lists asks for. Folders and lists go by their IDs; an empty one
+/// is the top.
+pub(crate) enum RelatedTree {
+    /// Set the conditions of a new list in a folder.
+    New(String),
+    NewFolder(String),
+    /// Show a list in the panel.
+    Show(String),
+    Edit(String),
+    /// A new list with the conditions of this one.
+    Copy(String),
+    ToPlaylist(String),
+    StartRename(String),
+    CommitRename,
+    CancelRename,
+    Move(String, String),
+    Delete(String),
+}
+
+const UNTITLED_FOLDER: &str = "Untitled Folder";
+
+fn folder_open_id(id: &str) -> egui::Id {
+    egui::Id::unique(("related-folder-open", id))
+}
+
+/// The ⊕ at the right of the title or of a folder.
+fn plus(ui: &mut egui::Ui, row: egui::Rect, parent: &str, actions: &mut Vec<Action>) {
+    let r = egui::Rect::from_min_size(egui::pos2(row.right() - 22.0, row.top()), egui::vec2(18.0, row.height()));
+    let b = egui::Button::new(RichText::new("⊕").size(13.0).color(theme::TEXT)).frame(false);
+    if ui.new_child(egui::UiBuilder::new().max_rect(r).id_salt(("related-plus", parent))).add(b).on_hover_text("Create New \"Related Tracks\"").clicked() {
+        actions.push(Action::Related(RelatedTree::New(parent.into())));
+    }
+}
+
+fn menu_item(ui: &mut egui::Ui, name: &str, actions: &mut Vec<Action>, a: RelatedTree) {
+    if ui.button(name).clicked() {
+        actions.push(Action::Related(a));
+        ui.close();
+    }
+}
+
+fn new_items(ui: &mut egui::Ui, parent: &str, actions: &mut Vec<Action>) {
+    menu_item(ui, "Create New \"Related Tracks\"", actions, RelatedTree::New(parent.into()));
+    menu_item(ui, "Create New Folder", actions, RelatedTree::NewFolder(parent.into()));
+}
+
+/// A list or folder dropped on a folder, or on the title for the top.
+fn folder_drop(ui: &egui::Ui, r: &egui::Response, id: &str, actions: &mut Vec<Action>) {
+    if r.dnd_hover_payload::<DragRelated>().is_some_and(|d| d.0 != id) {
+        ui.painter().rect_stroke(r.rect, 0.0, egui::Stroke::new(1.0, theme::ACCENT), egui::StrokeKind::Inside);
+    }
+    if let Some(d) = crate::dropped_on::<DragRelated>(r) {
+        actions.push(Action::Related(RelatedTree::Move(d.0.clone(), id.into())));
+    }
+}
+
 impl App {
-    /// The list shown in the panel.
+    /// The place of the list shown in the panel; a folder is never shown.
     pub(crate) fn related_index(&self) -> usize {
-        self.prefs.related_current.min(self.prefs.related_lists.len().saturating_sub(1))
+        let lists = &self.prefs.related_lists;
+        let i = self.prefs.related_current.min(lists.len().saturating_sub(1));
+        if lists.get(i).is_some_and(|l| !l.folder) { i } else { lists.iter().position(|l| !l.folder).unwrap_or(0) }
     }
 
-    pub(crate) fn show_related_list(&mut self, i: usize) {
-        self.prefs.related_current = i;
-        self.save_prefs();
+    pub(crate) fn related_list(&self) -> Option<&RelatedList> {
+        self.prefs.related_lists.get(self.related_index()).filter(|l| !l.folder)
+    }
+
+    fn related(&self, id: &str) -> Option<&RelatedList> {
+        self.prefs.related_lists.iter().find(|l| l.id == id)
+    }
+
+    pub(crate) fn show_related_list(&mut self, id: &str) {
+        if let Some(i) = self.prefs.related_lists.iter().position(|l| l.id == id) {
+            self.prefs.related_current = i;
+            self.save_prefs();
+        }
     }
 
     pub(crate) fn edit_related_list(&mut self) {
-        if self.related_edit.is_some() {
-            return; // Already open: keep what was changed in it.
+        if let Some(id) = self.related_list().map(|l| l.id.clone()) {
+            self.related_action(RelatedTree::Edit(id));
         }
-        let i = self.related_index();
-        self.related_edit = self.prefs.related_lists.get(i).map(|l| (i, l.clone()));
+    }
+
+    /// Change the lists and save them; the one shown stays shown.
+    fn change_related<T>(&mut self, change: impl FnOnce(&mut Vec<RelatedList>) -> T) -> T {
+        let shown = self.related_list().map(|l| l.id.clone());
+        let out = change(&mut self.prefs.related_lists);
+        self.prefs.related_current = self.prefs.related_lists.iter().position(|l| Some(&l.id) == shown.as_ref()).unwrap_or(self.related_index());
+        self.save_prefs();
+        out
     }
 
     /// rekordbox's lists were read.
@@ -44,20 +123,195 @@ impl App {
         if theirs.is_empty() || theirs == self.prefs.related_rekordbox {
             return;
         }
-        let shown = self.prefs.related_lists.get(self.related_index()).map(|l| l.id.clone());
-        let lists = take_over(&self.prefs.related_lists, &self.prefs.related_rekordbox, &theirs);
-        self.prefs.related_current = lists.iter().position(|l| Some(&l.id) == shown.as_ref()).unwrap_or(self.related_index());
-        self.prefs.related_lists = lists;
-        self.prefs.related_rekordbox = theirs;
-        self.save_prefs();
+        let seen = std::mem::replace(&mut self.prefs.related_rekordbox, theirs.clone());
+        self.change_related(|lists| *lists = related::take_over(lists, &seen, &theirs));
     }
 
-    fn set_related_list(&mut self, i: usize, list: RelatedList) {
-        // rekordbox's lists may have come in while the window was open.
-        let place = self.prefs.related_lists.get(i).is_some_and(|l| l.id == list.id).then_some(i);
-        if let Some(i) = place.or_else(|| self.prefs.related_lists.iter().position(|l| l.id == list.id)) {
+    /// OK in the conditions window.
+    fn set_related_list(&mut self, list: RelatedList) {
+        if let Some(i) = self.prefs.related_lists.iter().position(|l| l.id == list.id) {
             self.prefs.related_lists[i] = list;
             self.save_prefs();
+        } else if list.is_own() {
+            // A new one.
+            let id = list.id.clone();
+            let name = related::free_name(&self.prefs.related_lists, &list.name);
+            self.open_related_folder(&list.parent);
+            self.change_related(|lists| related::insert(lists, RelatedList { name, ..list }));
+            self.related_action(RelatedTree::Show(id));
+        }
+        // Otherwise rekordbox deleted it while the window was open.
+    }
+
+    fn open_related_folder(&self, id: &str) {
+        self.ctx.data_mut(|d| d.insert_persisted(folder_open_id(id), true));
+    }
+
+    /// Open the conditions window, unless it is open: what was changed in it stays.
+    fn open_related_edit(&mut self, list: Option<RelatedList>) {
+        if self.related_edit.is_none() {
+            self.related_edit = list;
+        }
+    }
+
+    pub(crate) fn related_action(&mut self, a: RelatedTree) {
+        match a {
+            RelatedTree::New(parent) => {
+                let criteria = Criteria::default();
+                self.open_related_edit(Some(RelatedList { id: related::new_id(&self.prefs.related_lists), name: criteria.auto_name(), criteria, parent, folder: false }));
+            }
+            RelatedTree::Copy(id) => {
+                let id_new = related::new_id(&self.prefs.related_lists);
+                let copy = self.related(&id).map(|l| RelatedList { id: id_new, ..l.clone() });
+                self.open_related_edit(copy);
+            }
+            RelatedTree::Edit(id) => self.open_related_edit(self.related(&id).cloned()),
+            RelatedTree::Show(id) => {
+                self.show_related_list(&id);
+                let side = Some(Side::Related);
+                if self.prefs.side != side {
+                    self.toggle_side(side);
+                }
+            }
+            RelatedTree::NewFolder(parent) => {
+                let id = related::new_id(&self.prefs.related_lists);
+                self.open_related_folder(&parent);
+                let folder = RelatedList { id: id.clone(), name: UNTITLED_FOLDER.into(), parent, folder: true, ..Default::default() };
+                self.change_related(|lists| related::insert(lists, folder));
+                self.related_action(RelatedTree::StartRename(id));
+            }
+            RelatedTree::ToPlaylist(id) => {
+                if let Some(l) = self.related(&id).cloned() {
+                    self.related_to_playlist(&l);
+                }
+            }
+            RelatedTree::StartRename(id) => {
+                self.related_renaming = self.related(&id).map(|l| (id, l.name.clone()));
+                self.rename_needs_focus = true;
+            }
+            RelatedTree::CancelRename => self.related_renaming = None,
+            RelatedTree::CommitRename => {
+                let Some((id, name)) = self.related_renaming.take().filter(|r| !r.1.trim().is_empty()) else { return };
+                self.change_related(|lists| {
+                    if let Some(l) = lists.iter_mut().find(|l| l.id == id) {
+                        l.name = name.trim().into();
+                    }
+                });
+            }
+            RelatedTree::Move(id, parent) => {
+                self.change_related(|lists| related::move_to(lists, &id, &parent));
+            }
+            RelatedTree::Delete(id) => self.confirm = Some(Confirm::DeleteRelated(id)),
+        }
+    }
+
+    pub(crate) fn delete_related(&mut self, id: &str) {
+        let gone = related::under(&self.prefs.related_lists, id);
+        self.change_related(|lists| lists.retain(|l| !gone.contains(&l.id)));
+        self.related_key = None;
+        self.related_edit.take_if(|l| gone.contains(&l.id));
+    }
+
+    /// The lists and folders in a folder, for the panel title's menu.
+    pub(crate) fn related_menu(&self, ui: &mut egui::Ui, parent: &str, chosen: &mut Option<String>) {
+        let shown = self.related_list().map(|l| &l.id);
+        for l in related::children(&self.prefs.related_lists, parent) {
+            if l.folder {
+                ui.menu_button(&l.name, |ui| self.related_menu(ui, &l.id, chosen));
+            } else if ui.selectable_label(Some(&l.id) == shown, &l.name).clicked() {
+                *chosen = Some(l.id.clone());
+                ui.close();
+            }
+        }
+    }
+
+    /// ⊕, the menu and the drop place on the tree's title row.
+    pub(crate) fn related_title(&mut self, ui: &mut egui::Ui, rect: egui::Rect, actions: &mut Vec<Action>) {
+        let title = ui.interact(rect, ui.scope_id().with("related-title"), Sense::click());
+        plus(ui, rect, "", actions);
+        title.context_menu(|ui| {
+            theme::rb_menu_style(ui);
+            new_items(ui, "", actions);
+        });
+        folder_drop(ui, &title, "", actions);
+    }
+
+    /// The tree's Related Tracks section.
+    pub(crate) fn related_section(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        if self.prefs.related_lists.iter().any(|l| l.id.is_empty()) {
+            related::fill_ids(&mut self.prefs.related_lists);
+        }
+        if ui.input(|i| i.pointer.any_pressed()) {
+            self.related_key = None;
+        }
+        if let Some(id) = self.related_key.clone().filter(|_| self.confirm.is_none() && !ui.ctx().text_edit_focused()) {
+            // Taken here, so that the track list does not see the key.
+            if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Delete) || i.consume_key(egui::Modifiers::NONE, egui::Key::Backspace)) {
+                actions.push(Action::Related(RelatedTree::Delete(id)));
+            }
+        }
+        self.related_rows(ui, "", 0, actions);
+    }
+
+    fn related_rows(&mut self, ui: &mut egui::Ui, parent: &str, depth: usize, actions: &mut Vec<Action>) {
+        let rows: Vec<(String, String, bool)> = related::children(&self.prefs.related_lists, parent).map(|l| (l.id.clone(), l.name.clone(), l.folder)).collect();
+        let shown = self.related_list().map(|l| l.id.clone()).filter(|_| self.prefs.side == Some(Side::Related));
+        for (id, name, folder) in rows {
+            let mut act = |a| actions.push(Action::Related(a));
+            if let Some((_, text)) = self.related_renaming.as_mut().filter(|(r, _)| *r == id) {
+                ui.horizontal(|ui| {
+                    ui.add_space(12.0 + depth as f32 * 14.0);
+                    let r = ui.add(egui::TextEdit::singleline(text).desired_width(ui.available_width() - 8.0));
+                    if std::mem::take(&mut self.rename_needs_focus) {
+                        r.request_focus();
+                        r.scroll_to_me(None);
+                    }
+                    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        act(RelatedTree::CancelRename);
+                    } else if r.lost_focus() {
+                        act(RelatedTree::CommitRename);
+                    }
+                });
+                continue;
+            }
+            let open = folder && ui.ctx().data_mut(|d| *d.get_persisted_mut_or(folder_open_id(&id), true));
+            let label = if folder { format!("📁 {name}") } else { name };
+            let r = tree_row_ex(ui, depth, folder.then_some(open), &label, None, shown.as_ref() == Some(&id), Sense::click_and_drag());
+            if r.clicked() {
+                self.related_key = Some(id.clone());
+                if folder {
+                    ui.ctx().data_mut(|d| d.insert_persisted(folder_open_id(&id), !open));
+                } else {
+                    act(RelatedTree::Show(id.clone()));
+                }
+            }
+            if r.drag_started() {
+                r.dnd_set_drag_payload(DragRelated(id.clone()));
+            }
+            r.context_menu(|ui| {
+                theme::rb_menu_style(ui);
+                if folder {
+                    new_items(ui, &id, actions);
+                    ui.separator();
+                    menu_item(ui, "Rename", actions, RelatedTree::StartRename(id.clone()));
+                    menu_item(ui, "Delete Folder", actions, RelatedTree::Delete(id.clone()));
+                    return;
+                }
+                menu_item(ui, "Display on Subpanel", actions, RelatedTree::Show(id.clone()));
+                ui.separator();
+                menu_item(ui, "Change the criteria for \"Related tracks\"", actions, RelatedTree::Edit(id.clone()));
+                menu_item(ui, "Copy the criteria to create new \"Related Tracks\"", actions, RelatedTree::Copy(id.clone()));
+                menu_item(ui, "Turn the \"Related Tracks\" into a playlist", actions, RelatedTree::ToPlaylist(id.clone()));
+                ui.separator();
+                menu_item(ui, "Delete \"Related Tracks\"", actions, RelatedTree::Delete(id.clone()));
+            });
+            if folder {
+                plus(ui, r.rect, &id, actions);
+                folder_drop(ui, &r, &id, actions);
+            }
+            if open {
+                self.related_rows(ui, &id, depth + 1, actions);
+            }
         }
     }
 
@@ -99,9 +353,9 @@ impl App {
 
     /// Draw the conditions window while it is open.
     pub(crate) fn related_window(&mut self, ctx: &egui::Context) {
-        let Some((i, mut list)) = self.related_edit.take() else { return };
+        let Some(mut list) = self.related_edit.take() else { return };
         let mut done = None;
-        let builder = egui::ViewportBuilder::default().with_title("Criteria").with_inner_size([762.0, 680.0]).with_resizable(false);
+        let builder = egui::ViewportBuilder::default().with_title("Criteria").with_inner_size([762.0, 712.0]).with_resizable(false);
         ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("rekordcraft-related"), builder, |ctx, _class| {
             egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::BLACK)).show(ctx, |ui| {
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| done = conditions(ui, &mut list));
@@ -114,9 +368,9 @@ impl App {
             }
         });
         match done {
-            Some(true) => self.set_related_list(i, list),
+            Some(true) => self.set_related_list(list),
             Some(false) => {}
-            None => self.related_edit = Some((i, list)),
+            None => self.related_edit = Some(list),
         }
     }
 }
@@ -159,6 +413,8 @@ fn conditions(ui: &mut egui::Ui, list: &mut RelatedList) -> Option<bool> {
         ui.add(name.desired_width(660.0).background_color(Color32::BLACK)).on_hover_text("The list's name");
     });
     ui.add_space(12.0);
+    // A name made from the conditions follows them until another is typed.
+    let auto = list.name == list.criteria.auto_name();
     let c: &mut Criteria = &mut list.criteria;
     row(ui, &mut c.bpm, "BPM", |ui| {
         combo(ui, "bpm", 200.0, &mut c.bpm_near, &NEAR);
@@ -233,13 +489,7 @@ fn conditions(ui: &mut egui::Ui, list: &mut RelatedList) -> Option<bool> {
     ui.add_space(10.0);
     egui::Frame::new().fill(BOX).inner_margin(10.0).outer_margin(egui::Margin::symmetric(20, 0)).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        let summary = if c.formats_off.is_empty() {
-            "All File Formats".to_string()
-        } else {
-            let on: Vec<&str> = FORMATS.iter().enumerate().filter(|(i, _)| !c.formats_off.contains(i)).map(|(_, f)| f.0).collect();
-            on.join(", ")
-        };
-        egui::CollapsingHeader::new(RichText::new(format!("File format: {summary}")).size(13.0)).id_salt("formats").show(ui, |ui| {
+        egui::CollapsingHeader::new(RichText::new(format!("File format: {}", c.formats_name().replace('_', ", "))).size(13.0)).id_salt("formats").show(ui, |ui| {
             let mut all = c.formats_off.is_empty();
             if ui.checkbox(&mut all, "All File Formats").clicked() {
                 c.formats_off = if all { Vec::new() } else { (0..FORMATS.len()).collect() };
@@ -255,8 +505,20 @@ fn conditions(ui: &mut egui::Ui, list: &mut RelatedList) -> Option<bool> {
                     }
                 }
             });
+            ui.add_enabled_ui(c.has_bitrate(), |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Bitrate ≥");
+                    let names = BITRATES.map(|n| (n, format!("{n} kbps")));
+                    let options: Vec<(u32, &str)> = names.iter().map(|(n, s)| (*n, s.as_str())).chain([(0, "Any")]).collect();
+                    combo(ui, "bitrate", 100.0, &mut c.bitrate_min, &options);
+                    ui.label(RichText::new("MP3 and AAC").color(theme::DIM));
+                });
+            });
         });
     });
+    if auto {
+        list.name = list.criteria.auto_name();
+    }
     ui.add_space(18.0);
     ui.horizontal(|ui| {
         ui.add_space((ui.available_width() - 208.0).max(0.0) / 2.0);
@@ -280,15 +542,104 @@ fn rekordboxs_lists_replace_the_starting_ones_and_keep_edits() {
     assert_eq!(app.prefs.related_lists.len(), 2);
     app.prefs.related_current = 1;
     app.edit_related_list();
-    let (i, mut edited) = app.related_edit.take().unwrap();
+    let mut edited = app.related_edit.take().unwrap();
     edited.name = "Edited".into();
-    app.set_related_list(i, edited);
+    app.set_related_list(edited);
     app.related_read(vec![list("4", "New"), list("3", "Other"), list("2", "Mine")]);
     let names: Vec<&str> = app.prefs.related_lists.iter().map(|l| l.name.as_str()).collect();
     assert_eq!(names, ["New", "Edited", "Mine"]);
     assert_eq!(app.related_index(), 1);
     app.related_read(Vec::new());
     assert_eq!(app.prefs.related_lists.len(), 3, "nothing read changes nothing");
+}
+
+#[test]
+fn lists_and_folders_are_made_moved_and_deleted_in_the_tree() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = App::test_app();
+    app.lib = rekordcraft_core::library::Library::open(dir.path()).unwrap();
+    app.prefs.side = None;
+    let ctx = app.ctx.clone();
+    theme::apply(&ctx);
+    let frame = |app: &mut App, events| {
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 400.0))), events, ..Default::default() };
+        let mut actions = Vec::new();
+        let mut out = ctx.run_ui(input, |ui| {
+            let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 20.0), Sense::hover());
+            app.related_title(ui, r, &mut actions);
+            app.related_section(ui, &mut actions);
+        });
+        out.textures_delta.clear();
+        for a in actions {
+            app.sidebar_action(&ctx, a);
+        }
+        out.shapes.iter().filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) => Some((t.galley.text().to_string(), t.visual_bounding_rect().center())),
+            _ => None,
+        }).collect::<Vec<_>>()
+    };
+    let at = |app: &mut App, name: &str| {
+        let texts = frame(app, vec![]);
+        texts.iter().find(|t| t.0 == name).unwrap_or_else(|| panic!("no {name} in {texts:?}")).1
+    };
+    let key = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+    let press = |app: &mut App, pos, button| {
+        let button = |pressed| egui::Event::PointerButton { pos, button, pressed, modifiers: Default::default() };
+        for events in [vec![egui::Event::PointerMoved(pos)], vec![button(true)], vec![button(false)], vec![], vec![]] {
+            frame(app, events);
+        }
+    };
+    let click = |app: &mut App, name: &str, button| {
+        let pos = at(app, name);
+        press(app, pos, button);
+    };
+    let (left, right) = (egui::PointerButton::Primary, egui::PointerButton::Secondary);
+    // ⊕ on the title opens the window; nothing is added before OK.
+    press(&mut app, egui::pos2(286.0, 10.0), left);
+    let mut new = app.related_edit.take().expect("the conditions window opens");
+    assert_eq!((app.prefs.related_lists.len(), new.name.as_str()), (3, "All File Formats"));
+    new.name = "Mine".into();
+    app.set_related_list(new);
+    assert_eq!((app.related_list().unwrap().name.as_str(), app.prefs.side), ("Mine", Some(Side::Related)));
+    // A folder, named at once.
+    let title = at(&mut app, "Mine") - egui::vec2(0.0, 20.0);
+    press(&mut app, title, right);
+    click(&mut app, "Create New Folder", left);
+    assert_eq!(app.related_renaming.as_ref().unwrap().1, UNTITLED_FOLDER);
+    app.related_renaming.as_mut().unwrap().1 = "Night".into();
+    frame(&mut app, vec![key(egui::Key::Enter)]);
+    let (from, to) = (at(&mut app, "Mine"), at(&mut app, "📁 Night"));
+    let button = |pos, pressed| egui::Event::PointerButton { pos, button: left, pressed, modifiers: Default::default() };
+    for events in [vec![egui::Event::PointerMoved(from)], vec![button(from, true)], vec![egui::Event::PointerMoved(from + egui::vec2(12.0, 0.0))], vec![egui::Event::PointerMoved(to)], vec![button(to, false)], vec![]] {
+        frame(&mut app, events);
+    }
+    let folder = app.prefs.related_lists.iter().find(|l| l.folder).unwrap().id.clone();
+    let mine = app.related_list().unwrap().clone();
+    assert_eq!((mine.name.as_str(), &mine.parent), ("Mine", &folder), "dropped on the folder, still the one shown");
+    // The copy gets a name of its own, in the same folder.
+    click(&mut app, "Mine", right);
+    click(&mut app, "Copy the criteria to create new \"Related Tracks\"", left);
+    let copy = app.related_edit.take().unwrap();
+    app.set_related_list(copy);
+    assert_eq!((app.related_list().unwrap().name.as_str(), &app.related_list().unwrap().parent), ("Mine (1)", &folder));
+    // Delete asks first and takes the folder with what is in it.
+    click(&mut app, "📁 Night", left);
+    frame(&mut app, vec![key(egui::Key::Delete)]);
+    assert!(matches!(&app.confirm, Some(Confirm::DeleteRelated(id)) if *id == folder));
+    app.confirm = None;
+    app.delete_related(&folder);
+    assert_eq!(app.prefs.related_lists.len(), 3);
+    assert!(app.related_list().is_some(), "another list takes its place in the panel");
+    // Clicked elsewhere, the key is the track list's again.
+    click(&mut app, "Same artist", left);
+    press(&mut app, egui::pos2(100.0, 390.0), left);
+    frame(&mut app, vec![key(egui::Key::Delete)]);
+    assert!(app.confirm.is_none());
+    for id in app.prefs.related_lists.iter().map(|l| l.id.clone()).collect::<Vec<_>>() {
+        app.delete_related(&id);
+    }
+    assert!(app.related_list().is_none());
+    frame(&mut app, vec![]);
 }
 
 #[test]

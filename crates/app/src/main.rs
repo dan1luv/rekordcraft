@@ -1206,7 +1206,13 @@ pub struct App {
     prefs_open: bool,
     stems_setup: stems::engine::Setup,
     /// The Related Tracks conditions being edited, with the list's place in the prefs.
-    related_edit: Option<(usize, RelatedList)>,
+    related_edit: Option<RelatedList>,
+    /// The Related Tracks and Track Suggestion panels: what they go by and where they look.
+    related_options: [browser::RelatedOptions; 2],
+    /// A folder of Related Tracks being named.
+    related_renaming: Option<(String, String)>,
+    /// The row of Related Tracks clicked last: Delete takes it away until something else is clicked.
+    related_key: Option<String>,
     /// rekordbox's condition lists were asked for in this session.
     related_asked: bool,
     /// Tracks played this session (Preferences › View › Highlight played tracks).
@@ -1255,6 +1261,8 @@ pub enum Confirm {
     DeleteNode(u32),
     /// A hot cue bank list, or a folder with everything in it.
     DeleteBank(u32),
+    /// A Related Tracks condition, or a folder with everything in it.
+    DeleteRelated(String),
     /// Sort Items: the playlists and folders of a folder (0 = root) by name.
     SortItems(u32),
     DeleteHistory(u32),
@@ -1421,6 +1429,9 @@ impl App {
             prefs_open: false,
             stems_setup: Default::default(),
             related_edit: None,
+            related_options: Default::default(),
+            related_renaming: None,
+            related_key: None,
             related_asked: false,
             played: Default::default(),
             list_scroll: None,
@@ -2515,6 +2526,10 @@ impl App {
                 Some(b) if b.is_folder => format!("Delete the folder \"{}\" and every Hot Cue Bank List inside it? Tracks and their cues stay.", b.name),
                 b => format!("Delete the Hot Cue Bank List \"{}\"? Tracks and their cues stay.", b.map_or("", |b| &b.name)),
             },
+            Confirm::DeleteRelated(id) => match self.prefs.related_lists.iter().find(|l| l.id == *id) {
+                Some(l) if l.folder => format!("Delete the folder \"{}\" and every \"Related Tracks\" inside it?", l.name),
+                l => format!("Are you sure you want to delete the \"Related Tracks\"?\n{}", l.map_or("", |l| &l.name)),
+            },
             Confirm::SortItems(parent) => {
                 let name = self.lib.playlists.iter().find(|p| p.id == *parent).map_or("Playlists", |p| p.name.as_str());
                 format!("Sort the {} items of \"{name}\" by name? The order they are in now is lost.", self.lib.children(*parent).len())
@@ -2655,6 +2670,7 @@ impl App {
                 self.save();
             }
             Confirm::DeleteBank(id) => self.delete_bank(id),
+            Confirm::DeleteRelated(id) => self.delete_related(&id),
             Confirm::SortItems(parent) => {
                 self.lib.sort_children(parent);
                 self.save();
