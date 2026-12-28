@@ -58,8 +58,8 @@ pub fn grid_in(mode: Mode, nov: &Novelty, bpm: f32, duration_s: f64) -> Vec<Beat
 }
 
 /// How much nearer to the attacks the dynamic grid must be for Auto to take it.
-/// On 281 tracks whose steady grid is rekordbox's, none reaches it; the three of its dynamic
-/// grids that leave a steady one by more than a few milliseconds do (`bench_dynamic`).
+/// Of 383 tracks whose steady grid is rekordbox's, two reach it; so do the three of its dynamic
+/// grids that leave a steady one by more than a few milliseconds (`bench_dynamic -- 450`).
 const AUTO_GAIN: f64 = 1.4;
 
 /// The novelty on the beats of `moving` against that on the beats of `steady`.
