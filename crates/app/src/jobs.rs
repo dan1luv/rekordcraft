@@ -55,6 +55,8 @@ pub enum Msg {
     AutoGain(u32, Result<f32, String>),
     /// The Music library, read on a thread.
     AppleMusicLoaded(Result<AmLibrary, String>),
+    /// An iTunes library XML, and which file it was.
+    ItunesLoaded(std::path::PathBuf, Result<AmLibrary, String>),
     /// A Music playlist edit finished: its tracks as Music now has them.
     AppleMusicEdited(String, Result<Vec<String>, String>),
     /// rekordbox's own library, read on a thread, with the signature of its files.
@@ -152,6 +154,16 @@ impl Jobs {
         std::thread::spawn(move || {
             let r = rekordcraft_core::applemusic::read().map_err(|e| format!("{e:#}"));
             let _ = tx.send(Msg::AppleMusicLoaded(r));
+            ctx.request_repaint();
+        });
+    }
+
+    /// Read an iTunes library XML (iTunes section).
+    pub fn itunes_read(&self, file: std::path::PathBuf) {
+        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        std::thread::spawn(move || {
+            let r = rekordcraft_core::applemusic::xml::read(&file).map_err(|e| format!("{e:#}"));
+            let _ = tx.send(Msg::ItunesLoaded(file, r));
             ctx.request_repaint();
         });
     }

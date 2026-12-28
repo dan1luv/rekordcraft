@@ -236,7 +236,7 @@ impl App {
                     self.sidebar(ui)
                 });
         }
-        if self.prefs.show_palette && !matches!(self.view, View::Bank(_) | View::AppleMusic(_)) {
+        if self.prefs.show_palette && !matches!(self.view, View::Bank(_) | View::AppleMusic(_) | View::Itunes(_)) {
             egui::Panel::top("playlist-palette").frame(theme::side_frame()).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 self.palette_area(ui);
@@ -249,6 +249,7 @@ impl App {
             View::Device(d) => self.device_view(ui, d),
             View::Bank(b) => self.bank_view(ui, b),
             View::AppleMusic(p) => self.apple_music_view(ui, p),
+            View::Itunes(p) => self.itunes_view(ui, p),
             _ => self.browser(ui),
         });
     }

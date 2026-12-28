@@ -1191,6 +1191,7 @@ impl App {
             View::Missing => "Missing files".into(),
             View::Duplicates => "Duplicates".into(),
             View::AppleMusic(_) => "Apple Music".into(),
+            View::Itunes(_) => "iTunes".into(),
         }
     }
 

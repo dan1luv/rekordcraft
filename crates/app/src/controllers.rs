@@ -362,7 +362,7 @@ impl App {
     /// With the Devices section open, the controller browses a drive even before one of its
     /// nodes was clicked: the list shows the export target (else the first drive).
     fn controller_to_devices(&mut self) {
-        let section = crate::sidebar::shown_section(self.prefs.sidebar_section, &self.prefs.settings.hidden_sections);
+        let section = crate::sidebar::shown_section(self.prefs.sidebar_section, &self.hidden_sections());
         if section != crate::sidebar::Section::Devices || matches!(self.view, crate::View::Device(_)) {
             return;
         }

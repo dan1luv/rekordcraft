@@ -548,6 +548,7 @@ impl App {
                 section(&mut c[0], Section::Related, "Related Tracks");
                 section(&mut c[0], Section::Suggestion, "Track Suggestion");
                 section(&mut c[0], Section::Explorer, "Explorer");
+                section(&mut c[0], Section::Itunes, "iTunes (with an iTunes Library File)");
                 #[cfg(target_os = "macos")]
                 section(&mut c[0], Section::AppleMusic, "Apple Music");
                 section(&mut c[1], Section::Histories, "Histories");
@@ -1242,10 +1243,28 @@ impl App {
                 if let Some(f) = import {
                     self.import_rekordbox(&f);
                 }
-                #[cfg(target_os = "macos")]
-                card(ui, "Apple Music", |ui| {
-                    toggle(ui, &mut self.prefs.settings.grouping_label, "Convert Music \"Grouping\" to rekordcraft \"Label\"");
-                    note(ui, "For tracks imported from Music from now on. Tracks without a grouping keep their label.");
+                let file = self.itunes_file();
+                card(ui, if cfg!(target_os = "macos") { "iTunes / Apple Music" } else { "iTunes" }, |ui| {
+                    sub(ui, "iTunes Library File");
+                    let chosen = &mut self.prefs.settings.itunes_xml;
+                    ui.horizontal(|ui| {
+                        ui.add_space(30.0);
+                        let path = file.map(|p| p.display().to_string()).unwrap_or_else(|| "—".into());
+                        let w = ui.available_width() - 200.0;
+                        ui.add_sized([w, 22.0], egui::Label::new(RichText::new(path).monospace().size(11.5)).truncate());
+                        if ui.button("Browse").clicked() {
+                            if let Some(f) = rfd::FileDialog::new().add_filter("iTunes Library XML", &["xml"]).pick_file() {
+                                *chosen = Some(f);
+                            }
+                        }
+                        if ui.add_enabled(chosen.is_some(), egui::Button::new("Clear")).clicked() {
+                            *chosen = None;
+                        }
+                    });
+                    note(ui, "Its tracks and playlists are then in the tree under iTunes. In Music: File › Library › Export Library…; in iTunes: Preferences › Advanced › Share iTunes Library XML with other applications.");
+                    ui.separator();
+                    toggle(ui, &mut self.prefs.settings.grouping_label, "Convert \"Grouping\" to rekordcraft \"Label\"");
+                    note(ui, "For tracks imported from Music or iTunes from now on. Tracks without a grouping keep their label.");
                 });
                 let mut sync_now = false;
                 card(ui, "rekordbox library", |ui| {
@@ -1521,6 +1540,7 @@ impl App {
                 s.write_tags = true;
                 if self.prefs_tab == 0 {
                     s.grouping_label = d.grouping_label;
+                    s.itunes_xml = None;
                 }
                 if self.prefs_tab == 3 {
                     s.loop_wav_rate = d.loop_wav_rate;

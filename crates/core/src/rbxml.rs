@@ -301,7 +301,7 @@ fn color(hex: &str) -> u8 {
 }
 
 /// `file://localhost/Users/me/Music/a%20b.mp3` → `/Users/me/Music/a b.mp3`.
-fn location_path(loc: &str) -> PathBuf {
+pub(crate) fn location_path(loc: &str) -> PathBuf {
     let rest = loc.strip_prefix("file://localhost").or_else(|| loc.strip_prefix("file://")).unwrap_or(loc);
     let bytes = rest.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());

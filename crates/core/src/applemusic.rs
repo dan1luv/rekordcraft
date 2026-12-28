@@ -1,12 +1,14 @@
 //! Apple Music (Music.app) library: its tracks and playlists, read through Apple's
 //! iTunesLibrary framework (macOS only). Edits go through Music's AppleScript ([`edit`]).
+//! An iTunes library XML ([`xml`]) gives the same, to be read only.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
-use crate::library::Library;
+use crate::library::{Library, Track};
 
 pub mod edit;
+pub mod xml;
 #[cfg(target_os = "macos")]
 mod itl;
 #[cfg(target_os = "macos")]
@@ -19,7 +21,7 @@ pub fn read() -> anyhow::Result<AmLibrary> {
 }
 
 /// A Music track with a local file.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default)]
 pub struct AmTrack {
     /// Music's persistent ID: 16 upper-case hex digits, as AppleScript shows it.
     pub pid: String,
@@ -33,6 +35,8 @@ pub struct AmTrack {
     pub duration_s: f32,
     /// The file is there now (its drive may be unplugged, or the file moved).
     pub available: bool,
+    /// What an iTunes library XML says about it; its own id, path and so on are not set.
+    pub info: Option<Box<Track>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,7 +62,7 @@ impl AmPlaylist {
     /// A plain playlist the user made, every entry shown: tracks can be added, removed and
     /// reordered by their position.
     pub fn editable(&self) -> bool {
-        self.kind == AmKind::Playlist && self.hidden == 0
+        self.kind == AmKind::Playlist && self.hidden == 0 && !xml::is_xml(&self.pid)
     }
 
     /// Take Music's list (after an edit): unknown entries are left out and counted.
@@ -112,6 +116,13 @@ impl AmLibrary {
 
 /// Name of the collection folder Music playlists are imported into.
 pub const APPLE_MUSIC_FOLDER: &str = "Apple Music";
+/// And those of an iTunes library.
+pub const ITUNES_FOLDER: &str = "iTunes";
+
+/// The folder the playlist or folder `pid` is imported into.
+pub fn import_folder(pid: &str) -> &'static str {
+    if xml::is_xml(pid) { ITUNES_FOLDER } else { APPLE_MUSIC_FOLDER }
+}
 
 /// What bringing Music tracks or playlists into the collection did.
 #[derive(Debug, Default, PartialEq)]
@@ -141,28 +152,55 @@ impl Library {
         r
     }
 
-    /// Mirror a Music playlist or folder under the "Apple Music" collection folder, adding
+    /// Mirror a playlist or folder under the "Apple Music" or "iTunes" collection folder, adding
     /// its tracks first. A node with the same name in the same place is reused and its list
     /// replaced, so importing again updates instead of copying.
     pub fn import_apple_music(&mut self, am: &AmLibrary, pid: &str, grouping: bool) -> AmImport {
-        let root = self.child_node(0, APPLE_MUSIC_FOLDER, true);
+        let root = self.child_node(0, import_folder(pid), true);
         let mut r = AmImport::default();
-        r.node = self.import_am_node(am, pid, root, grouping, &mut r);
+        r.node = self.import_am_node(am, pid, root, (grouping, false), &mut r);
         r
     }
 
-    fn import_am_node(&mut self, am: &AmLibrary, pid: &str, parent: u32, grouping: bool, r: &mut AmImport) -> u32 {
+    /// A playlist or folder as a new one in the folder `parent` (0: at the top).
+    pub fn import_apple_music_to(&mut self, am: &AmLibrary, pid: &str, parent: u32, grouping: bool) -> AmImport {
+        let mut r = AmImport::default();
+        r.node = self.import_am_node(am, pid, parent, (grouping, true), &mut r);
+        r
+    }
+
+    /// Take the information of an iTunes library into tracks of the collection again; returns
+    /// how many it knows.
+    pub fn itunes_info(&mut self, am: &AmLibrary, ids: &[u32], grouping: bool) -> usize {
+        // Only files of the same name are looked up on the disk.
+        let names: HashSet<_> = ids.iter().filter_map(|id| self.track(*id)?.path.file_name().map(|n| n.to_os_string())).collect();
+        let named = |t: &&AmTrack| t.available && t.path.file_name().is_some_and(|n| names.contains(n));
+        let by_path: HashMap<PathBuf, &AmTrack> = am.tracks.values().filter(named).map(|t| (t.path.canonicalize().unwrap_or_else(|_| t.path.clone()), t)).collect();
+        let mut n = 0;
+        for id in ids {
+            if let Some(t) = self.track_mut(*id) {
+                if let Some(from) = by_path.get(&t.path) {
+                    from.give_info(t, grouping);
+                    n += 1;
+                }
+            }
+        }
+        n
+    }
+
+    /// `new`: never into a playlist or folder that is there already.
+    fn import_am_node(&mut self, am: &AmLibrary, pid: &str, parent: u32, (grouping, new): (bool, bool), r: &mut AmImport) -> u32 {
         let Some(p) = am.playlist(pid) else { return 0 };
         if p.kind == AmKind::Folder {
-            let folder = self.child_node(parent, &p.name, true);
+            let folder = if new { self.create_node(&p.name, parent, true) } else { self.child_node(parent, &p.name, true) };
             let children: Vec<String> = am.playlists.iter().filter(|c| c.parent.as_deref() == Some(pid)).map(|c| c.pid.clone()).collect();
             for c in children {
-                self.import_am_node(am, &c, folder, grouping, r);
+                self.import_am_node(am, &c, folder, (grouping, new), r);
             }
             return folder;
         }
         let tracks = self.add_apple_music_tracks(am, &p.tracks, grouping);
-        let id = self.child_node(parent, &p.name, false);
+        let id = if new { self.create_node(&p.name, parent, false) } else { self.child_node(parent, &p.name, false) };
         if let Some(pl) = self.playlist_mut(id) {
             pl.track_ids = tracks.ids.clone();
         }
@@ -193,6 +231,9 @@ impl Library {
         let label = t.grouping.trim();
         if let Some(track) = self.track_mut(id).filter(|_| grouping && !label.is_empty()) {
             track.label = label.to_string();
+        }
+        if let Some(track) = self.track_mut(id) {
+            t.give_info(track, grouping);
         }
         Some(id)
     }
@@ -249,9 +290,16 @@ pub fn build(items: Vec<RawItem>, playlists: Vec<RawPlaylist>) -> AmLibrary {
             grouping: i.grouping,
             bpm: i.bpm,
             duration_s: i.duration_s,
+            info: None,
         };
         lib.tracks.insert(t.pid.clone(), t);
     }
+    build_lists(&mut lib, playlists);
+    lib
+}
+
+/// The playlists over the tracks `lib` has.
+fn build_lists(lib: &mut AmLibrary, playlists: Vec<RawPlaylist>) {
     for p in playlists {
         let mut pl = AmPlaylist {
             pid: p.pid,
@@ -268,7 +316,6 @@ pub fn build(items: Vec<RawItem>, playlists: Vec<RawPlaylist>) -> AmLibrary {
             lib.playlists.push(pl);
         }
     }
-    lib
 }
 
 #[cfg(test)]

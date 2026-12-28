@@ -84,6 +84,7 @@ pub(crate) enum Action {
     UpdateCollection(PathBuf),
     /// Read the Music library again.
     AmRefresh,
+    ItunesRefresh,
     /// Change a Music playlist in Music.app.
     AmEdit(rekordcraft_core::applemusic::edit::Edit),
     /// Collection tracks dropped on a Music playlist (its persistent ID).
@@ -91,6 +92,8 @@ pub(crate) enum Action {
     /// Import a Music playlist or folder into the collection, and export it to a drive.
     AmImport(String, Option<PathBuf>),
     AmAnalyze(String),
+    /// One dropped on Playlists or a folder: a new playlist there.
+    AmDrop(String, u32),
     /// Music tracks into the collection, then to a playlist or a drive.
     AmTo(Vec<String>, crate::applemusic::AmTarget),
 }
@@ -102,7 +105,7 @@ impl Action {
         match self {
             // A Music track loaded onto a deck is played, as in rekordbox.
             Action::AmTo(_, target) => !matches!(target, AmTarget::Deck(_)),
-            Action::FolderToPlaylist(_) | Action::AmImport(..) | Action::ImportDevicePlaylist(..) | Action::ImportDeviceFolder(..) | Action::ImportDeviceHistory(..) => true,
+            Action::FolderToPlaylist(_) | Action::AmImport(..) | Action::AmDrop(..) | Action::ImportDevicePlaylist(..) | Action::ImportDeviceFolder(..) | Action::ImportDeviceHistory(..) => true,
             _ => false,
         }
     }
@@ -154,6 +157,7 @@ pub enum Section {
     Related,
     Suggestion,
     AppleMusic,
+    Itunes,
     Streaming,
     RekordboxXml,
     Explorer,
@@ -168,11 +172,12 @@ pub enum Section {
 impl Section {
     /// The strip, top to bottom, as in rekordbox. Apple Music (Music.app) is macOS only.
     #[cfg(target_os = "macos")]
-    pub(crate) const ALL: [Section; 11] = [
+    pub(crate) const ALL: [Section; 12] = [
         Section::Collection,
         Section::Playlists,
         Section::Related,
         Section::Suggestion,
+        Section::Itunes,
         Section::AppleMusic,
         Section::RekordboxXml,
         Section::Explorer,
@@ -182,11 +187,12 @@ impl Section {
         Section::Sampler,
     ];
     #[cfg(not(target_os = "macos"))]
-    pub(crate) const ALL: [Section; 10] = [
+    pub(crate) const ALL: [Section; 11] = [
         Section::Collection,
         Section::Playlists,
         Section::Related,
         Section::Suggestion,
+        Section::Itunes,
         Section::RekordboxXml,
         Section::Explorer,
         Section::Devices,
@@ -202,6 +208,7 @@ impl Section {
             Section::Related => "Related Tracks",
             Section::Suggestion => "Track Suggestion",
             Section::AppleMusic => "Apple Music",
+            Section::Itunes => "iTunes",
             Section::RekordboxXml => "rekordbox xml",
             Section::Explorer => "Explorer",
             Section::Devices => "Devices",
@@ -220,6 +227,7 @@ impl Section {
             Section::Related => "Display Related Track List",
             Section::Suggestion => "Display Track Suggestion",
             Section::AppleMusic => "Display Apple Music",
+            Section::Itunes => "Display iTunes",
             Section::RekordboxXml => "Display rekordbox xml",
             Section::Explorer => "Display Explorer",
             Section::Devices => "Display Devices",
@@ -389,6 +397,15 @@ fn draw_section_icon(p: &egui::Painter, c: egui::Pos2, s: Section, col: egui::Co
             p.add(egui::Shape::convex_polygon(vec![c + egui::vec2(-7.5, -2.0), c + egui::vec2(-3.0, -2.5), c + egui::vec2(-6.0, 1.5)], col, egui::Stroke::NONE));
             p.line_segment([c, c + egui::vec2(0.0, -3.5)], st);
             p.line_segment([c, c + egui::vec2(2.5, 1.5)], st);
+        }
+        Section::Itunes => {
+            // A disc's edge with a note in it.
+            p.circle_stroke(c, 7.0, egui::Stroke::new(1.2, col));
+            p.circle_filled(c + egui::vec2(-1.8, 2.8), 1.5, col);
+            p.circle_filled(c + egui::vec2(2.4, 2.0), 1.5, col);
+            p.line_segment([c + egui::vec2(-0.7, 2.8), c + egui::vec2(-0.7, -3.0)], egui::Stroke::new(1.0, col));
+            p.line_segment([c + egui::vec2(3.5, 2.0), c + egui::vec2(3.5, -3.8)], egui::Stroke::new(1.0, col));
+            p.line_segment([c + egui::vec2(-0.7, -3.0), c + egui::vec2(3.5, -3.8)], egui::Stroke::new(1.3, col));
         }
         Section::AppleMusic => {
             // A red tile with a note (Apple Music's icon, as rekordbox shows it).
@@ -603,7 +620,7 @@ impl App {
     /// shown, each with whether it opens and closes (a folder) rather than opening in the list.
     pub(crate) fn tree_items(&self, ctx: &egui::Context) -> Vec<(TreeItem, bool)> {
         let mut out = Vec::new();
-        if shown_section(self.prefs.sidebar_section, &self.prefs.settings.hidden_sections) == Section::Devices {
+        if shown_section(self.prefs.sidebar_section, &self.hidden_sections()) == Section::Devices {
             self.device_tree_items(ctx, &mut out);
             return out;
         }
@@ -706,7 +723,7 @@ impl App {
         self.strip_buttons(ui, strip);
         ui.advance_cursor_after_rect(full);
 
-        let section = shown_section(self.prefs.sidebar_section, &self.prefs.settings.hidden_sections);
+        let section = shown_section(self.prefs.sidebar_section, &self.hidden_sections());
         let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(panel).layout(egui::Layout::top_down(egui::Align::Min)));
         let ui = &mut ui;
         ui.spacing_mut().item_spacing.y = 0.0;
@@ -737,6 +754,7 @@ impl App {
                     }
                     Section::Devices => self.devices_section(ui, &mut actions),
                     Section::AppleMusic => self.apple_music_section(ui, &mut actions),
+                    Section::Itunes => self.itunes_section(ui, &mut actions),
                     Section::Related => self.related_section(ui, &mut actions),
                     Section::Suggestion => self.suggestion_section(ui),
                     Section::RekordboxXml => {
@@ -880,11 +898,20 @@ impl App {
         }
     }
 
+    /// Sections that are not shown: the ones turned off, and iTunes while there is no library.
+    pub(crate) fn hidden_sections(&self) -> Vec<Section> {
+        let mut hidden = self.prefs.settings.hidden_sections.clone();
+        if self.itunes_file().is_none() {
+            hidden.push(Section::Itunes);
+        }
+        hidden
+    }
+
     /// The strip of section buttons: a boxed icon each, the current one lit blue with a blue
     /// mark at the edge.
     fn strip_buttons(&mut self, ui: &mut egui::Ui, strip: egui::Rect) {
         let cx = strip.left() + 16.5;
-        let hidden = self.prefs.settings.hidden_sections.clone();
+        let hidden = self.hidden_sections();
         for (k, s) in Section::ALL.into_iter().filter(|s| !hidden.contains(s)).enumerate() {
             let c = egui::pos2(cx, strip.top() + 13.5 + k as f32 * STRIP_PITCH);
             let r = egui::Rect::from_center_size(c, egui::vec2(19.0, 19.0));
@@ -1101,7 +1128,11 @@ impl App {
             if let Some(p) = crate::dropped_on::<DragFolder>(&header) {
                 actions.push(Action::FolderToPlaylist(p.0.clone()));
             }
-            if header.dnd_hover_payload::<DragNode>().is_some() || header.dnd_hover_payload::<DragFolder>().is_some() {
+            // So does one of Music's or iTunes' (and its folder a folder).
+            if let Some(p) = crate::dropped_on::<crate::applemusic::DragAmNode>(&header) {
+                actions.push(Action::AmDrop(p.0.clone(), 0));
+            }
+            if header.dnd_hover_payload::<DragNode>().is_some() || header.dnd_hover_payload::<DragFolder>().is_some() || header.dnd_hover_payload::<crate::applemusic::DragAmNode>().is_some() {
                 ui.painter().rect_stroke(header.rect, 0.0, egui::Stroke::new(1.0, theme::ACCENT), egui::StrokeKind::Inside);
             }
             let mut nodes = Vec::new();
@@ -1605,7 +1636,7 @@ impl App {
             // An intelligent playlist takes no tracks by hand: its conditions pick them.
             let takes_tracks = !node.is_folder && !node.smart;
             let hovering = (takes_tracks && resp.dnd_hover_payload::<DragTracks>().is_some())
-                || (node.is_folder && resp.dnd_hover_payload::<DragNode>().is_some_and(|p| p.0 != node.id));
+                || (node.is_folder && (resp.dnd_hover_payload::<DragNode>().is_some_and(|p| p.0 != node.id) || resp.dnd_hover_payload::<crate::applemusic::DragAmNode>().is_some()));
             if hovering {
                 ui.painter().rect_stroke(resp.rect, 2.0, egui::Stroke::new(1.5, theme::ACCENT), egui::StrokeKind::Inside);
             }
@@ -1623,6 +1654,8 @@ impl App {
                 if p.0 != node.id {
                     actions.push(Action::Move(p.0, node.id));
                 }
+            } else if let Some(p) = crate::dropped_on::<crate::applemusic::DragAmNode>(&resp) {
+                actions.push(Action::AmDrop(p.0.clone(), node.id));
             }
 
             resp.context_menu(|ui| {
@@ -1843,6 +1876,8 @@ impl App {
                 }
             }
             Action::AmRefresh => self.am_reload(),
+            Action::ItunesRefresh => self.itunes_reload(),
+            Action::AmDrop(p, folder) => self.am_drop(&p, folder),
             Action::AmEdit(e) => self.am_edit(e),
             Action::AmAddFiles(p, ids) => self.am_add_files(&p, &ids),
             Action::AmImport(p, d) => self.am_import(&p, d),
@@ -2153,7 +2188,7 @@ mod tests {
             assert!(!Section::ALL.contains(&s), "{s:?} is a stub");
         }
         assert_eq!(Section::ALL.contains(&Section::AppleMusic), cfg!(target_os = "macos"));
-        assert_eq!(Section::ALL.len(), if cfg!(target_os = "macos") { 11 } else { 10 });
+        assert_eq!(Section::ALL.len(), if cfg!(target_os = "macos") { 12 } else { 11 });
     }
 
     #[test]
@@ -2189,7 +2224,8 @@ fn audit_device_collection_roundtrip() {
     app.prefs.sidebar_section = Section::Devices;
     let ctx = egui::Context::default();
     for section in [Section::Collection, Section::Devices] {
-        let row = Section::ALL.iter().position(|s| *s == section).unwrap();
+        let hidden = app.hidden_sections();
+        let row = Section::ALL.iter().filter(|s| !hidden.contains(s)).position(|s| *s == section).unwrap();
         let pos = egui::pos2(16.5, 13.5 + row as f32 * STRIP_PITCH);
         for pressed in [false, true, false] {
             let input = egui::RawInput {
