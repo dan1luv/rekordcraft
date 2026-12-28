@@ -336,8 +336,12 @@ impl App {
             ui.set_height(24.0);
             ui.add_space(10.0);
             view_icon(ui, ViewIcon::List, false);
-            self.source_combo(ui, "ranked_source", &mut options.source, kind == 1, false);
-            if self.in_sub || ui.max_rect().width() < 530.0 {
+            let narrow = self.in_sub || ui.max_rect().width() < 530.0;
+            // Room for the buttons: MASTER and up to four decks.
+            let room = if narrow { ui.available_width() - 190.0 } else { 200.0 };
+            self.source_combo(ui, "ranked_source", room.clamp(50.0, 200.0), &mut options.source, kind == 1, false);
+            if narrow {
+                ui.spacing_mut().item_spacing.x = 4.0;
                 base_buttons(ui, &mut options.base, false, self.related_decks());
             }
             if self.related_base(options.base).is_none() {
@@ -347,13 +351,13 @@ impl App {
         self.related_main[kind] = options;
     }
 
-    fn source_combo(&self, ui: &mut egui::Ui, id: &str, source: &mut RelatedSource, mood: bool, current: bool) {
+    fn source_combo(&self, ui: &mut egui::Ui, id: &str, width: f32, source: &mut RelatedSource, mood: bool, current: bool) {
         let chosen = match *source {
             RelatedSource::Collection => "Collection",
             RelatedSource::CurrentList => "Current list",
             RelatedSource::Playlist(id) => self.lib.playlists.iter().find(|p| p.id == id).map_or("", |p| &p.name),
         };
-        let combo = egui::ComboBox::from_id_salt(id).width(200.0).truncate().selected_text(chosen).show_ui(ui, |ui| {
+        let combo = egui::ComboBox::from_id_salt(id).width(width).truncate().selected_text(chosen).show_ui(ui, |ui| {
             ui.selectable_value(source, RelatedSource::Collection, "Collection");
             if current {
                 ui.selectable_value(source, RelatedSource::CurrentList, "Current list");
@@ -451,7 +455,7 @@ impl App {
             ui.set_height(27.0);
             ui.add_space(10.0);
             view_icon(ui, ViewIcon::List, false);
-            self.source_combo(ui, "related_source", &mut options.source, mood, true);
+            self.source_combo(ui, "related_source", 200.0, &mut options.source, mood, true);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_space((ui.available_width() - 115.0).clamp(0.0, 115.0));
                 if ui.button(if options.manual { "Manual" } else { "Auto" }).clicked() {
