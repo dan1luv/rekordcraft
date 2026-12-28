@@ -302,7 +302,7 @@ impl App {
 
     /// Start or pause recording, whichever is asked, if it is not so already.
     pub(super) fn recording_key(&mut self, on: bool) {
-        if self.perf.recorder.is_some() != on {
+        if (self.perf.recorder.is_some() || self.perf.line.starting()) != on {
             self.toggle_recording();
         }
     }

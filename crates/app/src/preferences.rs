@@ -174,6 +174,22 @@ fn check(ui: &mut egui::Ui, on: &mut bool, label: &str) -> bool {
     changed
 }
 
+/// Which audio input: none, the system's default (an empty name) or one by name.
+fn input_dropdown(ui: &mut egui::Ui, id: &str, input: &mut Option<String>) {
+    let name = |i: &Option<String>| match i.as_deref() {
+        None => "None".to_string(),
+        Some("") => "System default".into(),
+        Some(d) => d.into(),
+    };
+    dropdown(ui, id, &name(input), |ui| {
+        let devices = rekordcraft_engine::input_devices();
+        for i in [None, Some(String::new())].into_iter().chain(devices.into_iter().map(Some)) {
+            let label = name(&i);
+            ui.selectable_value(input, i, label);
+        }
+    });
+}
+
 /// A dark drop-down, full width of the card.
 pub(crate) fn dropdown(ui: &mut egui::Ui, id: &str, selected: &str, add: impl FnOnce(&mut egui::Ui)) {
     ui.horizontal(|ui| {
@@ -723,6 +739,17 @@ impl App {
             });
         });
         card(ui, "Input Record", |ui| {
+            sub(ui, "Audio input");
+            ui.add_enabled_ui(!recording, |ui| {
+                let was = s.record_input.clone();
+                input_dropdown(ui, "record_input", &mut s.record_input);
+                if s.record_input != was {
+                    // What was just chosen is what will be recorded.
+                    s.record_source = if s.record_input.is_some() { crate::perform::linein::FIRST } else { 0 };
+                }
+            });
+            note(ui, "A turntable, a mixer or anything else connected to this computer. rekordcraft listens to it while the recording panel shows it, after you choose it or press REC.");
+            sub(ui, "Recording source");
             let current = sources.iter().find(|(n, _)| *n == s.record_source).map_or("Master Out", |(_, label)| label.as_str());
             ui.add_enabled_ui(!recording, |ui| {
                 dropdown(ui, "record_source", current, |ui| {
@@ -738,20 +765,8 @@ impl App {
     fn card_microphone(&mut self, ui: &mut egui::Ui) {
         let m = &mut self.prefs.settings.mic;
         card(ui, "Microphone", |ui| {
-            const DEFAULT: &str = "System default";
-            let name = |i: &Option<String>| match i.as_deref() {
-                None => "None".to_string(),
-                Some("") => DEFAULT.into(),
-                Some(d) => d.into(),
-            };
             let was = m.input.clone();
-            dropdown(ui, "mic", &name(&m.input), |ui| {
-                let devices = rekordcraft_engine::input_devices();
-                for i in [None, Some(String::new())].into_iter().chain(devices.into_iter().map(Some)) {
-                    let label = name(&i);
-                    ui.selectable_value(&mut m.input, i, label);
-                }
-            });
+            input_dropdown(ui, "mic", &mut m.input);
             if m.input != was {
                 m.channel = 0;
             }
@@ -1429,6 +1444,7 @@ impl App {
                 s.head_pair = None;
                 (s.booth_pair, s.booth_level, s.external_mixer, s.external_pairs) = (None, 0.0, false, d.external_pairs);
                 s.record_source = 0;
+                (s.record_input, s.record_level) = (None, 0.0);
                 (s.mic.input, s.mic.channel, s.mic.level) = (None, 0, 0.0);
             }
             (1, _) => {

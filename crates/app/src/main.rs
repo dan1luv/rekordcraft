@@ -483,6 +483,10 @@ pub struct Settings {
     // Audio
     pub output_device: Option<String>,
     pub record_source: u8,
+    /// The audio input that can be recorded, by name (empty: the system's default), and its
+    /// level in dB.
+    pub record_input: Option<String>,
+    pub record_level: f32,
     pub mic: perform::mic::MicSettings,
     /// Buffer size in frames (0: the device's default).
     pub buffer: u32,
@@ -644,6 +648,8 @@ impl Default for Settings {
             tree_counts: true,
             output_device: None,
             record_source: 0,
+            record_input: None,
+            record_level: 0.0,
             mic: Default::default(),
             buffer: 0,
             main_pair: 0,
@@ -2834,6 +2840,7 @@ impl eframe::App for App {
         self.sync_hot_cue_prefs();
         self.sync_controller_prefs();
         self.mic_tick();
+        self.line_tick();
         self.sync_look();
         self.sync_hold_menu(&ctx);
         self.controllers_tick(now);
