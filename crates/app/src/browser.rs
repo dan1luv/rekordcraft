@@ -2056,12 +2056,12 @@ impl App {
             }
         });
         ui.separator();
-        ui.add_enabled_ui(self.devices.iter().any(|d| self.jobs.can_export(d)), |ui| {
+        ui.add_enabled_ui(self.devices.iter().any(|d| self.can_export(d)), |ui| {
             ui.menu_button("Export Track", |ui| {
                 theme::rb_menu_style(ui);
                 for d in &self.devices {
-                    let name = d.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| d.display().to_string());
-                    if ui.add_enabled(self.jobs.can_export(d), egui::Button::new(name)).clicked() {
+                    let name = self.device_label(d);
+                    if ui.add_enabled(self.can_export(d), egui::Button::new(name)).clicked() {
                         actions.push(RowAction::Export(d.clone()));
                         ui.close();
                     }

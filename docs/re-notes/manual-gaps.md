@@ -444,12 +444,12 @@ Controller (MIDI/HID), Keyboard, Advanced.
 
 ## 11. Форматы (стр. 253–255)
 
-- **[часть] Расширения:** нет .mp4 (AAC) и .fla (FLAC). У нас список импорта: mp3, m4a,
-  aac, flac, wav, aif, aiff (core/src/library.rs:11). Apple Lossless (.m4a) декодирует
-  symphonia. **[проверить]**
+- **[есть] Расширения** (2026-12-28): добавлены .mp4 (AAC; из видео берётся звук) и .fla (FLAC).
+  Всего: mp3, m4a, mp4, aac, flac, fla, wav, aif, aiff.
 - **[нет] Видео:** mpg, mp4, m4v, mov, avi.
-- **Файловые системы для экспорта:** FAT16 / FAT32 / exFAT / HFS+, NTFS запрещён.
-  **[проверить]**, что мы предупреждаем на NTFS / HFS, как rekordbox (значок).
+- **[есть] Файловые системы для экспорта** (2026-12-28). rekordbox 7.2.14 отказывает только NTFS и
+  APFS (значок в дереве, «[File system is not supported]» в меню), а для exFAT перед экспортом
+  показывает список плееров с галочкой «Don't ask me again». Старая HFS отдельно не проверяется.
 
 ## 12. Мелочи, замеченные на рисунках
 

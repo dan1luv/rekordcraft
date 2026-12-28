@@ -1892,12 +1892,12 @@ impl App {
         });
         ui.separator();
         let devices = self.devices.clone();
-        ui.add_enabled_ui(id.is_some() && devices.iter().any(|d| self.jobs.can_export(d)), |ui| {
+        ui.add_enabled_ui(id.is_some() && devices.iter().any(|d| self.can_export(d)), |ui| {
             ui.menu_button("Export Track", |ui| {
                 theme::rb_menu_style(ui);
                 for d in devices {
-                    let name = d.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| d.display().to_string());
-                    if ui.add_enabled(self.jobs.can_export(&d), egui::Button::new(name)).clicked() {
+                    let name = self.device_label(&d);
+                    if ui.add_enabled(self.can_export(&d), egui::Button::new(name)).clicked() {
                         let req = rekordcraft_core::export::ExportRequest { track_ids: id.into_iter().collect(), ..Default::default() };
                         self.export_to(d, req);
                         ui.close();

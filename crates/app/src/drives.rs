@@ -5,14 +5,18 @@
 //! One thread at a time lists the drives; each drive's contents are read on a thread of their
 //! own, so one that does not answer holds up neither the window nor the other drives.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Instant;
 
 use eframe::egui;
-use rekordcraft_core::export::{self, DeviceManifest};
+use rekordcraft_core::export::{self, DeviceManifest, FileSystem};
 
 use crate::{App, DeviceCache, DevNode, View};
+
+/// What to do about a drive no player reads.
+pub(crate) const FORMATS: &str = "DJ players cannot read this drive's file system. Use a drive formatted as FAT32, FAT16, HFS+ or exFAT (newer players only)";
 
 /// What is read from a drive when it appears, and again after an export changed it.
 #[derive(Default)]
@@ -37,14 +41,16 @@ impl Contents {
 }
 
 enum Found {
-    /// The drives there are, and how long looking took (ms).
-    Drives(Vec<PathBuf>, f32),
+    /// The drives there are, with their file systems, and how long looking took (ms).
+    Drives(Vec<(PathBuf, FileSystem)>, f32),
     Contents(PathBuf, u64, Box<Contents>),
 }
 
 pub(crate) struct Drives {
     tx: Sender<Found>,
     rx: Receiver<Found>,
+    /// The drives' file systems.
+    systems: HashMap<PathBuf, FileSystem>,
     /// A thread is listing the drives.
     listing: bool,
     /// The drives there when the app started have been listed.
@@ -60,11 +66,38 @@ pub(crate) struct Drives {
 impl Default for Drives {
     fn default() -> Self {
         let (tx, rx) = mpsc::channel();
-        Drives { tx, rx, listing: false, started: false, reads: 0, list: export::list_devices, read: Contents::read, at_once: cfg!(test) }
+        Drives { tx, rx, systems: HashMap::new(), listing: false, started: false, reads: 0, list: export::list_devices, read: Contents::read, at_once: cfg!(test) }
     }
 }
 
+/// What a drive's name is followed by when its file system rules it out, as in rekordbox.
+pub(crate) const NOT_SUPPORTED: &str = " [File system is not supported]";
+
 impl App {
+    pub(crate) fn file_system(&self, root: &Path) -> FileSystem {
+        self.drives.systems.get(root).copied().unwrap_or_default()
+    }
+
+    /// The drive can be exported to now: nothing else is being done with it, and players can
+    /// read its file system.
+    pub(crate) fn can_export(&self, root: &Path) -> bool {
+        self.file_system(root).supported() && self.jobs.can_export(root)
+    }
+
+    /// Why nothing can be exported to the drive now.
+    pub(crate) fn export_refused(&self, root: &Path) -> Option<String> {
+        if !self.file_system(root).supported() {
+            return Some(format!("{}: {FORMATS}", crate::device::device_name(root)));
+        }
+        (!self.jobs.can_export(root)).then(|| "Wait for the current job to finish".into())
+    }
+
+    /// The drive's name for a menu.
+    pub(crate) fn device_label(&self, root: &Path) -> String {
+        let note = if self.file_system(root).supported() { "" } else { NOT_SUPPORTED };
+        format!("{}{note}", crate::device::device_name(root))
+    }
+
     /// Look which drives are there, unless a look is still under way.
     pub(crate) fn rescan_devices(&mut self) {
         if std::mem::replace(&mut self.drives.listing, true) {
@@ -73,7 +106,7 @@ impl App {
         let (tx, ctx, list) = (self.drives.tx.clone(), self.ctx.clone(), self.drives.list);
         std::thread::spawn(move || {
             let t0 = Instant::now();
-            let drives = list();
+            let drives = list().into_iter().map(|d| (export::file_system(&d), d)).map(|(s, d)| (d, s)).collect();
             let _ = tx.send(Found::Drives(drives, t0.elapsed().as_secs_f32() * 1000.0));
             ctx.request_repaint();
         });
@@ -86,7 +119,9 @@ impl App {
                 Found::Drives(devices, ms) => {
                     self.drives.listing = false;
                     self.diag.scan_ms = ms;
-                    self.set_devices(devices);
+                    let paths = devices.iter().map(|(d, _)| d.clone()).collect();
+                    self.drives.systems = devices.into_iter().collect();
+                    self.set_devices(paths);
                 }
                 Found::Contents(root, read, contents) => {
                     let Some(dev) = self.devices_cache.get_mut(&root).filter(|d| d.reading == Some(read)) else { continue };
@@ -117,7 +152,7 @@ impl App {
             }
         }
         if self.target_device.as_ref().is_none_or(|d| !self.devices.contains(d)) {
-            self.target_device = self.devices.first().cloned();
+            self.target_device = self.devices.iter().find(|d| self.file_system(d).supported()).or(self.devices.first()).cloned();
         }
         if let View::Device(d) = &self.view {
             if !self.devices.contains(d) {
@@ -254,6 +289,44 @@ mod tests {
 
         // Its history was imported when it arrived, and only then.
         assert_eq!(app.lib.history.len(), 1);
+    }
+
+    #[test]
+    fn nothing_is_exported_to_a_drive_players_cannot_read() {
+        let _engine = crate::audio::ENGINE_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let mut app = App::test_app();
+        let dir = tempfile::tempdir().unwrap();
+        app.lib = rekordcraft_core::library::Library::open(dir.path()).unwrap();
+        let drive = |n: &str| {
+            let d = dir.path().join(n);
+            std::fs::create_dir(&d).unwrap();
+            d
+        };
+        let (ntfs, exfat, fat) = (drive("a"), drive("b"), drive("c"));
+        app.drives.systems = [(ntfs.clone(), FileSystem::Ntfs), (exfat.clone(), FileSystem::ExFat), (fat.clone(), FileSystem::Other)].into();
+        app.set_devices(vec![ntfs.clone(), exfat.clone(), fat.clone()]);
+        assert_eq!(app.target_device, Some(exfat.clone()), "the first one that can be written to");
+        assert!(!app.can_export(&ntfs) && app.can_export(&exfat) && app.can_export(&fat));
+        assert_eq!(app.device_label(&ntfs), "a [File system is not supported]");
+        assert_eq!(app.device_label(&fat), "c");
+
+        app.export_to(ntfs.clone(), Default::default());
+        assert!(app.status.contains("FAT32") && app.confirm.is_none() && !app.jobs.busy(), "{}", app.status);
+        // exFAT: a note first, until it is turned off.
+        app.export_to(exfat.clone(), Default::default());
+        assert!(!app.jobs.busy());
+        let Some(crate::Confirm::ExFat { root, req, .. }) = app.confirm.take() else { panic!("no note") };
+        assert_eq!(root, exfat);
+        app.apply_confirmed(crate::Confirm::ExFat { root, req, quiet: true });
+        assert!(app.jobs.busy() && app.prefs.settings.exfat_note_off);
+        let t0 = Instant::now();
+        while app.jobs.busy() {
+            assert!(t0.elapsed() < Duration::from_secs(10));
+            app.jobs.poll();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        app.export_to(exfat, Default::default());
+        assert!(app.confirm.is_none() && app.jobs.busy());
     }
 
     #[test]
