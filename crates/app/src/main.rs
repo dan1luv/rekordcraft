@@ -29,6 +29,7 @@ mod menubar;
 mod midi_setting;
 mod perform;
 mod platform;
+mod shortcuts;
 mod sidebar;
 mod smart_ui;
 mod split;
@@ -120,7 +121,7 @@ impl View {
 }
 
 /// The fixed browsing nodes under Collection, as in rekordbox's tree.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum Category {
     DateAdded,
     Genre,
@@ -270,6 +271,11 @@ pub struct Prefs {
     pub show_palette: bool,
     #[serde(default)]
     pub tree_collapsed: bool,
+    /// The tree's shortcuts, by place, and whether their column is shown.
+    #[serde(default = "shortcuts::defaults")]
+    pub shortcuts: Vec<Option<shortcuts::Shortcut>>,
+    #[serde(default)]
+    pub shortcuts_open: bool,
     #[serde(default)]
     pub related_panel: bool,
     /// Related Tracks: the condition lists, the one shown, and rekordbox's own as last read.
@@ -891,6 +897,8 @@ impl Default for Prefs {
             related_rekordbox: Vec::new(),
             suggestion: Default::default(),
             tree_collapsed: false,
+            shortcuts: shortcuts::defaults(),
+            shortcuts_open: false,
             related_panel: false,
             side: None,
             panel_widths: Default::default(),

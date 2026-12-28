@@ -376,6 +376,7 @@ impl App {
                 } else {
                     self.artwork_menu(ui, ListId::Bank(id), actions);
                 }
+                self.shortcut_item(ui, crate::shortcuts::Target::Bank(id), actions);
                 if ui.button("Rename").clicked() {
                     actions.push(Action::Bank(BankTree::StartRename(id)));
                     ui.close();

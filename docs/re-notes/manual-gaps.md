@@ -421,7 +421,8 @@ Controller (MIDI/HID), Keyboard, Advanced.
   «Performance 2» и импорт файлов `.mappings` — **[есть]** с 2026-12-28. Остальные функции (фейдеры, TRIM,
   Auto Gain, FX, секвенсор, палитра, сетка, Active Loop) — **[есть]** с 2026-12-28. Шаги rekordbox: фейдеры
   3/10/50 %, TRIM и Auto Gain 3/10 %, параметры FX 1 %; Tempo (large) 2 % выведен из соотношения
-  10/50/200 и не проверен в программе. Нет: ярлыки дерева (b10a–b11a; их нет и в самом приложении), Pad I–P,
+  10/50/200 и не проверен в программе. Ярлыки дерева (стр. 10–11, b10a–b11a) — **[есть]** с 2026-12-28; у rekordbox сначала заняты
+  места 6–8: Collection, iTunes, Devices. Нет: Pad I–P,
   Parameter 2, Vinyl mode, ввод BPM, Time Mode, Set 1.1 Bars, SYNC RATE, Gain и BPM сэмплера, уровень REC,
   Preview: Skip, DVS. Строка «Traktor (Preset)» в программе есть, но файла такого набора rekordbox 7 на Mac не создаёт.
   Номера команд и клавиши по умолчанию заданы в коде (`getCommandInfo` панелей: 3000 + 100 на деку — деки,

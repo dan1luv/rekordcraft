@@ -217,6 +217,9 @@ impl App {
         if horizontal {
             self.right_panels(ui);
         }
+        if self.prefs.shortcuts_open {
+            egui::Panel::left("tree-shortcuts").resizable(true).default_size(crate::shortcuts::WIDTH).size_range(50.0..=240.0).frame(theme::side_frame()).show(ui, |ui| self.shortcuts_ui(ui));
+        }
         if self.prefs.tree_collapsed {
             egui::Panel::left("sidebar_strip")
                 .exact_size(34.0)
