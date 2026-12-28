@@ -426,9 +426,9 @@ impl App {
     }
 
     pub(super) fn page_controller_others(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("These are for the decks of PERFORMANCE mode whose Q is on.").size(12.0).color(Color32::from_gray(0xa8)));
         let q = &mut self.prefs.settings.controller.quantize;
         card(ui, "QUANTIZE", |ui| {
+            ui.label(RichText::new("These are for the decks of PERFORMANCE mode whose Q is on.").size(12.0).color(Color32::from_gray(0xa8)));
             sub(ui, "Mode");
             check(ui, &mut q.at_once, "Jump before reaching the next beat.");
             note(ui, "On, a hot cue or a loop called while playing jumps at once and lands in time. Off, the deck plays on and jumps to the point when it reaches the next beat. HOT CUE and LOOP/SAMPLER(LOOP) below set the beat length.");
@@ -925,6 +925,17 @@ mod tests {
         }
         app.reset_page();
         assert!(app.prefs.settings.mpl == Default::default());
+    }
+
+    #[test]
+    fn the_others_page_resets_link_too() {
+        let mut app = App::test_app();
+        let c = &mut app.prefs.settings.controller;
+        (c.link_start_stop, c.link_panel, c.quantize.at_once) = (true, true, false);
+        (app.prefs_cat, app.prefs_tab) = (4, 5);
+        app.reset_page();
+        let c = &app.prefs.settings.controller;
+        assert!(!c.link_start_stop && !c.link_panel && c.quantize.at_once);
     }
 
     #[test]
