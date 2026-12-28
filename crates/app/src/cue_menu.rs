@@ -131,7 +131,7 @@ impl App {
         child.spacing_mut().interact_size.y = 0.0;
         let field = child.add_sized(
             rect.size(),
-            egui::TextEdit::singleline(&mut e.text).font(font).margin(egui::Margin::symmetric(4, 0)).vertical_align(egui::Align::Center).hint_text("Add comments").background_color(Color32::BLACK),
+            egui::TextEdit::singleline(&mut e.text).font(font).margin(egui::Margin::symmetric(4, 0)).align(egui::Align2::LEFT_CENTER).hint_text("Add comments").background_color(Color32::BLACK),
         );
         if !std::mem::replace(&mut e.focused, true) {
             field.request_focus();
