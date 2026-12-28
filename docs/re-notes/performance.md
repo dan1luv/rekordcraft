@@ -44,7 +44,7 @@
 («select the Pad/Memory Cue/Grid panel»); вместо пэдов список memory cue и memory loop трека, по четыре
 строки (`MemoryCuePanel1…4`) с полосой прокрутки. В строке: время (`lblCueTime`), комментарий («Add comments
 to the memory cue (loop)»), «Call Memory Cue(Loop)», «Delete Memory Cue(Loop)»; ещё есть «Set Active Loop» (у нас есть:
-значок петли после времени) и цвет («No Color») — цвета в rekordcraft нет. Кнопки «Set Memory Cue(Loop)», «Call Previous / Next Memory Cue».
+значок петли после времени) и цвет («No Color») — сделан, см. `core/src/cue_color.rs`. Кнопки «Set Memory Cue(Loop)», «Call Previous / Next Memory Cue».
 Настройка «Memory Cue Call Lock. Not available during playback» (`DeckMemoryCueCallLock`) — тоже нет.
 
 ## Чего в rekordcraft нет (по классам djplay)

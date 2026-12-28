@@ -95,8 +95,25 @@ pub fn hot_cue_color(n: u32) -> Color32 {
     LOOK.get().hot_cue.color(n)
 }
 
-/// The colour of a set cue: red for a memory cue, amber for a hot cue loop.
+/// Colour `n` of rekordbox's table for hot cues.
+pub fn table_color(n: u8) -> Option<Color32> {
+    rekordcraft_core::cue_color::screen(n).map(|c| Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8))
+}
+
+/// The colour chosen for this very cue.
+pub fn own_color(c: &Cue) -> Option<Color32> {
+    match c.hot_cue {
+        0 => (1..=8).contains(&c.color).then(|| crate::theme::track_color(c.color)),
+        _ => table_color(c.color),
+    }
+}
+
+/// The colour of a set cue: its own, or red for a memory cue, amber for a hot cue loop and the
+/// slot's for a hot cue.
 pub fn cue_color(c: &Cue) -> Color32 {
+    if let Some(own) = own_color(c) {
+        return own;
+    }
     match c.hot_cue {
         0 => MEMORY,
         _ if c.loop_end_ms.is_some() => HOT_LOOP,
@@ -1279,7 +1296,7 @@ pub fn vertical(ui: &mut egui::Ui, rect: Rect, id: egui::Id, a: Option<&Analysis
             p.rect_filled(r, 1.0, cue_color(c));
             p.text(r.center(), egui::Align2::CENTER_CENTER, hot_cue_letter(c.hot_cue).to_string(), egui::FontId::monospace(8.0), Color32::BLACK);
         } else {
-            p.add(egui::Shape::convex_polygon(vec![Pos2::new(x, y - mark), Pos2::new(x, y + mark), Pos2::new(x - mark * 1.1, y)], MEMORY, Stroke::NONE));
+            p.add(egui::Shape::convex_polygon(vec![Pos2::new(x, y - mark), Pos2::new(x, y + mark), Pos2::new(x - mark * 1.1, y)], cue_color(c), Stroke::NONE));
         }
     }
     if let Some(cp) = cue_point_s {
@@ -1328,6 +1345,10 @@ mod tests {
         assert_eq!(hot_cue_color(9), hot_cue_color(1), "I as A");
         cue.loop_end_ms = Some(1000);
         assert_eq!(cue_color(&cue), HOT_LOOP);
+        // A colour of its own goes before all of these.
+        cue.color = 42;
+        assert_eq!(cue_color(&cue), Color32::from_rgb(0xe6, 0x28, 0x28));
+        assert_eq!(cue_color(&Cue { color: 7, ..Cue::point(0, 0) }), crate::theme::track_color(7));
         assert_ne!(HotCueColor::Cdj.color(9), HotCueColor::Cdj.color(8));
     }
 

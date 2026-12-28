@@ -8,6 +8,7 @@ mod audio;
 mod bank_ui;
 mod browser;
 mod controllers;
+mod cue_menu;
 mod deck;
 mod device;
 mod device_import;
@@ -1220,6 +1221,8 @@ pub struct App {
     /// The order of the other kind of list (ranked or not) while one is shown.
     other_sort: (browser::Col, bool),
     related_edit: Option<RelatedList>,
+    /// The cue comment being written.
+    cue_text: Option<cue_menu::CueText>,
     /// The Related Tracks and Track Suggestion panels: what they go by and where they look.
     related_options: [browser::RelatedOptions; 2],
     /// The same for the two as lists in the browser.
@@ -1445,6 +1448,7 @@ impl App {
             stems_setup: Default::default(),
             other_sort: (browser::Col::Index, true),
             related_edit: None,
+            cue_text: None,
             related_options: Default::default(),
             related_main: Default::default(),
             related_renaming: None,

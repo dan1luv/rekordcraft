@@ -130,11 +130,12 @@ impl<'a> Matcher<'a> {
     }
 }
 
-/// Where and what a cue is, without its name: what the `PCOB` lists hold.
+/// Where and what a cue is, without its name and colour: what the `PCOB` lists hold.
 fn unnamed(cues: &[Cue]) -> Vec<CueKey> {
     let mut k = cue_keys(cues);
     for c in &mut k {
         c.comment.clear();
+        c.color = 0;
     }
     k.sort();
     k
@@ -181,6 +182,7 @@ fn device_cues(found: crate::anlz::DeviceCues, exported: Option<&[Cue]>) -> Vec<
             for c in &mut cues {
                 if let Some(e) = extended.iter().find(|e| e.hot_cue == c.hot_cue && e.time_ms == c.time_ms) {
                     c.comment = e.comment.clone();
+                    c.color = e.color;
                 }
             }
             return cues;

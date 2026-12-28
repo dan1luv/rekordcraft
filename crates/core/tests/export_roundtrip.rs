@@ -87,8 +87,8 @@ fn import_analyze_export_read_back() {
     image::RgbImage::from_pixel(300, 200, image::Rgb([200, 30, 60])).write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
     lib.set_playlist_artwork(pl, Some(&png)).unwrap();
     lib.track_mut(ids[1]).unwrap().cues = vec![
-        rekordcraft_core::anlz::Cue { hot_cue: 1, time_ms: 500, loop_end_ms: Some(1000), comment: "Intro".into(), active_loop: false },
-        rekordcraft_core::anlz::Cue { hot_cue: 0, time_ms: 2000, loop_end_ms: Some(4000), comment: String::new(), active_loop: true },
+        rekordcraft_core::anlz::Cue { hot_cue: 1, time_ms: 500, loop_end_ms: Some(1000), comment: "Intro".into(), active_loop: false, color: 0 },
+        rekordcraft_core::anlz::Cue { hot_cue: 0, time_ms: 2000, loop_end_ms: Some(4000), comment: String::new(), active_loop: true, color: 0 },
     ];
 
     // A Hot Cue Bank List in a folder, with a picture and the hot cue of the second track on C.
@@ -458,7 +458,7 @@ fn rekordbox_drive(tmp: &Path) -> (Library, std::path::PathBuf, Vec<u32>) {
         t.year = 2021;
     }
     lib.track_mut(ids[1]).unwrap().cues =
-        vec![rekordcraft_core::anlz::Cue { hot_cue: 1, time_ms: 500, loop_end_ms: Some(1000), comment: "Intro".into(), active_loop: false }];
+        vec![rekordcraft_core::anlz::Cue { hot_cue: 1, time_ms: 500, loop_end_ms: Some(1000), comment: "Intro".into(), active_loop: false, color: 0 }];
     let folder = lib.create_node("Club", 0, true);
     let pl = lib.create_node("Warmup", folder, false);
     lib.playlist_mut(pl).unwrap().track_ids = ids.clone();

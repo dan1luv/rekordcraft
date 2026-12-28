@@ -60,6 +60,7 @@ Everything rekordcraft does, in detail. Back to the [README](../README.md).
   - hot cues A–H (a hot cue set while a loop is active becomes a hot loop); pressing a hot cue while paused jumps to it and plays on, as rekordbox's default (Preferences › Advanced › Other › HOT CUE: Gate Cue plays it only while held, Smart Cue makes the called hot cue the cue point); the overview marks the active loop with a red line under its flag;
   - beat loops with ½, ×2 and EXIT;
   - memory cues;
+  - **colours of single cues**, as rekordbox's: a right click on a set hot cue (a PERFORMANCE pad, EXPORT's pads A–H, the HOT CUE list) opens "Add comments", sixteen colours and Reset; the ball before a memory cue's time opens the eight colour labels and No Color, and a right click on the memory cue writes its comment. The waveforms, pads and lists show the colour. It goes to and from rekordbox's library, to players with the export (`PCO2`), and hot cue colours to and from a rekordbox xml;
   - quantize;
   - GRID mode (the CUE/LOOP | GRID switch under the transport), laid out as rekordbox's GRID EDIT / PHRASE EDIT row with drawn icons, each control at the same share of the width:
     - ▼1 puts beat 1 exactly at the playhead; the BPM field (drag or type); TAP;
