@@ -197,6 +197,8 @@ impl Prefs {
 pub struct Prefs {
     pub columns: Vec<browser::Col>,
     pub camelot: bool,
+    /// Key display format › Display key information on the database: keys as they were recorded.
+    pub key_original: bool,
     /// Draw waveforms in 3-band colours instead of RGB (unless `blue_wave`).
     pub three_band: bool,
     /// Draw waveforms in the one-colour blue look (wins over `three_band`).
@@ -470,12 +472,19 @@ pub struct Settings {
     pub head_pair: Option<u8>,
     pub click_sound: u8,
     pub click_level: u8,
+    /// Preview Volume (PERFORMANCE mode), 0–1 of the slider.
+    pub preview_volume: f32,
     /// PC MASTER OUT: the master on the computer's speakers too.
     pub pc_master_out: bool,
     // Analysis
     pub bpm_lo: u16,
     pub bpm_hi: u16,
+    /// Track Analysis Setting › BPM / Grid. Off: a track keeps the grid it has.
+    pub analyze_grid: bool,
     pub analyze_key: bool,
+    /// Key Analysis › Write the value to the ID3 tag.
+    pub write_key: bool,
+    pub analysis_process: jobs::AnalysisProcess,
     /// Track Analysis Setting › Phrase: detect phrases and export them (`PSSI`).
     pub analyze_phrase: bool,
     pub auto_analyze: bool,
@@ -611,10 +620,14 @@ impl Default for Settings {
             head_pair: None,
             click_sound: 0,
             click_level: 1,
+            preview_volume: 0.5,
             pc_master_out: false,
             bpm_lo: 70,
             bpm_hi: 180,
+            analyze_grid: true,
             analyze_key: true,
+            write_key: false,
+            analysis_process: Default::default(),
             analyze_phrase: true,
             auto_analyze: true,
             intelligent_cue: Default::default(),
@@ -822,6 +835,7 @@ impl Default for Prefs {
         Prefs {
             columns: browser::Col::default_set(),
             camelot: false,
+            key_original: false,
             three_band: false,
             blue_wave: false,
             hidden_attrs: Vec::new(),
@@ -1760,7 +1774,7 @@ impl App {
             .map(|t| (t.id, t.path.clone(), (t.bpm > 0.0 && !t.analyzed).then_some(t.bpm)))
             .collect();
         if !work.is_empty() {
-            self.jobs.analyze(work);
+            self.jobs.analyze(work, self.prefs.settings.analysis_process);
         }
     }
 
@@ -1812,32 +1826,49 @@ impl App {
         self.jobs.export(self.lib.clone(), device, req);
     }
 
+    /// Take in the analysis of a track. Returns whether the library changed.
+    fn analyzed(&mut self, id: u32, mut a: Analysis) -> bool {
+        let grid = self.prefs.settings.analyze_grid;
+        // A locked grid, or one from rekordbox, survives re-analysis; any does without BPM / Grid.
+        if !grid || self.lib.track(id).is_some_and(|t| t.grid_locked || t.rekordbox_grid) {
+            if let Some(old) = self.lib.load_analysis(id).filter(|o| !o.beats.is_empty()) {
+                a.set_sections(&old.sections());
+            } else if !grid {
+                a.beats.clear();
+                a.phrases = None;
+                a.bpm = self.lib.track(id).map_or(0.0, |t| t.bpm);
+            }
+        }
+        // A beat grid imported from rekordbox replaces the detected one.
+        if let Err(e) = self.lib.save_analysis_result(id, &mut a) {
+            self.status = format!("Could not store analysis: {e:#}");
+            return false;
+        }
+        let write = self.prefs.settings.write_key && !Library::is_drive_track(id);
+        if let (Some(t), Some(k)) = (self.lib.track_mut(id), a.key.clone()) {
+            if t.key.is_empty() {
+                t.key = k.clone();
+            }
+            // A key the user or the file gave, unlike the detected one, stays.
+            if write && rekordcraft_core::key::classic(&t.key) == k {
+                match rekordcraft_core::tags::write_key(&t.path, &k) {
+                    Ok(true) => t.file_size = std::fs::metadata(&t.path).map_or(t.file_size, |m| m.len()),
+                    Ok(false) => {}
+                    Err(e) => self.status = format!("Could not write the key to {}: {e:#}", t.path.display()),
+                }
+            }
+        }
+        self.set_intelligent_cues(id, &a);
+        self.thumbs.update(id, &a);
+        self.cache_waveform(id, Arc::new(a));
+        true
+    }
+
     fn handle_messages(&mut self) {
         let mut dirty = false;
         for msg in self.jobs.poll() {
             match msg {
-                Msg::Analyzed(id, Ok(mut a)) => {
-                    // A locked grid, or one from rekordbox, survives re-analysis.
-                    if self.lib.track(id).is_some_and(|t| t.grid_locked || t.rekordbox_grid) {
-                        if let Some(old) = self.lib.load_analysis(id).filter(|o| !o.beats.is_empty()) {
-                            a.set_sections(&old.sections());
-                        }
-                    }
-                    // A beat grid imported from rekordbox replaces the detected one.
-                    if let Err(e) = self.lib.save_analysis_result(id, &mut a) {
-                        self.status = format!("Could not store analysis: {e:#}");
-                        continue;
-                    }
-                    if let (Some(t), Some(k)) = (self.lib.track_mut(id), a.key.clone()) {
-                        if t.key.is_empty() {
-                            t.key = k;
-                        }
-                    }
-                    self.set_intelligent_cues(id, &a);
-                    self.thumbs.update(id, &a);
-                    self.cache_waveform(id, Arc::new(a));
-                    dirty = true;
-                }
+                Msg::Analyzed(id, Ok(a)) => dirty |= self.analyzed(id, a),
                 Msg::Analyzed(id, Err(e)) => {
                     let name = self.lib.track(id).map(|t| t.display_title()).unwrap_or_default();
                     self.status = format!("Analysis failed for {name}: {e}");
@@ -1984,7 +2015,17 @@ impl App {
         tex
     }
 
+    /// A track's key as the lists and decks show it.
     pub fn key_display(&self, key: &str) -> String {
+        if self.prefs.key_original {
+            key.to_string()
+        } else {
+            self.key_notation(key)
+        }
+    }
+
+    /// A key in the chosen notation, for menus and keys worked out here.
+    pub fn key_notation(&self, key: &str) -> String {
         if key.is_empty() {
             String::new()
         } else if self.prefs.camelot {

@@ -41,6 +41,17 @@ pub fn write(t: &Track, fields: &[Field]) -> Result<()> {
     change(&t.path, &|tag| fill(tag, t, fields), &|_| Ok(()))
 }
 
+/// Put a detected key into the tag of the file, unless it already has that key in any notation.
+/// Returns whether the file was written.
+pub fn write_key(path: &Path, key: &str) -> Result<bool> {
+    let has = crate::library::read_tags(path).key;
+    if !has.is_empty() && crate::key::classic(&has) == crate::key::classic(key) {
+        return Ok(false);
+    }
+    write(&Track { path: path.to_path_buf(), key: key.to_string(), ..Default::default() }, &[Field::Key])?;
+    Ok(true)
+}
+
 /// Put a picture (a JPEG or PNG file's bytes) into the file's tag as its cover, or take the
 /// file's pictures out. Other pictures than a cover stay when a new one comes in.
 pub fn write_artwork(path: &Path, picture: Option<&[u8]>) -> Result<()> {
@@ -237,6 +248,22 @@ mod tests {
         t3.label.clear();
         write(&t3, &[Field::Label]).unwrap();
         assert_eq!(crate::library::read_tags(&path).label, "");
+    }
+
+    #[test]
+    fn a_detected_key_goes_to_the_file_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.wav");
+        wav(&path);
+        write(&Track { path: path.clone(), title: "Kept".into(), ..Default::default() }, &[Field::Title]).unwrap();
+        assert!(write_key(&path, "Am").unwrap());
+        let back = crate::library::read_tags(&path);
+        assert_eq!((back.key.as_str(), back.title.as_str()), ("Am", "Kept"));
+        assert!(!write_key(&path, "Am").unwrap(), "already there");
+        write(&Track { path: path.clone(), key: "8A".into(), ..Default::default() }, &[Field::Key]).unwrap();
+        assert!(!write_key(&path, "Am").unwrap(), "the same key in another notation");
+        assert_eq!(crate::library::read_tags(&path).key, "8A");
+        assert!(write_key(&dir.path().join("gone.wav"), "Am").is_err());
     }
 
     fn syncsafe(n: usize) -> [u8; 4] {

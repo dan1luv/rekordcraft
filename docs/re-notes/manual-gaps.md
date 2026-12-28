@@ -351,7 +351,7 @@ Controller (MIDI/HID), Keyboard, Advanced.
   - Language;
   - Waveform Drawing Rate;
   - Full/Preview Waveform, Beat Count Display, Click on the waveform for PLAY and CUE, Switch JOG Display, диапазон Traffic Light — **[есть]**;
-  - «Display key information on the database».
+  - «Display key information on the database» — **[есть]** (2026-12-28).
 - **View > Layout:**
   - Inflyte и стриминги;
   - SEARCH MOBILE;
@@ -367,14 +367,16 @@ Controller (MIDI/HID), Keyboard, Advanced.
   - Mixer Mode Internal / External (6 выходов: деки 1–4, сэмплер, превью);
   - Booth Output;
   - входные каналы для записи;
-  - Preview Volume;
+  - Preview Volume — **[есть]** (2026-12-28): только PERFORMANCE, по умолчанию 0,5 (−8,7 дБ), в EXPORT полный уровень;
   - Control Device Information.
 - **Analysis:**
   - Track Analysis Mode (Normal / Dynamic / Auto);
   - high precision BeatGrid;
   - Vocal;
-  - Write the value to the ID3 tag (ключ);
-  - Analysis Process (Performance / Power saving);
+  - BPM / Grid, Write the value to the ID3 tag (ключ) — **[есть]** (2026-12-28). В rekordbox 7.2.14 галочку
+    записи ключа читает только сама страница настроек, поэтому сделано по руководству;
+  - Analysis Process (Performance / Normal / Power saving) — **[есть]**: все ядра, половина, четверть
+    (у нас не больше 8 потоков);
   - вкладка CUE Analysis — **[есть]**.
 - **[есть] Controller > Deck** (стр. 233–234): Eject/Load Lock, Needle Lock, Memory Cue Call Lock,
   Load Setting, Auto Cue и Level, Continuous Playing, Sync Type BEAT / BPM, «sync with double/half

@@ -265,7 +265,7 @@ impl App {
             egui::ComboBox::from_id_salt("key").width(c.available_width()).icon(dropdown).selected_text(self.key_display(&ed.key)).show_ui(c, |ui| {
                 for key in std::iter::once(String::new()).chain((1..=12).flat_map(|i| [format!("{i}A"), format!("{i}B")])) {
                     let key = rekordcraft_core::key::classic(&key);
-                    if ui.selectable_value(&mut ed.key, key.clone(), self.key_display(&key)).changed() {
+                    if ui.selectable_value(&mut ed.key, key.clone(), self.key_notation(&key)).changed() {
                         instant.push("Key");
                     }
                 }

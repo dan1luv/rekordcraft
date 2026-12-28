@@ -14,6 +14,36 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 
+/// Preferences › Analysis › Analysis Process: how many tracks are analysed at once.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug, serde::Serialize, serde::Deserialize)]
+pub enum AnalysisProcess {
+    #[default]
+    Performance,
+    Normal,
+    PowerSaving,
+}
+
+impl AnalysisProcess {
+    /// Threads on a computer with `cores`: all of them, half or a quarter, as in rekordbox, but
+    /// never more than eight (each holds a decoded track's data).
+    fn threads(self, cores: usize) -> usize {
+        let share = match self {
+            AnalysisProcess::Performance => cores,
+            AnalysisProcess::Normal => cores / 2,
+            AnalysisProcess::PowerSaving => cores / 4,
+        };
+        share.clamp(1, 8)
+    }
+}
+
+#[test]
+fn power_saving_analyses_fewer_tracks_at_once() {
+    use AnalysisProcess::*;
+    assert_eq!([Performance, Normal, PowerSaving].map(|p| p.threads(8)), [8, 4, 2]);
+    assert_eq!([Performance, Normal, PowerSaving].map(|p| p.threads(1)), [1, 1, 1]);
+    assert_eq!([Performance, Normal, PowerSaving].map(|p| p.threads(24)), [8, 8, 6]);
+}
+
 pub enum Msg {
     Analyzed(u32, Result<Analysis, String>),
     /// An export to or sync of a drive.
@@ -171,12 +201,12 @@ impl Jobs {
         self.rx.try_iter().collect()
     }
 
-    pub fn analyze(&self, work: Vec<(u32, PathBuf, Option<f32>)>) {
+    pub fn analyze(&self, work: Vec<(u32, PathBuf, Option<f32>)>, process: AnalysisProcess) {
         let total = work.len();
         let queue = Arc::new(Mutex::new(work));
         let done = Arc::new(Mutex::new(0usize));
         *self.progress.lock().unwrap() = Some(Progress { done: 0, total, text: "Analyzing".into() });
-        let workers = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 8).min(total);
+        let workers = process.threads(std::thread::available_parallelism().map_or(4, |n| n.get())).min(total);
         *self.running.lock().unwrap() += workers;
         for _ in 0..workers {
             let (queue, done, tx, ctx) = (queue.clone(), done.clone(), self.tx.clone(), self.ctx.clone());
