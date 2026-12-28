@@ -355,7 +355,7 @@ impl App {
     pub(crate) fn related_window(&mut self, ctx: &egui::Context) {
         let Some(mut list) = self.related_edit.take() else { return };
         let mut done = None;
-        let builder = egui::ViewportBuilder::default().with_title("Criteria").with_inner_size([762.0, 680.0]).with_resizable(false);
+        let builder = egui::ViewportBuilder::default().with_title("Criteria").with_inner_size([762.0, 712.0]).with_resizable(false);
         ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("rekordcraft-related"), builder, |ctx, _class| {
             egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::BLACK)).show(ctx, |ui| {
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| done = conditions(ui, &mut list));
