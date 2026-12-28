@@ -18,6 +18,7 @@ pub mod dsp;
 pub mod fx;
 pub mod link;
 pub mod merge;
+pub mod external;
 pub mod mic;
 mod output;
 pub mod perform;
@@ -83,6 +84,9 @@ pub struct MasterControls {
     pub head_mix: Arc<Control>,
     pub head_gain: Arc<Control>,
     pub head_split: Arc<Control>,
+    pub booth_gain: Arc<Control>,
+    /// Whether the booth has an output.
+    pub booth_enabled: Arc<Control>,
     pub vu_meter: Arc<Control>,
     pub vu_meter_left: Arc<Control>,
     pub vu_meter_right: Arc<Control>,
@@ -130,6 +134,8 @@ impl MasterControls {
             head_mix: ev(m, "headMix", Behavior::pot(-1.0, 1.0), -1.0),
             head_gain: ev(m, "headGain", Behavior::AudioTaper { min_db: -14.0, max_db: 14.0, neutral: 0.5 }, 1.0),
             head_split: ev(m, "headSplit", Behavior::TOGGLE, 0.0),
+            booth_gain: ev(m, "booth_gain", Behavior::AudioTaper { min_db: -14.0, max_db: 14.0, neutral: 0.5 }, 1.0),
+            booth_enabled: out(m, "booth_enabled"),
             vu_meter: out(m, "vu_meter"),
             vu_meter_left: out(m, "vu_meter_left"),
             vu_meter_right: out(m, "vu_meter_right"),
@@ -212,6 +218,10 @@ struct Shared {
     /// Output pair (0 = channels 1–2) of the master and of the headphones (NO_PAIR: none).
     main_pair: AtomicU8,
     head_pair: AtomicU8,
+    /// The master once more, at a level of its own.
+    booth_pair: AtomicU8,
+    external: external::Routing,
+    voices: ArrayQueue<Box<fx::Voices>>,
     /// What each channel changed that the app should keep (hot cues, cue point).
     notices: Vec<Arc<ArrayQueue<perform::Notice>>>,
     pending_tracks: Vec<AtomicU32>,
@@ -264,6 +274,10 @@ pub struct Core {
     cfx: cfx::CfxCore,
     merge: merge::MergeCore,
     mic: mic::MicCore,
+    outs: external::Outs,
+    booth: Vec<f32>,
+    booth_gain_now: f32,
+    booth_limiter: dsp::Limiter,
     /// The sampler players not routed to an effect unit, summed for the sampler's CFX.
     sampler_bus: Vec<f32>,
     seq: seq::SeqCore,
@@ -303,10 +317,14 @@ impl Core {
         // Output pairs: master on its pair, headphones on theirs when the device has it.
         let main_at = 2 * self.shared.main_pair.load(Relaxed) as usize;
         let head = self.shared.head_pair.load(Relaxed);
-        let head_at = (head != NO_PAIR && 2 * head as usize + 1 < channels).then_some(2 * head as usize);
+        let external = self.shared.external.on();
+        let head_at = (!external && head != NO_PAIR && 2 * head as usize + 1 < channels).then_some(2 * head as usize);
         let main_at = if main_at + 1 < channels { main_at } else { 0 };
         // Keep the master audible even if a device change forced it onto the cue pair.
         let head_at = head_at.filter(|&h| h != main_at);
+        let booth = 2 * usize::from(self.shared.booth_pair.load(Relaxed));
+        let booth_at = Some(booth).filter(|&b| !external && b + 1 < channels && b != main_at && Some(b) != head_at);
+        self.master.booth_enabled.publish(booth_at.is_some() as u8 as f64);
         self.master.head_enabled.publish(head_at.is_some() as u8 as f64);
         let total = out.len() / channels;
         self.mic.block = total;
@@ -319,6 +337,11 @@ impl Core {
             let jump = self.decks.iter().filter_map(|d| d.frames_to_beat(rate)).fold(f64::INFINITY, f64::min);
             let n = n.min((jump as usize).max(1));
             self.render(n, rate, head_at.is_some());
+            if external && channels > 1 {
+                self.outs.write(&self.shared.external, &mut out[done * channels..(done + n) * channels], channels, rate);
+                done += n;
+                continue;
+            }
             for (f, fr) in out[done * channels..(done + n) * channels].chunks_exact_mut(channels).enumerate() {
                 let (l, r) = (self.mix[f * 2], self.mix[f * 2 + 1]);
                 if channels == 1 {
@@ -331,6 +354,9 @@ impl Core {
                 if let Some(h) = head_at {
                     fr[h] = self.head[f * 2];
                     fr[h + 1] = self.head[f * 2 + 1];
+                }
+                if let Some(b) = booth_at {
+                    fr[b..b + 2].copy_from_slice(&self.booth[f * 2..f * 2 + 2]);
                 }
             }
             done += n;
@@ -556,6 +582,11 @@ impl Core {
         while let Some(cmd) = self.shared.seq_cmds.pop() {
             self.seq.command(cmd, &mut |p| trash(Garbage::Pattern(p)));
         }
+        while let Some(v) = self.shared.voices.pop() {
+            if let Some(old) = self.fx.set_voices(v) {
+                trash(Garbage::Voices(old));
+            }
+        }
         while let Some((t, part, clip)) = self.shared.clips.pop() {
             if let Some((s, _)) = self.merge.clip(t, part, clip) {
                 trash(Garbage::Samples(s));
@@ -623,6 +654,10 @@ impl Core {
         for d in &mut self.decks {
             d.quantize_tick(rate);
         }
+        let external = self.shared.external.on();
+        if external {
+            self.outs.begin(frames);
+        }
         let mix = &mut self.mix[..frames * 2];
         let pfl = &mut self.pfl[..frames * 2];
         mix.fill(0.0);
@@ -675,8 +710,8 @@ impl Core {
             let mut past = d.render(buf, past, rate, click, fx_for).then_some(past);
             // Channel strip (pregain, EQ, the decks' CFX), meters, the PFL tap: all before the
             // fader.
-            d.strip(buf, past.as_deref_mut(), rate);
-            if i < NUM_DECKS {
+            d.strip(buf, past.as_deref_mut(), rate, external && i < NUM_DECKS);
+            if i < NUM_DECKS && !external {
                 let beat = d.bpm_now().filter(|b| *b > 0.0).map(|b| f64::from(rate) * 60.0 / b);
                 self.cfx.run(i, buf, rate, beat);
             }
@@ -693,7 +728,7 @@ impl Core {
                 2 => gr,
                 _ => 1.0,
             };
-            let (xf, curve) = if i < NUM_DECKS { (xf * m.deck_level.get() as f32, m.fader_curve.get() as f32) } else { (xf, 1.0) };
+            let (xf, curve) = if i < NUM_DECKS { (if external { 1.0 } else { xf } * m.deck_level.get() as f32, if external { 0.0 } else { m.fader_curve.get() as f32 }) } else { (xf, 1.0) };
             d.fader(buf, past.as_deref_mut(), xf, curve, rate);
             // PAD FX, on this deck alone.
             if i < NUM_DECKS {
@@ -701,8 +736,11 @@ impl Core {
                 self.cfx.pad(i, buf, rate, beat);
                 self.fx.pad(i, buf, rate, beat);
                 let now = merge::DeckNow { beat: d.is_playing().then(|| d.beat_now()).flatten(), beat_frames: beat };
-                if self.merge.deck(i, buf, past.as_deref_mut(), now, rate) {
+                if !external && self.merge.deck(i, buf, past.as_deref_mut(), now, rate) {
                     d.set_playing(false);
+                }
+                if external {
+                    self.fx.split(i, buf, rate, beat);
                 }
             }
             if let Some(past) = past.as_deref() {
@@ -722,9 +760,13 @@ impl Core {
                 }
             }
             let (mut pl, mut pr) = (0f32, 0f32);
+            if external && !sampler {
+                self.outs.add(if i < NUM_DECKS { i } else { external::PREVIEW }, whole);
+            }
             // Through an effect unit, or straight to the mix (the sampler's players by way of
             // the sampler's CFX).
-            let to = match self.fx.unit_for_deck(i, frames) {
+            let unit = if external { None } else { self.fx.unit_for_deck(i, frames) };
+            let to = match unit {
                 Some(u) => &mut self.fx.bus[u][..frames * 2],
                 None if sampler => &mut *sampler_bus,
                 None => &mut *mix,
@@ -745,26 +787,50 @@ impl Core {
         self.fx.mix_buses(mix, rate, |n| decks.get(n).and_then(beat));
         let lead = self.leader.or_else(|| (0..NUM_DECKS).find(|&i| self.decks[i].is_playing())).and_then(|i| beat(&self.decks[i]));
         let sampler_bus = &mut self.sampler_bus[..frames * 2];
-        self.cfx.run(cfx::SAMPLER, sampler_bus, rate, lead);
+        if external {
+            self.fx.split(external::SAMPLER, sampler_bus, rate, lead);
+        } else {
+            self.cfx.run(cfx::SAMPLER, sampler_bus, rate, lead);
+        }
         for (o, s) in mix.iter_mut().zip(sampler_bus.iter()) {
             *o += s;
         }
-        self.merge.mix(mix, rate);
+        if !external {
+            self.merge.mix(mix, rate);
+        }
         let click_deck = clicks.and_then(|c| c.2);
-        self.clicker.run(mix, rate, clicks.map(|c| (c.0, c.1)), |b| click_deck.map_or(b as i64 % 4 == 0, |d| b >= 0.0 && decks[d].downbeat(b as usize)), click);
-        self.fx.master(mix, rate, lead);
-        self.cfx.run(cfx::MASTER, mix, rate, lead);
+        // Outside, the metronome goes with the sampler.
+        let clicked = if external { &mut *sampler_bus } else { &mut *mix };
+        self.clicker.run(clicked, rate, clicks.map(|c| (c.0, c.1)), |b| click_deck.map_or(b as i64 % 4 == 0, |d| b >= 0.0 && decks[d].downbeat(b as usize)), click);
+        if external {
+            self.outs.add(external::SAMPLER, sampler_bus);
+        } else {
+            self.fx.master(mix, rate, lead);
+            self.cfx.run(cfx::MASTER, mix, rate, lead);
+        }
         if any_past {
             for (o, s) in mix.iter_mut().zip(&self.past_mix) {
                 *o += s;
             }
         }
-        self.mic.run(mix, rate, lead);
+        if !external {
+            self.mic.run(mix, rate, lead);
+        }
         // Master: balance and gain (eased).
         let bal = m.balance.get() as f32;
         let (bl, br) = (if bal > 0.0 { 1.0 - bal } else { 1.0 }, if bal < 0.0 { 1.0 + bal } else { 1.0 });
         let target = m.gain.get() as f32;
         let ease = 1.0 - (-1.0 / (rate as f32 * 0.01)).exp();
+        // The booth: the same sound before the master level, with a level of its own.
+        let booth = &mut self.booth[..frames * 2];
+        let booth_gain = m.booth_gain.get() as f32;
+        for (o, s) in booth.chunks_exact_mut(2).zip(mix.chunks_exact(2)) {
+            self.booth_gain_now += (booth_gain - self.booth_gain_now) * ease;
+            o[0] = s[0] * self.booth_gain_now * bl;
+            o[1] = s[1] * self.booth_gain_now * br;
+        }
+        self.booth_limiter.set_rate(f64::from(rate));
+        self.booth_limiter.process(booth);
         let (mut pl, mut pr) = (0f32, 0f32);
         for fr in mix.chunks_exact_mut(2) {
             self.master_gain_now += (target - self.master_gain_now) * ease;
@@ -925,6 +991,8 @@ pub struct Engine {
     /// the channel, not at start: each holds about 1.5 MB, and most of the 21 channels (the
     /// sampler's 16, the preview, decks 3–4) often never play.
     stretched: Vec<AtomicBool>,
+    /// The effect units' sounds for Mixer Mode External are made the first time it is on.
+    has_voices: AtomicBool,
 }
 
 impl Engine {
@@ -979,6 +1047,9 @@ impl Engine {
             load: AtomicU32::new(0),
             main_pair: AtomicU8::new(0),
             head_pair: AtomicU8::new(NO_PAIR),
+            booth_pair: AtomicU8::new(NO_PAIR),
+            external: external::Routing::new(),
+            voices: ArrayQueue::new(1),
             peaks: (0..=cores.len()).map(|_| [AtomicU32::new(0), AtomicU32::new(0)]).collect(),
             pending_tracks: notices.iter().map(|_| AtomicU32::new(0)).collect(),
             notices,
@@ -1018,12 +1089,16 @@ impl Engine {
             cfx: cfx::CfxCore::new(cfxc.clone()),
             merge: merge::MergeCore::new(mergec.clone()),
             mic: mic::MicCore::new(micc.clone(), mic_input.clone()),
+            outs: external::Outs::new(),
+            booth: vec![0.0; MAX_FRAMES * 2],
+            booth_gain_now: 1.0,
+            booth_limiter: dsp::Limiter::new(48_000.0),
             sampler_bus: vec![0.0; MAX_FRAMES * 2],
             seq: seq::SeqCore::new(seqc.clone(), seq_recorded.clone()),
             clicker: seq::Clicker::default(),
         };
         let stretched = decks.iter().map(|_| AtomicBool::new(false)).collect();
-        let engine = Engine { controls: reg, master, decks, fx: fxc, cfx: cfxc, merge: mergec, mic: micc, mic_input, mic_stream: Mutex::new(None), mic_error: Default::default(), seq: seqc, link, seq_recorded, shared, output: Mutex::new(None), mirror_out: Mutex::new(None), core: Mutex::new(None), error: Mutex::new(None), stretched };
+        let engine = Engine { controls: reg, master, decks, fx: fxc, cfx: cfxc, merge: mergec, mic: micc, mic_input, mic_stream: Mutex::new(None), mic_error: Default::default(), seq: seqc, link, seq_recorded, shared, output: Mutex::new(None), mirror_out: Mutex::new(None), core: Mutex::new(None), error: Mutex::new(None), stretched, has_voices: AtomicBool::new(false) };
         (engine, core)
     }
 
@@ -1043,7 +1118,8 @@ impl Engine {
         let Some(core) = self.core.lock().unwrap().clone() else { return };
         let old_rate = self.output.lock().unwrap().take().map_or(48_000, |o| o.rate);
         self.set_routing(cfg.main_pair, cfg.head_pair);
-        let top = cfg.head_pair.unwrap_or(0).max(cfg.main_pair);
+        self.set_booth(cfg.booth_pair);
+        let top = [cfg.head_pair, cfg.booth_pair].into_iter().chain(cfg.external).flatten().fold(cfg.main_pair, u8::max);
         match output::Output::open(cfg.device.as_deref(), cfg.buffer, 2 * u16::from(top) + 2, core) {
             Ok(o) => {
                 // Keylock stretchers are made for one output rate; remake them for another.
@@ -1066,6 +1142,25 @@ impl Engine {
     pub fn set_routing(&self, main_pair: u8, head_pair: Option<u8>) {
         self.shared.main_pair.store(main_pair, Relaxed);
         self.shared.head_pair.store(head_pair.unwrap_or(NO_PAIR), Relaxed);
+    }
+
+    /// The output pair of the booth, if any; not one the master or the headphones have.
+    pub fn set_booth(&self, pair: Option<u8>) {
+        self.shared.booth_pair.store(pair.unwrap_or(NO_PAIR), Relaxed);
+    }
+
+    /// Mixer Mode External: every deck, the sampler and the preview on a pair of its own; None:
+    /// Internal. An output whose pair the open device lacks is not heard.
+    pub fn set_external(&self, pairs: Option<&external::Pairs>) {
+        if pairs.is_some() && !self.has_voices.swap(true, Relaxed) {
+            let _ = self.shared.voices.push(fx::Voices::new());
+        }
+        self.shared.external.set(pairs);
+    }
+
+    /// Whether Mixer Mode is External now.
+    pub fn is_external(&self) -> bool {
+        self.shared.external.on()
     }
 
     /// PC MASTER OUT: play the master on `device` (None: the system's default) as well, or
@@ -1238,6 +1333,11 @@ pub struct OutputConfig {
     pub main_pair: u8,
     /// Output pair of the headphones; None: no headphone output.
     pub head_pair: Option<u8>,
+    /// Output pair of the booth; None: no booth output.
+    pub booth_pair: Option<u8>,
+    /// Mixer Mode External's outputs: the device is opened wide enough for them, the mode itself
+    /// is [`Engine::set_external`]'s.
+    pub external: external::Pairs,
 }
 
 #[cfg(test)]

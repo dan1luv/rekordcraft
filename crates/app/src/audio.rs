@@ -6,6 +6,7 @@
 use crate::recordings::{Listener, RecordingSettings, Take};
 use rekordcraft_engine::control::Control;
 use rekordcraft_engine::deck::DeckCmd;
+use rekordcraft_engine::external::{Pairs, OUTPUTS};
 use rekordcraft_engine::{Channel, Engine};
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver};
@@ -18,15 +19,47 @@ pub use rekordcraft_engine::{CLICK_LEVEL, CLICK_SOUND};
 pub static OUTPUT_DEVICE: Mutex<Option<String>> = Mutex::new(None);
 pub static BUFFER_FRAMES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// Output pairs of the master and the headphones; changed at once on a running engine.
-static ROUTING: Mutex<(u8, Option<u8>)> = Mutex::new((0, None));
+static ROUTING: Mutex<Routing> = Mutex::new(Routing { main: 0, head: None, booth: None, external: [None; OUTPUTS] });
 
-/// Route the master and the headphones to output pairs (0 = channels 1–2).
-pub fn set_routing(main_pair: u8, head_pair: Option<u8>) {
-    if let Ok(mut r) = ROUTING.lock() {
-        *r = (main_pair, head_pair);
+/// Output pairs (0 = channels 1–2) of the master, the headphones and the booth, and those Mixer
+/// Mode External uses (none while it is off).
+#[derive(Clone, Copy, PartialEq)]
+pub struct Routing {
+    pub main: u8,
+    pub head: Option<u8>,
+    pub booth: Option<u8>,
+    pub external: Pairs,
+}
+
+impl Routing {
+    /// How many channels it takes.
+    fn width(&self) -> u16 {
+        let top = [self.head, self.booth].into_iter().chain(self.external).flatten().fold(self.main, u8::max);
+        2 * u16::from(top) + 2
     }
+}
+
+/// Route the outputs. The device is opened again when they take more channels than before.
+pub fn set_routing(to: Routing) {
+    let was = ROUTING.lock().map(|mut r| std::mem::replace(&mut *r, to)).unwrap_or(to);
     if let Some(e) = ENGINE.get() {
-        e.set_routing(main_pair, head_pair);
+        e.set_routing(to.main, to.head);
+        e.set_booth(to.booth);
+        if to.width() > was.width() && to.width() > e.channels() {
+            reopen_output();
+        }
+    }
+}
+
+fn output_config() -> rekordcraft_engine::OutputConfig {
+    let r = ROUTING.lock().map(|r| *r).unwrap_or_else(|e| *e.into_inner());
+    rekordcraft_engine::OutputConfig {
+        device: OUTPUT_DEVICE.lock().ok().and_then(|g| g.clone()),
+        buffer: BUFFER_FRAMES.load(std::sync::atomic::Ordering::Relaxed),
+        main_pair: r.main,
+        head_pair: r.head,
+        booth_pair: r.booth,
+        external: r.external,
     }
 }
 
@@ -52,12 +85,7 @@ pub fn engine_running() -> bool {
 
 /// The engine, started on first use with the output settings.
 pub fn engine() -> &'static Engine {
-    let e = ENGINE.get_or_init(|| {
-        let device = OUTPUT_DEVICE.lock().ok().and_then(|g| g.clone());
-        let (main_pair, head_pair) = ROUTING.lock().map(|r| *r).unwrap_or((0, None));
-        let buffer = BUFFER_FRAMES.load(std::sync::atomic::Ordering::Relaxed);
-        Engine::start(&rekordcraft_engine::OutputConfig { device, buffer, main_pair, head_pair })
-    });
+    let e = ENGINE.get_or_init(|| Engine::start(&output_config()));
     if !PC_STARTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
         let _ = apply_pc_master_out();
     }
@@ -92,10 +120,7 @@ pub fn apply_pc_master_out() -> Result<(), String> {
 /// engine runs; the decks play on.
 pub fn reopen_output() {
     let Some(e) = ENGINE.get() else { return };
-    let device = OUTPUT_DEVICE.lock().ok().and_then(|g| g.clone());
-    let (main_pair, head_pair) = ROUTING.lock().map(|r| *r).unwrap_or((0, None));
-    let buffer = BUFFER_FRAMES.load(std::sync::atomic::Ordering::Relaxed);
-    e.reopen(&rekordcraft_engine::OutputConfig { device, buffer, main_pair, head_pair });
+    e.reopen(&output_config());
     let _ = apply_pc_master_out();
 }
 

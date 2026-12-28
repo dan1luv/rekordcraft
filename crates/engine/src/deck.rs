@@ -376,6 +376,7 @@ pub enum Garbage {
     Beats(Arc<Vec<(f64, bool)>>),
     Pattern(Arc<Vec<(u8, f64)>>),
     Stems(Arc<Stems>),
+    Voices(Box<crate::fx::Voices>),
 }
 
 /// The audio-thread state of a channel.
@@ -1602,18 +1603,18 @@ impl Deck {
     }
 
     /// The channel strip before the fader: pregain and EQ (the decks' CFX follows it, in the
-    /// engine). What PFL hears.
-    pub fn strip(&mut self, buf: &mut [f32], mut past: Option<&mut [f32]>, out_rate: u32) {
+    /// engine). What PFL hears. `flat`: a mixer outside has the knobs; Auto Gain stays.
+    pub fn strip(&mut self, buf: &mut [f32], mut past: Option<&mut [f32]>, out_rate: u32, flat: bool) {
         let rate = f64::from(out_rate);
         let ease = 1.0 - (-1.0 / (out_rate as f32 * 0.005)).exp();
-        let pregain = (self.c.pregain.get() * self.c.auto_gain.get()) as f32;
+        let pregain = (if flat { 1.0 } else { self.c.pregain.get() } * self.c.auto_gain.get()) as f32;
         if pregain != 1.0 || self.pregain_now != 1.0 {
             ramp(buf, past.as_deref_mut(), &mut self.pregain_now, pregain, ease);
             if (self.pregain_now - pregain).abs() < 1e-6 {
                 self.pregain_now = pregain;
             }
         }
-        let on = self.c.eq_enabled.get_bool();
+        let on = self.c.eq_enabled.get_bool() && !flat;
         let knobs = std::array::from_fn(|k| if !on { Some(0.5) } else { (!self.c.eq_kill[k].get_bool()).then(|| self.c.eq[k].get_param()) });
         let mode = EqMode::of(self.c.eq_mode.get());
         self.eq.process(buf, mode, rate, knobs);

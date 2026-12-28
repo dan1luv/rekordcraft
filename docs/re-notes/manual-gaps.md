@@ -376,8 +376,10 @@ Controller (MIDI/HID), Keyboard, Advanced.
   - Skin (Dark / Light) — **[есть]** в меню View › Appearance;
   - HOT CUE color, PAD FX color, SAMPLER color — **[есть]**. Цвет отдельной метки — **[есть]** (2026-12-28, `core/src/cue_color.rs`); наш начальный набор — CDJ, у rekordbox — COLORFUL.
 - **Audio:**
-  - Mixer Mode Internal / External (6 выходов: деки 1–4, сэмплер, превью);
-  - Booth Output;
+  - Mixer Mode Internal / External (6 выходов: деки 1–4, сэмплер, превью) и Booth Output — **[есть]**
+    (2026-12-28, `engine/src/external.rs`). По программе 7.2.14: в External недоступны панель CFX, назначение
+    эффектов на M и Automix, RELEASE FX всегда у каждого блока, у сэмплера кнопки OUTPUT 1–6. MIX POINT LINK
+    в External у нас не запрещён, но переходы сводит внешний микшер; как в rekordbox, не проверено;
   - входные каналы для записи;
   - Preview Volume — **[есть]** (2026-12-28): только PERFORMANCE, по умолчанию 0,5 (−8,7 дБ), в EXPORT полный уровень;
   - Control Device Information.
@@ -401,9 +403,8 @@ Controller (MIDI/HID), Keyboard, Advanced.
   - У нас плавно стартуют и встают только PLAY/PAUSE и джог; в rekordbox разгон есть и при
     вызове точки на стоящей деке, это не сверено.
 - **[есть] Controller > Mixer** (стр. 235): Auto Gain с ручкой в GRID EDIT, Channel Fader Curve,
-  CROSSFADER Curve, Output Level (−21 дБ…NONE). Форма кривых своя, с rekordbox не сверена.
-  EQ / ISOLATOR и EQ Type сделаны 2026-12-25, см. `performance.md`. Нет:
-  - Output Level до +9 дБ (режим микшера External, которого у нас нет).
+  CROSSFADER Curve, Output Level (−21 дБ…NONE, в External −12…+9 дБ). Форма кривых своя, с rekordbox не сверена.
+  EQ / ISOLATOR и EQ Type сделаны 2026-12-25, см. `performance.md`.
 - **[есть] Controller > Effect** (стр. 235, доделано 2026-12-25): RELEASE FX Unit Number (по умолчанию
   2) и Apply RELEASE FX on CFX (по умолчанию выключено: CFX гаснут, когда RELEASE FX включается),
   Enable MERGE FX и остановка деки после него. При одном блоке FX1 и FX2 уже на 98 единиц, RELEASE FX

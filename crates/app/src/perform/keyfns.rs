@@ -149,11 +149,13 @@ impl App {
         if item.starts_with("group_") {
             // Decks and the sampler add up, the master goes alone.
             let Some(route) = unit.routes.iter().position(|c| c.key.item == item) else { return false };
+            if route == 4 && self.external_mixer() {
+                return true;
+            }
             assign(unit, route);
             return true;
         }
-        let s = &self.prefs.settings.controller;
-        let opts = ReleaseOpts { one: s.release_one, cfx: s.release_cfx };
+        let opts = self.release_opts();
         let ctx = self.ctx.clone();
         // One for the master has settings and a tempo of its own.
         let at = if opts.one { 2 } else { n };
