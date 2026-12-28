@@ -506,6 +506,27 @@ impl App {
                 self.save_prefs();
             }
         }
+        // OUTPUT: the sampler's channels in Mixer Mode External.
+        {
+            let external = self.external_mixer();
+            let x0 = r.left() + 150.0 * u;
+            let faint = Color32::from_gray(0x50);
+            ui.painter().text(Pos2::new(x0, by), egui::Align2::LEFT_CENTER, "OUTPUT", egui::FontId::proportional(7.0 * u), if external { dim } else { faint });
+            for k in 0..6u8 {
+                let b = Rect::from_min_size(Pos2::new(x0 + (34.0 + 15.0 * f32::from(k)) * u, by - 5.0 * u), Vec2::new(13.0 * u, 10.0 * u));
+                let resp = ui.interact(b, ui.scope_id().with(("sampler-output", k)), if external { Sense::click() } else { Sense::hover() });
+                let to = &mut self.prefs.settings.external_pairs[rekordcraft_engine::external::SAMPLER];
+                let on = external && *to == Some(k);
+                let fill = if on { theme::ACCENT } else if external && resp.hovered() { Color32::from_gray(0x4a) } else { Color32::from_gray(if external { 0x33 } else { 0x26 }) };
+                ui.painter().rect_filled(b, 1.0, fill);
+                ui.painter().text(b.center(), egui::Align2::CENTER_CENTER, k + 1, egui::FontId::proportional(7.0 * u), if external { Color32::WHITE } else { faint });
+                if resp.on_hover_text(format!("Select audio output of the sampler deck. Channels {}–{}, in External Mixer mode.", 2 * k + 1, 2 * k + 2)).clicked() {
+                    *to = Some(k);
+                    self.prefs.settings.apply(&self.ctx);
+                    self.save_prefs();
+                }
+            }
+        }
         let mid = r.left() + 5.0 * u + 4.0 * slot_w;
         // Q: the sampler's quantize.
         {

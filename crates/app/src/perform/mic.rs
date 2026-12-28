@@ -121,7 +121,8 @@ impl App {
             set(&m.on, 0.0);
         }
         let s = &self.prefs.settings.mic;
-        if !self.performance() || s.input.is_none() {
+        // An external mixer has its own.
+        if !self.performance() || s.input.is_none() || self.external_mixer() {
             set(&m.on, 0.0);
         }
         let want = if m.on.get_bool() { s.input.clone().map(|i| (i, s.channel)) } else { None };
@@ -137,7 +138,7 @@ impl App {
 
     /// The panel in the bottom bar `r`; positions are rekordbox's, from its manual's picture.
     pub(super) fn mic_panel(&mut self, ui: &mut egui::Ui, r: Rect, u: f32) {
-        if self.prefs.settings.mic.input.is_none() {
+        if self.prefs.settings.mic.input.is_none() || self.external_mixer() {
             return;
         }
         let m = &e().mic;

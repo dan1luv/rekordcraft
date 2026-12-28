@@ -248,6 +248,10 @@ impl App {
         if self.automix_on() || !self.performance() {
             return;
         }
+        if self.external_mixer() {
+            self.status = "Automix can't start during External Mixer mode.".into();
+            return;
+        }
         self.perf.automix.played.clear();
         let Some(first) = self.automix_next(None, 0) else {
             self.status = "No playable files.".into();

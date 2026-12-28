@@ -618,7 +618,53 @@ impl App {
     fn page_routing(&mut self, ui: &mut egui::Ui) {
         let sources = self.record_sources();
         let recording = self.perf.recorder.is_some();
+        let automix = self.automix_on();
         let s = &mut self.prefs.settings;
+        let ask = egui::Id::unique("external-mixer-ask");
+        card(ui, "Mixer Mode", |ui| {
+            let mut external = s.external_mixer;
+            radio(ui, &mut external, false, "Internal");
+            radio(ui, &mut external, true, "External");
+            if external != s.external_mixer {
+                if external && automix {
+                    ui.data_mut(|d| d.insert_temp(ask, true));
+                } else {
+                    s.external_mixer = external;
+                }
+            }
+            if ui.data(|d| d.get_temp(ask).unwrap_or(false)) {
+                note(ui, "Automix will stop when switching to External Mixer mode. Are you sure you want to switch to External Mixer mode?");
+                ui.horizontal(|ui| {
+                    ui.add_space(30.0);
+                    let yes = ui.button("Yes").clicked();
+                    s.external_mixer |= yes;
+                    if yes || ui.button("No").clicked() || !automix {
+                        ui.data_mut(|d| d.remove_temp::<bool>(ask));
+                    }
+                });
+            }
+            note(ui, "For PERFORMANCE. Internal: rekordcraft's mixer. External: a DJ mixer outside; every deck, the sampler and the preview have outputs of their own, and rekordcraft's faders, equalizers, CFX, MERGE FX, Automix and headphones are off.");
+        });
+        if s.external_mixer {
+            card(ui, "External Mixer Outputs", |ui| {
+                let pairs = (audio::output_channels(s.output_device.as_deref()) / 2) as u8;
+                for (k, name) in ["Output Deck1", "Output Deck2", "Output Deck3", "Output Deck4", "Output Sampler Deck", "Output Preview"].into_iter().enumerate() {
+                    sub(ui, name);
+                    let name = |p: Option<u8>| match p {
+                        None => "Off".to_string(),
+                        Some(p) if p < pairs => format!("Channels {}–{}", 2 * p + 1, 2 * p + 2),
+                        Some(p) => format!("Channels {}–{} (not on this device)", 2 * p + 1, 2 * p + 2),
+                    };
+                    let to = &mut s.external_pairs[k];
+                    dropdown(ui, &format!("external_{k}"), &name(*to), |ui| {
+                        for p in std::iter::once(None).chain((0..pairs).map(Some)) {
+                            ui.selectable_value(to, p, name(p));
+                        }
+                    });
+                }
+                note(ui, "Outputs on the same channels are added up.");
+            });
+        }
         card(ui, "Outputs", |ui| {
             // A controller's sound card has 4 outputs or more: master on one pair, headphones
             // on another.
@@ -629,8 +675,8 @@ impl App {
                 for p in 0..(channels() / 2) as u8 {
                     if ui.selectable_label(s.main_pair == p, pair(p)).clicked() {
                         s.main_pair = p;
-                        if s.head_pair == Some(p) {
-                            s.head_pair = None;
+                        for other in [&mut s.head_pair, &mut s.booth_pair] {
+                            *other = other.filter(|o| *o != p);
                         }
                     }
                 }
@@ -644,12 +690,36 @@ impl App {
                 for p in 0..(channels() / 2) as u8 {
                     if p != s.main_pair && ui.selectable_label(s.head_pair == Some(p), pair(p)).clicked() {
                         s.head_pair = Some(p);
+                        s.booth_pair = s.booth_pair.filter(|b| *b != p);
                     }
                 }
             });
+            sub(ui, "Booth");
+            let cur = s.booth_pair.map(pair).unwrap_or_else(|| "Off".into());
+            dropdown(ui, "booth_pair", &cur, |ui| {
+                if ui.selectable_label(s.booth_pair.is_none(), "Off").clicked() {
+                    s.booth_pair = None;
+                }
+                for p in 0..(channels() / 2) as u8 {
+                    if p != s.main_pair && Some(p) != s.head_pair && ui.selectable_label(s.booth_pair == Some(p), pair(p)).clicked() {
+                        s.booth_pair = Some(p);
+                    }
+                }
+            });
+            if s.booth_pair.is_some() {
+                sub(ui, "Booth level");
+                ui.horizontal(|ui| {
+                    ui.add_space(30.0);
+                    ui.spacing_mut().slider_width = (ui.available_width() - 100.0).max(60.0);
+                    if ui.add(egui::Slider::new(&mut s.booth_level, -40.0..=12.0).step_by(0.5).suffix(" dB")).double_clicked() {
+                        s.booth_level = 0.0;
+                    }
+                });
+                note(ui, "The booth has the master's sound; the master level does not change it.");
+            }
             ui.horizontal(|ui| {
                 ui.add_space(30.0);
-                ui.label(RichText::new("A pair the device does not have plays nothing until rekordcraft restarts with a device that has it.").size(11.5).color(Color32::from_gray(0x90)));
+                ui.label(RichText::new("Headphones or a booth on a pair the device does not have play nothing.").size(11.5).color(Color32::from_gray(0x90)));
             });
         });
         card(ui, "Input Record", |ui| {
@@ -1357,6 +1427,7 @@ impl App {
             (1, 1) => {
                 s.main_pair = 0;
                 s.head_pair = None;
+                (s.booth_pair, s.booth_level, s.external_mixer, s.external_pairs) = (None, 0.0, false, d.external_pairs);
                 s.record_source = 0;
                 (s.mic.input, s.mic.channel, s.mic.level) = (None, 0, 0.0);
             }

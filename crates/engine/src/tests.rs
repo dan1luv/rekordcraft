@@ -2533,3 +2533,92 @@ fn a_held_loop_in_loops_from_where_it_was_pressed() {
     run(&mut core, 64);
     assert!(d.loop_start.get() / 2.0 / s > 4.0);
 }
+
+/// Peak of each of `channels` outputs.
+fn peaks(core: &mut Core, frames: usize, channels: usize) -> Vec<f32> {
+    let mut out = vec![0.0; frames * channels];
+    core.process(&mut out, channels, RATE);
+    (0..channels).map(|c| out.iter().skip(c).step_by(channels).fold(0f32, |m, s| m.max(s.abs()))).collect()
+}
+
+#[test]
+fn external_mixer_mode_keeps_the_decks_apart() {
+    let (e, mut core) = setup();
+    e.send(Channel::Deck(2), DeckCmd::Load { samples: tone(10.0, 220.0), rate: RATE });
+    e.set_external(Some(&[Some(0), Some(1), None, None, Some(2), Some(9)]));
+    let d = [1, 2].map(|n| e.deck(Channel::Deck(n)));
+    e.set(&d[0].play, 1.0);
+    // What the mixer outside does is not done here.
+    e.set(&d[0].volume, 0.0);
+    e.set(&d[0].eq_kill[1], 1.0);
+    e.set(&d[0].pregain, 4.0);
+    e.set(&d[0].pfl, 1.0);
+    e.set(&e.master.crossfader, 1.0);
+    e.set(&e.master.gain, 0.0);
+    peaks(&mut core, 9600, 6);
+    let p = peaks(&mut core, 2048, 6);
+    assert!(p[0] > 0.45 && p[0] < 0.55 && p[1] > 0.45, "{p:?}");
+    assert!(p[2..].iter().all(|v| *v < 1e-4), "{p:?}");
+    assert_eq!(e.master.head_enabled.get(), 0.0);
+
+    // Output Level does.
+    e.set(&e.master.deck_level, 0.5);
+    e.set(&d[1].play, 1.0);
+    peaks(&mut core, 9600, 6);
+    let p = peaks(&mut core, 2048, 6);
+    assert!((p[0] - 0.25).abs() < 0.03 && (p[2] - 0.25).abs() < 0.03, "{p:?}");
+    e.set(&e.master.deck_level, 1.0);
+
+    // Internal again: the master, with its faders.
+    e.set_external(None);
+    e.set(&e.master.gain, 1.0);
+    e.set(&d[1].play, 0.0);
+    peaks(&mut core, 48_000, 6);
+    let p = peaks(&mut core, 2048, 6);
+    assert!(p.iter().all(|v| *v < 0.01), "deck 1's fader is down: {p:?}");
+}
+
+#[test]
+fn an_effect_on_two_decks_stays_on_each_in_external_mode() {
+    let (e, mut core) = setup();
+    // Deck 2 is silent; both have FX1, an echo.
+    e.set_external(Some(&[Some(0), Some(1), None, None, None, None]));
+    let u = &e.fx.units[0];
+    e.set(&u.routes[0], 1.0);
+    e.set(&u.routes[1], 1.0);
+    e.set(&u.routes[4], 0.0);
+    let echo = fx::EFFECTS.iter().position(|m| m.name == "Echo").unwrap() + 1;
+    e.set(&u.slots[0].loaded_effect, echo as f64);
+    peaks(&mut core, 64, 4);
+    e.set(&u.slots[0].meta, 1.0);
+    e.set(&u.slots[0].enabled, 1.0);
+    e.set(&e.deck(Channel::Deck(1)).play, 1.0);
+    peaks(&mut core, 48_000, 4);
+    e.set(&e.deck(Channel::Deck(1)).play, 0.0);
+    peaks(&mut core, 9600, 4);
+    // The echo rings on deck 1's outputs alone.
+    let p = peaks(&mut core, 24_000, 4);
+    assert!(p[0] > 0.02 && p[2] < 1e-4, "{p:?}");
+}
+
+#[test]
+fn the_booth_has_the_master_at_its_own_level() {
+    let (e, mut core) = setup();
+    e.set_routing(0, Some(1));
+    e.set_booth(Some(2));
+    e.set(&e.deck(Channel::Deck(1)).play, 1.0);
+    e.set(&e.master.gain, 0.0);
+    e.set(&e.master.booth_gain, 0.5);
+    peaks(&mut core, 48_000, 6);
+    let p = peaks(&mut core, 2048, 6);
+    assert!(p[0] < 0.01 && (p[4] - 0.25).abs() < 0.03 && (p[5] - 0.25).abs() < 0.03, "{p:?}");
+    // Never over the master or the headphones, or on a device without the pair.
+    for pair in [0, 1] {
+        e.set_booth(Some(pair));
+        peaks(&mut core, 64, 6);
+        assert_eq!(e.master.booth_enabled.get(), 0.0);
+    }
+    e.set_booth(Some(2));
+    peaks(&mut core, 64, 4);
+    assert_eq!(e.master.booth_enabled.get(), 0.0);
+}

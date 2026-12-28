@@ -15,6 +15,8 @@ pub mod keymap;
 mod link;
 mod mergefx;
 pub(crate) mod mic;
+#[cfg(test)]
+mod external_tests;
 mod mpl;
 pub mod padfx;
 mod sampler;
@@ -233,6 +235,9 @@ pub struct Perf {
     automix: automix::Automix,
     link: link::LinkUi,
     mic: mic::MicUi,
+    /// The outputs and the booth level the engine has.
+    pub(crate) external_pairs: rekordcraft_engine::external::Pairs,
+    pub(crate) booth_level: Option<f32>,
     merge: mergefx::MergeFx,
     single: singlefx::SingleFx,
     /// What the waveforms' tool column shows: 0 the zoom, 1 Matching and CAPTURE, 2 DRUM CAPTURE.
@@ -252,7 +257,7 @@ pub struct Perf {
 
 impl Default for Perf {
     fn default() -> Self {
-        Perf { decks: (1..=4).map(PerfDeck::new).collect(), focus: 1, stem_order: Default::default(), keys: Default::default(), last_loaded: None, replaced: None, recorder: None, mpl: mpl::Mpl::default(), sampler: sampler::Sampler::default(), groove: groove::Groove::default(), capture: Default::default(), sequences: Default::default(), automix: Default::default(), link: Default::default(), mic: Default::default(), merge: Default::default(), single: Default::default(), wave_page: 0, crossfader_curve: 0, quantize_was: None, sampler_decks: 0, hidden_tick: None, ctl_seen: false }
+        Perf { decks: (1..=4).map(PerfDeck::new).collect(), focus: 1, stem_order: Default::default(), keys: Default::default(), last_loaded: None, replaced: None, recorder: None, mpl: mpl::Mpl::default(), sampler: sampler::Sampler::default(), groove: groove::Groove::default(), capture: Default::default(), sequences: Default::default(), automix: Default::default(), link: Default::default(), mic: Default::default(), external_pairs: Default::default(), booth_level: None, merge: Default::default(), single: Default::default(), wave_page: 0, crossfader_curve: 0, quantize_was: None, sampler_decks: 0, hidden_tick: None, ctl_seen: false }
     }
 }
 
@@ -943,6 +948,7 @@ impl App {
     /// the enlarged waveforms, decks either side of the mixer and the headphones / crossfader /
     /// master row. Sizes were measured on rekordbox's screen and scale with the window width.
     pub fn perf_panel(&mut self, ui: &mut egui::Ui) {
+        let external = self.external_mixer();
         self.perf_tick(ui);
         self.key_sync();
         self.stem_fx_force();
@@ -963,15 +969,17 @@ impl App {
 
         let fx = Rect::from_min_size(rect.min, Vec2::new(w, fx_h));
         if fx_h > 0.0 {
-            let c = &self.prefs.settings.controller;
-            let opts = ReleaseOpts { one: c.release_one, cfx: c.release_cfx };
-            ui.push_id("perf-fx", |ui| fx_rows(ui, fx, u, stem_on, opts));
+            let opts = self.release_opts();
+            ui.push_id("perf-fx", |ui| fx_rows(ui, fx, u, stem_on, opts, external));
         }
         let cfx = Rect::from_min_size(Pos2::new(rect.left(), fx.bottom()), Vec2::new(w, cfx_h));
         if cfx_h > 0.0 {
             let ctl_locked = !self.ctl.manager.as_ref().is_some_and(|m| m.any_open());
             let cfx_prefs = &mut self.prefs.perf_cfx;
             ui.push_id("perf-cfx", |ui| cfx_bar(ui, cfx, u, cfx_prefs, ctl_locked, stem_on));
+            if external {
+                self.outside(ui, cfx, "cfx", "Invalid operation. CFX panel cannot be used in External Mixer mode.");
+            }
         }
 
         if stem_on && fx_h + cfx_h > 0.0 {
@@ -983,6 +991,9 @@ impl App {
         let mfx = Rect::from_min_size(Pos2::new(rect.left(), cfx.bottom()), Vec2::new(w, sz.mfx_h));
         if sz.mfx_h > 0.0 {
             ui.push_id("perf-mfx", |ui| self.merge_panel(ui, mfx, u));
+            if external {
+                self.outside(ui, mfx, "mfx", "MERGE FX cannot be used in External Mixer mode.");
+            }
         }
 
         // Enlarged waveforms, one lane per deck, with the zoom tools on the left.
@@ -1026,11 +1037,14 @@ impl App {
         }
         let show_mixer = mixer_w > 0.0 && !(self.perf_vertical() && self.prefs.perf_hide_mixer) && !self.perf_browse();
         if show_mixer {
-            let locked = !self.ctl.manager.as_ref().is_some_and(|m| m.any_open());
+            let locked = external || !self.ctl.manager.as_ref().is_some_and(|m| m.any_open());
             let vertical = self.perf_vertical();
             let rows = if four { 2.0 } else { 1.0 };
             let stem = self.prefs.settings.stems.enabled.then_some(StemStrip { four: self.prefs.settings.stems.four, inst_first: self.perf.stem_order.iso_inst_first, shown: stem_on, extra: (sz.stem_h + sz.groove_h) * rows });
             ui.push_id("perf-mixer", |ui| if vertical { perf_vmixer(ui, mixer, four, locked, stem) } else { perf_mixer(ui, mixer, four, locked, stem) });
+            if external {
+                self.outside(ui, mixer, "mixer", USE_MIXER);
+            }
         }
         let bottom = Rect::from_min_size(Pos2::new(rect.left(), mixer.bottom()), Vec2::new(w, bottom_h));
         if sampler_h > 0.0 {
@@ -3229,7 +3243,8 @@ impl App {
         let x = r.center().x - 42.5 * u;
         let _ = mixer;
         // Locked without a controller, as rekordbox: dim labels, knobs without pointers.
-        let locked = !self.ctl.manager.as_ref().is_some_and(|m| m.any_open());
+        let external = self.external_mixer();
+        let locked = external || !self.ctl.manager.as_ref().is_some_and(|m| m.any_open());
         let dim = Color32::from_gray(if locked { 0x50 } else { 0x80 });
         headphones(ui.painter(), Pos2::new(x - 194.0 * u, cy), 6.5 * u, Color32::from_gray(0x80));
         ui.painter().text(Pos2::new(x - 180.0 * u, cy), egui::Align2::CENTER_CENTER, "—", lab.clone(), dim);
@@ -3282,9 +3297,32 @@ impl App {
             }
         }
         }
+        if external {
+            let all = Rect::from_min_max(Pos2::new(x - 202.0 * u, r.top() + 1.0), Pos2::new(xf.right() + 4.0 * u, r.bottom()));
+            self.outside(ui, all, "bottom", USE_MIXER);
+        }
         }
         if rec {
             self.recording_controls(ui, r, u);
+        }
+    }
+
+    /// Mixer Mode External at work: the mixing is done outside (Preferences › Audio).
+    pub(crate) fn external_mixer(&self) -> bool {
+        self.prefs.settings.external_mixer && self.performance()
+    }
+
+    fn release_opts(&self) -> ReleaseOpts {
+        let c = &self.prefs.settings.controller;
+        // One is for the master, which an external mixer makes.
+        ReleaseOpts { one: c.release_one && !self.external_mixer(), cfx: c.release_cfx }
+    }
+
+    /// A panel that does nothing in Mixer Mode External: dimmed, and a click says why.
+    fn outside(&mut self, ui: &mut egui::Ui, r: Rect, id: &str, why: &str) {
+        ui.painter().rect_filled(r.shrink(1.0), 0.0, DECK_BG.gamma_multiply(0.6));
+        if ui.interact(r, ui.scope_id().with(("outside", id)), Sense::click_and_drag()).on_hover_text(why).clicked() {
+            self.status = why.into();
         }
     }
 
@@ -4072,7 +4110,7 @@ const MEM_PER_COL: usize = 5;
 /// rekordbox's FX1 and FX2 units, on the engine's effect units 1 and 2: channel assign, three
 /// effects each with its level knob (the slot's meta) and beat value, then the release FX and
 /// AUTO / TAP. A click on an effect's name turns it on; its arrow picks the effect.
-fn fx_rows(ui: &mut egui::Ui, r: Rect, u: f32, stem: bool, opts: ReleaseOpts) {
+fn fx_rows(ui: &mut egui::Ui, r: Rect, u: f32, stem: bool, opts: ReleaseOpts, external: bool) {
     let p = ui.painter().clone();
     p.rect_filled(r, 0.0, DECK_BG);
     p.line_segment([r.left_bottom(), r.right_bottom()], Stroke::new(1.0, Color32::BLACK));
@@ -4097,7 +4135,9 @@ fn fx_rows(ui: &mut egui::Ui, r: Rect, u: f32, stem: bool, opts: ReleaseOpts) {
             let x = ox + at(72.0, 59.5) + 19.0 * (k % 3) as f32;
             let y = if k < 3 { y1 + 1.5 } else { y2 - 1.5 };
             let b = g.r(x, y - 8.0, x + 18.0, y + 8.0);
-            let resp = ui.interact(b, ui.scope_id().with(("fx-assign", n, k)), Sense::click());
+            // M needs the mix, which an external mixer makes.
+            let off = external && route == 4;
+            let resp = ui.interact(b, ui.scope_id().with(("fx-assign", n, k)), if off { Sense::hover() } else { Sense::click() });
             let lit = unit.routes[route].get_bool();
             if resp.clicked() {
                 assign(unit, route);
@@ -4110,9 +4150,9 @@ fn fx_rows(ui: &mut egui::Ui, r: Rect, u: f32, stem: bool, opts: ReleaseOpts) {
             };
             resp.on_hover_text(tip);
             // rekordbox's assign grid: dark boxes edge to edge, the ones in use blue.
-            let fill = if lit { theme::ACCENT } else if resp_hover(ui, b) { BTN_HOVER } else { Color32::from_gray(0x2a) };
+            let fill = if lit { theme::ACCENT } else if resp_hover(ui, b) && !off { BTN_HOVER } else { Color32::from_gray(0x2a) };
             p.rect_filled(b.shrink(0.6), 0.0, fill);
-            let col = Color32::WHITE;
+            let col = if off { Color32::from_gray(0x50) } else { Color32::WHITE };
             p.text(b.center(), egui::Align2::CENTER_CENTER, label, small.clone(), col);
         }
         // Multi / single FX mode, as rekordbox's: the mode in use filled blue, the other framed.
@@ -4372,6 +4412,9 @@ struct ReleaseFx {
     decks: Vec<(usize, f64)>,
     sampler: Option<f64>,
 }
+
+/// rekordbox's words.
+const USE_MIXER: &str = "Invalid operation. Use connected DJ mixer/controller in External Mixer mode.";
 
 /// Preferences › Controller › Effect › RELEASE FX.
 #[derive(Clone, Copy, Default)]
@@ -5298,7 +5341,7 @@ mod tests {
         let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
         for (k, ev) in [vec![egui::Event::PointerMoved(pos)], vec![button(true)], vec![button(false)]].into_iter().enumerate() {
             let input = egui::RawInput { screen_rect: Some(row), time: Some(time + k as f64 * 0.01), events: ev, ..Default::default() };
-            ctx.run_ui(input, |ui| fx_rows(ui, row, 1.0, false, opts)).textures_delta.clear();
+            ctx.run_ui(input, |ui| fx_rows(ui, row, 1.0, false, opts, false)).textures_delta.clear();
         }
     }
 

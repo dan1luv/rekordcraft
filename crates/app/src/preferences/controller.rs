@@ -9,6 +9,7 @@ use rekordcraft_engine::control::{db2ratio, ratio2db, Control};
 
 /// The Output Levels, in dB; 0 is NONE.
 const LEVELS: [i8; 8] = [-21, -18, -15, -12, -9, -6, -3, 0];
+const LEVELS_EXTERNAL: [i8; 8] = [-12, -9, -6, -3, 0, 3, 6, 9];
 /// The channel fader curves: their names and the power the fader's gain is taken to.
 const FADER_CURVES: [(&str, f64); 3] = [("Slow rise, then steep near the top", 2.0), ("Normal", 1.0), ("Steep rise near the bottom", 0.5)];
 
@@ -107,6 +108,8 @@ pub struct ControllerSettings {
     pub crossfader_curve: u8,
     /// Output Level of the decks in dB.
     pub output_level: i8,
+    /// The same for Mixer Mode External.
+    pub output_level_external: i8,
     /// RELEASE FX, Unit Number: one, for the master, instead of two.
     pub release_one: bool,
     /// Apply RELEASE FX on CFX.
@@ -142,6 +145,7 @@ impl Default for ControllerSettings {
             fader_curve: 1,
             crossfader_curve: 0,
             output_level: 0,
+            output_level_external: 0,
             release_one: false,
             release_cfx: false,
             merge_fx: false,
@@ -162,7 +166,8 @@ impl ControllerSettings {
     pub(super) fn reset_mixer(&mut self) {
         let d = Self::default();
         (self.isolator, self.eq_nxs) = (d.isolator, d.eq_nxs);
-        (self.auto_gain, self.fader_curve, self.crossfader_curve, self.output_level) = (d.auto_gain, d.fader_curve, d.crossfader_curve, d.output_level);
+        (self.auto_gain, self.fader_curve, self.crossfader_curve) = (d.auto_gain, d.fader_curve, d.crossfader_curve);
+        (self.output_level, self.output_level_external) = (d.output_level, d.output_level_external);
     }
 
     pub(super) fn reset_effect(&mut self) {
@@ -289,6 +294,7 @@ impl App {
 
     pub(super) fn page_controller_mixer(&mut self, ui: &mut egui::Ui) {
         ui.label(RichText::new("These are for the decks of PERFORMANCE mode.").size(12.0).color(Color32::from_gray(0xa8)));
+        let external = self.prefs.settings.external_mixer;
         let c = &mut self.prefs.settings.controller;
         card(ui, "Auto Gain", |ui| {
             radio(ui, &mut c.auto_gain, true, "Enable");
@@ -322,8 +328,10 @@ impl App {
             });
         });
         card(ui, "Output Level", |ui| {
-            for db in LEVELS {
-                radio(ui, &mut c.output_level, db, &if db == 0 { "NONE".into() } else { format!("{db} dB") });
+            // Each Mixer Mode has its own.
+            let (levels, level) = if external { (LEVELS_EXTERNAL, &mut c.output_level_external) } else { (LEVELS, &mut c.output_level) };
+            for db in levels {
+                radio(ui, level, db, &if db == 0 { "NONE".into() } else { format!("{db:+} dB") });
             }
             note(ui, "Lower it if the limiter works a lot with several decks or effects on.");
         });
@@ -511,15 +519,36 @@ impl App {
         if !crate::audio::engine_running() {
             return;
         }
+        if self.external_mixer() && self.automix_on() {
+            self.automix_stop();
+        }
         let neutral = ControllerSettings::default();
         let c = if self.performance() { &self.prefs.settings.controller } else { &neutral };
+        let external = self.external_mixer();
+        let st = &self.prefs.settings;
+        if external != e().is_external() || external && self.perf.external_pairs != st.external_pairs {
+            self.perf.external_pairs = st.external_pairs;
+            e().set_external(external.then_some(&st.external_pairs));
+        }
+        if external {
+            // The whole mix is not made here: no effects on it.
+            for u in &e().fx.units {
+                set(&u.routes[4], 0.0);
+            }
+        }
+        // Only when it changes here: a controller's booth knob sets it as well.
+        if self.perf.booth_level != Some(st.booth_level) {
+            self.perf.booth_level = Some(st.booth_level);
+            e().set(&e().master.booth_gain, db2ratio(f64::from(st.booth_level)));
+        }
         let m = &e().master;
         let mfx = &e().merge;
-        if c.merge_fx && !mfx.on.get_bool() {
+        let merge = c.merge_fx && !external;
+        if merge && !mfx.on.get_bool() {
             // Its samples are drawn the first time.
             std::thread::spawn(rekordcraft_engine::merge::kit);
         }
-        set(&mfx.on, f64::from(u8::from(c.merge_fx)));
+        set(&mfx.on, f64::from(u8::from(merge)));
         set(&mfx.stop_deck, f64::from(u8::from(c.merge_stop)));
         set(&m.bpm_sync, f64::from(u8::from(c.bpm_sync)));
         // DUAL PLAYER's HIGH, MID and LOW switch their bands off.
@@ -528,7 +557,8 @@ impl App {
         set(&m.sampler_slots, self.prefs.settings.sampler.slots() as f64);
         set(&m.sync_multiples, f64::from(u8::from(c.sync_multiples)));
         set(&m.fader_curve, FADER_CURVES.get(usize::from(c.fader_curve)).map_or(1.0, |f| f.1));
-        set(&m.deck_level, db2ratio(f64::from(c.output_level.clamp(-21, 0))));
+        let level = if external { c.output_level_external.clamp(-12, 9) } else { c.output_level.clamp(-21, 0) };
+        set(&m.deck_level, db2ratio(f64::from(level)));
         let (q, s) = (&m.quantize, &c.quantize);
         set(&q.wait, f64::from(u8::from(!s.at_once)));
         for (c, beats) in [(&q.snap, s.snap), (&q.hotcue, s.hot_cue), (&q.looping, s.looping), (&q.reverse, s.reverse), (&q.sequencer, s.sequencer)] {

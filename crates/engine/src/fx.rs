@@ -979,6 +979,27 @@ pub struct FxCore {
     /// The mode each unit is in, and where the other mode left the slots' knobs.
     single_now: [bool; single::UNITS],
     metas: [[f64; SLOTS]; single::UNITS],
+    /// Mixer Mode External: FX1 and FX2 once more for every deck and the sampler, whose sounds
+    /// leave apart and cannot share a unit's bus.
+    voices: Option<Box<Voices>>,
+}
+
+/// The channels FX1 and FX2 can be on, but the master.
+const VOICE_ROUTES: usize = SAMPLER_ROUTE;
+
+/// A unit's sound of its own for one channel.
+struct Voice {
+    slots: [Slot; SLOTS],
+    single: Single,
+    mix: f32,
+}
+
+pub struct Voices(Vec<Voice>);
+
+impl Voices {
+    pub(crate) fn new() -> Box<Self> {
+        Box::new(Voices((0..single::UNITS * VOICE_ROUTES).map(|_| Voice { slots: std::array::from_fn(|_| Slot::new()), single: Single::new(), mix: 1.0 }).collect()))
+    }
 }
 
 impl FxCore {
@@ -996,6 +1017,7 @@ impl FxCore {
             pads: (0..PAD_UNITS).map(|_| Single::new()).collect(),
             single_now: [false; single::UNITS],
             metas: [[0.5; SLOTS]; single::UNITS],
+            voices: None,
         };
         for (u, names) in DEFAULTS.iter().enumerate() {
             for (s, name) in names.iter().enumerate() {
@@ -1282,6 +1304,52 @@ impl FxCore {
                 self.run(u, mix, rate, beat);
             }
         }
+    }
+
+    /// Voices for [`FxCore::split`]; the ones it had come back.
+    pub(crate) fn set_voices(&mut self, v: Box<Voices>) -> Option<Box<Voices>> {
+        self.voices.replace(v)
+    }
+
+    /// Mixer Mode External: run the unit channel `n` (0–3 the decks, 4 the sampler) is assigned
+    /// to on its sound alone.
+    pub(crate) fn split(&mut self, n: usize, io: &mut [f32], rate: u32, beat: Option<f64>) {
+        let Some(mut voices) = self.voices.take() else { return };
+        let route = if n < MASTER_ROUTE { n } else { SAMPLER_ROUTE };
+        for u in 0..single::UNITS {
+            let uc = &self.c.units[u];
+            if !uc.routes[route].get_bool() || uc.routes[MASTER_ROUTE].get_bool() || !uc.enabled.get_bool() {
+                continue;
+            }
+            let v = &mut voices.0[u * VOICE_ROUTES + n.min(VOICE_ROUTES - 1)];
+            for (slot, of) in v.slots.iter_mut().zip(&self.slots[u * SLOTS..]) {
+                if slot.kind != of.kind {
+                    slot.kind = of.kind;
+                    slot.ramp = 0.0;
+                    slot.was_on = false;
+                    slot.reset();
+                }
+            }
+            if let Some(c) = &uc.single {
+                v.single.load(single::EFFECTS[c.index()].kind);
+            }
+            let single = self.single_now[u];
+            let sounds = v.slots.iter().zip(&uc.slots).any(|(s, c)| s.kind.is_some() && (!single && c.enabled.get_bool() || s.ramp > 0.0)) || v.single.sounds(single && uc.slots[0].enabled.get_bool());
+            if sounds {
+                self.swap(u, v);
+                self.run(u, io, rate, beat);
+                self.swap(u, v);
+                break;
+            }
+        }
+        self.voices = Some(voices);
+    }
+
+    /// Put a voice in its unit's place, or back.
+    fn swap(&mut self, u: usize, v: &mut Voice) {
+        self.slots[u * SLOTS..][..SLOTS].swap_with_slice(&mut v.slots);
+        std::mem::swap(&mut self.singles[u], &mut v.single);
+        std::mem::swap(&mut self.mix_now[u], &mut v.mix);
     }
 
     fn run(&mut self, u: usize, io: &mut [f32], rate: u32, beat: Option<f64>) {

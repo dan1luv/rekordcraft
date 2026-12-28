@@ -489,6 +489,12 @@ pub struct Settings {
     /// Output pair of the master (0 = channels 1–2) and of the headphones (None: no phones).
     pub main_pair: u8,
     pub head_pair: Option<u8>,
+    pub booth_pair: Option<u8>,
+    /// dB.
+    pub booth_level: f32,
+    /// Mixer Mode External: decks 1–4, the sampler and the preview on pairs of their own.
+    pub external_mixer: bool,
+    pub external_pairs: rekordcraft_engine::external::Pairs,
     pub click_sound: u8,
     pub click_level: u8,
     /// Preview Volume (PERFORMANCE mode), 0–1 of the slider.
@@ -642,6 +648,10 @@ impl Default for Settings {
             buffer: 0,
             main_pair: 0,
             head_pair: None,
+            booth_pair: None,
+            booth_level: 0.0,
+            external_mixer: false,
+            external_pairs: std::array::from_fn(|k| Some(k as u8)),
             click_sound: 0,
             click_level: 1,
             preview_volume: 0.5,
@@ -798,7 +808,8 @@ impl Settings {
             *d = self.output_device.clone();
         }
         audio::BUFFER_FRAMES.store(self.buffer, Relaxed);
-        audio::set_routing(self.main_pair, self.head_pair);
+        let external = if self.external_mixer { self.external_pairs } else { Default::default() };
+        audio::set_routing(audio::Routing { main: self.main_pair, head: self.head_pair, booth: self.booth_pair, external });
         audio::PC_MASTER_OUT.store(self.pc_master_out, Relaxed);
         rekordcraft_core::dynamic::set_mode(self.analysis_mode);
         rekordcraft_core::beat::set_bpm_range(f32::from(self.bpm_lo), f32::from(self.bpm_hi));
