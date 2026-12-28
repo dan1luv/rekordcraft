@@ -14,6 +14,7 @@ mod keyfns;
 pub mod keymap;
 mod link;
 mod mergefx;
+pub(crate) mod mic;
 mod mpl;
 pub mod padfx;
 mod sampler;
@@ -231,6 +232,7 @@ pub struct Perf {
     sequences: seqload::SeqLoads,
     automix: automix::Automix,
     link: link::LinkUi,
+    mic: mic::MicUi,
     merge: mergefx::MergeFx,
     single: singlefx::SingleFx,
     /// What the waveforms' tool column shows: 0 the zoom, 1 Matching and CAPTURE, 2 DRUM CAPTURE.
@@ -250,7 +252,7 @@ pub struct Perf {
 
 impl Default for Perf {
     fn default() -> Self {
-        Perf { decks: (1..=4).map(PerfDeck::new).collect(), focus: 1, stem_order: Default::default(), keys: Default::default(), last_loaded: None, replaced: None, recorder: None, mpl: mpl::Mpl::default(), sampler: sampler::Sampler::default(), groove: groove::Groove::default(), capture: Default::default(), sequences: Default::default(), automix: Default::default(), link: Default::default(), merge: Default::default(), single: Default::default(), wave_page: 0, crossfader_curve: 0, quantize_was: None, sampler_decks: 0, hidden_tick: None, ctl_seen: false }
+        Perf { decks: (1..=4).map(PerfDeck::new).collect(), focus: 1, stem_order: Default::default(), keys: Default::default(), last_loaded: None, replaced: None, recorder: None, mpl: mpl::Mpl::default(), sampler: sampler::Sampler::default(), groove: groove::Groove::default(), capture: Default::default(), sequences: Default::default(), automix: Default::default(), link: Default::default(), mic: Default::default(), merge: Default::default(), single: Default::default(), wave_page: 0, crossfader_curve: 0, quantize_was: None, sampler_decks: 0, hidden_tick: None, ctl_seen: false }
     }
 }
 
@@ -3219,8 +3221,9 @@ impl App {
         let cy = r.center().y;
         let kr = 7.5 * u;
         let lab = egui::FontId::proportional(8.5 * u);
-        // Headphones and the crossfader belong to the mixer panel.
+        // The microphone, headphones and the crossfader belong to the mixer panel.
         if let Some(mixer) = mixer {
+        self.mic_panel(ui, r, u);
         // rekordbox keeps these in one place whatever the layout: measured from the middle of
         // the window (the two-deck mixer's left edge, 42.5 units left of it).
         let x = r.center().x - 42.5 * u;

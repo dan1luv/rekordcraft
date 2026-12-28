@@ -74,7 +74,8 @@ github.com/jbramsden/DDJ-RB-MIXXX. Свои файлы перечислены в
 ошибки самих маппингов при нажатиях не по порядку. В Mixxx они тоже ничего не делают.
 
 Заглушки в `surface.rs` дают маппингам стартовать. К ним относятся `repeat`, `bpm_tap`, `key`,
-`vinylcontrol_*`, `waveform_zoom`, `beats_translate_*`, intro и outro, `[AutoDJ]`, микрофоны,
+`vinylcontrol_*`, `waveform_zoom`, `beats_translate_*`, intro и outro, `[AutoDJ]`, второй микрофон,
+`[Microphone]` `enabled`, `pfl` и `volume` (`talkover`, то есть MIC ON, и `vu_meter` настоящие),
 пресеты цепочек эффектов и маршрутизация сэмплеров в блоки эффектов.
 
 Блоки эффектов настоящие (`rekordcraft_engine::fx`). Одно отличие от Mixxx: `parameterK`

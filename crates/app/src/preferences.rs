@@ -662,6 +662,50 @@ impl App {
                 });
             });
         });
+        self.card_microphone(ui);
+    }
+
+    fn card_microphone(&mut self, ui: &mut egui::Ui) {
+        let m = &mut self.prefs.settings.mic;
+        card(ui, "Microphone", |ui| {
+            const DEFAULT: &str = "System default";
+            let name = |i: &Option<String>| match i.as_deref() {
+                None => "None".to_string(),
+                Some("") => DEFAULT.into(),
+                Some(d) => d.into(),
+            };
+            let was = m.input.clone();
+            dropdown(ui, "mic", &name(&m.input), |ui| {
+                let devices = rekordcraft_engine::input_devices();
+                for i in [None, Some(String::new())].into_iter().chain(devices.into_iter().map(Some)) {
+                    let label = name(&i);
+                    ui.selectable_value(&mut m.input, i, label);
+                }
+            });
+            if m.input != was {
+                m.channel = 0;
+            }
+            let Some(input) = m.input.clone() else {
+                note(ui, "With an input chosen, PERFORMANCE has the microphone panel at the left under the decks, with the Mixer panel.");
+                return;
+            };
+            let channel = |k: u16| format!("Channel {}", k + 1);
+            sub(ui, "Channel");
+            dropdown(ui, "mic_channel", &channel(m.channel), |ui| {
+                for k in 0..rekordcraft_engine::input_channels((!input.is_empty()).then_some(input.as_str())).max(1) {
+                    ui.selectable_value(&mut m.channel, k, channel(k));
+                }
+            });
+            sub(ui, "Level");
+            ui.horizontal(|ui| {
+                ui.add_space(30.0);
+                ui.spacing_mut().slider_width = (ui.available_width() - 100.0).max(60.0);
+                if ui.add(egui::Slider::new(&mut m.level, crate::perform::mic::LEVEL).step_by(0.5).suffix(" dB")).double_clicked() {
+                    m.level = 0.0;
+                }
+            });
+            note(ui, "rekordcraft listens only while MIC ON is lit. Beside loudspeakers a microphone may howl: turn the level down, or use FEEDBACK REDUCER.");
+        });
     }
 
     fn page_audio(&mut self, ui: &mut egui::Ui) {
@@ -1314,6 +1358,7 @@ impl App {
                 s.main_pair = 0;
                 s.head_pair = None;
                 s.record_source = 0;
+                (s.mic.input, s.mic.channel, s.mic.level) = (None, 0, 0.0);
             }
             (1, _) => {
                 s.output_device = None;
@@ -1367,7 +1412,10 @@ impl App {
                 (s.auto_cue, s.auto_cue_level, s.smart_cue, s.gate_cue) = (None, None, false, false);
                 s.controller.reset_deck();
             }
-            (4, 1) => s.controller.reset_mixer(),
+            (4, 1) => {
+                s.controller.reset_mixer();
+                (s.mic.advanced, s.mic.talkover_db) = (d.mic.advanced, d.mic.talkover_db);
+            }
             (4, 2) => s.sampler = Default::default(),
             (4, 3) => s.controller.reset_effect(),
             (4, 4) => s.mpl = Default::default(),

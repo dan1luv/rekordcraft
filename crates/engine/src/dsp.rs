@@ -227,19 +227,19 @@ impl Biquad {
     }
 
     /// A bell of `g` at `freq` whose width narrows with the gain; `q` is its Q close to flat.
-    fn set_bell(&mut self, freq: f64, rate: f64, q: f64, g: f64) {
+    pub(crate) fn set_bell(&mut self, freq: f64, rate: f64, q: f64, g: f64) {
         let (n, d) = if g >= 1.0 { (1.0 / q, 1.0 / (q * g)) } else { (g / q, 1.0 / q) };
         self.set_analog(freq, rate, [1.0, n, 1.0], [1.0, d, 1.0]);
     }
 
     /// Shelves of `g` above or below `freq`; `damp` is their damping.
-    fn set_high_shelf(&mut self, freq: f64, rate: f64, damp: f64, g: f64) {
+    pub(crate) fn set_high_shelf(&mut self, freq: f64, rate: f64, damp: f64, g: f64) {
         let r = g.sqrt();
         let (n, d) = if g >= 1.0 { ([g, g * damp, g], [1.0, damp * r, g]) } else { ([g, damp * r, 1.0], [1.0, damp, 1.0]) };
         self.set_analog(freq, rate, n, d);
     }
 
-    fn set_low_shelf(&mut self, freq: f64, rate: f64, damp: f64, g: f64) {
+    pub(crate) fn set_low_shelf(&mut self, freq: f64, rate: f64, damp: f64, g: f64) {
         let r = g.sqrt();
         let (n, d) = if g >= 1.0 { ([1.0, damp, 1.0], [1.0, damp / r, 1.0 / g]) } else { ([1.0, damp * r, g], [1.0, damp, 1.0]) };
         self.set_analog(freq, rate, n, d);

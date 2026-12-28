@@ -1,9 +1,11 @@
 //! The output stream: cpal calls [`Core::process`] for every device buffer.
 
+use crate::mic::Input;
 use crate::Core;
 use crossbeam_queue::ArrayQueue;
 use std::sync::{Arc, Mutex};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::{ErrorKind, FromSample, SampleFormat, SizedSample};
 
 pub(crate) struct Output {
     _stream: cpal::Stream,
@@ -158,4 +160,66 @@ impl Mirror {
 /// The system's default output's name.
 pub fn default_output() -> Option<String> {
     cpal::default_host().default_output_device()?.description().ok().map(|x| x.name().to_string())
+}
+
+/// The microphone's stream: one channel of an input, into a queue.
+pub(crate) struct Capture {
+    _stream: cpal::Stream,
+}
+
+impl Capture {
+    pub fn open(device: Option<&str>, channel: u16, to: Arc<Input>, error: Arc<Mutex<Option<String>>>) -> Result<Capture, String> {
+        let device = pick_input(device).ok_or("it is not connected")?;
+        let config = device.default_input_config().map_err(|e| e.to_string())?;
+        let cfg = config.config();
+        to.begin(cfg.sample_rate);
+        let stream = match config.sample_format() {
+            SampleFormat::F32 => capture::<f32>(&device, cfg, channel, to, error),
+            SampleFormat::I16 => capture::<i16>(&device, cfg, channel, to, error),
+            SampleFormat::I32 => capture::<i32>(&device, cfg, channel, to, error),
+            f => Err(format!("its format ({f}) is not supported")),
+        }?;
+        stream.play().map_err(|e| e.to_string())?;
+        Ok(Capture { _stream: stream })
+    }
+}
+
+fn capture<T: SizedSample>(device: &cpal::Device, cfg: cpal::StreamConfig, channel: u16, to: Arc<Input>, error: Arc<Mutex<Option<String>>>) -> Result<cpal::Stream, String>
+where
+    f32: FromSample<T>,
+{
+    let channels = usize::from(cfg.channels.max(1));
+    let k = usize::from(channel).min(channels - 1);
+    let data = move |x: &[T], _: &cpal::InputCallbackInfo| to.push(x.chunks_exact(channels).map(|f| f32::from_sample_(f[k])));
+    let failed = move |e: cpal::Error| {
+        eprintln!("microphone stream error: {e}");
+        // A late buffer is not the end of it.
+        if !matches!(e.kind(), ErrorKind::DeviceNotAvailable | ErrorKind::StreamInvalidated | ErrorKind::PermissionDenied) {
+            return;
+        }
+        if let Ok(mut x) = error.lock() {
+            *x = Some(e.to_string());
+        }
+    };
+    device.build_input_stream::<T, _, _>(cfg, data, failed, None).map_err(|e| e.to_string())
+}
+
+/// Names of the audio inputs.
+pub fn input_devices() -> Vec<String> {
+    let host = cpal::default_host();
+    host.input_devices().map(|ds| ds.filter_map(|d| d.description().ok().map(|x| x.name().to_string())).collect()).unwrap_or_default()
+}
+
+/// How many channels an input (None: the default) has.
+pub fn input_channels(device: Option<&str>) -> u16 {
+    pick_input(device).and_then(|d| d.default_input_config().ok()).map_or(0, |c| c.channels())
+}
+
+/// The input by name; one that is not there is not replaced by another.
+fn pick_input(want: Option<&str>) -> Option<cpal::Device> {
+    let host = cpal::default_host();
+    match want {
+        Some(name) => host.input_devices().ok()?.find(|d| d.description().ok().is_some_and(|x| x.name() == name)),
+        None => host.default_input_device(),
+    }
 }

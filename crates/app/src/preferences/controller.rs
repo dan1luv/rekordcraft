@@ -327,6 +327,17 @@ impl App {
             }
             note(ui, "Lower it if the limiter works a lot with several decks or effects on.");
         });
+        let m = &mut self.prefs.settings.mic;
+        card(ui, "Microphone Input", |ui| {
+            sub(ui, "Talkover Mode");
+            radio(ui, &mut m.advanced, true, "Advanced");
+            radio(ui, &mut m.advanced, false, "Normal");
+            note(ui, "How TALKOVER lowers the other sound while someone speaks. Advanced: only its middle range. Normal: all of it.");
+            sub(ui, "Talkover Level");
+            for db in rekordcraft_engine::mic::TALKOVER_DB {
+                radio(ui, &mut m.talkover_db, db, &format!("{db} dB"));
+            }
+        });
     }
 
     pub(super) fn page_controller_sampler(&mut self, ui: &mut egui::Ui) {
