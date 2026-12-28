@@ -94,7 +94,8 @@ BEAT JUMP (FINE…128, окно из четырёх, сдвиг на одно з
   (стр. 203). Затенение сделано.
 - **[есть] SAMPLE SCRATCH** (стр. 206, сделано 2026-12-24): с контроллера, через MIDI setting.
   Клавиши — в Preferences › Keyboard (Pad mode - Sample Scratch, Pad A–H).
-- **[нет] Режимы пэдов, которых нет вовсе:** DRUM-режимы GROOVE CIRCUIT (сама панель есть).
+- **[есть] DRUM-функции GROOVE CIRCUIT:** режима пэдов на экране в rekordbox нет, это функции контроллера
+  (DDJ-GRV6: слоты, банки, CAPTURE, DRUM ROLL, DRUM TRANS, DRUM RELEASE FX) и клавиш (банки и слоты).
 
 ## 3. PERFORMANCE: большая волна (стр. 142)
 
@@ -196,7 +197,7 @@ One Shot.
   под фейдером, режим пэдов STEMS, STEM FX и волна только звучащих частей (STEM
   Waveform Display). Порядок частей (Layout) — 2026-12-28, `app/src/stems/layout.rs`.
 - **[часть] GROOVE CIRCUIT** (стр. 138, 210–215): есть DRUM SWAP, DRUM CAPTURE, свои пресеты и
-  DRUM RELEASE FX. Нет заводских пресетов (это файлы rekordbox) и режимов пэдов.
+  DRUM RELEASE FX, функции контроллера и клавиш. Нет заводских пресетов (это файлы rekordbox).
 - **[нет] Микрофон** (стр. 169–171): MIC ON, LOW MID HI, эффект, TALK OVER,
   FEEDBACK REDUCER. Строка микрофона на стр. 122.
 - **[сделано] Наушники и назначение кроссфейдера** сверены с живым rekordbox.

@@ -2,7 +2,7 @@
 //! the lights of assigned pads and buttons show.
 
 use super::*;
-use rekordcraft_control::surface::{PadKind, MODE_PADS};
+use rekordcraft_control::surface::{drum_controls, Drum, PadKind, MODE_PADS};
 use rekordcraft_engine::control::Control;
 use std::sync::Arc;
 
@@ -25,6 +25,8 @@ struct Lights {
     fx: [Arc<Control>; 4],
     /// The pads of `MODE_PADS`.
     modes: Vec<(PadMode, Vec<Arc<Control>>)>,
+    /// GROOVE CIRCUIT's.
+    drums: Vec<(Drum, Arc<Control>)>,
 }
 
 impl Lights {
@@ -39,6 +41,7 @@ impl Lights {
             parts: all(&|k| format!("rekordcraft_active_part_{k}_lit"), 4)?.try_into().ok()?,
             modes: MODE_PADS.iter().map(|&m| Some((mode_numbered(m)?.0, all(&|k| format!("rekordcraft_mode_{m}_pad_{k}_lit"), 8)?))).collect::<Option<_>>()?,
             fx: all(&|k| format!("rekordcraft_fx_part_{k}_lit"), 4)?.try_into().ok()?,
+            drums: drum_controls().into_iter().map(|(item, d)| Some((d, get(format!("{item}_lit"))?))).collect::<Option<_>>()?,
         })
     }
 }
@@ -246,6 +249,10 @@ impl App {
 
     /// Tell the controllers what is lit.
     pub fn controller_lights(&mut self) {
+        let blink = self.ctx.input(|i| i.time).fract() < 0.5;
+        if self.perf.groove.capturing() {
+            self.ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
         for i in 0..self.perf.decks.len() {
             let Some(l) = Lights::find(i + 1) else { return };
             let show = |c: &Arc<Control>, v: f64| {
@@ -265,6 +272,9 @@ impl App {
             for k in 0..4 {
                 show(&l.parts[k], self.part_lit(i, k) as u8 as f64);
                 show(&l.fx[k], self.part_lit(i, k + 4) as u8 as f64);
+            }
+            for (drum, c) in &l.drums {
+                show(c, self.drum_lit(i, *drum, blink) as u8 as f64);
             }
         }
     }

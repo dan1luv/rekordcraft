@@ -301,7 +301,7 @@ fn beats_of(f: &Info) -> impl Iterator<Item = f64> {
 
 /// Which part of the engine a pad's effect took.
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Place {
+pub(super) enum Place {
     Slot(usize),
     Single,
     Color,
@@ -332,8 +332,18 @@ impl PadFx {
     }
 }
 
+/// Start effect `id` with its beat in a free slot of deck `i`, beside the pads'; with none free,
+/// in place of what runs at `was`.
+pub(super) fn start_beside(i: usize, c: &DeckControls, id: &str, beat: f64, was: Option<Place>) -> Place {
+    let fx = FXS.iter().find(|f| f.id == id).expect("one of the pads' effects");
+    let free = e().fx.units[fx::UNITS + i].slots.iter().position(|s| !s.enabled.get_bool());
+    let place = free.map(Place::Slot).or(was).unwrap_or(Place::Slot(0));
+    start(i, c, &PadSet { beat, ..PadSet::new(fx) }, place);
+    place
+}
+
 /// Take what runs at `place` on deck `i` off.
-fn stop(i: usize, c: &DeckControls, place: Place) {
+pub(super) fn stop(i: usize, c: &DeckControls, place: Place) {
     let unit = &e().fx.units[fx::UNITS + i];
     match place {
         Place::Slot(s) => {
