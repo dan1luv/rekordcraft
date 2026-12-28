@@ -152,6 +152,8 @@ mod tests {
     /// One panel in a window, driven by the mouse and keys; a step's texts and where they are.
     struct Bench {
         app: App,
+        /// The library is saved here, not in the working directory.
+        _dir: tempfile::TempDir,
         ctx: egui::Context,
         time: f64,
         draw: fn(&mut App, &mut egui::Ui),
@@ -160,11 +162,13 @@ mod tests {
     impl Bench {
         fn new(draw: fn(&mut App, &mut egui::Ui)) -> Bench {
             let mut app = App::test_app();
+            let dir = tempfile::tempdir().unwrap();
+            app.lib = rekordcraft_core::library::Library::open(dir.path()).unwrap();
             let cues = vec![Cue::point(1, 1000), Cue { loop_end_ms: Some(4000), ..Cue::point(2, 2000) }, Cue::point(0, 3000)];
             app.lib.tracks = vec![Track { id: 1, title: "T".into(), cues, ..Default::default() }];
             let ctx = egui::Context::default();
             theme::apply(&ctx);
-            let mut b = Bench { app, ctx, time: 0.0, draw };
+            let mut b = Bench { app, _dir: dir, ctx, time: 0.0, draw };
             b.step(vec![]);
             b.step(vec![]);
             b
