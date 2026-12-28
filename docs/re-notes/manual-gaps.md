@@ -282,7 +282,10 @@ One Shot.
   (стр. 19). Отметка «сыграно» в списке — через 5 с.
 - **[нет в rekordbox 7] Время до «сыгранного»:** в руководстве 1–60 с (стр. 240), но в
   Preferences rekordbox 7.2.14 такой настройки нет (View, Advanced, поиск); у нас 5 с.
-- **[нет] Analysis:** режимы Normal / Dynamic / Auto, «high precision BeatGrid»,
+- **[есть] Analysis: режимы Normal / Dynamic / Auto** (2026-12-28, `core/src/dynamic.rs`). У rekordbox
+  в переменной сетке один темп на такт; из 1202 его сеток таких 6. По умолчанию Normal. Auto у
+  rekordbox доступен только с «high precision BeatGrid», у нас анализ один и галочки нет.
+- **[нет] Analysis:** «high precision BeatGrid»,
   Vocal-анализ, Cloud / Radar. «[?]» и «Add New Analysis Data» для старых треков.
 - **[нет] Импорт библиотеки rekordbox 5 и My Tag в Intelligent Playlist** (File > Library).
 
@@ -370,7 +373,7 @@ Controller (MIDI/HID), Keyboard, Advanced.
   - Preview Volume — **[есть]** (2026-12-28): только PERFORMANCE, по умолчанию 0,5 (−8,7 дБ), в EXPORT полный уровень;
   - Control Device Information.
 - **Analysis:**
-  - Track Analysis Mode (Normal / Dynamic / Auto);
+  - Track Analysis Mode (Normal / Dynamic / Auto) — **[есть]** (2026-12-28);
   - high precision BeatGrid;
   - Vocal;
   - BPM / Grid, Write the value to the ID3 tag (ключ) — **[есть]** (2026-12-28). В rekordbox 7.2.14 галочку

@@ -477,6 +477,8 @@ pub struct Settings {
     /// PC MASTER OUT: the master on the computer's speakers too.
     pub pc_master_out: bool,
     // Analysis
+    /// Track Analysis Mode: one tempo for the track, or one that follows it.
+    pub analysis_mode: rekordcraft_core::dynamic::Mode,
     pub bpm_lo: u16,
     pub bpm_hi: u16,
     /// Track Analysis Setting › BPM / Grid. Off: a track keeps the grid it has.
@@ -622,6 +624,7 @@ impl Default for Settings {
             click_level: 1,
             preview_volume: 0.5,
             pc_master_out: false,
+            analysis_mode: Default::default(),
             bpm_lo: 70,
             bpm_hi: 180,
             analyze_grid: true,
@@ -765,6 +768,7 @@ impl Settings {
         audio::BUFFER_FRAMES.store(self.buffer, Relaxed);
         audio::set_routing(self.main_pair, self.head_pair);
         audio::PC_MASTER_OUT.store(self.pc_master_out, Relaxed);
+        rekordcraft_core::dynamic::set_mode(self.analysis_mode);
         rekordcraft_core::beat::set_bpm_range(f32::from(self.bpm_lo), f32::from(self.bpm_hi));
         rekordcraft_core::analysis::ANALYZE_KEY.store(self.analyze_key, Relaxed);
         rekordcraft_core::analysis::ANALYZE_PHRASE.store(self.analyze_phrase, Relaxed);
