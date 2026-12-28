@@ -315,6 +315,26 @@ fn groove_circuit_on_the_pads() {
 }
 
 #[test]
+fn mix_point_link_from_a_controller() {
+    let mut r = rig(Some("Pioneer DDJ-RB"));
+    let rows = [("MixPointLink", "link", 0x914A), ("MixPointLinkSilent", "silent", 0x9143), ("MixPointSelectNext", "next", 0x915A), ("MixPointSelectPrev", "back", 0x9159), ("MixPointLinkExit", "panel", 0x9149)];
+    for (id, _, code) in rows {
+        r.put(id, 2, code);
+    }
+    for (id, what, code) in rows {
+        r.surface.take_app_actions();
+        r.send(code, 127);
+        r.send(code, 0);
+        assert_eq!(r.surface.take_app_actions(), [AppAction::Mpl { group: "[Channel2]".into(), what }], "{id}");
+    }
+    r.s.tick();
+    r.s.take_sent();
+    r.set("[Channel2]", "rekordcraft_mpl_linked", 1.0);
+    r.s.tick();
+    assert_eq!(r.s.take_sent(), [[0x91, 0x4A, 0x7F]]);
+}
+
+#[test]
 fn links_tempo_from_a_controller() {
     let mut r = rig(Some("Pioneer DDJ-RB"));
     for (id, code) in [("AbletonLinkTapBpm", 0x9B40), ("AbletonLinkBpmUp", 0x9B41), ("AbletonLinkBpmDown", 0x9B42), ("AbletonLinkBpmUpDown", 0xBB43)] {

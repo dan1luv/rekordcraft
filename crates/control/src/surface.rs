@@ -92,6 +92,10 @@ pub fn drum_controls() -> Vec<(String, Drum)> {
 /// The group of Ableton Link's controls.
 pub const LINK: &str = "[AbletonLink]";
 
+/// MIX POINT LINK's functions, each `[ChannelN],rekordcraft_mpl_<name>`: a link's on and off, its
+/// SILENT, the next and the last cue as the point, the panel.
+pub const MPL: [&str; 5] = ["link", "silent", "next", "back", "panel"];
+
 /// What a controller asked of the app.
 #[derive(Clone, Debug, PartialEq)]
 pub enum AppAction {
@@ -131,6 +135,8 @@ pub enum AppAction {
     SequenceLoad { group: String },
     /// SLICER's eight slices of the deck into the sampler.
     SlicerCapture { group: String },
+    /// One of [`MPL`].
+    Mpl { group: String, what: &'static str },
     /// A function of GROOVE CIRCUIT pressed or let go.
     Drum { group: String, drum: Drum, down: bool },
     /// Ableton Link's tempo: a tap, or tenths of a BPM.
@@ -180,6 +186,7 @@ enum AppKind {
     Sort,
     SequenceLoad,
     SlicerCapture,
+    Mpl(&'static str),
     Drum(Drum),
     LinkTap,
     LinkStep(i32),
@@ -223,6 +230,9 @@ impl Surface {
                 s.app_control(reg, g, "rekordcraft_pad_mode", Behavior::Plain, AppKind::PadMode);
                 s.app_control(reg, g, "rekordcraft_sequence_load", PUSH, AppKind::SequenceLoad);
                 s.app_control(reg, g, "rekordcraft_slicer_capture", PUSH, AppKind::SlicerCapture);
+                for what in MPL {
+                    s.app_control(reg, g, &format!("rekordcraft_mpl_{what}"), PUSH, AppKind::Mpl(what));
+                }
                 register_lights(reg, g);
                 for (item, drum) in drum_controls() {
                     s.app_control(reg, g, &item, PUSH, AppKind::Drum(drum));
@@ -473,6 +483,8 @@ pub fn register_lights(reg: &Registry, g: &str) {
         lit(&format!("rekordcraft_active_part_{k}_lit"));
         lit(&format!("rekordcraft_fx_part_{k}_lit"));
     }
+    lit("rekordcraft_mpl_linked");
+    lit("rekordcraft_mpl_silent_on");
     for (item, _) in drum_controls() {
         lit(&format!("{item}_lit"));
     }
@@ -506,6 +518,7 @@ fn app_action(kind: AppKind, group: &str, v: f64) -> Option<AppAction> {
         AppKind::Drum(drum) => AppAction::Drum { group: group.to_string(), drum, down: pressed },
         AppKind::SequenceLoad if pressed => AppAction::SequenceLoad { group: group.to_string() },
         AppKind::SlicerCapture if pressed => AppAction::SlicerCapture { group: group.to_string() },
+        AppKind::Mpl(what) if pressed => AppAction::Mpl { group: group.to_string(), what },
         AppKind::LinkTap if pressed => AppAction::LinkTap,
         AppKind::LinkStep(d) if pressed => AppAction::LinkStep(d),
         AppKind::LinkStepBy if steps != 0 => AppAction::LinkStep(steps),

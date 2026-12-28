@@ -176,7 +176,9 @@ One Shot.
 - **[есть] Gate:** по отпусканию слот останавливается и встаёт в начало, следующее нажатие
   играет с начала; так же в rekordbox 7 (проверено на экране).
 - **[нет] OUTPUT 1 2 3 4 A** — только во внешнем режиме микшера.
-- **[нет] OSC sampler:** переключатель (значок сетки справа от MASTER), 4 доп. слота.
+- **[нет в rekordbox 7] OSC sampler:** в руководстве есть переключатель (значок сетки справа от MASTER) и
+  4 слота, но в самой программе 7.2.14 его нет: от него остались картинки, переводы, настройка
+  `showOSCSampler`, которую никто не читает, и функции старых контроллеров (DDJ-SZ, RZ, RZX). Не делаем.
 - **[есть] Слот сэмплера:** Shift+клик останавливает его (стр. 139, пункт 1 — это пэд слота).
 - **[есть] SEQUENCE LOAD** (стр. 196, сделано 2026-12-24): секвенсор перетаскивается на деку — трек
   «PATTERN 7(1)», настройка «Load the sequence and automatically play» (включена, как в rekordbox).
@@ -216,7 +218,7 @@ One Shot.
   (`app/src/recordings.rs`). Нет Share Mix (Mixcloud/YouTube). Это необязательно.
 - **[есть] MIX POINT LINK** (стр. 216–221, 237; доделано 2026-12-25): точка ставится и кликом в любое
   место волны, SILENT EDIT, масштаб колесом, рамки и метки A–D на дорожках, строка с × внизу, все
-  настройки, клавиши. Нет: цепочки из нескольких связок сразу и управления с контроллера.
+  настройки, клавиши. С 2026-12-28 — цепочки (до четырёх связок A–D сразу) и функции контроллера.
 - **[нет] Верхняя полоса:** значок видео (плёнка) и LIGHTING. На стр. 217 порядок такой:
   FX, MPL, сэмплер, микшер, запись, видео, свет. Индикатор провалов звука, батарея.
 - **[есть] Split screen** (стр. 143): кнопка справа внизу выносит браузер в отдельное окно
@@ -366,7 +368,7 @@ Controller (MIDI/HID), Keyboard, Advanced.
   - Effect Panel;
   - Enlarged Waveform (порядок 4 дек), PAD Mode — **[есть]**.
 - **View > Color:**
-  - Skin (Dark / Light);
+  - Skin (Dark / Light) — **[есть]** в меню View › Appearance;
   - HOT CUE color, PAD FX color, SAMPLER color — **[есть]**. Цвет отдельной метки — **[есть]** (2026-12-28, `core/src/cue_color.rs`); наш начальный набор — CDJ, у rekordbox — COLORFUL.
 - **Audio:**
   - Mixer Mode Internal / External (6 выходов: деки 1–4, сэмплер, превью);
@@ -438,11 +440,11 @@ Controller (MIDI/HID), Keyboard, Advanced.
   Library > Backed up device library management; Import library from ver. 5;
   Import My Tag in Intelligent Playlists from ver. 5.
 - **View:**
-  - Skin;
+  - ~~Skin;~~ Есть: Appearance (Dark / Light).
   - ~~2/4 Deck Horizontal/Vertical и Browse (PERFORMANCE);~~ Сделано 2026-12-25.
   - ~~Show/Hide Pad and Platter;~~ Сделано 2026-12-25.
-  - Information Window;
-  - Sub Browser Window;
+  - ~~Information Window;~~ Есть.
+  - ~~Sub Browser Window;~~ Есть.
   - ~~Automix.~~ Сделано.
 - **Track:** Show/Hide information; Cloud Library Sync.
 - **Playlist:** Playlist display setting; Sort Items; Collaborative; Auto Upload.

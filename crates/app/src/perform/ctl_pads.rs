@@ -27,6 +27,8 @@ struct Lights {
     modes: Vec<(PadMode, Vec<Arc<Control>>)>,
     /// GROOVE CIRCUIT's.
     drums: Vec<(Drum, Arc<Control>)>,
+    /// MIX POINT LINK and its SILENT.
+    mpl: [Arc<Control>; 2],
 }
 
 impl Lights {
@@ -42,6 +44,7 @@ impl Lights {
             modes: MODE_PADS.iter().map(|&m| Some((mode_numbered(m)?.0, all(&|k| format!("rekordcraft_mode_{m}_pad_{k}_lit"), 8)?))).collect::<Option<_>>()?,
             fx: all(&|k| format!("rekordcraft_fx_part_{k}_lit"), 4)?.try_into().ok()?,
             drums: drum_controls().into_iter().map(|(item, d)| Some((d, get(format!("{item}_lit"))?))).collect::<Option<_>>()?,
+            mpl: [get("rekordcraft_mpl_linked".into())?, get("rekordcraft_mpl_silent_on".into())?],
         })
     }
 }
@@ -272,6 +275,9 @@ impl App {
             for k in 0..4 {
                 show(&l.parts[k], self.part_lit(i, k) as u8 as f64);
                 show(&l.fx[k], self.part_lit(i, k + 4) as u8 as f64);
+            }
+            for (c, on) in l.mpl.iter().zip(self.mpl_lit(i)) {
+                show(c, on as u8 as f64);
             }
             for (drum, c) in &l.drums {
                 show(c, self.drum_lit(i, *drum, blink) as u8 as f64);

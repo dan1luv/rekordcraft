@@ -167,8 +167,8 @@ ACTIVE CENSOR: левый столбец REV ROLL, TRANS 1/4, ECHO, V.BRAKE 3/4 
   starts the paused MIX IN deck when its point is due
   (at the MIX OUT deck's speed), so both points arrive together; SILENT mutes it until its
   Silent end point; the link ends at the MIX IN point. BEAT SYNC is left as it is (the manual: "set
-  [BEAT SYNC] to on in advance"). The MIX IN lane shows where that deck will be. Not done: several
-  links at once and controller mapping.
+  [BEAT SYNC] to on in advance"). The MIX IN lane shows where that deck will be. Several
+  links at once and controller functions: since 2026-12-28.
 - Settings and defaults: enable on, default point MIX OUT, automatic switch on (only a click on a
   waveform or a marker switches, not < >), time and grid on, grid only when enlarged on (up to the
   fifth zoom step), BEAT→BPM SYNC off, zoom limit on. Zoom steps, seconds across: 8, 16, 48, 84 (at
@@ -210,7 +210,14 @@ ACTIVE CENSOR: левый столбец REV ROLL, TRANS 1/4, ECHO, V.BRAKE 3/4 
 - Конвертация Memory Cue в Hot Cue: правый клик по треку.
 - Analysis Lock: замок в панели GRID EDIT.
 
-**MIX POINT LINK (стр. 217–221, 237).** Подтверждено руководством то, что уже сделано. Остальное сделано 2026-12-25, кроме нескольких связок сразу.
+**MIX POINT LINK (стр. 217–221, 237).** Подтверждено руководством то, что уже сделано. Остальное сделано 2026-12-25, несколько связок сразу — 2026-12-28.
+
+Цепочки: rekordbox (`MixPointLinkComp`) хранит состояние (связано / точки стоят / пусто) для каждой пары «дека
+MIX OUT → дека MIX IN», поэтому дека может быть концом одной связки и началом следующей. MIX OUT ставится на
+играющей деке или на той, что запустит связка, и после её точки MIX IN («Set MIX POINT (MIX OUT) after MIX
+POINT (MIX IN)»); если связка снята, снимается и та, что шла от её деки MIX IN. У нас то же (`perform/mpl.rs`).
+Отличия и догадки: точки пройденной связки у нас убираются обе; что именно показывает панель инструментов при
+нескольких связках и какую деку выбирают кнопки контроллера, с живым rekordbox не сверено.
 
 **EQ / ISOLATOR (стр. 235).** По классам `Equalizer`, `EqualizerNXS2`, `Isolator`; по умолчанию EQ и DJM-900NXS2:
 - EQ: −26,4…+6 дБ, около середины полка ровно 0. DJM-900NXS — три широких «колокола» на 70 Гц, 1 кГц и 13 кГц (Q у середины 0,08 / 0,11 / 0,08 и растёт вместе с отклонением). DJM-900NXS2 — полки 250 Гц (LOW) и 2,2 кГц (HIGH) и тот же колокол на 1 кГц.
