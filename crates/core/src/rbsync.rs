@@ -28,11 +28,12 @@
 //! rekordbox's code; no row it wrote itself was at hand to compare with.
 //!
 //! **Cues** live in `djmdCue` only (rbxport writes no analysis file for them). A cue whose slot,
-//! start and end are unchanged keeps its row (and its colour); others are added or deleted.
+//! start and end are unchanged keeps its row; others are added or deleted.
 //! New rows are shaped like rekordbox's own: a decimal id below 2³², `InFrame` = ms × 0.15
 //! (150 frames a second), `OutMsec` −1 and `OutFrame` 0 without a loop, the MPEG fields,
 //! `CueMicrosec` and `BeatLoopSize` 0, `Color` 255 on a memory cue and −1 on a hot one,
-//! `ColorTableIndex` 0 (the slot's default colour), the track's `UUID` as `ContentUUID`.
+//! `ColorTableIndex` 0 (the slot's default colour), the track's `UUID` as `ContentUUID`. A
+//! cue's own colour is a memory cue's `Color` (0–7) or a hot cue's `ColorTableIndex`.
 //!
 //! **Beat grids** live in the track's analysis files under rekordbox's `share` folder: the
 //! `.DAT`'s `PQTZ` is replaced, the `.EXT`'s extended grid `PQT2` is emptied as rekordbox
@@ -276,13 +277,16 @@ pub struct CueKey {
     pub end_ms: Option<u32>,
     pub comment: String,
     pub active: bool,
+    /// As [`crate::anlz::Cue::color`].
+    #[serde(default)]
+    pub color: u8,
 }
 
 /// A track's cues in a fixed order.
 pub fn cue_keys(cues: &[crate::anlz::Cue]) -> Vec<CueKey> {
     let mut k: Vec<CueKey> = cues
         .iter()
-        .map(|c| CueKey { hot: c.hot_cue, start_ms: c.time_ms, end_ms: c.loop_end_ms, comment: c.comment.clone(), active: c.active_loop && c.hot_cue == 0 })
+        .map(|c| CueKey { hot: c.hot_cue, start_ms: c.time_ms, end_ms: c.loop_end_ms, comment: c.comment.clone(), active: c.active_loop && c.hot_cue == 0, color: c.color })
         .collect();
     k.sort();
     k
@@ -602,6 +606,18 @@ pub(crate) struct Files {
     pub backup: PathBuf,
 }
 
+/// A cue's colour from `djmdCue`'s `Kind`, `Color` and `ColorTableIndex`.
+pub(crate) fn cue_color(kind: i64, color: Option<i64>, table: Option<i64>) -> u8 {
+    let memory = kind == 0 || kind == 4;
+    let n = if memory { color.map_or(0, |c| c.saturating_add(1)) } else { table.unwrap_or(0) };
+    crate::cue_color::valid(u32::from(!memory), u8::try_from(n).unwrap_or(0))
+}
+
+/// `djmdCue.Color` for a memory cue's colour.
+fn memory_color(color: u8) -> i64 {
+    if color == 0 { 255 } else { i64::from(color) - 1 }
+}
+
 /// rekordbox's `djmdCue.Kind` for a cue: 0 a memory cue, 4 the memory loop that is the track's
 /// Active Loop, 1–3 hot cues A–C, 5–9 D–H.
 fn cue_kind(c: &CueKey) -> i64 {
@@ -893,8 +909,8 @@ pub(crate) fn apply(conn: &mut Connection, wanted: &Wanted, base: &Base, files: 
             continue;
         }
         let Some(content_uuid): Option<Option<String>> = tx.query_row("SELECT UUID FROM djmdContent WHERE ID = ?1 AND rb_local_deleted = 0", [content], |r| r.get(0)).optional()? else { continue };
-        let mut st = tx.prepare("SELECT ID, Kind, InMsec, OutMsec, COALESCE(Comment, '') FROM djmdCue WHERE ContentID = ?1 AND rb_local_deleted = 0")?;
-        let live: Vec<(String, i64, i64, Option<i64>, String)> = st.query_map([content], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?.collect::<rusqlite::Result<_>>()?;
+        let mut st = tx.prepare("SELECT ID, Kind, InMsec, OutMsec, COALESCE(Comment, ''), Color, ColorTableIndex FROM djmdCue WHERE ContentID = ?1 AND rb_local_deleted = 0")?;
+        let live: Vec<(String, i64, i64, Option<i64>, String, u8)> = st.query_map([content], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, cue_color(r.get(1)?, r.get(5)?, r.get(6)?))))?.collect::<rusqlite::Result<_>>()?;
         drop(st);
         let mut free: Vec<bool> = vec![true; live.len()];
         let mut add: Vec<&CueKey> = Vec::new();
@@ -911,6 +927,10 @@ pub(crate) fn apply(conn: &mut Connection, wanted: &Wanted, base: &Base, files: 
                     let l = &live[i];
                     if l.1 != kind || l.4 != k.comment {
                         rows += tx.execute("UPDATE djmdCue SET Kind = ?1, Comment = ?2, rb_local_usn = ?3, updated_at = ?4 WHERE ID = ?5", params![kind, k.comment, bump(&mut usn), now, l.0])?;
+                    }
+                    if l.5 != k.color {
+                        let (column, value) = if k.hot == 0 { ("Color", memory_color(k.color)) } else { ("ColorTableIndex", i64::from(k.color)) };
+                        rows += tx.execute(&format!("UPDATE djmdCue SET {column} = ?1, rb_local_usn = ?2, updated_at = ?3 WHERE ID = ?4"), params![value, bump(&mut usn), now, l.0])?;
                     }
                 }
                 None => add.push(k),
@@ -938,8 +958,8 @@ pub(crate) fn apply(conn: &mut Connection, wanted: &Wanted, base: &Base, files: 
                 "INSERT INTO djmdCue (ID, ContentID, InMsec, InFrame, InMpegFrame, InMpegAbs, OutMsec, OutFrame, OutMpegFrame, OutMpegAbs,
                      Kind, Color, ColorTableIndex, ActiveLoop, Comment, BeatLoopSize, CueMicrosec, InPointSeekInfo, OutPointSeekInfo,
                      ContentUUID, UUID, rb_data_status, rb_local_data_status, rb_local_deleted, rb_local_synced, usn, rb_local_usn, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, 0, 0, ?5, ?6, 0, 0, ?7, ?8, 0, 0, ?9, 0, 0, NULL, NULL, ?10, ?11, 0, 0, 0, 0, NULL, ?12, ?13, ?13)",
-                params![id, content, start, start * 150 / 1000, out_ms, out_frame, cue_kind(k), if k.hot == 0 { 255 } else { -1 }, k.comment, content_uuid, rng.uuid4(), bump(&mut usn), now],
+                 VALUES (?1, ?2, ?3, ?4, 0, 0, ?5, ?6, 0, 0, ?7, ?8, ?14, 0, ?9, 0, 0, NULL, NULL, ?10, ?11, 0, 0, 0, 0, NULL, ?12, ?13, ?13)",
+                params![id, content, start, start * 150 / 1000, out_ms, out_frame, cue_kind(k), if k.hot == 0 { memory_color(k.color) } else { -1 }, k.comment, content_uuid, rng.uuid4(), bump(&mut usn), now, if k.hot == 0 { 0 } else { k.color }],
             )?;
         }
     }
@@ -1610,8 +1630,9 @@ mod tests {
         lib.store_analysis(a_id, &mine).unwrap();
         let t = lib.track_mut(a_id).unwrap();
         t.cues.iter_mut().find(|c| c.hot_cue == 0).unwrap().comment = "drop".into();
-        t.cues.push(Cue::point(2, 3000));
-        t.cues.push(Cue { hot_cue: 0, time_ms: 5000, loop_end_ms: Some(6000), comment: String::new(), active_loop: true });
+        assert_eq!((t.cues[0].color, t.cues[1].color), (0, 7), "hot cue A's colour came over");
+        t.cues.push(Cue { color: 42, ..Cue::point(2, 3000) });
+        t.cues.push(Cue { hot_cue: 0, time_ms: 5000, loop_end_ms: Some(6000), comment: String::new(), active_loop: true, color: 0 });
 
         let w = lib.rekordbox_changes().expect("cues and a grid to write");
         assert_eq!(w.grids.len(), 1);
@@ -1629,7 +1650,7 @@ mod tests {
         assert_eq!((rows[0].0.as_str(), rows[0].7.as_str()), ("c1", "drop"), "the memory cue keeps its row, renamed");
         assert_eq!((rows[1].0.as_str(), rows[1].6), ("c2", -1000 + 7), "hot cue A keeps its row and colour");
         let b = &rows[2];
-        assert_eq!((b.1, b.2, b.3, b.4, b.5, b.6, b.8.as_str()), (2, 3000, 450, -1, 0, -1000, "uuid-1"), "hot cue B as rekordbox writes one");
+        assert_eq!((b.1, b.2, b.3, b.4, b.5, b.6, b.8.as_str()), (2, 3000, 450, -1, 0, -1000 + 42, "uuid-1"), "hot cue B as rekordbox writes one");
         let l = &rows[3];
         assert_eq!((l.1, l.2, l.4, l.5, l.6), (4, 5000, 6000, 900, 255_000), "the Active Loop is kind 4");
 
@@ -1644,6 +1665,27 @@ mod tests {
         lib.sync_rekordbox(&read(&c, dir.path()));
         assert!(lib.rekordbox_changes().is_none());
         assert_eq!(lib.track(a_id).unwrap().cues.len(), 4);
+
+        // Colours changed here, and one taken off, go to the same rows.
+        for c in &mut lib.track_mut(a_id).unwrap().cues {
+            c.color = match (c.hot_cue, c.time_ms) {
+                (0, 1000) => 7,
+                (1, _) => 0,
+                _ => c.color,
+            };
+        }
+        let w = lib.rekordbox_changes().expect("colours to write");
+        let written = apply(&mut c, &w, lib.rekordbox_base.as_ref().unwrap(), Some(&files)).unwrap();
+        lib.rekordbox_written(&written);
+        let colors = |id: &str| c.query_row("select Color, ColorTableIndex from djmdCue where ID = ?1 and rb_local_deleted = 0", [id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))).unwrap();
+        assert_eq!((colors("c1"), colors("c2")), ((6, 0), (-1, 0)));
+        // And changed in rekordbox, they come here.
+        c.execute("update djmdCue set Color = 255 where ID = 'c1'", []).unwrap();
+        c.execute("update djmdCue set ColorTableIndex = 9 where ID = 'c2'", []).unwrap();
+        lib.sync_rekordbox(&read(&c, dir.path()));
+        assert!(lib.rekordbox_changes().is_none());
+        let color = |hot, at| lib.track(a_id).unwrap().cues.iter().find(|c| (c.hot_cue, c.time_ms) == (hot, at)).unwrap().color;
+        assert_eq!((color(0, 1000), color(1, 2000), color(2, 3000)), (0, 9, 42));
     }
 
     #[test]

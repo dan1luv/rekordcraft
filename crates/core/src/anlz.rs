@@ -37,11 +37,18 @@ pub struct Cue {
     /// reaches it. One per track; `PCPT` status 4.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub active_loop: bool,
+    /// The cue's own colour, 0 without one: see [`crate::cue_color`].
+    #[serde(default, skip_serializing_if = "no_color")]
+    pub color: u8,
+}
+
+fn no_color(color: &u8) -> bool {
+    *color == 0
 }
 
 impl Cue {
     pub fn point(hot_cue: u32, time_ms: u32) -> Cue {
-        Cue { hot_cue, time_ms, loop_end_ms: None, comment: String::new(), active_loop: false }
+        Cue { hot_cue, time_ms, loop_end_ms: None, comment: String::new(), active_loop: false, color: 0 }
     }
 }
 
@@ -205,7 +212,8 @@ fn pco2(kind: u32, cues: &[Cue]) -> Section {
         e.extend(0x03e8u16.to_be_bytes());
         e.extend(c.time_ms.to_be_bytes());
         e.extend(c.loop_end_ms.unwrap_or(0xffff_ffff).to_be_bytes());
-        e.extend([0u8, 1, 0, 0]); // colour id 0, then the 1 rekordbox always writes
+        // A memory cue's colour label, then the 1 rekordbox always writes.
+        e.extend([if kind == 1 { 0 } else { c.color }, 1, 0, 0]);
         e.extend(0u32.to_be_bytes());
         e.extend(0u16.to_be_bytes()); // loop numerator
         e.extend(0u16.to_be_bytes()); // loop denominator
@@ -213,10 +221,13 @@ fn pco2(kind: u32, cues: &[Cue]) -> Section {
         for u in comment {
             e.extend(u.to_be_bytes());
         }
-        // Hot cues: colour index 0 and rekordbox's default hot cue colour; 40 bytes of zeros.
+        // Hot cues: the colour's number and what it is on players, or 0 and rekordbox's
+        // default hot cue colour; 40 bytes of zeros.
         let mut tail = [0u8; 44];
         if kind == 1 {
-            tail[1..4].copy_from_slice(&[0x1a, 0xff, 0x00]);
+            let own = crate::cue_color::device(c.color);
+            tail[0] = own.map_or(0, |_| c.color);
+            tail[1..4].copy_from_slice(&own.unwrap_or(0x1aff00).to_be_bytes()[1..]);
         }
         e.extend(tail);
         let len = e.len() as u32;
@@ -486,6 +497,8 @@ fn read_pco2(body: &[u8]) -> Vec<Cue> {
                 let units: Vec<u16> = utf16.as_chunks::<2>().0.iter().map(|u| u16::from_be_bytes(*u)).take_while(|u| *u != 0).collect();
                 c.comment = String::from_utf16_lossy(&units);
             }
+            let color = e.get(if c.hot_cue > 0 { 0x2c + n } else { 0x1c }).copied().unwrap_or(0);
+            c.color = crate::cue_color::valid(c.hot_cue, color);
             Some(c)
         })
         .collect()
@@ -507,9 +520,9 @@ mod tests {
         a.color_detail = vec![0x1234; 150 * 4];
         a.three_band = vec![5; 150 * 4 * 3];
         let cues = vec![
-            Cue { comment: "Drop".into(), ..Cue::point(1, 1500) },
+            Cue { comment: "Drop".into(), color: 42, ..Cue::point(1, 1500) },
             Cue { loop_end_ms: Some(9000), ..Cue::point(5, 8000) },
-            Cue::point(0, 300),
+            Cue { color: 7, ..Cue::point(0, 300) },
         ];
         let dat = build_dat("/Contents/a.mp3", &a, &cues, 0);
         let ext = build_ext("/Contents/a.mp3", &a, &cues);
@@ -525,11 +538,16 @@ mod tests {
         assert_eq!(back.color_preview, a.color_preview);
         assert_eq!(back.three_band_preview.len(), 1200 * 3);
         got.sort_by_key(|c| (c.hot_cue, c.time_ms));
-        assert_eq!(got, vec![Cue::point(0, 300), cues[0].clone(), cues[1].clone()]);
+        assert_eq!(got, vec![cues[2].clone(), cues[0].clone(), cues[1].clone()]);
         // Only the PCOB lists (older exports): hot cues A–C from the DAT, the memory cue.
         let (_, mut old) = read_device(&dat, &[], &[]);
         old.sort_by_key(|c| (c.hot_cue, c.time_ms));
         assert_eq!(old, vec![Cue::point(0, 300), Cue::point(1, 1500)]);
+        // Hot cue colour 42 with what it is on players, after the name; memory label 7 (blue).
+        let named = ext.windows(10).position(|w| w == b"\0D\0r\0o\0p\0\0").unwrap() + 10;
+        assert_eq!(&ext[named..named + 4], &[42, 0xff, 0, 0]);
+        let memory = ext.windows(4).rposition(|w| w == b"PCP2").unwrap();
+        assert_eq!(&ext[memory + 0x1c..memory + 0x20], &[7, 1, 0, 0]);
         assert!(read_device(b"junk", &[], &[]).1.is_empty());
     }
 
@@ -582,7 +600,7 @@ mod tests {
     fn layout_matches_rekordbox() {
         let a = crate::analysis::tests::synthetic_analysis();
         let mut cues: Vec<Cue> = (1..=8).map(|n| Cue::point(n, n * 1000)).collect();
-        cues.push(Cue { hot_cue: 0, time_ms: 500, loop_end_ms: None, comment: "Cue 1".into(), active_loop: false });
+        cues.push(Cue { hot_cue: 0, time_ms: 500, loop_end_ms: None, comment: "Cue 1".into(), active_loop: false, color: 0 });
         cues.push(Cue::point(0, 9000));
 
         let dat = sections(&build_dat("/Contents/a.mp3", &a, &cues, 1152 * 10));

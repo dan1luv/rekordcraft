@@ -1,6 +1,7 @@
 //! The deck at the top: track info, waveforms, transport, hot cues, memory cues, loops, grid.
 
 use crate::waveform::{self, hot_cue_letter, DetailInput};
+use crate::cue_menu::CueEdit;
 use crate::{format_bpm, theme, App};
 use eframe::egui::{self, Color32, RichText, Vec2};
 use rekordcraft_core::analysis::{self as an, Analysis, Beat, GridSection};
@@ -387,6 +388,11 @@ impl App {
     fn beat_period(&mut self) -> f64 {
         let bpm = self.deck.track_id.and_then(|id| self.analysis_for(id)).map(|a| a.bpm).unwrap_or(120.0);
         60.0 / f64::from(bpm.max(1.0))
+    }
+
+    /// Where the loaded player's cue comments are written.
+    fn player_place(&self) -> egui::Id {
+        egui::Id::unique(("player-cues", self.deck_in_hand))
     }
 
     fn deck_cues_mut(&mut self) -> Option<&mut Vec<Cue>> {
@@ -1278,10 +1284,21 @@ impl App {
                 continue;
             }
             let hint = match &existing {
-                Some(c) => format!("Hot cue {} at {} — click to jump, × to delete", hot_cue_letter(n), fmt_clock(f64::from(c.time_ms) / 1000.0)),
+                Some(c) => format!("Hot cue {} at {} — click to jump, right-click for its colour and comment, × to delete", hot_cue_letter(n), fmt_clock(f64::from(c.time_ms) / 1000.0)),
                 None => format!("Set hot cue {} here", hot_cue_letter(n)),
             };
             let r = r.on_hover_text(hint);
+            if let Some(cue) = &existing {
+                let mut edit = None;
+                r.context_menu(|ui| edit = crate::cue_menu::hot_menu(ui, cue));
+                if let Some(edit) = edit {
+                    // The row has no place for the text: the list beside the waveform does.
+                    if edit == CueEdit::Comment {
+                        self.deck.side_tab = SideTab::HotCue;
+                    }
+                    self.edit_cue(self.player_place(), self.deck.track_id, cue, edit);
+                }
+            }
             if !x_resp.hovered() && pressed(ui, &r) && self.deck.hold.is_none() {
                 match &existing {
                     Some(c) => self.hot_cue_pressed(c, v.playing),

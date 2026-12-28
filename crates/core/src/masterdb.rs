@@ -159,7 +159,7 @@ pub(crate) fn read_conn(c: &rusqlite::Connection, share: &Path) -> Result<(RbCol
     let mut notes = ReadNotes::default();
     let mut cues: HashMap<String, Vec<Cue>> = HashMap::new();
     {
-        let mut st = c.prepare("select ContentID, InMsec, OutMsec, Kind, ActiveLoop, Comment from djmdCue where coalesce(rb_local_deleted, 0) = 0 order by ContentID, Kind, InMsec")?;
+        let mut st = c.prepare("select ContentID, InMsec, OutMsec, Kind, ActiveLoop, Comment, Color, ColorTableIndex from djmdCue where coalesce(rb_local_deleted, 0) = 0 order by ContentID, Kind, InMsec")?;
         let mut rows = st.query([])?;
         while let Some(r) = rows.next()? {
             let kind: i64 = r.get(3)?;
@@ -179,6 +179,7 @@ pub(crate) fn read_conn(c: &rusqlite::Connection, share: &Path) -> Result<(RbCol
                 loop_end_ms: out.filter(|o| *o > time).map(|o| o as u32),
                 comment: r.get::<_, Option<String>>(5)?.unwrap_or_default(),
                 active_loop: kind == 4 || r.get::<_, Option<i64>>(4)?.unwrap_or(0) != 0,
+                color: crate::rbsync::cue_color(kind, r.get(6)?, r.get(7)?),
             });
         }
     }
@@ -391,7 +392,7 @@ mod tests {
                  ReleaseYear, TrackNo, DiscNo, BPM, Length, Rating, ColorID, StockDate, AnalysisDataPath, rb_local_deleted, OrgArtistID, Lyricist, ReleaseDate, DJPlayCount, HotCueAutoLoad, Subtitle, DeliveryComment, DeliveryControl, DateCreated);
              create table djmdArtist (ID, Name); create table djmdAlbum (ID, Name, AlbumArtistID); create table djmdGenre (ID, Name);
              create table djmdLabel (ID, Name); create table djmdKey (ID, ScaleName); create table djmdColor (ID, SortKey);
-             create table djmdCue (ContentID, InMsec, OutMsec, Kind, ActiveLoop, Comment, rb_local_deleted);
+             create table djmdCue (ContentID, InMsec, OutMsec, Kind, ActiveLoop, Comment, rb_local_deleted, Color, ColorTableIndex);
              create table djmdPlaylist (ID, ParentID, Seq, Attribute, Name, ImagePath, rb_local_deleted);
              create table djmdSongPlaylist (PlaylistID, TrackNo, ContentID, rb_local_deleted);
              create table djmdMixerParam (ContentID, GainHigh, GainLow, rb_local_deleted);
@@ -405,8 +406,8 @@ mod tests {
                  null, null, null, 12000, 200, 0, '0', '2024-03-01', '', 0, null, null, null, null, null, null, null, null, null);
              insert into djmdContent values ('3', '/music/gone.mp3', 'Gone', null, null, null, null, null, null, null, null,
                  null, null, null, 0, 0, 0, null, null, '', 1, null, null, null, null, null, null, null, null, null);
-             insert into djmdCue values ('1', 1000, -1, 0, 0, 'drop', 0), ('1', 2000, -1, 1, 0, '', 0),
-                 ('1', 3000, 5000, 5, 1, 'loop', 0), ('1', 4000, -1, 9, 0, '', 1);
+             insert into djmdCue values ('1', 1000, -1, 0, 0, 'drop', 0, 2, 0), ('1', 2000, -1, 1, 0, '', 0, -1, 42),
+                 ('1', 3000, 5000, 5, 1, 'loop', 0, 255, 0), ('1', 4000, -1, 9, 0, '', 1, null, null);
              insert into djmdPlaylist (ID, ParentID, Seq, Attribute, Name, rb_local_deleted) values ('f', 'root', 2, 1, 'Folder', 0), ('p1', 'root', 1, 0, 'First', 0),
                  ('p2', 'f', 1, 0, 'Inner', 0), ('s', 'root', 3, 4, 'Smart', 0), ('t', 'root', 4, -128, 'Trial', 0);
              insert into djmdSongPlaylist values ('p1', 2, '1', 0), ('p1', 1, '2', 0), ('p2', 1, '1', 0), ('p2', 2, '2', 1);",
@@ -435,6 +436,7 @@ mod tests {
         let cues: Vec<(u32, u32, Option<u32>, bool)> = one.cues.iter().map(|c| (c.hot_cue, c.time_ms, c.loop_end_ms, c.active_loop)).collect();
         assert_eq!(cues, vec![(0, 1000, None, false), (1, 2000, None, false), (4, 3000, Some(5000), true)], "memory, A, and D as a loop");
         assert_eq!(one.cues[0].comment, "drop");
+        assert_eq!(one.cues.iter().map(|c| c.color).collect::<Vec<_>>(), [3, 42, 0], "an orange memory cue, a red hot cue A");
 
         let names: Vec<&str> = rb.playlists.iter().map(|n| n.name.as_str()).collect();
         assert_eq!(names, ["First", "Folder"], "in rekordbox's order; intelligent and system lists left out");

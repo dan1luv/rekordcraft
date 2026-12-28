@@ -651,6 +651,8 @@ impl App {
         let mut delete: Option<Cue> = None;
         let mut edit: Option<u32> = None;
         let mut active: Option<Cue> = None;
+        let track = self.deck.track_id;
+        let place = self.player_place();
         match self.deck.side_tab {
             SideTab::Memory | SideTab::HotCue => {
                 let hot = self.deck.side_tab == SideTab::HotCue;
@@ -677,6 +679,15 @@ impl App {
                         if resp.hovered() {
                             ui.painter().rect_filled(row, 0.0, Color32::from_gray(0x2a));
                         }
+                        let mut change = None;
+                        if hot {
+                            resp.context_menu(|ui| change = crate::cue_menu::hot_menu(ui, c));
+                        } else {
+                            change = crate::cue_menu::memory_ball(ui, egui::pos2(row.left() + 6.0, row.center().y), 3.5, ("two-ball", i), c.color);
+                            if resp.secondary_clicked() {
+                                change = Some(CueEdit::Comment);
+                            }
+                        }
                         let mut x = row.left() + 13.0;
                         if hot {
                             let r = egui::Rect::from_center_size(egui::pos2(x + 2.0, row.center().y), Vec2::new(11.0, 11.0));
@@ -698,10 +709,16 @@ impl App {
                             name_x = name_x.max(ir.right() + 4.0);
                         }
                         let name = if c.loop_end_ms.is_some() && c.comment.is_empty() { "Loop".to_string() } else { c.comment.clone() };
-                        ui.painter().text(egui::pos2(name_x, row.center().y), egui::Align2::LEFT_CENTER, name, f, Color32::WHITE);
+                        if self.writing_cue(place, track, c) {
+                            self.cue_comment(ui, egui::Rect::from_min_max(egui::pos2(name_x - 4.0, row.top()), egui::pos2(xr.left(), row.bottom())));
+                        } else {
+                            ui.painter().text(egui::pos2(name_x, row.center().y), egui::Align2::LEFT_CENTER, name, f, Color32::WHITE);
+                        }
                         let xresp = ui.interact(xr, ui.scope_id().with(("two-cue-del", i)), egui::Sense::click());
                         draw_icon(ui.painter(), xr, Icon::SmallCross, if xresp.hovered() { Color32::WHITE } else { Color32::from_gray(0xc0) });
-                        if icon_clicked {
+                        if let Some(e) = change {
+                            self.edit_cue(place, track, c, e);
+                        } else if icon_clicked {
                             active = Some(c.clone());
                         } else if xresp.clicked() {
                             delete = Some(c.clone());

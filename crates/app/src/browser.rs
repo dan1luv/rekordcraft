@@ -570,7 +570,7 @@ pub(crate) fn cue_markers<'a>(p: &egui::Painter, cell: egui::Rect, r: egui::Rect
             let y = r.top() + 1.5;
             p.add(egui::Shape::convex_polygon(
                 vec![egui::pos2(x - 2.5, y), egui::pos2(x + 2.5, y), egui::pos2(x, y + 3.5)],
-                egui::Color32::from_rgb(0xe8, 0x20, 0x20),
+                crate::waveform::own_color(c).unwrap_or(egui::Color32::from_rgb(0xe8, 0x20, 0x20)),
                 egui::Stroke::NONE,
             ));
         }

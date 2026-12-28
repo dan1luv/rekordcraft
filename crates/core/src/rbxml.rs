@@ -263,12 +263,19 @@ fn cue_from(a: &HashMap<String, String>) -> Option<Cue> {
     let n = a.get("Num").and_then(|v| v.trim().parse::<i32>().ok()).unwrap_or(-1);
     let start = num(a, "Start");
     let end = a.get("End").and_then(|v| v.trim().parse::<f64>().ok());
+    let hot_cue = if (0..8).contains(&n) { n as u32 + 1 } else { 0 };
+    let part = |name: &str| a.get(name).and_then(|v| v.trim().parse::<u8>().ok()).map(u32::from);
+    let rgb = match (part("Red"), part("Green"), part("Blue")) {
+        (Some(r), Some(g), Some(b)) if hot_cue > 0 => Some(r << 16 | g << 8 | b),
+        _ => None,
+    };
     Some(Cue {
-        hot_cue: if (0..8).contains(&n) { n as u32 + 1 } else { 0 },
+        hot_cue,
         time_ms: (start * 1000.0).round().max(0.0) as u32,
         loop_end_ms: end.filter(|e| kind == 4 && *e > start).map(|e| (e * 1000.0).round() as u32),
         comment: text(a, "Name"),
         active_loop: false,
+        color: rgb.map_or(0, |c| crate::cue_color::from_xml(c, kind == 4)),
     })
 }
 
@@ -844,12 +851,14 @@ pub fn to_xml(lib: &Library, with_grid: bool) -> String {
         for c in &t.cues {
             let num = if c.hot_cue > 0 { c.hot_cue as i32 - 1 } else { -1 };
             let start = f64::from(c.time_ms) / 1000.0;
+            let own = crate::cue_color::screen(c.color).filter(|_| c.hot_cue > 0);
+            let rgb = own.map_or(String::new(), |c| format!(" Red=\"{}\" Green=\"{}\" Blue=\"{}\"", c >> 16, c >> 8 & 0xff, c & 0xff));
             match c.loop_end_ms {
                 Some(e) => {
-                    let _ = writeln!(x, "      <POSITION_MARK Name=\"{}\" Type=\"4\" Start=\"{start:.3}\" End=\"{:.3}\" Num=\"{num}\"/>", esc(&c.comment), f64::from(e) / 1000.0);
+                    let _ = writeln!(x, "      <POSITION_MARK Name=\"{}\" Type=\"4\" Start=\"{start:.3}\" End=\"{:.3}\" Num=\"{num}\"{rgb}/>", esc(&c.comment), f64::from(e) / 1000.0);
                 }
                 None => {
-                    let _ = writeln!(x, "      <POSITION_MARK Name=\"{}\" Type=\"0\" Start=\"{start:.3}\" Num=\"{num}\"/>", esc(&c.comment));
+                    let _ = writeln!(x, "      <POSITION_MARK Name=\"{}\" Type=\"0\" Start=\"{start:.3}\" Num=\"{num}\"{rgb}/>", esc(&c.comment));
                 }
             }
         }
@@ -1180,7 +1189,7 @@ mod tests {
             t.title = "A <b> & \"c\"".into();
             t.rating = 4;
             t.color = 3;
-            t.cues = vec![Cue { hot_cue: 2, time_ms: 1500, loop_end_ms: None, comment: "drop".into(), active_loop: false }, Cue { hot_cue: 0, time_ms: 4000, loop_end_ms: Some(6000), comment: String::new(), active_loop: false }];
+            t.cues = vec![Cue { hot_cue: 2, time_ms: 1500, loop_end_ms: None, comment: "drop".into(), active_loop: false, color: 42 }, Cue { hot_cue: 0, time_ms: 4000, loop_end_ms: Some(6000), comment: String::new(), active_loop: false, color: 0 }];
             t.imported_grid = vec![GridSection { start_ms: 120.0, bpm: 125.0, number: 1 }];
         }
         let folder = lib.create_node("Sets", 0, true);
@@ -1192,6 +1201,7 @@ mod tests {
         assert_eq!((t.title.as_str(), t.rating, t.color), ("A <b> & \"c\"", 4, 3));
         assert_eq!(t.location, lib.track(id).unwrap().path);
         assert_eq!(t.cues.len(), 2);
+        assert_eq!(t.cues.iter().map(|c| c.color).collect::<Vec<_>>(), [0, 42]);
         assert_eq!(t.grid.len(), 1);
         assert_eq!(rb.playlists[0].name, "Sets");
         assert_eq!(rb.playlists[0].children[0].keys, vec![id.to_string()]);

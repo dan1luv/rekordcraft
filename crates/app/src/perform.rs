@@ -33,6 +33,7 @@ use rekordcraft_control::surface::PadKind;
 use rekordcraft_engine::fx::SAMPLER_ROUTE;
 use crate::audio::{self, CueChange, Player};
 use crate::waveform::{self, DetailInput};
+use crate::cue_menu::CueEdit;
 use crate::{theme, App};
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use rekordcraft_core::anlz::Cue;
@@ -130,9 +131,8 @@ pub struct PerfDeck {
     /// With a controller, the pages of BEAT JUMP (its first size, of `PAD_JUMPS`), KEY SHIFT
     /// and KEYBOARD (of `KEY_SHIFT_CTL` / `KEYBOARD_CTL`).
     pad_page: [usize; 3],
-    /// MEMORY CUE: the first memory cue shown, and the comment being written (its cue's time).
+    /// MEMORY CUE: the first memory cue shown.
     mem_top: usize,
-    mem_edit: Option<(u32, String)>,
     /// The BPM typed after a double-click on the header's BPM.
     bpm_edit: Option<String>,
     /// A refused BPM: the message, shown over the jog until the time given.
@@ -173,7 +173,7 @@ impl PerfDeck {
     }
 
     fn new(n: u8) -> Self {
-        PerfDeck { player: Player::deck(n), track: None, cue_point: 0.0, visible_s: 8.0, scrub: None, jog_vel: 0.0, coast: None, clone_from: None, played_s: 0.0, recorded: false, autoplay: false, was_playing: false, list: Vec::new(), gain_set: None, gain_asked: None, gain_unsaved: false, pad_scroll: 0.0, pad_mode: PadMode::HotCue, ctl_slices: 0, ctl_held: Default::default(), padfx_bank: 1, padfx: Default::default(), slicer: Slicer::default(), censor: Default::default(), scratch: Default::default(), key_cue: None, key_scroll: 0.0, key_edit: false, pad_page: [4, 1, 1], mem_top: 0, mem_edit: None, bpm_edit: None, bpm_notice: None, key_sync: false, manual_loop: false, grid_tab: false, grid: GridState::default(), stems: None, sounding: None }
+        PerfDeck { player: Player::deck(n), track: None, cue_point: 0.0, visible_s: 8.0, scrub: None, jog_vel: 0.0, coast: None, clone_from: None, played_s: 0.0, recorded: false, autoplay: false, was_playing: false, list: Vec::new(), gain_set: None, gain_asked: None, gain_unsaved: false, pad_scroll: 0.0, pad_mode: PadMode::HotCue, ctl_slices: 0, ctl_held: Default::default(), padfx_bank: 1, padfx: Default::default(), slicer: Slicer::default(), censor: Default::default(), scratch: Default::default(), key_cue: None, key_scroll: 0.0, key_edit: false, pad_page: [4, 1, 1], mem_top: 0, bpm_edit: None, bpm_notice: None, key_sync: false, manual_loop: false, grid_tab: false, grid: GridState::default(), stems: None, sounding: None }
     }
 
     /// The range Slicer Loop keeps the deck in, to the engine when it changes.
@@ -184,6 +184,11 @@ impl PerfDeck {
         }
     }
 
+    #[cfg(test)]
+    pub fn show_memory_cues(&mut self) {
+        self.pad_mode = PadMode::MemoryCue;
+    }
+
     fn reset_for_track(&mut self, id: u32) {
         if self.track != Some(id) {
             self.grid = GridState { metronome: self.grid.metronome, ..Default::default() };
@@ -192,7 +197,6 @@ impl PerfDeck {
         self.key_cue = None;
         self.key_edit = false;
         self.mem_top = 0;
-        self.mem_edit = None;
         self.scrub = None;
         self.played_s = 0.0;
         self.recorded = false;
@@ -426,7 +430,9 @@ impl App {
         }
         let scroll = self.perf.decks[i].key_scroll;
         let cue = keyboard_cue(self.perf.decks[i].key_cue, c);
-        let fill = cue.map_or(theme::ACCENT, |h| waveform::hot_cue_color(h as u32 + 1));
+        let track = self.perf.decks[i].track.and_then(|id| self.lib.track(id));
+        let own = |n: u32| track.and_then(|t| t.cues.iter().find(|c| c.hot_cue == n)).and_then(waveform::own_color);
+        let fill = cue.map_or(theme::ACCENT, |h| own(h as u32 + 1).unwrap_or(waveform::hot_cue_color(h as u32 + 1)));
         let p = ui.painter().with_clip_rect(area);
         let first = scroll.floor() as usize;
         // The keys shown: an id, the key, its place.
@@ -540,11 +546,14 @@ impl App {
 
     /// rekordbox's MEMORY CUE panel in place of the pads: ten cells, five rows in two
     /// columns (down the left, then the right), each the time of a memory cue or loop; a click
-    /// calls it, a double click writes its comment, ✕ on hover deletes it. MEMORY sits at the
+    /// calls it, a right or double click writes its comment, the ball sets its colour, ✕ on
+    /// hover deletes it. MEMORY sits at the
     /// far end from the pad mode. The wheel scrolls by a column when there are more.
     fn memory_panel(&mut self, ui: &mut egui::Ui, low: &Grid, i: usize, (x0, x1): (f32, f32), right: bool) {
         let ls = low.s();
         let cues = self.memory_cues(i);
+        let id = self.perf.decks[i].track;
+        let place = egui::Id::unique(("deck-cues", i));
         let n = cues.len();
         // The first cell shown; it moves by a whole column.
         let last_top = n.saturating_sub(MEM_CELLS).div_ceil(MEM_PER_COL) * MEM_PER_COL;
@@ -562,7 +571,7 @@ impl App {
         let mut call = None;
         let mut delete = None;
         let mut active = None;
-        let mut comment: Option<(u32, String)> = None;
+        let mut edit = None;
         for k in 0..MEM_CELLS {
             let (cx, cy) = (x0 + (k / MEM_PER_COL) as f32 * (col_w + 4.0), 20.0 + (k % MEM_PER_COL) as f32 * 28.0);
             let b = low.r(cx, cy, cx + col_w, cy + 25.4);
@@ -586,20 +595,9 @@ impl App {
             }
             let del = Rect::from_center_size(Pos2::new(b.right() - 14.0 * ls, b.center().y), Vec2::splat(16.0 * ls));
             let cr = Rect::from_min_max(Pos2::new(tr.right() + 14.0 * ls, b.top()), Pos2::new(del.left() - 4.0, b.bottom()));
-            let editing = self.perf.decks[i].mem_edit.as_ref().is_some_and(|(t, _)| *t == cue.time_ms);
+            let editing = self.writing_cue(place, id, cue);
             if editing {
-                let mut text = self.perf.decks[i].mem_edit.as_ref().map(|(_, s)| s.clone()).unwrap_or_default();
-                let mut cu = ui.new_child(egui::UiBuilder::new().max_rect(cr.shrink2(Vec2::new(0.0, 2.0))));
-                let te = cu.add(egui::TextEdit::singleline(&mut text).desired_width(cr.width()).hint_text("Add comments").background_color(Color32::BLACK));
-                te.request_focus();
-                if te.lost_focus() {
-                    if !ui.input(|inp| inp.key_pressed(egui::Key::Escape)) {
-                        comment = Some((cue.time_ms, text.trim().to_string()));
-                    }
-                    self.perf.decks[i].mem_edit = None;
-                } else if let Some(e) = self.perf.decks[i].mem_edit.as_mut() {
-                    e.1 = text;
-                }
+                self.cue_comment(ui, cr.shrink2(Vec2::new(0.0, 2.0)));
             } else if !cue.comment.is_empty() {
                 ui.painter().with_clip_rect(cr).text(Pos2::new(cr.left(), cr.center().y), egui::Align2::LEFT_CENTER, &cue.comment, font, Color32::from_gray(0xa0));
             }
@@ -614,12 +612,15 @@ impl App {
                     continue;
                 }
             }
-            if resp.double_clicked() {
-                self.perf.decks[i].mem_edit = Some((cue.time_ms, cue.comment.clone()));
+            if let Some(e) = crate::cue_menu::memory_ball(ui, Pos2::new(b.left() + 14.0 * ls, b.center().y), 5.0 * ls, ("mem-ball", cue.time_ms), cue.color) {
+                edit = Some((cue.clone(), e));
+            }
+            if resp.double_clicked() || resp.secondary_clicked() {
+                edit = Some((cue.clone(), CueEdit::Comment));
             } else if resp.clicked() {
                 call = Some(cue.clone());
             }
-            resp.on_hover_text(if cue.loop_end_ms.is_some() { "Call Memory Cue(Loop) — double-click to add comments" } else { "Call Memory Cue — double-click to add comments" });
+            resp.on_hover_text(if cue.loop_end_ms.is_some() { "Call Memory Cue(Loop) — right-click to add comments" } else { "Call Memory Cue — right-click to add comments" });
         }
         // MEMORY, at the far end from the pad mode.
         let (bx0, bx1) = if right { (x0, x0 + 120.0) } else { (x1 - 120.0, x1) };
@@ -635,12 +636,8 @@ impl App {
         if let Some(t) = active {
             self.edit_memory_cue(i, |cues| rekordcraft_core::anlz::toggle_active_loop(cues, 0, t));
         }
-        if let Some((t, text)) = comment {
-            self.edit_memory_cue(i, |cues| {
-                if let Some(c) = cues.iter_mut().find(|c| c.hot_cue == 0 && c.time_ms == t) {
-                    c.comment = text;
-                }
-            });
+        if let Some((cue, e)) = edit {
+            self.edit_cue(place, id, &cue, e);
         }
     }
 
@@ -1747,6 +1744,8 @@ impl App {
         }
         // Pads.
         let (pads_x0, pads_x1) = if right { (506.0, 1366.0) } else { (64.0, 925.0) };
+        let track_id = self.perf.decks[i].track;
+        let place = egui::Id::unique(("deck-cues", i));
         let mode = self.perf.decks[i].pad_mode;
         let shift_key = ui.input(|i| i.modifiers.shift);
         let col_w = (pads_x1 - pads_x0 - 4.0) / 2.0;
@@ -1825,6 +1824,10 @@ impl App {
         };
         // Hot cue names (their comments), for HOT CUE's pads.
         let names: Vec<String> = (1..=16u32).map(|n| track.as_ref().and_then(|t| t.cues.iter().find(|c| c.hot_cue == n)).map(|c| c.comment.clone()).unwrap_or_default()).collect();
+        let hot_cues: Vec<Cue> = track.as_ref().map(|t| t.cues.iter().filter(|c| c.hot_cue > 0).cloned().collect()).unwrap_or_default();
+        let slot_cue = |k: usize| hot_cues.iter().find(|c| c.hot_cue == k as u32 + 1);
+        let mut cue_edit: Option<(Cue, CueEdit)> = None;
+        let mut comment_at = None;
         let fixed8 = matches!(mode, PadMode::Slicer | PadMode::SeqCall | PadMode::Censor | PadMode::Stems | PadMode::Scratch);
         let pages = self.perf.decks[i].pad_page;
         // The pads shown, each with its index in the mode's table and its place.
@@ -1885,9 +1888,17 @@ impl App {
                     // rekordbox's (a controller's pad keeps the CDJ's play-while-held); an
                     // empty pad sets it. The ✕ shown on a set pad under the pointer clears it.
                     let over_x = set && resp.hover_pos().is_some_and(|pt| pad_clear_rect(b, ls).contains(pt));
-                    let down = resp.is_pointer_button_down_on();
+                    let down = resp.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_down());
                     let was = ui.data(|d| d.get_temp::<bool>(pid)).unwrap_or(false);
-                    if (resp.clicked() && shift_key) || resp.secondary_clicked() {
+                    // The right button opens the set cue's menu: its comment and colour.
+                    if let Some(cue) = slot_cue(k) {
+                        resp.context_menu(|ui| {
+                            if let Some(e) = crate::cue_menu::hot_menu(ui, cue) {
+                                cue_edit = Some((cue.clone(), e));
+                            }
+                        });
+                    }
+                    if resp.clicked() && shift_key {
                         press(&h.clear, true);
                         press(&h.clear, false);
                     } else if !shift_key && down != was {
@@ -1905,7 +1916,8 @@ impl App {
                     if over_x {
                         resp.clone().on_hover_text(format!("Delete Hot Cue {}", (b'A' + k as u8) as char));
                     }
-                    let col = if h.kind.get() == 4.0 { LOOP } else { waveform::hot_cue_color(num) };
+                    let own = slot_cue(k).and_then(waveform::own_color);
+                    let col = own.unwrap_or(if h.kind.get() == 4.0 { LOOP } else { waveform::hot_cue_color(num) });
                     let letter = (b'A' + (k) as u8) as char;
                     (letter.to_string(), set, col)
                 }
@@ -1962,7 +1974,7 @@ impl App {
                         d.key_edit = false;
                     }
                     let letter = (b'A' + h as u8) as char;
-                    (letter.to_string(), set, waveform::hot_cue_color(h as u32 + 1))
+                    (letter.to_string(), set, slot_cue(h).and_then(waveform::own_color).unwrap_or(waveform::hot_cue_color(h as u32 + 1)))
                 }
                 PadMode::Keyboard => break 'pad (String::new(), false, PAD_BG),
                 PadMode::PadFx => {
@@ -2109,6 +2121,10 @@ impl App {
                     let text_end = if hovered { x.left() } else { b.right() - 2.0 };
                     let p2 = p.with_clip_rect(Rect::from_min_max(b.min, Pos2::new(text_end, b.bottom())).intersect(area));
                     p2.text(Pos2::new(chip.right() + 8.0 * ls, ty), egui::Align2::LEFT_CENTER, name, egui::FontId::proportional(16.0 * ls), Color32::WHITE);
+                    if slot_cue(k).is_some_and(|c| mode == PadMode::HotCue && self.writing_cue(place, track_id, c)) {
+                        let field = Rect::from_min_max(Pos2::new(chip.right() + 4.0 * ls, ty - 12.0 * ls), Pos2::new(x.left(), ty + 12.0 * ls));
+                        comment_at = Some(field);
+                    }
                     if hovered {
                         // The ✕ that clears it (drawn: the font has no such glyph).
                         let (cx, h) = (x.center(), 6.0 * ls);
@@ -2278,6 +2294,12 @@ impl App {
                     p.text(Pos2::new(b.left() + 9.0 * ls, b.center().y), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(17.0 * ls), text_col);
                 }
             }
+        }
+        if let Some(field) = comment_at {
+            self.cue_comment(ui, field);
+        }
+        if let Some((cue, e)) = cue_edit {
+            self.edit_cue(place, track_id, &cue, e);
         }
         if grid4 && (paged || keys) {
             // BEAT JUMP, KEY SHIFT and KEYBOARD page with < > at the far end of the pad mode's
@@ -2508,7 +2530,7 @@ impl App {
             let chip = Rect::from_center_size(Pos2::new(dd.left() + 22.0 * ls, dd.center().y), Vec2::splat(18.0 * ls));
             match cue {
                 Some(h) => {
-                    p.rect_filled(chip, 1.5, waveform::hot_cue_color(h as u32 + 1));
+                    p.rect_filled(chip, 1.5, slot_cue(h).and_then(waveform::own_color).unwrap_or(waveform::hot_cue_color(h as u32 + 1)));
                     p.text(chip.center(), egui::Align2::CENTER_CENTER, ((b'A' + h as u8) as char).to_string(), theme::bold(13.0 * ls), Color32::BLACK);
                 }
                 None => {

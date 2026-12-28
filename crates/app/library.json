@@ -1,0 +1,72 @@
+{
+  "tracks": [
+    {
+      "id": 1,
+      "path": "",
+      "title": "T",
+      "artist": "",
+      "album": "",
+      "album_artist": "",
+      "lyricist": "",
+      "release_date": "",
+      "dj_play_count": 0,
+      "hot_cue_auto_load": false,
+      "mix_name": "",
+      "message": "",
+      "publish_track_info": false,
+      "date_created": "",
+      "genre": "",
+      "label": "",
+      "remixer": "",
+      "composer": "",
+      "original_artist": "",
+      "key": "",
+      "comment": "",
+      "isrc": "",
+      "year": 0,
+      "track_number": 0,
+      "disc_number": 0,
+      "bpm": 0.0,
+      "duration_s": 0.0,
+      "sample_rate": 0,
+      "bit_depth": 0,
+      "bitrate": 0,
+      "file_size": 0,
+      "rating": 0,
+      "color": 0,
+      "date_added": "",
+      "analyzed": false,
+      "cues": [
+        {
+          "hot_cue": 1,
+          "time_ms": 1000,
+          "loop_end_ms": null,
+          "comment": "Drop"
+        },
+        {
+          "hot_cue": 2,
+          "time_ms": 2000,
+          "loop_end_ms": 4000,
+          "comment": ""
+        },
+        {
+          "hot_cue": 0,
+          "time_ms": 3000,
+          "loop_end_ms": null,
+          "comment": ""
+        }
+      ],
+      "has_artwork": false,
+      "tags": [],
+      "grid_locked": false,
+      "rekordbox_grid": false
+    }
+  ],
+  "playlists": [],
+  "history": [],
+  "my_tags": [],
+  "hot_cue_banks": [],
+  "next_track_id": 0,
+  "next_playlist_id": 0,
+  "xml_folder_migrated": false
+}
