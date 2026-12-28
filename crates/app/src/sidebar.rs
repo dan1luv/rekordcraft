@@ -70,6 +70,7 @@ pub(crate) enum Action {
     DeleteHistory(u32),
     /// Something in the Hot Cue Bank Lists' tree.
     Bank(BankTree),
+    Related(crate::related::RelatedTree),
     ExportBankTo(PathBuf, u32),
     ExportCollection(PathBuf),
     /// Read a drive back and compare it with what was exported.
@@ -107,6 +108,7 @@ impl Action {
     fn edits(&self) -> bool {
         match self {
             Action::Bank(b) => !matches!(b, BankTree::CancelRename),
+            Action::Related(r) => matches!(r, crate::related::RelatedTree::ToPlaylist(_)),
             Action::PickArtwork(_)
             | Action::DeleteArtwork(_)
             | Action::NewNode { .. }
@@ -689,6 +691,9 @@ impl App {
             let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), TITLE_H), Sense::hover());
             ui.painter().rect_filled(r, 0.0, TITLE_BG);
             ui.painter().text(egui::pos2(r.left() + 5.0, r.center().y), egui::Align2::LEFT_CENTER, section.title(), egui::FontId::proportional(13.5), egui::Color32::WHITE);
+            if section == Section::Related {
+                self.related_title(ui, r, &mut actions);
+            }
             ui.add_space(1.0);
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
@@ -705,20 +710,7 @@ impl App {
                     }
                     Section::Devices => self.devices_section(ui, &mut actions),
                     Section::AppleMusic => self.apple_music_section(ui, &mut actions),
-                    Section::Related => {
-                        let side = Some(crate::browser::Side::Related);
-                        let current = self.related_index();
-                        let names: Vec<String> = self.prefs.related_lists.iter().map(|l| l.name.clone()).collect();
-                        for (i, name) in names.iter().enumerate() {
-                            let on = self.prefs.side == side && current == i;
-                            if tree_row_ex(ui, 0, None, name, None, on, Sense::click()).clicked() {
-                                self.show_related_list(i);
-                                if self.prefs.side != side {
-                                    self.toggle_side(side);
-                                }
-                            }
-                        }
-                    }
+                    Section::Related => self.related_section(ui, &mut actions),
                     Section::Suggestion => self.suggestion_section(ui),
                     Section::RekordboxXml => {
                         if tree_row_ex(ui, 0, None, "Read rekordbox library now", None, false, Sense::click())
@@ -1810,6 +1802,7 @@ impl App {
                 self.devices_cache.remove(&d);
             }
             Action::Bank(a) => self.bank_action(a),
+            Action::Related(a) => self.related_action(a),
             Action::ExportBankTo(d, id) => self.export_to(d, ExportRequest { bank_ids: self.lib.banks_under(id), ..Default::default() }),
             Action::ExportCollection(d) => {
                 let req = self.collection_export();

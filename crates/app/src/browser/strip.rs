@@ -1,5 +1,5 @@
 use super::*;
-use rekordcraft_core::related::Around;
+use rekordcraft_core::related::{Around, RelatedList};
 
 #[derive(Clone, Copy)]
 enum PanelIcon {
@@ -64,13 +64,24 @@ enum RelatedBase {
     List,
     #[default]
     Master,
-    A,
+    /// A deck, from 0.
+    Deck(usize),
+}
+
+/// Where Related Tracks and Track Suggestion look for tracks.
+#[derive(Clone, Copy, PartialEq, Default)]
+enum RelatedSource {
+    #[default]
+    Collection,
+    CurrentList,
+    /// A playlist or a folder of them.
+    Playlist(u32),
 }
 
 #[derive(Clone, Default)]
-struct RelatedOptions {
+pub(crate) struct RelatedOptions {
     base: RelatedBase,
-    current_list: bool,
+    source: RelatedSource,
     manual: bool,
     cached_base: Option<u32>,
 }
@@ -178,10 +189,43 @@ impl App {
                     .or_else(|| decks.iter().find(|d| d.track.is_some()))
                     .and_then(|d| d.track)
             }
-            RelatedBase::A if self.performance() => self.perf.decks.first().and_then(|d| d.track),
+            RelatedBase::Deck(n) if self.performance() => self.perf.decks.get(n).and_then(|d| d.track),
+            RelatedBase::Deck(1) => self.other_deck.track_id,
             RelatedBase::Master if self.master_no() == 2 => self.other_deck.track_id,
             _ => self.deck.track_id,
         }
+    }
+
+    /// The decks the base can be taken from, as their buttons name them.
+    fn related_decks(&self) -> &'static [&'static str] {
+        match (self.performance(), self.perf_four(), self.prefs.player_layout.two()) {
+            (true, true, _) => &["1", "2", "3", "4"],
+            (true, false, _) => &["1", "2"],
+            (false, _, true) => &["A", "B"],
+            _ => &["A"],
+        }
+    }
+
+    /// Turn a condition list into a playlist: what it finds now for the track the panel goes by.
+    pub(crate) fn related_to_playlist(&mut self, list: &RelatedList) {
+        let options = self.related_options[0].clone();
+        let base = if options.manual { options.cached_base } else { self.related_base(options.base) };
+        let Some(base) = base.and_then(|id| self.lib.track(id)) else {
+            self.status = "Load or select a track first: the playlist is made of the tracks related to it".into();
+            return;
+        };
+        let ids = self.related_found(list, base, &options);
+        if ids.is_empty() {
+            self.status = format!("No tracks match \"{}\"", list.name);
+            return;
+        }
+        self.status = format!("Playlist \"{}\" created: {} track(s)", list.name, ids.len());
+        let id = self.lib.new_node(&list.name, 0, false);
+        if let Some(p) = self.lib.playlist_mut(id) {
+            p.track_ids = ids;
+        }
+        self.set_view(View::Playlist(id));
+        self.save();
     }
 
     /// The key shift of the deck that plays `id`, for the conditions' current key.
@@ -189,32 +233,67 @@ impl App {
         if source == RelatedBase::List || !self.performance() {
             return 0;
         }
-        self.perf.decks.iter().find(|d| d.track == Some(id)).map_or(0, |d| d.c().p.pitch_adjust.get().round() as i32)
+        let chosen = match source {
+            RelatedBase::Deck(n) => self.perf.decks.get(n).filter(|d| d.track == Some(id)),
+            _ => None,
+        };
+        chosen.or_else(|| self.perf.decks.iter().find(|d| d.track == Some(id))).map_or(0, |d| d.c().p.pitch_adjust.get().round() as i32)
     }
 
     /// Tracks matching the chosen list's conditions, or all of them as Track Suggestion ranks them.
     fn related_tracks(&self, base: &Track, options: &RelatedOptions) -> Vec<u32> {
-        let source = options.current_list.then(|| self.view_ids().into_iter().collect::<std::collections::HashSet<_>>());
-        let tracks = self.lib.collection().filter(|t| t.id != base.id && source.as_ref().is_none_or(|ids| ids.contains(&t.id)));
-        let semitones = self.related_semitones(options.base, base.id);
         if self.prefs.side != Some(Side::Sampler) {
-            let Some(list) = self.prefs.related_lists.get(self.related_index()) else { return Vec::new() };
-            let around = Around {
-                history: &self.lib.history,
-                today: chrono::Local::now().date_naive(),
-                semitones,
-                matching: self.lib.matches_of(base.id),
-            };
-            return list.criteria.find(base, tracks, &around);
+            return self.related_list().map_or_else(Vec::new, |l| self.related_found(l, base, options));
         }
-        self.prefs.suggestion.rank(base, tracks, semitones)
+        self.prefs.suggestion.rank(base, self.related_among(base, options), self.related_semitones(options.base, base.id))
+    }
+
+    /// The tracks to look among.
+    fn related_among(&self, base: &Track, options: &RelatedOptions) -> impl Iterator<Item = &Track> {
+        let ids = match options.source {
+            RelatedSource::Collection => None,
+            RelatedSource::CurrentList => Some(self.view_ids()),
+            RelatedSource::Playlist(id) => Some(self.playlist_ids(id)),
+        };
+        let ids = ids.map(|v| v.into_iter().collect::<std::collections::HashSet<_>>());
+        let base = base.id;
+        self.lib.collection().filter(move |t| t.id != base && ids.as_ref().is_none_or(|ids| ids.contains(&t.id)))
+    }
+
+    /// What a condition list finds for a track.
+    fn related_found(&self, list: &RelatedList, base: &Track, options: &RelatedOptions) -> Vec<u32> {
+        let around = Around {
+            history: &self.lib.history,
+            today: chrono::Local::now().date_naive(),
+            semitones: self.related_semitones(options.base, base.id),
+            matching: self.lib.matches_of(base.id),
+        };
+        list.criteria.find(base, self.related_among(base, options), &around)
+    }
+
+    /// The playlists and folders to look in, indented as in the tree.
+    fn related_sources(&self, ui: &mut egui::Ui, source: &mut RelatedSource, parent: u32, depth: usize) {
+        for p in self.lib.children(parent) {
+            let name = format!("{}{} {}", "    ".repeat(depth), if p.is_folder { "📁" } else { "☰" }, p.name);
+            ui.selectable_value(source, RelatedSource::Playlist(p.id), name);
+            if p.is_folder {
+                self.related_sources(ui, source, p.id, depth + 1);
+            }
+        }
     }
 
     /// The Related Tracks and Track Suggestion panels at the right.
     pub fn related_panel(&mut self, ui: &mut egui::Ui) {
         let mood = self.prefs.side == Some(Side::Sampler);
-        let state_id = ui.make_persistent_id(if mood { "mood_options" } else { "related_options" });
-        let mut options = ui.ctx().data(|d| d.get_temp::<RelatedOptions>(state_id)).unwrap_or_default();
+        let mut options = self.related_options[usize::from(mood)].clone();
+        let decks = self.related_decks();
+        // The deck or playlist chosen may have gone.
+        if matches!(options.base, RelatedBase::Deck(n) if n >= decks.len()) {
+            options.base = RelatedBase::Deck(0);
+        }
+        if matches!(options.source, RelatedSource::Playlist(id) if self.lib.playlists.iter().all(|p| p.id != id)) {
+            options.source = RelatedSource::Collection;
+        }
         let previous_spacing = ui.spacing().item_spacing.y;
         let start = ui.cursor().top();
         ui.spacing_mut().item_spacing.y = 0.0;
@@ -223,8 +302,7 @@ impl App {
             ui.add_space(6.0);
             let icon = panel_icon(ui, if mood { PanelIcon::Mood } else { PanelIcon::Related }, false);
             // The title opens the menu of saved lists or of modes.
-            let current = self.related_index();
-            let name = if mood { self.prefs.suggestion.name().to_string() } else { self.prefs.related_lists.get(current).map(|l| l.name.clone()).unwrap_or_default() };
+            let name = if mood { self.prefs.suggestion.name().to_string() } else { self.related_list().map(|l| l.name.clone()).unwrap_or_default() };
             let width = (ui.available_width() - 62.0).max(20.0);
             let title = ui.add(egui::Label::new(RichText::new(name).size(14.0).color(theme::TEXT)).truncate().selectable(false).sense(Sense::click()));
             ui.add_space((width - title.rect.width()).max(0.0));
@@ -235,14 +313,10 @@ impl App {
                     self.suggestion_menu(ui);
                     return;
                 }
-                for (i, l) in self.prefs.related_lists.iter().enumerate() {
-                    if ui.selectable_label(i == current, &l.name).clicked() {
-                        chosen = Some(i);
-                    }
-                }
+                self.related_menu(ui, "", &mut chosen);
             });
-            if let Some(i) = chosen {
-                self.show_related_list(i);
+            if let Some(id) = chosen {
+                self.show_related_list(&id);
             }
             // rekordbox has the gear only on the two radars.
             if mood {
@@ -267,7 +341,8 @@ impl App {
             ui.set_height(27.0);
             ui.add_space(10.0);
             ui.spacing_mut().interact_size.y = 16.0;
-            for (base, text, width) in [(RelatedBase::List, "LIST", 60.0), (RelatedBase::Master, "MASTER", 60.0), (RelatedBase::A, "A", 16.0)] {
+            let decks = decks.iter().enumerate().map(|(n, name)| (RelatedBase::Deck(n), *name, 16.0));
+            for (base, text, width) in [(RelatedBase::List, "LIST", 60.0), (RelatedBase::Master, "MASTER", 60.0)].into_iter().chain(decks) {
                 let frame = if options.base == base { theme::ACCENT } else { theme::DIM };
                 let button = egui::Button::new(RichText::new(text).size(10.0).strong()).stroke(egui::Stroke::new(1.0, frame));
                 if ui.add_sized([width, 16.0], button).clicked() {
@@ -285,10 +360,17 @@ impl App {
             ui.set_height(27.0);
             ui.add_space(10.0);
             view_icon(ui, ViewIcon::List, false);
-            egui::ComboBox::from_id_salt("related_source").selected_text(if options.current_list { "Current list" } else { "Collection" }).show_ui(ui, |ui| {
-                ui.selectable_value(&mut options.current_list, false, "Collection");
-                ui.selectable_value(&mut options.current_list, true, "Current list");
+            let chosen = match options.source {
+                RelatedSource::Collection => "Collection",
+                RelatedSource::CurrentList => "Current list",
+                RelatedSource::Playlist(id) => self.lib.playlists.iter().find(|p| p.id == id).map_or("", |p| &p.name),
+            };
+            let combo = egui::ComboBox::from_id_salt("related_source").width(200.0).truncate().selected_text(chosen).show_ui(ui, |ui| {
+                ui.selectable_value(&mut options.source, RelatedSource::Collection, "Collection");
+                ui.selectable_value(&mut options.source, RelatedSource::CurrentList, "Current list");
+                self.related_sources(ui, &mut options.source, 0, 0);
             });
+            combo.response.on_hover_text("Select a search target list for \"Related tracks\"");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_space((ui.available_width() - 115.0).clamp(0.0, 115.0));
                 if ui.button(if options.manual { "Manual" } else { "Auto" }).clicked() {
@@ -301,7 +383,7 @@ impl App {
             ui.painter().hline(ui.max_rect().x_range(), start + y, egui::Stroke::new(1.0, egui::Color32::BLACK));
         }
         ui.spacing_mut().item_spacing.y = previous_spacing;
-        ui.ctx().data_mut(|d| d.insert_temp(state_id, options.clone()));
+        self.related_options[usize::from(mood)] = options.clone();
         let ids = options.cached_base.and_then(|id| self.lib.track(id)).map_or_else(Vec::new, |base| self.related_tracks(base, &options));
         let mut action = None;
         ui.spacing_mut().item_spacing.y = 0.0;
@@ -562,6 +644,8 @@ fn related_lists_filter_tracks() {
     app.prefs.side = Some(Side::Related);
     for (list, expected) in [(0, vec![2]), (1, vec![3]), (2, vec![5]), (99, vec![5])] {
         app.prefs.related_current = list;
+        let list = app.related_index();
+        assert!(list < 3);
         assert_eq!(app.related_tracks(&base, &RelatedOptions::default()), expected);
     }
 }
@@ -586,7 +670,52 @@ fn track_suggestion_ranks_the_chosen_source() {
     let list = app.lib.create_playlist("Set");
     app.lib.playlists.iter_mut().find(|p| p.id == list).unwrap().track_ids = vec![2, 5];
     app.view = View::Playlist(list);
-    assert_eq!(app.related_tracks(&base, &RelatedOptions { current_list: true, ..Default::default() }), [5, 2]);
+    assert_eq!(app.related_tracks(&base, &RelatedOptions { source: RelatedSource::CurrentList, ..Default::default() }), [5, 2]);
+    app.view = View::Collection;
+    let folder = app.lib.new_node("Folder", 0, true);
+    app.lib.move_node(list, folder);
+    for source in [list, folder] {
+        assert_eq!(app.related_tracks(&base, &RelatedOptions { source: RelatedSource::Playlist(source), ..Default::default() }), [5, 2]);
+    }
+}
+
+#[test]
+fn related_tracks_go_by_any_deck_shown() {
+    let mut app = App::test_app();
+    app.lib.tracks = (1..=4).map(|id| Track { id, title: format!("T{id}"), ..Default::default() }).collect();
+    assert!(app.performance());
+    app.prefs.perf_four = true;
+    assert_eq!(app.related_decks(), ["1", "2", "3", "4"]);
+    for (n, d) in app.perf.decks.iter_mut().enumerate() {
+        d.track = Some(n as u32 + 1);
+    }
+    assert_eq!((0..4).map(|n| app.related_base(RelatedBase::Deck(n))).collect::<Vec<_>>(), [Some(1), Some(2), Some(3), Some(4)]);
+    app.prefs.perf_four = false;
+    assert_eq!(app.related_decks(), ["1", "2"]);
+    app.prefs.mode = crate::perform::Mode::Export;
+    app.deck.track_id = Some(3);
+    app.other_deck.track_id = Some(4);
+    assert_eq!(app.related_decks(), ["A"]);
+    app.prefs.player_layout = crate::deck::PlayerLayout::Two;
+    assert_eq!(app.related_decks(), ["A", "B"]);
+    assert_eq!([0, 1].map(|n| app.related_base(RelatedBase::Deck(n))), [Some(3), Some(4)]);
+}
+
+#[test]
+fn a_condition_list_becomes_a_playlist() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = App::test_app();
+    app.lib = rekordcraft_core::library::Library::open(dir.path()).unwrap();
+    app.lib.tracks = [(1, 120.0), (2, 121.0), (3, 90.0), (4, 120.0)].map(|(id, bpm)| Track { id, bpm, key: "8A".into(), ..Default::default() }).into();
+    app.related_options[0].base = RelatedBase::List;
+    let list = app.prefs.related_lists[0].clone();
+    app.related_to_playlist(&list);
+    assert!(app.lib.playlists.is_empty(), "no track to go by");
+    app.selection.insert(1);
+    app.related_to_playlist(&list);
+    let p = &app.lib.playlists[0];
+    assert_eq!((p.name.as_str(), &p.track_ids[..], p.is_folder), ("BPM + KEY", &[4, 2][..], false));
+    assert!(app.view == View::Playlist(p.id));
 }
 
 #[test]

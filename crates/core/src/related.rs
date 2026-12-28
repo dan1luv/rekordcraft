@@ -44,10 +44,24 @@ pub const FORMATS: [(&str, &[&str]); 6] = [
     ("AIFF", &["aif", "aiff", "aifc"]),
     ("FLAC", &["flac", "fla"]),
     ("MP3", &["mp3"]),
-    // The container alone does not tell them apart.
-    ("AAC / ALAC", &["aac", "m4a", "mp4", "alac"]),
-    ("Ogg", &["ogg", "oga", "opus"]),
+    ("AAC", &["aac", "m4a", "mp4"]),
+    // In .m4a files too; `format_of` tells them apart.
+    ("ALAC", &["alac"]),
 ];
+const MP3: usize = 3;
+const AAC: usize = 4;
+const ALAC: usize = 5;
+
+/// An .m4a file above this many kbps is taken for ALAC: AAC stays well below, and lossless
+/// stereo is hardly ever under it.
+const AAC_MAX_KBPS: u32 = 400;
+
+/// The bits of rekordbox's `Form` that stand for [`FORMATS`], in the same order. The other bits
+/// are the video formats (6 to 10) and the streaming services (11 to 14).
+const FORM_BITS: [u32; FORMATS.len()] = [0, 1, 2, 5, 4, 3];
+
+/// The lowest bit rates a list can ask for, in kbps.
+pub const BITRATES: [u32; 4] = [320, 256, 192, 128];
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -93,6 +107,8 @@ pub struct Criteria {
     pub tags_all: bool,
     /// Indices into [`FORMATS`] left out.
     pub formats_off: Vec<usize>,
+    /// MP3 and AAC files need at least this many kbps; 0 takes any.
+    pub bitrate_min: u32,
 }
 
 /// A new list starts with rekordbox's default values and nothing ticked.
@@ -133,11 +149,12 @@ impl Default for Criteria {
             tags: false,
             tags_all: false,
             formats_off: Vec::new(),
+            bitrate_min: 0,
         }
     }
 }
 
-/// A named set of conditions.
+/// A named set of conditions, or a folder of them.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RelatedList {
@@ -145,23 +162,102 @@ pub struct RelatedList {
     pub id: String,
     pub name: String,
     pub criteria: Criteria,
+    /// The ID of the folder it is in; empty at the top.
+    pub parent: String,
+    pub folder: bool,
+}
+
+/// Starts the IDs of lists and folders made here, so they never meet rekordbox's numbers.
+const OWN: &str = "own-";
+/// Starts the IDs of the lists rekordcraft begins with, until rekordbox's are read.
+const START: &str = "start-";
+
+impl RelatedList {
+    /// Made in rekordcraft, so rekordbox does not know it.
+    pub fn is_own(&self) -> bool {
+        self.id.starts_with(OWN)
+    }
+}
+
+/// An ID for a new list or folder.
+pub fn new_id(lists: &[RelatedList]) -> String {
+    let last = lists.iter().filter_map(|l| l.id.strip_prefix(OWN)?.parse::<u32>().ok()).max().unwrap_or(0);
+    format!("{OWN}{}", last + 1)
+}
+
+/// Lists saved before lists had folders carry no ID: give them one.
+pub fn fill_ids(lists: &mut [RelatedList]) {
+    for (i, l) in lists.iter_mut().enumerate().filter(|(_, l)| l.id.is_empty()) {
+        l.id = format!("{START}{}", i + 1);
+    }
+}
+
+/// The folder a list or folder shows in: the top (empty) when its own is not there.
+pub fn parent_of<'a>(lists: &[RelatedList], l: &'a RelatedList) -> &'a str {
+    if lists.iter().any(|f| f.folder && f.id == l.parent) { &l.parent } else { "" }
+}
+
+/// What is directly in a folder (empty = the top), in order.
+pub fn children<'a>(lists: &'a [RelatedList], parent: &'a str) -> impl Iterator<Item = &'a RelatedList> {
+    lists.iter().filter(move |l| parent_of(lists, l) == parent)
+}
+
+/// `id` and, for a folder, everything in it.
+pub fn under(lists: &[RelatedList], id: &str) -> Vec<String> {
+    let mut out = vec![id.to_string()];
+    let mut i = 0;
+    while i < out.len() {
+        let more: Vec<String> = lists.iter().filter(|l| l.parent == out[i] && !out.contains(&l.id)).map(|l| l.id.clone()).collect();
+        out.extend(more);
+        i += 1;
+    }
+    out
+}
+
+/// Put a new list or folder on top of its folder, as new playlists go.
+pub fn insert(lists: &mut Vec<RelatedList>, l: RelatedList) {
+    let at = lists.iter().position(|o| parent_of(lists, o) == l.parent).unwrap_or(lists.len());
+    lists.insert(at, l);
+}
+
+/// Move a list or folder into a folder (empty = the top), last in it. Not into itself.
+pub fn move_to(lists: &mut Vec<RelatedList>, id: &str, parent: &str) -> bool {
+    let Some(i) = lists.iter().position(|l| l.id == id) else { return false };
+    if under(lists, id).iter().any(|u| u == parent) || parent_of(lists, &lists[i]) == parent {
+        return false;
+    }
+    let l = lists.remove(i);
+    lists.push(RelatedList { parent: parent.into(), ..l });
+    true
+}
+
+/// `name`, with a number when another list has it.
+pub fn free_name(lists: &[RelatedList], name: &str) -> String {
+    let taken = |n: &str| lists.iter().any(|l| !l.folder && l.name == n);
+    if !taken(name) {
+        return name.into();
+    }
+    (1..).map(|n| format!("{name} ({n})")).find(|n| !taken(n)).unwrap()
 }
 
 /// The three lists rekordbox starts with.
 pub fn default_lists() -> Vec<RelatedList> {
-    let list = |name: &str, criteria| RelatedList { id: String::new(), name: name.into(), criteria };
-    vec![
+    let list = |name: &str, criteria| RelatedList { name: name.into(), criteria, ..Default::default() };
+    let mut lists = vec![
         list("BPM + KEY", Criteria { bpm: true, key: true, ..Default::default() }),
         list("Same genre (last 30 days)", Criteria { genre: true, added: true, ..Default::default() }),
         list("Same artist", Criteria { artist: true, ..Default::default() }),
-    ]
+    ];
+    fill_ids(&mut lists);
+    lists
 }
 
 /// The lists to show after reading rekordbox's: `theirs`, except that one edited here (`ours`)
-/// stays as it is until rekordbox's own copy differs from the one last `seen`.
+/// stays as it is until rekordbox's own copy differs from the one last `seen`, and one deleted
+/// here stays away as long. What was made here is kept, first.
 pub fn take_over(ours: &[RelatedList], seen: &[RelatedList], theirs: &[RelatedList]) -> Vec<RelatedList> {
-    let kept = |l: &RelatedList| ours.iter().find(|o| o.id == l.id).filter(|_| seen.contains(l));
-    theirs.iter().map(|l| kept(l).unwrap_or(l).clone()).collect()
+    let taken = theirs.iter().filter_map(|l| if seen.contains(l) { ours.iter().find(|o| o.id == l.id) } else { Some(l) });
+    ours.iter().filter(|o| o.is_own()).chain(taken).cloned().collect()
 }
 
 /// What a search needs besides the track.
@@ -285,14 +381,60 @@ impl Criteria {
             && (!self.rating || t.rating >= self.rating_min)
             && (!self.comment || comment())
             && (!self.tags || tags())
-            && (self.formats_off.is_empty() || format_of(t).is_none_or(|f| !self.formats_off.contains(&f)))
+            && format_of(t).is_none_or(|f| !self.formats_off.contains(&f) && (!matches!(f, MP3 | AAC) || t.bitrate == 0 || t.bitrate >= self.bitrate_min))
+    }
+
+    /// The name rekordbox gives a list from what is ticked, such as "BPM(5%)SameGenre".
+    pub fn auto_name(&self) -> String {
+        let range = |name: &str, near: Near, one: i32, min: i32, max: i32| if near == Near::Current { format!("{name}({one}{})", if name == "BPM" { "%" } else { "" }) } else { format!("{name}({min}~{max})") };
+        let parts = [
+            (self.bpm, range("BPM", self.bpm_near, self.bpm_percent as i32, self.bpm_min as i32, self.bpm_max as i32)),
+            (self.key, if self.key_current { "KEY(Current)" } else { "KEY(Track)" }.into()),
+            (self.year, range("Year", self.year_near, self.year_diff.into(), self.year_min.into(), self.year_max.into())),
+            (self.added, format!("DateAdded({})", self.added_days)),
+            (self.matching, "Matching".into()),
+            (self.history, format!("History({})", self.history_n)),
+            (self.artist, "SameArtist".into()),
+            (self.genre, "SameGenre".into()),
+            (self.composer, "SameComposer".into()),
+            (self.remixer, "SameRemixer".into()),
+            (self.label, "SameLabel".into()),
+            (self.color, "SameColor".into()),
+            (self.rating, "Rating".into()),
+            (self.comment, "Comment".into()),
+            (self.tags, "MyTag".into()),
+        ];
+        let name: String = parts.into_iter().filter(|p| p.0).map(|p| p.1).collect();
+        if name.is_empty() { self.formats_name() } else { name + &self.bitrate_name() }
+    }
+
+    fn bitrate_name(&self) -> String {
+        if self.bitrate_min == 0 || !self.has_bitrate() { String::new() } else { format!("Bitrate({}kbps)", self.bitrate_min) }
+    }
+
+    /// Whether a format the lowest bit rate counts for is taken.
+    pub fn has_bitrate(&self) -> bool {
+        [MP3, AAC].iter().any(|f| !self.formats_off.contains(f))
+    }
+
+    /// The formats taken, in rekordbox's words.
+    pub fn formats_name(&self) -> String {
+        let mut parts: Vec<String> = if self.formats_off.is_empty() {
+            vec!["All File Formats".into()]
+        } else {
+            FORMATS.iter().enumerate().filter(|(i, _)| !self.formats_off.contains(i)).map(|(_, f)| f.0.to_string()).collect()
+        };
+        parts.push(self.bitrate_name());
+        parts.retain(|p| !p.is_empty());
+        parts.join("_")
     }
 }
 
 /// Which of [`FORMATS`] a track's file is.
 fn format_of(t: &Track) -> Option<usize> {
     let ext = t.path.extension()?.to_str()?.to_ascii_lowercase();
-    FORMATS.iter().position(|(_, e)| e.contains(&ext.as_str()))
+    let f = FORMATS.iter().position(|(_, e)| e.contains(&ext.as_str()))?;
+    Some(if f == AAC && ext != "aac" && t.bitrate > AAC_MAX_KBPS { ALAC } else { f })
 }
 
 /// Tracks played up to `n` places from `id` in any history list.
@@ -373,8 +515,9 @@ fn from_rekordbox(json: &str) -> Option<Criteria> {
             .unwrap_or_default(),
         tags: on("MTag"),
         tags_all: num("/MTag/Type").is_some_and(|n| n != 0.0),
-        // `Form` is a bit set whose bits are not known; the usual value is every format.
-        formats_off: Vec::new(),
+        formats_off: num("/Form/Form").map_or_else(Vec::new, |n| (0..FORMATS.len()).filter(|f| n as u32 & (1 << FORM_BITS[*f]) == 0).collect()),
+        // -1 is any.
+        bitrate_min: num("/Form/BitR").map_or(0, |n| n.max(0.0) as u32),
     })
 }
 
@@ -384,15 +527,25 @@ pub fn read_rekordbox(loc: &crate::masterdb::Location) -> anyhow::Result<Vec<Rel
 }
 
 fn read_conn(c: &rusqlite::Connection) -> anyhow::Result<Vec<RelatedList>> {
-    // Attribute 11 is a list; 10 is the root and others are folders.
-    let mut q = c.prepare("select ID, Name, Criteria from djmdRelatedTracks where Attribute = 11 and coalesce(rb_local_deleted, 0) = 0 order by Seq")?;
-    let rows = q.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, Option<String>>(2)?)))?;
-    let mut out = Vec::new();
+    // Attribute 11 is a list and others are folders; the one in 'root' holds them all.
+    let mut q = c.prepare("select ID, Name, Criteria, ParentID, Attribute from djmdRelatedTracks where coalesce(rb_local_deleted, 0) = 0 order by Seq")?;
+    let rows = q.query_map([], |r| {
+        let l = RelatedList { id: r.get(0)?, name: r.get::<_, Option<String>>(1)?.unwrap_or_default(), parent: r.get::<_, Option<String>>(3)?.unwrap_or_default(), ..Default::default() };
+        Ok((l, r.get::<_, Option<String>>(2)?, r.get::<_, Option<i64>>(4)? != Some(11)))
+    })?;
+    let (mut out, mut top) = (Vec::new(), String::new());
     for row in rows {
-        let (id, name, json) = row?;
-        if let Some(criteria) = json.as_deref().and_then(from_rekordbox) {
-            out.push(RelatedList { id, name: name.unwrap_or_default(), criteria });
+        let (l, json, folder) = row?;
+        if folder && l.parent == "root" {
+            top = l.id;
+        } else if folder {
+            out.push(RelatedList { folder, ..l });
+        } else if let Some(criteria) = json.as_deref().and_then(from_rekordbox) {
+            out.push(RelatedList { criteria, ..l });
         }
+    }
+    for l in out.iter_mut().filter(|l| l.parent == top) {
+        l.parent.clear();
     }
     Ok(out)
 }
@@ -512,15 +665,19 @@ mod tests {
     fn reads_rekordboxs_lists() {
         let c = rusqlite::Connection::open_in_memory().unwrap();
         c.execute_batch(
-            r#"create table djmdRelatedTracks (ID text, Name text, Seq int, Attribute int, Criteria text, rb_local_deleted int);
+            r#"create table djmdRelatedTracks (ID text, Name text, Seq int, Attribute int, Criteria text, rb_local_deleted int, ParentID text);
             insert into djmdRelatedTracks values
-            ('1', 'root', 1, 10, '{}', 0), ('4', 'gone', 3, 11, '{}', 1),
-            ('3', 'Mine', 2, 11, '{"BPM":{"Type":0,"True":1,"Diff":{"Diff":5,"HaDo":1},"Rang":{"Type":0,"Min":9000,"Max":12050}},"Key":{"Typ1":0,"Typ2":3},"Hist":{"Diff":4},"Arti":{"Titl":0},"Comm":{"Type":0,"Word":["a"]}}', 0),
-            ('2', 'BPM + KEY', 1, 11, '{"Ver":1,"Hist":{"Diff":3},"Matc":{},"BPM":{"True":1,"Type":1,"Diff":{"Diff":5,"HaDo":1},"Rang":{"Type":1,"Min":10000,"Max":12000}},"Key":{"True":1,"Typ1":1,"Typ2":2},"DAdd":{"Days":30},"Rate":{"Rate":0},"MTag":{"Type":0},"Arti":{"Titl":1},"Comm":{"Type":1,"Word":[]},"Year":{"Type":1,"Diff":{"Diff":0},"Rang":{"Min":2022,"Max":2023}},"Form":{"Form":32767,"BitR":-1}}', 0)"#,
+            ('1', 'root', 1, 10, '{}', 0, 'root'), ('4', 'gone', 3, 11, '{}', 1, '1'), ('5', 'Night', 4, 1, null, 0, '1'),
+            ('3', 'Mine', 2, 11, '{"BPM":{"Type":0,"True":1,"Diff":{"Diff":5,"HaDo":1},"Rang":{"Type":0,"Min":9000,"Max":12050}},"Key":{"Typ1":0,"Typ2":3},"Hist":{"Diff":4},"Arti":{"Titl":0},"Comm":{"Type":0,"Word":["a"]},"Form":{"Form":32750,"BitR":256}}', 0, '5'),
+            ('2', 'BPM + KEY', 1, 11, '{"Ver":1,"Hist":{"Diff":3},"Matc":{},"BPM":{"True":1,"Type":1,"Diff":{"Diff":5,"HaDo":1},"Rang":{"Type":1,"Min":10000,"Max":12000}},"Key":{"True":1,"Typ1":1,"Typ2":2},"DAdd":{"Days":30},"Rate":{"Rate":0},"MTag":{"Type":0},"Arti":{"Titl":1},"Comm":{"Type":1,"Word":[]},"Year":{"Type":1,"Diff":{"Diff":0},"Rang":{"Min":2022,"Max":2023}},"Form":{"Form":32767,"BitR":-1}}', 0, '1')"#,
         )
         .unwrap();
         let lists = read_conn(&c).unwrap();
-        assert_eq!(lists.len(), 2);
+        assert_eq!(lists.len(), 3);
+        assert_eq!(lists[2], RelatedList { id: "5".into(), name: "Night".into(), folder: true, ..Default::default() });
+        assert_eq!((lists[1].parent.as_str(), lists[0].criteria.bitrate_min), ("5", 0));
+        // Bits 0 (WAV) and 4 (AAC) are off.
+        assert_eq!((&lists[1].criteria.formats_off[..], lists[1].criteria.bitrate_min), (&[0, AAC][..], 256));
         assert_eq!(lists[0], RelatedList { id: "2".into(), ..default_lists()[0].clone() });
         let mine = &lists[1].criteria;
         assert_eq!((mine.bpm_near, mine.bpm_min, mine.bpm_max), (Near::Outside, 90.0, 120.5));
@@ -535,5 +692,46 @@ mod tests {
         let ours = [list("2", "mine"), list("3", "mine too")];
         assert_eq!(take_over(&default_lists(), &[], &seen), seen);
         assert_eq!(take_over(&ours, &seen, &[list("2", "A"), list("3", "B2"), list("4", "C")]), [list("2", "mine"), list("3", "B2"), list("4", "C")]);
+        // Made here: kept. Deleted here: away until rekordbox changes it.
+        let ours = [list("own-1", "new"), list("3", "B")];
+        assert_eq!(take_over(&ours, &seen, &[list("2", "A"), list("3", "B"), list("4", "C")]), [list("own-1", "new"), list("3", "B"), list("4", "C")]);
+        assert_eq!(take_over(&ours, &seen, &[list("2", "A2"), list("3", "B")]), [list("own-1", "new"), list("2", "A2"), list("3", "B")]);
+    }
+
+    #[test]
+    fn folders_hold_lists_and_never_themselves() {
+        let node = |id: &str, parent: &str, folder| RelatedList { id: id.into(), name: id.into(), parent: parent.into(), folder, ..Default::default() };
+        let mut l = vec![node("own-1", "", true), node("own-2", "own-1", true), node("7", "own-2", false), node("8", "lost", false)];
+        let ids = |l: &[RelatedList], p: &str| children(l, p).map(|x| x.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&l, ""), ["own-1", "8"], "a list whose folder is gone shows at the top");
+        assert_eq!(under(&l, "own-1"), ["own-1", "own-2", "7"]);
+        assert!(!move_to(&mut l, "own-1", "own-2") && !move_to(&mut l, "own-1", "own-1") && !move_to(&mut l, "8", ""));
+        assert!(move_to(&mut l, "8", "own-2"));
+        assert_eq!(ids(&l, "own-2"), ["7", "8"]);
+        assert_eq!(new_id(&l), "own-3");
+        insert(&mut l, node("own-3", "own-2", false));
+        assert_eq!(ids(&l, "own-2"), ["own-3", "7", "8"]);
+        assert_eq!((free_name(&l, "7").as_str(), free_name(&l, "9").as_str()), ("7 (1)", "9"));
+    }
+
+    #[test]
+    fn formats_and_bit_rate_limit_a_list() {
+        let file = |id, name: &str, bitrate| Track { path: name.into(), bitrate, ..track(id, 100.0, "") };
+        let tracks = [file(2, "a.mp3", 320), file(3, "b.mp3", 192), file(4, "c.m4a", 256), file(5, "d.m4a", 900), file(6, "e.wav", 1411), file(7, "f.mp3", 0)];
+        let base = track(1, 100.0, "");
+        let c = Criteria { bpm: true, ..Default::default() };
+        assert_eq!(find(&Criteria { bitrate_min: 256, ..c.clone() }, &base, &tracks), [2, 4, 5, 6, 7], "an unknown bit rate passes");
+        assert_eq!(find(&Criteria { formats_off: vec![AAC], ..c.clone() }, &base, &tracks), [2, 3, 5, 6, 7]);
+        assert_eq!(find(&Criteria { formats_off: vec![ALAC, MP3], ..c }, &base, &tracks), [4, 6]);
+    }
+
+    #[test]
+    fn a_list_is_named_after_its_conditions() {
+        let c = Criteria { bpm: true, genre: true, ..Default::default() };
+        assert_eq!(c.auto_name(), "BPM(5%)SameGenre");
+        assert_eq!(Criteria { bitrate_min: 320, ..c }.auto_name(), "BPM(5%)SameGenreBitrate(320kbps)");
+        assert_eq!(Criteria::default().auto_name(), "All File Formats");
+        assert_eq!(Criteria { formats_off: vec![0, 1, 2, 5], year: true, year_near: Near::Within, ..Default::default() }.auto_name(), "Year(2022~2023)");
+        assert_eq!(Criteria { formats_off: vec![0, 1, 2, 5], bitrate_min: 192, ..Default::default() }.auto_name(), "MP3_AAC_Bitrate(192kbps)");
     }
 }
