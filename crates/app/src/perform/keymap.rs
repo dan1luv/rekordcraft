@@ -465,6 +465,12 @@ fn functions() -> Vec<(String, Vec<Function>)> {
     for k in 1..=3 {
         browse.extend(list("[App]", &[(&format!("Select palette bank {k}"), &format!("palette_bank_{k}"))]));
     }
+    browse.extend(list("[App]", &[("Open/close shortcuts", "shortcuts")]));
+    for (name, item) in [("Open shortcut", "shortcut_open"), ("Add selected tracks to shortcut", "shortcut_add")] {
+        for k in 1..=8 {
+            browse.extend(list("[App]", &[(&format!("{name} {k}"), &format!("{item}_{k}"))]));
+        }
+    }
     for (name, item) in [("Open palette playlist", "palette_open"), ("Add selected tracks to palette playlist", "palette_add")] {
         for k in 1..=4 {
             browse.extend(list("[App]", &[(&format!("{name} {k}"), &format!("{item}_{k}"))]));
@@ -1174,6 +1180,9 @@ pub(super) fn rekordbox_command(id: u32) -> Option<(String, String)> {
         0xb103 => app("information"),
         0xb108 => app("category_filter"),
         0xb109 => app("track_filter"),
+        0xb10a => app("shortcuts"),
+        0xb10b..=0xb112 => app(&format!("shortcut_open_{}", id - 0xb10a)),
+        0xb113..=0xb11a => app(&format!("shortcut_add_{}", id - 0xb112)),
         0xb11b => app("tag_list"),
         0xb11c => app("tag_list_add"),
         0xb11d..=0xb11f => app(&format!("palette_bank_{}", id - 0xb11c)),

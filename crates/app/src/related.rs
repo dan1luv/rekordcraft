@@ -22,7 +22,7 @@ const BOX: Color32 = Color32::from_gray(0x1e);
 
 /// A condition list or folder dragged in the tree.
 #[derive(Clone)]
-pub(crate) struct DragRelated(String);
+pub(crate) struct DragRelated(pub String);
 
 /// What the tree of condition lists asks for. Folders and lists go by their IDs; an empty one
 /// is the top.
@@ -47,7 +47,7 @@ pub(crate) enum RelatedTree {
 
 const UNTITLED_FOLDER: &str = "Untitled Folder";
 
-fn folder_open_id(id: &str) -> egui::Id {
+pub(crate) fn folder_open_id(id: &str) -> egui::Id {
     egui::Id::unique(("related-folder-open", id))
 }
 
@@ -304,11 +304,13 @@ impl App {
                 if folder {
                     new_items(ui, &id, actions);
                     ui.separator();
+                    self.shortcut_item(ui, crate::shortcuts::Target::Related(id.clone()), actions);
                     menu_item(ui, "Rename", actions, RelatedTree::StartRename(id.clone()));
                     menu_item(ui, "Delete Folder", actions, RelatedTree::Delete(id.clone()));
                     return;
                 }
                 menu_item(ui, "Display on Subpanel", actions, RelatedTree::Show(id.clone()));
+                self.shortcut_item(ui, crate::shortcuts::Target::Related(id.clone()), actions);
                 ui.separator();
                 menu_item(ui, "Change the criteria for \"Related tracks\"", actions, RelatedTree::Edit(id.clone()));
                 menu_item(ui, "Copy the criteria to create new \"Related Tracks\"", actions, RelatedTree::Copy(id.clone()));

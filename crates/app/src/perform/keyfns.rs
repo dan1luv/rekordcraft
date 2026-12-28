@@ -203,6 +203,7 @@ impl App {
         match item {
             "layout_browse" => self.run_menu(&ctx, Cmd::PerfLayout(None)),
             "hide_pads" => self.toggle_pads(),
+            "shortcuts" => self.toggle_shortcuts(),
             "full_screen" => self.run_menu(&ctx, Cmd::FullScreen),
             "auto_analysis_on" | "auto_analysis_off" => {
                 self.prefs.settings.auto_analyze = item == "auto_analysis_on";
@@ -247,6 +248,10 @@ impl App {
                 } else if let Some(k) = number(item, "cfx_", 4) {
                     let c = &e().cfx.channels[k - 1].enabled;
                     e().set(c, f64::from(!c.get_bool()));
+                } else if let Some(k) = number(item, "shortcut_open_", 8) {
+                    self.open_shortcut(k - 1);
+                } else if let Some(k) = number(item, "shortcut_add_", 8) {
+                    self.add_selected_to(self.shortcut_playlist(k - 1));
                 } else if let Some(k) = number(item, "palette_bank_", 3) {
                     self.show_palette(k as u8 + 1);
                 } else if let Some(id) = number(item, "palette_open_", 4).map(|k| self.palette_list(k - 1)) {

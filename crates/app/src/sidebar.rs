@@ -1,6 +1,7 @@
 //! Left tree: Collection, the playlist/folder tree and connected devices.
 
 use chrono::{Datelike, NaiveDate};
+use crate::shortcuts::{self, Target};
 use eframe::egui::{self, RichText, Sense};
 use rekordcraft_core::export::ExportRequest;
 use std::collections::BTreeMap;
@@ -55,6 +56,8 @@ pub(crate) enum Action {
     FolderToPlaylist(PathBuf),
     AddTracks(u32, Vec<u32>),
     Move(u32, u32),
+    /// Into the first empty place of the tree's shortcuts.
+    AddShortcut(Target),
     Eject(PathBuf),
     /// Show a node of a drive's tree.
     DeviceNode(PathBuf, DevNode),
@@ -165,7 +168,7 @@ pub enum Section {
 impl Section {
     /// The strip, top to bottom, as in rekordbox. Apple Music (Music.app) is macOS only.
     #[cfg(target_os = "macos")]
-    const ALL: [Section; 11] = [
+    pub(crate) const ALL: [Section; 11] = [
         Section::Collection,
         Section::Playlists,
         Section::Related,
@@ -179,7 +182,7 @@ impl Section {
         Section::Sampler,
     ];
     #[cfg(not(target_os = "macos"))]
-    const ALL: [Section; 10] = [
+    pub(crate) const ALL: [Section; 10] = [
         Section::Collection,
         Section::Playlists,
         Section::Related,
@@ -192,7 +195,7 @@ impl Section {
         Section::Sampler,
     ];
 
-    fn title(self) -> &'static str {
+    pub(crate) fn title(self) -> &'static str {
         match self {
             Section::Collection => "Collection",
             Section::Playlists => "Playlists",
@@ -527,6 +530,18 @@ fn drop_export(ui: &egui::Ui, r: &egui::Response, d: &std::path::Path, actions: 
     }
 }
 
+/// Set while the tree has yet to scroll to the row it shows in the list.
+pub(crate) fn reveal_id() -> egui::Id {
+    egui::Id::unique("tree-reveal")
+}
+
+/// Scroll to `r`, the row of what the list shows, after a shortcut opened it.
+fn reveal(r: &egui::Response, selected: bool) {
+    if selected && r.ctx.data_mut(|d| d.remove_temp::<bool>(reveal_id())).is_some() {
+        r.scroll_to_me(None);
+    }
+}
+
 pub(crate) fn open_id(id: u32) -> egui::Id {
     egui::Id::unique(("folder-open", id))
 }
@@ -699,7 +714,8 @@ impl App {
             self.playlists_section(ui, &mut actions);
         } else {
             // Every other section opens with its name in a dark title row.
-            let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), TITLE_H), Sense::hover());
+            let (r, title) = ui.allocate_exact_size(egui::vec2(ui.available_width(), TITLE_H), Sense::hover());
+            shortcuts::drag(&title, Target::Section(section));
             ui.painter().rect_filled(r, 0.0, TITLE_BG);
             ui.painter().text(egui::pos2(r.left() + 5.0, r.center().y), egui::Align2::LEFT_CENTER, section.title(), egui::FontId::proportional(13.5), egui::Color32::WHITE);
             if section == Section::Related {
@@ -762,17 +778,21 @@ impl App {
         let cy = row.center().y;
         let x0 = row.left();
         let hover_col = |r: &egui::Response| if r.hovered() { egui::Color32::WHITE } else { egui::Color32::from_gray(0x9a) };
-        // ›: hide or show the panel (only the strip stays).
+        // ›: the tree's shortcuts; while the tree is hidden (the ☰ menu's Tree view), the tree.
         let r = egui::Rect::from_center_size(egui::pos2(x0 + 15.0, cy), egui::vec2(16.0, 18.0));
         let resp = ui.interact(r, ui.scope_id().with("tb-collapse"), Sense::click());
         let c = hover_col(&resp);
         let st = egui::Stroke::new(1.6, c);
-        let (dx, flip) = if self.prefs.tree_collapsed { (0.0, -1.0) } else { (0.0, 1.0) };
+        let (dx, flip) = if self.prefs.shortcuts_open && !self.prefs.tree_collapsed { (0.0, -1.0) } else { (0.0, 1.0) };
         ui.painter().line_segment([egui::pos2(x0 + 13.0 + dx, cy - 4.5), egui::pos2(x0 + 13.0 + 4.0 * flip + dx, cy)], st);
         ui.painter().line_segment([egui::pos2(x0 + 13.0 + 4.0 * flip + dx, cy), egui::pos2(x0 + 13.0 + dx, cy + 4.5)], st);
-        if resp.on_hover_text(if self.prefs.tree_collapsed { "Show the panel" } else { "Hide the panel" }).clicked() {
-            self.prefs.tree_collapsed = !self.prefs.tree_collapsed;
-            self.save_prefs();
+        if resp.on_hover_text(if self.prefs.tree_collapsed { "Show the tree" } else { "Open/close shortcuts" }).clicked() {
+            if self.prefs.tree_collapsed {
+                self.prefs.tree_collapsed = false;
+                self.save_prefs();
+            } else {
+                self.toggle_shortcuts();
+            }
         }
         if self.prefs.tree_collapsed {
             return;
@@ -880,21 +900,25 @@ impl App {
             draw_section_icon(p, c, s, egui::Color32::WHITE);
             let resp = resp.on_hover_text(s.tooltip());
             if resp.clicked() {
-                match s {
-                    Section::Collection => self.set_view(View::Collection),
-                    Section::Devices if !matches!(self.view, View::Device(_)) => {
-                        let last = self.last_browsed_device.as_ref().filter(|d| self.devices.contains(d));
-                        if let Some(root) = last.or_else(|| self.devices.first()) {
-                            self.set_view(View::Device(root.clone()));
-                        }
-                    }
-                    _ => {}
-                }
-                self.prefs.sidebar_section = s;
-                self.prefs.tree_collapsed = false;
-                self.save_prefs();
+                self.open_section(s);
             }
         }
+    }
+
+    pub(crate) fn open_section(&mut self, s: Section) {
+        match s {
+            Section::Collection => self.set_view(View::Collection),
+            Section::Devices if !matches!(self.view, View::Device(_)) => {
+                let last = self.last_browsed_device.as_ref().filter(|d| self.devices.contains(d));
+                if let Some(root) = last.or_else(|| self.devices.first()) {
+                    self.set_view(View::Device(root.clone()));
+                }
+            }
+            _ => {}
+        }
+        self.prefs.sidebar_section = s;
+        self.prefs.tree_collapsed = false;
+        self.save_prefs();
     }
 
     /// The left panel while the tree is hidden: the toolbar's › and the strip.
@@ -918,6 +942,7 @@ impl App {
             let open = ui.ctx().data_mut(|d| *d.get_persisted_mut_or(open_key, false));
             let selected = self.view == View::Category(cat, None);
             let r = section_item(ui, Some(open), cat.name(), selected, false);
+            shortcuts::drag(&r, Target::Category(cat, None));
             if r.clicked() {
                 ui.ctx().data_mut(|d| d.insert_persisted(open_key, !open || !selected));
                 actions.push(Action::Select(View::Category(cat, None)));
@@ -927,6 +952,8 @@ impl App {
                     let label = if v.is_empty() { "(none)".to_string() } else { v.clone() };
                     let sel = self.view == View::Category(cat, Some(v.clone()));
                     let r = tree_row_ex(ui, 2, None, &label, Some(n), sel, Sense::click());
+                    shortcuts::drag(&r, Target::Category(cat, Some(v.clone())));
+                    reveal(&r, sel);
                     if r.clicked() {
                         actions.push(Action::Select(View::Category(cat, Some(v))));
                     }
@@ -1015,6 +1042,7 @@ impl App {
                     let open = ui.ctx().data_mut(|d| *d.get_persisted_mut_or(open_key, false));
                     let selected = self.view == View::Category(cat, None);
                     let r = tree_row(ui, 1, Some(open), cat.name(), selected);
+                    shortcuts::drag(&r, Target::Category(cat, None));
                     if r.clicked() {
                         ui.ctx().data_mut(|d| d.insert_persisted(open_key, !open || !selected));
                         actions.push(Action::Select(View::Category(cat, None)));
@@ -1023,7 +1051,9 @@ impl App {
                         for (v, n) in self.category_values(cat) {
                             let label = if v.is_empty() { "(none)".to_string() } else { v.clone() };
                             let sel = self.view == View::Category(cat, Some(v.clone()));
-                            if tree_row_ex(ui, 2, None, &label, Some(n), sel, Sense::click()).clicked() {
+                            let r = tree_row_ex(ui, 2, None, &label, Some(n), sel, Sense::click());
+                            shortcuts::drag(&r, Target::Category(cat, Some(v.clone())));
+                            if r.clicked() {
                                 actions.push(Action::Select(View::Category(cat, Some(v))));
                             }
                         }
@@ -1033,6 +1063,7 @@ impl App {
             }
             let (pl_open, header) = section_row(ui, "playlists", "Playlists");
             self.mark_cursor(ui, &header, TreeItem::Playlists);
+            shortcuts::drag(&header, Target::Section(Section::Playlists));
             // ⊕ makes a playlist, as rekordbox's on the Playlists row.
             let plus = egui::Rect::from_min_size(egui::pos2(header.rect.right() - 22.0, header.rect.top()), egui::vec2(18.0, header.rect.height()));
             let mut plus_ui = ui.new_child(egui::UiBuilder::new().max_rect(plus));
@@ -1128,6 +1159,8 @@ impl App {
                         if r.clicked() {
                             actions.push(Action::Select(View::History(hid)));
                         }
+                        shortcuts::drag(&r, Target::History(hid));
+                        reveal(&r, selected);
                         r.context_menu(|ui| {
                             theme::rb_menu_style(ui);
                             if ui.button("Save as Playlist").clicked() {
@@ -1163,12 +1196,14 @@ impl App {
             if r.drag_started() {
                 r.dnd_set_drag_payload(DragFolder(dir.clone()));
             }
+            reveal(&r, sel);
             r.context_menu(|ui| {
                 theme::rb_menu_style(ui);
                 if ui.button("Create Playlist from Folder").clicked() {
                     actions.push(Action::FolderToPlaylist(dir.clone()));
                     ui.close();
                 }
+                self.shortcut_item(ui, Target::Folder(dir.clone()), actions);
             });
             if r.clicked() {
                 let arrow_x = r.rect.left() + 12.0 + depth as f32 * 14.0;
@@ -1305,6 +1340,7 @@ impl App {
                 }
             }
             self.mark_cursor(ui, &r, TreeItem::DevToggle(k, open_key));
+            shortcuts::drag(&r, Target::Drive(d.clone()));
             let r = if supported { r } else { r.on_hover_text(crate::drives::FORMATS) };
             drop_export(ui, &r, &d, actions);
             r.context_menu(|ui| {
@@ -1548,6 +1584,7 @@ impl App {
             let resp = tree_row_ex(ui, node.depth + 1, open, &format!("{icon}  {}", node.name), self.prefs.settings.tree_counts.then_some(node.count), selected, Sense::click_and_drag())
                 .on_hover_text(if node.is_folder { format!("{} items", node.count) } else { format!("{} tracks", node.count) });
             self.mark_cursor(ui, &resp, TreeItem::Node(node.id));
+            reveal(&resp, selected);
             // The arrow of a folder opens and closes it.
             let arrow_x = resp.rect.left() + 12.0 + (node.depth + 1) as f32 * 14.0;
             if node.is_folder && resp.clicked() && resp.interact_pointer_pos().is_some_and(|p| p.x < arrow_x) {
@@ -1626,6 +1663,7 @@ impl App {
                 if !node.is_folder {
                     self.artwork_menu(ui, ListId::Playlist(node.id), actions);
                 }
+                self.shortcut_item(ui, Target::Playlist(node.id), actions);
                 if ui.button("Rename").clicked() {
                     actions.push(Action::StartRename(node.id));
                     ui.close();
@@ -1773,6 +1811,7 @@ impl App {
                 }
                 self.save();
             }
+            Action::AddShortcut(to) => self.add_shortcut(None, to),
             Action::Move(id, parent) => {
                 if self.lib.move_node(id, parent) {
                     if parent != 0 {
