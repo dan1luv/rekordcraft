@@ -126,8 +126,13 @@ impl App {
     /// keeps the text, Escape drops it.
     pub(crate) fn cue_comment(&mut self, ui: &mut egui::Ui, rect: Rect) {
         let Some(e) = self.cue_text.as_mut() else { return };
+        let font = egui::FontId::proportional((rect.height() * 0.6).clamp(9.0, 15.0));
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
-        let field = child.add(egui::TextEdit::singleline(&mut e.text).desired_width(rect.width()).hint_text("Add comments").background_color(Color32::BLACK));
+        child.spacing_mut().interact_size.y = 0.0;
+        let field = child.add_sized(
+            rect.size(),
+            egui::TextEdit::singleline(&mut e.text).font(font).margin(egui::Margin::symmetric(4, 0)).vertical_align(egui::Align::Center).hint_text("Add comments").background_color(Color32::BLACK),
+        );
         if !std::mem::replace(&mut e.focused, true) {
             field.request_focus();
         } else if field.lost_focus() || !field.has_focus() {
