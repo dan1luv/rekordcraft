@@ -191,10 +191,10 @@ One Shot.
 
 ## 6. PERFORMANCE: прочие панели
 
-- **[частично] STEMS** (стр. 207–209): есть ACTIVE STEM (MUTE / SOLO, 3 или 4 части) под
+- **[есть] STEMS** (стр. 207–209): есть ACTIVE STEM (MUTE / SOLO, 3 или 4 части) под
   обзором трека, разделяет отдельная программа Stemd. Есть STEM ISO с кнопкой STEM
   под фейдером, режим пэдов STEMS, STEM FX и волна только звучащих частей (STEM
-  Waveform Display). Нет настройки порядка частей (Layout).
+  Waveform Display). Порядок частей (Layout) — 2026-12-28, `app/src/stems/layout.rs`.
 - **[часть] GROOVE CIRCUIT** (стр. 138, 210–215): есть DRUM SWAP, DRUM CAPTURE, свои пресеты и
   DRUM RELEASE FX. Нет заводских пресетов (это файлы rekordbox) и режимов пэдов.
 - **[нет] Микрофон** (стр. 169–171): MIC ON, LOW MID HI, эффект, TALK OVER,
@@ -421,7 +421,7 @@ Controller (MIDI/HID), Keyboard, Advanced.
   - Library Protection и Edit Library — **[есть]**: защита отказывает в правке, удалении и импорте с теми же сообщениями; двойной щелчок для правки у rekordbox включён по умолчанию, у нас выключен (как было раньше); имена в дереве правятся двойным щелчком в обоих случаях;
   - Playback time setting (1–60 с) — **[есть]**: по умолчанию 60, одно время для Histories и цвета сыгранных, пауза начинает отсчёт заново;
   - Others: Export Loop As Wav — **[есть]** (48 / 44,1 кГц, по умолчанию 48; файл попадает в коллекцию); стримингов нет.
-- **Extensions:** STEMS есть, кроме «ACTIVE STEM/STEM ISO/STEM FX Layout»; нет Video, Lighting.
+- **Extensions:** STEMS есть; нет Video, Lighting.
 
 ## 10. Меню (стр. 245–250)
 

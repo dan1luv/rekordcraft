@@ -8,6 +8,7 @@
 //! hands the pieces to the engine as they come. The protocol is Stemd's `docs/api.md`, version 2.
 
 pub mod engine;
+pub mod layout;
 
 use rekordcraft_engine::stems::Stems;
 use serde_json::Value;

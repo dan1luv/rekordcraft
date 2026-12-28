@@ -227,7 +227,12 @@ ACTIVE CENSOR: левый столбец REV ROLL, TRANS 1/4, ECHO, V.BRAKE 3/4 
 - STEM FX: четыре кнопки общие для всех дек, при запуске включены. Эффекты (BEAT FX, CFX, PAD FX, MERGE FX) идут только на выбранные части. Пока работает Release FX (MERGE FX) или ACTIVE CENSOR, rekordbox включает все четыре, потом возвращает выбор. У нас так сделано только для ACTIVE CENSOR.
 - Место STEM FX: справа поверх рядов FX и CFX, 2×2, при 3 Stems столбик из трёх. Ряды при этом сужаются: каждый блок FX 605 единиц вместо 692 (в окне шириной 1383), AUTO / TAP 32 вместо 97, CFX сдвинут вправо.
 - STEM Waveform Display: меняется только большая волна, по MUTE, а не по STEM ISO. Обзор остаётся от целого трека.
-- «ACTIVE STEM/STEM ISO/STEM FX Layout»: порядок частей на кнопках (Auto по контроллеру, шесть Custom или Do not display). Сами шесть порядков не прочитаны, у нас настройки нет.
+- «ACTIVE STEM/STEM ISO/STEM FX Layout» (`ExtensionLayout`): Auto (по умолчанию), Custom или Do not display. Custom — шесть
+  раскладок: 1 и 2 названы по порядку (DRUMS-VOCAL-INST-BASS, DRUMS-BASS-INST-VOCAL; при 3 Stems без BASS), 3–6 —
+  CUSTOM1–4; по умолчанию 5 (CUSTOM3). Auto — раскладка 1 с DDJ-FLX10 и PLX-CRSS12, иначе 5. У каждой свой порядок
+  ACTIVE STEM, STEM FX и ручек STEM ISO: таблица в `app/src/stems/layout.rs`. Пэды STEMS идут в порядке ACTIVE STEM (и
+  FX-пэды тоже), при 3 Stems неработающий BASS — четвёртый. Ручки HIGH / MID / LOW контроллера в режиме STEM ISO
+  действуют по местам на экране. Do not display прячет ряд, STEM и STEM FX; пэды остаются в порядке Auto.
 
 **GROOVE CIRCUIT (rekordbox 7).** По руководству (стр. 210–215) и размерам `GrooveCircuitView`, `DrumSwapSlot`. С живым окном не сверено: в rekordbox функция была выключена.
 - Панель под каждой декой, около 52 единиц высотой. Верхний ряд: A, B и четыре слота. Нижний: SINGLE, MULTI, GAIN, папка, дискета, DRUM RELEASE FX.

@@ -747,7 +747,7 @@ impl App {
                 } else if let Some(k) = numbered(item, "rekordcraft_memory_").filter(|k| (1..=4).contains(k)) {
                     self.memory_pad(i, k - 1);
                 } else if let Some(k) = numbered(item, "rekordcraft_active_part_").filter(|k| (1..=4).contains(k)) {
-                    self.stem_pad(i, usize::from(k) - 1);
+                    self.stem_part(i, usize::from(k) - 1);
                 }
             }
         }

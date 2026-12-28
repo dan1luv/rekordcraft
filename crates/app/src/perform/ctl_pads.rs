@@ -125,7 +125,7 @@ impl App {
             PadMode::SeqCall => self.seq_call(k as u8),
             PadMode::Censor if loaded => self.censor_pad(i, k),
             PadMode::Censor => {}
-            PadMode::Stems => self.stem_pad(i, k),
+            PadMode::Stems => self.stem_part(i, self.stem_at(k)),
             PadMode::Scratch => {
                 self.scratch_pad(i, k, shift);
                 hold = Release::Scratch;
@@ -178,9 +178,13 @@ impl App {
         }
     }
 
-    /// STEMS: the parts of deck `i` on the first four pads, the parts the effects are for on the
-    /// second.
-    pub(super) fn stem_pad(&self, i: usize, k: usize) {
+    /// STEMS pad `k` in the layout's order: a part (0–3), or the effects for it (4–7).
+    pub(super) fn stem_at(&self, k: usize) -> usize {
+        self.perf.stem_order.pads(self.prefs.settings.stems.four)[k % 4] + k / 4 * 4
+    }
+
+    /// STEMS: mutes part `k` of deck `i`; from 4 on, chooses the parts the effects are for.
+    pub(super) fn stem_part(&self, i: usize, k: usize) {
         let part = stems::PARTS[k % 4].0;
         let s = &self.prefs.settings.stems;
         if !s.enabled || (!s.four && part == rekordcraft_engine::stems::BASS) {
@@ -220,7 +224,7 @@ impl App {
                 7 => d.censor.on,
                 _ => d.ctl_held[k].is_some(),
             },
-            PadMode::Stems => self.part_lit(i, k),
+            PadMode::Stems => self.part_lit(i, self.stem_at(k)),
             PadMode::Scratch => self.scratch_lit(i, k),
             PadMode::MemoryCue => d.track.and_then(|id| self.lib.track(id)).is_some_and(|t| t.cues.iter().filter(|c| c.hot_cue == 0).count() > d.mem_top + k),
             PadMode::PadFx => d.padfx.lit(d.padfx_bank, k),

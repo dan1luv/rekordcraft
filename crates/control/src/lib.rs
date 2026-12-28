@@ -32,8 +32,12 @@ fn sampler_slot(reg: &Registry, c: &Control) -> Option<Arc<Control>> {
 
 /// With STEM ISO on, a controller's HIGH, MID and LOW knobs are the volumes of the vocal, the
 /// instruments and the drums, as in rekordbox: the control to use in place of `c`, if any.
+/// They keep to the knobs on screen, where a STEMS layout may put the instruments on top.
 fn stem_iso(reg: &Registry, c: &Control) -> Option<Arc<Control>> {
+    let inst_first = || reg.value("[Master]", "rekordcraft_stem_iso_inst_first") == Some(1.0);
     let part = match c.key.item.as_str() {
+        "parameter3" if inst_first() => "stem_iso_inst",
+        "parameter2" if inst_first() => "stem_iso_vocal",
         "parameter3" => "stem_iso_vocal",
         "parameter2" => "stem_iso_inst",
         "parameter1" => "stem_iso_drums",
@@ -345,6 +349,14 @@ mod tests {
         turn(&mut s, 96);
         assert!(iso().iter().all(|p| (p - 0.75).abs() < 0.01), "{:?}", iso());
         assert_eq!(eq(), low);
+        // A layout with INST on top: HIGH is for it, the first knob turned.
+        engine.set(&engine.master.stem_iso_inst_first, 1.0);
+        s.receive(&[0xB0, 0x07, 32]);
+        s.receive(&[0xB0, 0x27, 0]);
+        let now = iso();
+        assert!((now[1] - 0.25).abs() < 0.01 && (now[0] - 0.75).abs() < 0.01, "{now:?}");
+        engine.set(&engine.master.stem_iso_inst_first, 0.0);
+        turn(&mut s, 96);
         engine.set(&d.stem_iso_mode, 0.0);
         turn(&mut s, 64);
         assert!(eq().iter().all(|p| (p - 0.5).abs() < 0.01), "{:?}", eq());

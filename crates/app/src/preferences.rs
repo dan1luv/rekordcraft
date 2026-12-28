@@ -899,6 +899,19 @@ impl App {
                 note(ui, &format!("{} The model is {}; {there}.", m.about(), m.licence()));
             }
         });
+        card(ui, "ACTIVE STEM/STEM ISO/STEM FX Layout", |ui| {
+            use stems::layout::{name, StemLayout};
+            radio(ui, &mut s.layout, StemLayout::Auto, "Auto Layout");
+            radio(ui, &mut s.layout, StemLayout::Custom, "Custom Layout");
+            ui.add_enabled_ui(s.layout == StemLayout::Custom, |ui| {
+                dropdown(ui, "stem-layout", name(s.custom_layout, s.four), |ui| {
+                    for n in 1..=6 {
+                        ui.selectable_value(&mut s.custom_layout, n, name(n, s.four));
+                    }
+                });
+            });
+            radio(ui, &mut s.layout, StemLayout::Hidden, "Do not display");
+        });
         card(ui, "STEM Waveform Display", |ui| {
             toggle(ui, &mut s.waveform, "Show only the Stems that sound in the enlarged waveform");
         });
