@@ -103,7 +103,7 @@ The Windows build is cross-compiled with mingw-w64 and has been checked on a Win
 Not done yet:
 - **Testing on a real CDJ/XDJ** — the next step. The place of the waveform divisions setting in `MYSETTING2.DAT` comes from a public description and has not been seen on a player.
 - The tag-to-track row of `exportExt.pdb` (table 4) is a guess: the reference export has none. Tag categories and tags match byte for byte.
-- No Sync Manager, LINK EXPORT or Ableton Link.
+- No Sync Manager or LINK EXPORT.
 - Performance mode has had little testing with real controllers, and most of what 0.14 and 0.15 add has not been compared with rekordbox by ear. Still missing: a microphone, separate outputs for an external mixer, DVS, DRUM pads for GROOVE CIRCUIT, FLAC recording and hot cue colours. The plan is in [docs/PERFORMANCE.md](docs/PERFORMANCE.md) (in Russian).
 
 What is left to match rekordbox's look and behaviour is tracked in [docs/rekordbox-diff.md](docs/rekordbox-diff.md) (in Russian).

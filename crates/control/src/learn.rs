@@ -363,6 +363,15 @@ fn functions() -> Vec<Function> {
     for (id, column) in [("SortBPM", 15.0), ("SortTRACK", 2.0), ("SortARTIST", 1.0), ("SortKEY", 20.0)] {
         l.add(id, id, Kind::Button, library("sort_column_toggle"), Light::None, &id.replace("Sort", "Sort by ")).act = Act::Value(column);
     }
+    l.at(Tab::Other, "AbletonLink");
+    for (id, label, kind, item, about) in [
+        ("AbletonLinkTapBpm", "AbletonLink TapBpm", Kind::Button, "tap", "Ableton Link: tap the BPM"),
+        ("AbletonLinkBpmUp", "AbletonLink BPM Up", Kind::Button, "bpm_up", "Ableton Link: BPM up"),
+        ("AbletonLinkBpmDown", "AbletonLink BPM Down", Kind::Button, "bpm_down", "Ableton Link: BPM down"),
+        ("AbletonLinkBpmUpDown", "AbletonLink BPM", Kind::Rotary, "bpm", "Ableton Link: BPM up/down"),
+    ] {
+        l.add(id, label, kind, (crate::surface::LINK, item), Light::None, about);
+    }
     l.at(Tab::Other, "");
     // rekordcraft's own: rekordbox's window has no recording.
     l.add("Recording", "Rec", Kind::Button, ("[Recording]", "toggle_recording"), Light::None, "REC On/Off");

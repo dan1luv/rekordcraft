@@ -1333,6 +1333,97 @@ fn a_sampler_master_leads_synced_decks() {
     assert!(err < 0.02, "phase {fa} vs {fs}");
 }
 
+/// Render `secs` in real time, as an output does: Link's beat runs on the clock.
+fn run_live(core: &mut Core, secs: f64) {
+    let t = std::time::Instant::now();
+    let mut done = 0.0;
+    while done < secs {
+        run(core, 480);
+        done += 0.01;
+        std::thread::sleep(std::time::Duration::from_secs_f64(done).saturating_sub(t.elapsed()));
+    }
+}
+
+/// How far deck `d`'s beat is from Link's, in beats.
+fn off_link(e: &Engine, d: &DeckControls) -> f64 {
+    (d.p.beat_distance.get() - e.link.phase(1.0) + 0.5).rem_euclid(1.0) - 0.5
+}
+
+#[test]
+fn ableton_link_leads_synced_decks() {
+    let (e, mut core) = Engine::offline();
+    load_with_grid(&e, &mut core, Channel::Deck(1), 128.0);
+    load_with_grid(&e, &mut core, Channel::Deck(2), 128.0);
+    let (a, b) = (e.deck(Channel::Deck(1)), e.deck(Channel::Deck(2)));
+    e.set(&a.p.sync_enabled, 1.0);
+    e.link.pretend(120.0);
+    e.set(&a.play, 1.0);
+    run_live(&mut core, 0.5);
+    assert!((a.bpm.get() - 120.0).abs() < 1e-3 && (b.bpm.get() - 128.0).abs() < 1e-6, "{} {}", a.bpm.get(), b.bpm.get());
+    assert!(a.p.sync_leader.get() == 0.0 && a.p.sync_mode.get() == 1.0);
+    // On the beat from the start, and 10 ms of a buffer is 0.02 of a beat.
+    assert!(off_link(&e, a).abs() < 0.05, "{}", off_link(&e, a));
+    // A one-shot sync: the tempo and the beat, once.
+    e.set(&b.play, 1.0);
+    e.set(&b.p.beatsync, 1.0);
+    run_live(&mut core, 0.2);
+    assert!((b.bpm.get() - 120.0).abs() < 1e-3 && off_link(&e, b).abs() < 0.05);
+    // Off: the deck is its own again, at the tempo it had.
+    e.link.set_on(false);
+    e.set(&a.rate_ratio, 1.0);
+    run_live(&mut core, 0.05);
+    assert!((a.bpm.get() - 128.0).abs() < 1e-6);
+}
+
+#[test]
+fn start_stop_sync_starts_and_stops_what_follows_link() {
+    let (e, mut core) = Engine::offline();
+    for n in 1..=3 {
+        load_with_grid(&e, &mut core, Channel::Deck(n), 120.0);
+    }
+    let d = [1, 2, 3].map(|n| e.deck(Channel::Deck(n)));
+    e.set(&d[0].p.sync_enabled, 1.0);
+    e.set(&d[1].p.sync_enabled, 1.0);
+    e.set(&e.seq.link, 1.0);
+    e.link.pretend(120.0);
+    let playing = |core: &mut Core| {
+        run(core, 480);
+        run(core, 480);
+        (d.map(|d| d.play.get_bool()), e.seq.play.get_bool(), e.link.playing())
+    };
+    // Off, as it is at first: nothing follows.
+    e.link.pretend_playing(true);
+    assert_eq!(playing(&mut core), ([false; 3], false, true));
+    e.link.pretend_playing(false);
+    e.link.set_start_stop(true);
+    assert_eq!(playing(&mut core), ([false; 3], false, false));
+    e.link.pretend_playing(true);
+    assert_eq!(playing(&mut core), ([true, true, false], true, true));
+    // One stopped by hand stops them all, and the session.
+    e.set(&d[1].play, 0.0);
+    assert_eq!(playing(&mut core), ([false; 3], false, false));
+    e.set(&d[0].play, 1.0);
+    assert_eq!(playing(&mut core), ([true, true, false], true, true));
+    // LINK turned on for a deck that is stopped is not a stop.
+    e.set(&d[2].p.sync_enabled, 1.0);
+    assert_eq!(playing(&mut core), ([true, true, false], true, true));
+}
+
+#[test]
+fn the_sequencer_keeps_to_links_beat() {
+    let (e, mut core) = Engine::offline();
+    e.link.pretend(120.0);
+    e.set(&e.seq.link, 1.0);
+    e.set(&e.seq.bpm, 120.0);
+    run_live(&mut core, 0.13);
+    e.set(&e.seq.play, 1.0);
+    run_live(&mut core, 2.0);
+    let off = |e: &Engine| (e.seq.beat.get() - e.link.phase(1.0) + 0.5).rem_euclid(1.0) - 0.5;
+    assert!(off(&e).abs() < 0.26);
+    run_live(&mut core, 6.0);
+    assert!(off(&e).abs() < 0.06, "{}", off(&e));
+}
+
 #[test]
 fn a_slice_rolls_and_the_track_goes_on_where_it_would_be() {
     let (e, mut core) = Engine::offline();

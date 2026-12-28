@@ -515,6 +515,16 @@ impl Deck {
         self.playing
     }
 
+    /// Playing for as long as CUE or a hot cue is held.
+    pub(crate) fn previewing(&self) -> bool {
+        self.cue_held || self.perf.hot_held.is_some()
+    }
+
+    /// Stopped at the track's end.
+    pub(crate) fn ended(&self) -> bool {
+        !self.playing && self.pos >= self.frames() as f64 - 1.0
+    }
+
     pub(crate) fn set_playing(&mut self, on: bool) {
         self.playing = on && self.loaded();
         self.c.play.publish(self.playing as u8 as f64);

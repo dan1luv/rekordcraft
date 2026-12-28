@@ -70,6 +70,8 @@ fn main() -> eframe::Result {
     };
     let done = eframe::run_native("rekordcraft", options, Box::new(|cc| Ok(Box::new(App::new(cc)))));
     stems::shutdown();
+    // The others on Ableton Link hear it at once.
+    audio::engine().link.set_on(false);
     done
 }
 
@@ -2507,6 +2509,7 @@ impl App {
         self.device_update_window(ctx);
         self.device_import_window(ctx);
         self.automix_windows(ctx);
+        self.link_windows(ctx);
     }
 
     /// Records status messages in the log as they change.

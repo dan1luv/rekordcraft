@@ -1371,7 +1371,10 @@ impl App {
             (4, 2) => s.sampler = Default::default(),
             (4, 3) => s.controller.reset_effect(),
             (4, 4) => s.mpl = Default::default(),
-            (4, 5) => s.controller.quantize = Default::default(),
+            (4, 5) => {
+                let c = &mut s.controller;
+                (c.quantize, c.link_start_stop, c.link_panel) = Default::default();
+            }
             (5, _) if performance => s.perf_keys.reset(),
             (5, _) => s.export_keys = Default::default(),
             (7, _) => s.stems = crate::StemsSettings { enabled: s.stems.enabled, program: s.stems.program.take(), ..d.stems },

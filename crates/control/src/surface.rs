@@ -89,6 +89,9 @@ pub fn drum_controls() -> Vec<(String, Drum)> {
     all
 }
 
+/// The group of Ableton Link's controls.
+pub const LINK: &str = "[AbletonLink]";
+
 /// What a controller asked of the app.
 #[derive(Clone, Debug, PartialEq)]
 pub enum AppAction {
@@ -130,6 +133,9 @@ pub enum AppAction {
     SlicerCapture { group: String },
     /// A function of GROOVE CIRCUIT pressed or let go.
     Drum { group: String, drum: Drum, down: bool },
+    /// Ableton Link's tempo: a tap, or tenths of a BPM.
+    LinkTap,
+    LinkStep(i32),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -175,6 +181,9 @@ enum AppKind {
     SequenceLoad,
     SlicerCapture,
     Drum(Drum),
+    LinkTap,
+    LinkStep(i32),
+    LinkStepBy,
 }
 
 /// Writes that need more than a stored value, noted as they happen so none is lost between
@@ -296,6 +305,9 @@ impl Surface {
             ("LoadSelectedIntoFirstStopped", AppKind::LoadFirstStopped, PUSH),
         ] {
             s.app_control(reg, "[Playlist]", item, b, kind);
+        }
+        for (item, kind, b) in [("tap", AppKind::LinkTap, PUSH), ("bpm_up", AppKind::LinkStep(1), PUSH), ("bpm_down", AppKind::LinkStep(-1), PUSH), ("bpm", AppKind::LinkStepBy, Behavior::Encoder)] {
+            s.app_control(reg, LINK, item, b, kind);
         }
         s.app_control(reg, "[Library]", "sort_column_toggle", Behavior::Plain, AppKind::Sort);
         s.app_control(reg, "[Recording]", "toggle_recording", PUSH, AppKind::Recording);
@@ -494,6 +506,9 @@ fn app_action(kind: AppKind, group: &str, v: f64) -> Option<AppAction> {
         AppKind::Drum(drum) => AppAction::Drum { group: group.to_string(), drum, down: pressed },
         AppKind::SequenceLoad if pressed => AppAction::SequenceLoad { group: group.to_string() },
         AppKind::SlicerCapture if pressed => AppAction::SlicerCapture { group: group.to_string() },
+        AppKind::LinkTap if pressed => AppAction::LinkTap,
+        AppKind::LinkStep(d) if pressed => AppAction::LinkStep(d),
+        AppKind::LinkStepBy if steps != 0 => AppAction::LinkStep(steps),
         AppKind::Sort if steps != 0 => AppAction::SortColumn(steps),
         _ => return None,
     })

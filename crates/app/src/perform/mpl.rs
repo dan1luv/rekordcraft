@@ -232,10 +232,21 @@ impl App {
         self.prefs.perf_show_mpl && self.prefs.settings.mpl.enable && !self.perf_slim()
     }
 
+    /// The link and the panel go when something starts that they do not go together with.
+    pub(super) fn mpl_close(&mut self) {
+        self.perf.mpl.linked = false;
+        self.mpl_unmute();
+        if std::mem::take(&mut self.prefs.perf_show_mpl) {
+            self.save_prefs();
+        }
+    }
+
     /// Show or hide the panel (its icon in the top bar, or a key).
     pub(super) fn mpl_show(&mut self) {
         if self.perf.automix.running() {
             self.status = "Invalid operation. MIX POINT LINK panel cannot be displayed while Automix is operating.".into();
+        } else if self.link_on() {
+            self.status = "Invalid operation. MIX POINT LINK panel cannot be displayed while Ableton Link is operating.".into();
         } else if self.prefs.settings.mpl.enable && !self.perf_slim() {
             self.prefs.perf_show_mpl ^= true;
         }
@@ -354,6 +365,10 @@ impl App {
             // Again to edit: the link is off, the points stay.
             self.perf.mpl.linked = false;
             self.mpl_unmute();
+            return;
+        }
+        if self.link_on() {
+            self.status = "Invalid operation. MIX POINT LINK function is not available while Ableton Link is operating.".into();
             return;
         }
         let (Some((od, _)), Some((id, _))) = (self.perf.mpl.out, self.perf.mpl.inn) else {

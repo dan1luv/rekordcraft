@@ -258,12 +258,13 @@ impl App {
             self.status = "Unable to start Automix when deck 1/2 are on-air and playing.".into();
             return;
         }
+        if self.link_on() {
+            self.perf.link.ask = Some(super::link::Ask::Automix);
+            return;
+        }
         let active = usize::from(air[0]);
         // The two do not go together, as in rekordbox.
-        self.perf.mpl.linked = false;
-        if std::mem::take(&mut self.prefs.perf_show_mpl) {
-            self.save_prefs();
-        }
+        self.mpl_close();
         self.preview.set_playing(false);
         let c = [0, 1].map(|i| self.perf.decks[i].c());
         let mut run = Run {

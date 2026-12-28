@@ -300,6 +300,8 @@ impl App {
                     self.drum_control(n, drum, down);
                 }
             }
+            AppAction::LinkTap => self.link_tap(),
+            AppAction::LinkStep(d) => self.link_step(d),
             AppAction::SequenceLoad { group } => {
                 let n = group.strip_prefix("[Channel").and_then(|g| g.strip_suffix(']')).and_then(|n| n.parse::<u8>().ok());
                 if let Some(n) = n.filter(|_| self.performance()) {

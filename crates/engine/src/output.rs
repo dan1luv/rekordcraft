@@ -37,8 +37,12 @@ impl Output {
             .build_output_stream::<f32, _, _>(
                 cfg,
                 // Only a reopen holds the lock, and only between two streams: never waited on.
-                move |out: &mut [f32], _| match core.try_lock() {
-                    Ok(mut c) => c.process(out, channels, rate),
+                move |out: &mut [f32], info| match core.try_lock() {
+                    Ok(mut c) => {
+                        let t = info.timestamp();
+                        c.set_latency(t.playback.duration_since(t.callback));
+                        c.process(out, channels, rate);
+                    }
                     Err(_) => out.fill(0.0),
                 },
                 |e| eprintln!("audio stream error: {e}"),

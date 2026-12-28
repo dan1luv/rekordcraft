@@ -42,6 +42,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <key>NSHighResolutionCapable</key><true/>
 <key>NSAppleMusicUsageDescription</key><string>rekordcraft shows your Music library and playlists in its Apple Music section.</string>
 <key>NSAppleEventsUsageDescription</key><string>rekordcraft adds, removes and reorders tracks in your Music playlists when you edit them in its Apple Music section.</string>
+<key>NSLocalNetworkUsageDescription</key><string>rekordcraft shares its tempo and beat with other apps on your network when you turn on Ableton Link.</string>
 </dict></plist>
 PLIST
 # Ad-hoc signature over the whole bundle, so macOS sees it as one sealed app.
