@@ -543,7 +543,18 @@ fn explorer_folders(folders: Vec<(PathBuf, usize)>) -> Vec<(PathBuf, usize)> {
     tree.into_iter().collect()
 }
 
+/// Set in egui's memory: the playlist search field is to take the keyboard.
+const SEARCH_PLAYLISTS: &str = "tree-query-focus";
+
 impl App {
+    /// Open the playlist search and type into it, unless Preferences hides it.
+    pub(crate) fn search_playlists(&mut self) {
+        if self.prefs.settings.playlist_search {
+            self.prefs.tree_search = true;
+            self.ctx.data_mut(|d| d.insert_temp(egui::Id::unique(SEARCH_PLAYLISTS), true));
+        }
+    }
+
     /// Values under a Collection browsing node, with their track counts, sorted (newest first
     /// for dates).
     fn category_values(&self, cat: Category) -> Vec<(String, usize)> {
@@ -976,7 +987,11 @@ impl App {
                 .hint_text("Search playlists")
                 .desired_width(ui.available_width() - 4.0)
                 .background_color(egui::Color32::BLACK);
-            if ui.add(edit).changed() {
+            let edit = ui.add(edit);
+            if ui.ctx().data_mut(|d| d.remove_temp::<bool>(egui::Id::unique(SEARCH_PLAYLISTS))).is_some() {
+                edit.request_focus();
+            }
+            if edit.changed() {
                 ui.ctx().data_mut(|d| d.insert_temp(qid, query.clone()));
             }
             ui.add_space(4.0);

@@ -176,7 +176,7 @@ crates/app       egui: режимы Export и Performance
   - всё рисуется прямо из контролов движка, поэтому экран, клавиатура и контроллер показывают одно и то же;
   - загрузка двойным кликом в выбранную деку, перетаскиванием на деку, из меню Load (Deck 1–4)
     и клавишами (Shift+← / Shift+→);
-  - клавиатура: набор «Performance 1» rekordbox по умолчанию (`assets/keyboard-performance1.cfg`),
+  - клавиатура: набор «Performance 1» rekordbox по умолчанию (`assets/keyboard-performance1.cfg`), «Performance 2» рядом,
     набор Mixxx на выбор (`assets/keyboard.cfg`); клавиши меняются в Preferences › Keyboard.
     Клавиши берутся по месту на клавиатуре, поэтому работают и в русской раскладке;
   - запись микса: кнопка REC, Control+Return или `[Recording],toggle_recording`.
