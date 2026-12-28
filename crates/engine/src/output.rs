@@ -3,6 +3,7 @@
 use crate::mic::Input;
 use crate::Core;
 use crossbeam_queue::ArrayQueue;
+use std::sync::atomic::{AtomicU16, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{ErrorKind, FromSample, SampleFormat, SizedSample};
@@ -162,21 +163,56 @@ pub fn default_output() -> Option<String> {
     cpal::default_host().default_output_device()?.description().ok().map(|x| x.name().to_string())
 }
 
-/// The microphone's stream: one channel of an input, into a queue.
+/// Where an input's sound goes.
+pub(crate) trait Sink: Send + 'static {
+    /// The stream is about to start; an error keeps it from it.
+    fn begin(&self, rate: u32, channels: u16) -> Result<(), String>;
+    /// Interleaved frames, on the input's own thread.
+    fn push<T: SizedSample>(&self, data: &[T])
+    where
+        f32: FromSample<T>;
+}
+
+/// One channel of an input for the microphone.
+pub(crate) struct Mic {
+    pub to: Arc<Input>,
+    pub channel: u16,
+    /// Channels in a frame.
+    pub of: AtomicU16,
+}
+
+impl Sink for Mic {
+    fn begin(&self, rate: u32, channels: u16) -> Result<(), String> {
+        self.of.store(channels.max(1), Relaxed);
+        self.to.begin(rate);
+        Ok(())
+    }
+
+    fn push<T: SizedSample>(&self, data: &[T])
+    where
+        f32: FromSample<T>,
+    {
+        let channels = usize::from(self.of.load(Relaxed));
+        let k = usize::from(self.channel).min(channels - 1);
+        self.to.push(data.chunks_exact(channels).map(|f| f32::from_sample_(f[k])));
+    }
+}
+
+/// An open input's stream.
 pub(crate) struct Capture {
     _stream: cpal::Stream,
 }
 
 impl Capture {
-    pub fn open(device: Option<&str>, channel: u16, to: Arc<Input>, error: Arc<Mutex<Option<String>>>) -> Result<Capture, String> {
+    pub fn open(device: Option<&str>, to: impl Sink, error: Arc<Mutex<Option<String>>>) -> Result<Capture, String> {
         let device = pick_input(device).ok_or("it is not connected")?;
         let config = device.default_input_config().map_err(|e| e.to_string())?;
         let cfg = config.config();
-        to.begin(cfg.sample_rate);
+        to.begin(cfg.sample_rate, cfg.channels)?;
         let stream = match config.sample_format() {
-            SampleFormat::F32 => capture::<f32>(&device, cfg, channel, to, error),
-            SampleFormat::I16 => capture::<i16>(&device, cfg, channel, to, error),
-            SampleFormat::I32 => capture::<i32>(&device, cfg, channel, to, error),
+            SampleFormat::F32 => capture::<f32>(&device, cfg, to, error),
+            SampleFormat::I16 => capture::<i16>(&device, cfg, to, error),
+            SampleFormat::I32 => capture::<i32>(&device, cfg, to, error),
             f => Err(format!("its format ({f}) is not supported")),
         }?;
         stream.play().map_err(|e| e.to_string())?;
@@ -184,15 +220,13 @@ impl Capture {
     }
 }
 
-fn capture<T: SizedSample>(device: &cpal::Device, cfg: cpal::StreamConfig, channel: u16, to: Arc<Input>, error: Arc<Mutex<Option<String>>>) -> Result<cpal::Stream, String>
+fn capture<T: SizedSample>(device: &cpal::Device, cfg: cpal::StreamConfig, to: impl Sink, error: Arc<Mutex<Option<String>>>) -> Result<cpal::Stream, String>
 where
     f32: FromSample<T>,
 {
-    let channels = usize::from(cfg.channels.max(1));
-    let k = usize::from(channel).min(channels - 1);
-    let data = move |x: &[T], _: &cpal::InputCallbackInfo| to.push(x.chunks_exact(channels).map(|f| f32::from_sample_(f[k])));
+    let data = move |x: &[T], _: &cpal::InputCallbackInfo| to.push(x);
     let failed = move |e: cpal::Error| {
-        eprintln!("microphone stream error: {e}");
+        eprintln!("audio input error: {e}");
         // A late buffer is not the end of it.
         if !matches!(e.kind(), ErrorKind::DeviceNotAvailable | ErrorKind::StreamInvalidated | ErrorKind::PermissionDenied) {
             return;

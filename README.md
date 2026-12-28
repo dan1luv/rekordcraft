@@ -39,7 +39,7 @@
   - A 16-slot sampler with a sequencer: CAPTURE takes loops and slices from a deck, SEQUENCE LOAD puts the pattern on a deck, SAMPLE SCRATCH scratches a sample from a controller.
   - Automix plays a list by itself, fading each track into the next, and MIX POINT LINK starts the next track where you marked it.
   - Split screen (new in 0.15) moves the browser to a window of its own, for a second display.
-  - Recording the mix to WAV, started and ended by the sound, split at silences if you like.
+  - Recording the mix or an audio input to WAV, started and ended by the sound, split at silences if you like.
 - **STEMS** (off by default): mute or solo the vocal, instruments, bass and drums on every deck, mix them with the EQ knobs, put effects on chosen parts only, and swap a track's drums for loops with GROOVE CIRCUIT. The parts are separated on your computer by [Stemd](https://github.com/NTSR-Division/stemd), a free program rekordcraft offers to download (Macs with Apple silicon, Windows).
 - **DJ controllers**: runs [Mixxx](https://mixxx.org)'s own MIDI and HID mappings unchanged, so the controllers Mixxx supports work here too (about 160 mappings). A controller is picked up when it is plugged in, and the MIDI setting window (as rekordbox's MIDI LEARN, reads its files too) puts any function, STEMS included, on any button; see [docs/controllers.md](docs/controllers.md) (in Russian).
 - **Keyboard**: without a controller the decks are played with rekordbox's "Performance 1" keys. Every key can be changed in Preferences › Keyboard.

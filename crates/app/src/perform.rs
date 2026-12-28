@@ -14,6 +14,7 @@ mod keyfns;
 pub mod keymap;
 mod link;
 mod mergefx;
+pub(crate) mod linein;
 pub(crate) mod mic;
 #[cfg(test)]
 mod external_tests;
@@ -235,6 +236,7 @@ pub struct Perf {
     automix: automix::Automix,
     link: link::LinkUi,
     mic: mic::MicUi,
+    line: linein::LineUi,
     /// The outputs and the booth level the engine has.
     pub(crate) external_pairs: rekordcraft_engine::external::Pairs,
     pub(crate) booth_level: Option<f32>,
@@ -257,7 +259,7 @@ pub struct Perf {
 
 impl Default for Perf {
     fn default() -> Self {
-        Perf { decks: (1..=4).map(PerfDeck::new).collect(), focus: 1, stem_order: Default::default(), keys: Default::default(), last_loaded: None, replaced: None, recorder: None, mpl: mpl::Mpl::default(), sampler: sampler::Sampler::default(), groove: groove::Groove::default(), capture: Default::default(), sequences: Default::default(), automix: Default::default(), link: Default::default(), mic: Default::default(), external_pairs: Default::default(), booth_level: None, merge: Default::default(), single: Default::default(), wave_page: 0, crossfader_curve: 0, quantize_was: None, sampler_decks: 0, hidden_tick: None, ctl_seen: false }
+        Perf { decks: (1..=4).map(PerfDeck::new).collect(), focus: 1, stem_order: Default::default(), keys: Default::default(), last_loaded: None, replaced: None, recorder: None, mpl: mpl::Mpl::default(), sampler: sampler::Sampler::default(), groove: groove::Groove::default(), capture: Default::default(), sequences: Default::default(), automix: Default::default(), link: Default::default(), mic: Default::default(), line: Default::default(), external_pairs: Default::default(), booth_level: None, merge: Default::default(), single: Default::default(), wave_page: 0, crossfader_curve: 0, quantize_was: None, sampler_decks: 0, hidden_tick: None, ctl_seen: false }
     }
 }
 
@@ -881,15 +883,18 @@ impl App {
         // ToggleRecording is already handled by controller_action.
         if let Some(s) = e().controls.find("[Recording]", "status") {
             // Mixxx's values: 1 waits for the first sound.
-            s.publish(self.perf.recorder.as_ref().map_or(0.0, |r| if r.is_waiting() { 1.0 } else { 2.0 }));
+            s.publish(self.perf.recorder.as_ref().map_or(if self.perf.line.starting() { 1.0 } else { 0.0 }, |r| if r.is_waiting() { 1.0 } else { 2.0 }));
         }
     }
 
+    /// What can be recorded: the mix, a channel, and pairs of the chosen input from
+    /// [`linein::FIRST`] on.
     pub(crate) fn record_sources(&self) -> Vec<(u8, String)> {
         let decks = if self.perf_four() && self.performance() { 4 } else { 2 };
         std::iter::once((0, "Master Out".to_string()))
             .chain((1..=decks).map(|n| (n, format!("Deck {n}"))))
             .chain(std::iter::once((5, "Sampler".to_string())).filter(|_| self.performance()))
+            .chain(self.line_sources())
             .collect()
     }
 
@@ -909,8 +914,15 @@ impl App {
 
     pub fn toggle_recording(&mut self) {
         let (source, source_name) = self.record_source();
+        let mut from = audio::Tap::Engine;
         if self.perf.recorder.is_none() {
-            e().set_record_source(source);
+            if source >= linein::FIRST {
+                // Pressed again while the input opens: never mind.
+                let Some(line) = self.line_for_recording() else { return };
+                from = audio::Tap::Line(line);
+            } else {
+                e().set_record_source(source);
+            }
         }
         match self.perf.recorder.take() {
             Some(r) => match r.stop() {
@@ -918,7 +930,7 @@ impl App {
                 Ok(None) => self.status = "Nothing recorded: no sound was detected".into(),
                 Err(err) => self.status = format!("Recording issue: {err}"),
             },
-            None => match audio::Recorder::start(&self.prefs.settings.recordings_dir(), &self.prefs.settings.recording) {
+            None => match audio::Recorder::start(&self.prefs.settings.recordings_dir(), &self.prefs.settings.recording, from) {
                 Ok(r) => {
                     self.status = if r.is_waiting() {
                         format!("Recording of {source_name} starts with the first sound")
@@ -3338,6 +3350,9 @@ impl App {
         if self.shows_record_source() {
             let mo = Rect::from_min_max(Pos2::new(rx - 320.0 * u, cy - 9.0 * u), Pos2::new(rx - 226.0 * u, cy + 9.0 * u));
             let resp = ui.interact(mo, ui.scope_id().with("master-out"), Sense::click()).on_hover_text("Recording source: select a channel to be recorded");
+            if resp.clicked() {
+                self.perf.line.look_again();
+            }
             let names = self.record_sources();
             let (source, cur) = self.record_source();
             let p = ui.painter();
@@ -3359,11 +3374,17 @@ impl App {
             if let Some(n) = pick {
                 self.prefs.settings.record_source = n;
                 self.save_prefs();
-                e().set_record_source(n);
+                if n < linein::FIRST {
+                    e().set_record_source(n);
+                }
             }
         }
         let gain_center = Pos2::new(rx - 208.0 * u, cy);
-        if self.performance() {
+        // An input has its own level, for the recording alone.
+        let input = self.record_source().0 >= linein::FIRST;
+        if input {
+            knob(ui, gain_center, kr, &m.record_gain, "Recording level: adjusts the level of the input");
+        } else if self.performance() {
             knob(ui, gain_center, kr, &m.gain, "Master level");
         } else {
             let rect = Rect::from_center_size(gain_center, Vec2::splat(20.0));
@@ -3372,13 +3393,22 @@ impl App {
         }
         let mw = 74.0 * u;
         let m0 = Rect::from_min_size(Pos2::new(rx - 195.0 * u, cy - 4.0 * u), Vec2::new(mw, 2.5 * u));
-        hmeter(ui.painter(), m0, m.vu_meter_left.get() as f32);
-        hmeter(ui.painter(), m0.translate(Vec2::new(0.0, 5.0 * u)), m.vu_meter_right.get() as f32);
+        let vu = if input { self.perf.line.vu } else { [m.vu_meter_left.get() as f32, m.vu_meter_right.get() as f32] };
+        hmeter(ui.painter(), m0, vu[0]);
+        hmeter(ui.painter(), m0.translate(Vec2::new(0.0, 5.0 * u)), vu[1]);
+        if input && !self.perf.line.listens() {
+            let hit = Rect::from_min_size(Pos2::new(m0.left(), cy - 8.0 * u), Vec2::new(mw, 16.0 * u));
+            if ui.interact(hit, ui.scope_id().with("line-listen"), Sense::click()).on_hover_text("Click to see the level of the input").clicked() {
+                self.perf.line.listen();
+            }
+        }
         let rec_c = Pos2::new(rx - 108.0 * u, cy);
         let recording = self.perf.recorder.as_ref().is_some_and(audio::Recorder::is_active);
         // Flashes while it waits for the first sound.
         let waiting = recording && self.perf.recorder.as_ref().is_some_and(audio::Recorder::is_waiting);
-        let lit = recording && (!waiting || ui.input(|i| i.time) % 1.0 < 0.5);
+        // As it does while the input opens.
+        let waiting = waiting || self.perf.line.starting();
+        let lit = (recording || waiting) && (!waiting || ui.input(|i| i.time) % 1.0 < 0.5);
         let hit = Rect::from_center_size(rec_c, Vec2::splat(16.0 * u));
         let resp = ui.interact(hit, ui.scope_id().with("rec"), Sense::click());
         let p = ui.painter();
@@ -3393,10 +3423,10 @@ impl App {
         let lim = p.text(Pos2::new(rx - 10.0 * u, cy), egui::Align2::RIGHT_CENTER, limit, egui::FontId::proportional(9.5 * u), Color32::from_gray(0x70));
         let sl = p.text(Pos2::new(lim.left() - 4.0 * u, cy), egui::Align2::RIGHT_CENTER, "/", egui::FontId::proportional(9.5 * u), Color32::from_gray(0x70));
         p.text(Pos2::new(sl.left() - 4.0 * u, cy), egui::Align2::RIGHT_CENTER, t, egui::FontId::proportional(9.5 * u), if recording { Color32::WHITE } else { Color32::from_gray(0x90) });
-        if resp.on_hover_text(if waiting { "Waiting for the first sound" } else { "Record the mix to a WAV file" }).clicked() {
+        if resp.on_hover_text(if waiting { "Waiting for the first sound" } else if input { "Record the input to a WAV file" } else { "Record the mix to a WAV file" }).clicked() {
             self.toggle_recording();
         }
-        if recording {
+        if recording || waiting {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
         }
     }

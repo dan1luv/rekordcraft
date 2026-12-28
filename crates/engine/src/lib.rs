@@ -19,6 +19,7 @@ pub mod fx;
 pub mod link;
 pub mod merge;
 pub mod external;
+pub mod linein;
 pub mod mic;
 mod output;
 pub mod perform;
@@ -85,6 +86,8 @@ pub struct MasterControls {
     pub head_gain: Arc<Control>,
     pub head_split: Arc<Control>,
     pub booth_gain: Arc<Control>,
+    /// The recording level of an input ([`linein`]).
+    pub record_gain: Arc<Control>,
     /// Whether the booth has an output.
     pub booth_enabled: Arc<Control>,
     pub vu_meter: Arc<Control>,
@@ -135,6 +138,7 @@ impl MasterControls {
             head_gain: ev(m, "headGain", Behavior::AudioTaper { min_db: -14.0, max_db: 14.0, neutral: 0.5 }, 1.0),
             head_split: ev(m, "headSplit", Behavior::TOGGLE, 0.0),
             booth_gain: ev(m, "booth_gain", Behavior::AudioTaper { min_db: -14.0, max_db: 14.0, neutral: 0.5 }, 1.0),
+            record_gain: r.add("[Recording]", "rekordcraft_level", Behavior::AudioTaper { min_db: -20.0, max_db: 20.0, neutral: 0.5 }, 1.0, false),
             booth_enabled: out(m, "booth_enabled"),
             vu_meter: out(m, "vu_meter"),
             vu_meter_left: out(m, "vu_meter_left"),
@@ -1189,7 +1193,8 @@ impl Engine {
         self.mic_input.begin(0);
         *self.mic_error.lock().unwrap() = None;
         let Some((device, channel)) = input else { return };
-        match output::Capture::open(device, channel, self.mic_input.clone(), self.mic_error.clone()) {
+        let to = output::Mic { to: self.mic_input.clone(), channel, of: Default::default() };
+        match output::Capture::open(device, to, self.mic_error.clone()) {
             Ok(s) => *stream = Some(s),
             Err(e) => *self.mic_error.lock().unwrap() = Some(e),
         }

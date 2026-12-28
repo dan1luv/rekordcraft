@@ -582,7 +582,43 @@ impl Player {
     }
 }
 
-/// Recording the mix: a thread takes the master from the engine and writes a 24-bit WAV.
+/// Where a recording comes from.
+pub enum Tap {
+    /// The mix, a deck or the sampler, as the engine's recording source says.
+    Engine,
+    /// An audio input.
+    Line(Arc<rekordcraft_engine::linein::Line>),
+}
+
+impl Tap {
+    fn rate(&self) -> u32 {
+        match self {
+            Tap::Engine => engine().sample_rate().unwrap_or(48_000),
+            Tap::Line(l) => l.rate(),
+        }
+    }
+
+    fn set_recording(&self, on: bool) {
+        match self {
+            Tap::Engine => engine().set_recording(on),
+            Tap::Line(l) => l.set_recording(on),
+        }
+    }
+
+    fn take(&self, out: &mut Vec<[f32; 2]>) -> u64 {
+        match self {
+            Tap::Engine => engine().take_recorded(out),
+            Tap::Line(l) => l.take(out),
+        }
+    }
+
+    /// There is nothing more to come.
+    fn ended(&self) -> bool {
+        matches!(self, Tap::Line(l) if l.error().is_some())
+    }
+}
+
+/// A recording at work: a thread takes the sound from its source and writes a 24-bit WAV.
 pub struct Recorder {
     stop: Arc<std::sync::atomic::AtomicBool>,
     thread: Option<std::thread::JoinHandle<Result<Option<Take>, String>>>,
@@ -624,13 +660,14 @@ impl Recorder {
         self.ms.load(std::sync::atomic::Ordering::Relaxed).max(0) as f64 / 1000.0
     }
 
-    /// Start recording the master into a new file in the chosen folder.
-    pub fn start(dir: &std::path::Path, settings: &RecordingSettings) -> Result<Recorder, String> {
+    /// Start recording `from` into a new file in the chosen folder.
+    pub fn start(dir: &std::path::Path, settings: &RecordingSettings, from: Tap) -> Result<Recorder, String> {
         use std::sync::atomic::{AtomicBool, AtomicI64, Ordering::Relaxed};
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        let name = chrono::Local::now().format("mix %Y-%m-%d %H-%M-%S.wav").to_string();
+        let what = if matches!(from, Tap::Engine) { "mix" } else { "input" };
+        let name = format!("{what} {}.wav", chrono::Local::now().format("%Y-%m-%d %H-%M-%S"));
         let (path, file) = create_recording(dir, &name).map_err(|e| format!("{}: {e}", dir.display()))?;
-        let rate = engine().sample_rate().unwrap_or(48_000);
+        let rate = from.rate();
         let mut file = std::io::BufWriter::new(file);
         use std::io::Write;
         file.write_all(&wav_header(rate, 0)).map_err(|e| e.to_string())?;
@@ -638,22 +675,22 @@ impl Recorder {
         let ms = Arc::new(AtomicI64::new(if settings.start_on_sound { -1 } else { 0 }));
         let listener = Listener::new(settings, rate);
         let (stop2, ms2, path2) = (stop.clone(), ms.clone(), path.clone());
-        engine().set_recording(true);
+        from.set_recording(true);
         let thread = std::thread::spawn(move || -> Result<Option<Take>, String> {
             // A disk error can end the writer before the user presses STOP.
-            struct StopCapture;
+            struct StopCapture(Tap);
             impl Drop for StopCapture {
                 fn drop(&mut self) {
-                    engine().set_recording(false);
+                    self.0.set_recording(false);
                 }
             }
-            let _capture = StopCapture;
+            let capture = StopCapture(from);
             write_recording(file, path2, rate, listener, &ms2, |new| {
-                let last = stop2.load(Relaxed);
+                let last = stop2.load(Relaxed) || capture.0.ended();
                 if last {
-                    engine().set_recording(false);
+                    capture.0.set_recording(false);
                 }
-                (last, engine().take_recorded(new))
+                (last, capture.0.take(new))
             })
         });
         Ok(Recorder { stop, thread: Some(thread), path, ms })
@@ -858,7 +895,7 @@ mod tests {
         let _guard = crate::audio::ENGINE_TEST.lock().unwrap();
         init_offline();
         let dir = tempfile::tempdir().unwrap();
-        let r = Recorder::start(dir.path(), &RecordingSettings::default()).unwrap();
+        let r = Recorder::start(dir.path(), &RecordingSettings::default(), Tap::Engine).unwrap();
         assert!(r.is_waiting() && r.path.is_file());
         assert_eq!(r.stop().unwrap(), None);
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
