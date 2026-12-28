@@ -47,6 +47,48 @@ pub enum PadKind {
     Memory,
 }
 
+/// GROOVE CIRCUIT's functions for a controller, as rekordbox has them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Drum {
+    /// Play or stop a slot (0–3) of the bank on screen; during DRUM CAPTURE, capture into it.
+    Swap(u8),
+    /// Show bank B, or A.
+    Bank(bool),
+    /// MULTI, or SINGLE.
+    Multi(bool),
+    Capture,
+    /// DRUM CAPTURE's next length.
+    CaptureLength,
+    /// DRUM RELEASE FX while held.
+    Release,
+    ReleaseNext,
+    /// ROLL or TRANS on the drums while held: an index into the engine's `fx::BEATS`.
+    Roll(u8),
+    Trans(u8),
+}
+
+/// GROOVE CIRCUIT's controls on a deck. Each but the two that only step has a light, `…_lit`.
+pub fn drum_controls() -> Vec<(String, Drum)> {
+    let mut all: Vec<(String, Drum)> = (0..4).map(|k| (format!("rekordcraft_drum_swap_{}", k + 1), Drum::Swap(k))).collect();
+    for (item, drum) in [
+        ("bank_a", Drum::Bank(false)),
+        ("bank_b", Drum::Bank(true)),
+        ("single", Drum::Multi(false)),
+        ("multi", Drum::Multi(true)),
+        ("capture", Drum::Capture),
+        ("capture_length", Drum::CaptureLength),
+        ("release_fx", Drum::Release),
+        ("release_fx_next", Drum::ReleaseNext),
+    ] {
+        all.push((format!("rekordcraft_drum_{item}"), drum));
+    }
+    let beats = fx::BEAT_LABELS.iter().zip(0..).map(|(b, k)| (b.replace('/', "_"), k));
+    // The rolls end at 8 beats.
+    all.extend(beats.clone().take(fx::BEATS.len() - 1).map(|(b, k)| (format!("rekordcraft_drum_roll_{b}"), Drum::Roll(k))));
+    all.extend(beats.map(|(b, k)| (format!("rekordcraft_drum_trans_{b}"), Drum::Trans(k))));
+    all
+}
+
 /// What a controller asked of the app.
 #[derive(Clone, Debug, PartialEq)]
 pub enum AppAction {
@@ -86,6 +128,8 @@ pub enum AppAction {
     SequenceLoad { group: String },
     /// SLICER's eight slices of the deck into the sampler.
     SlicerCapture { group: String },
+    /// A function of GROOVE CIRCUIT pressed or let go.
+    Drum { group: String, drum: Drum, down: bool },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -130,6 +174,7 @@ enum AppKind {
     Sort,
     SequenceLoad,
     SlicerCapture,
+    Drum(Drum),
 }
 
 /// Writes that need more than a stored value, noted as they happen so none is lost between
@@ -170,6 +215,9 @@ impl Surface {
                 s.app_control(reg, g, "rekordcraft_sequence_load", PUSH, AppKind::SequenceLoad);
                 s.app_control(reg, g, "rekordcraft_slicer_capture", PUSH, AppKind::SlicerCapture);
                 register_lights(reg, g);
+                for (item, drum) in drum_controls() {
+                    s.app_control(reg, g, &item, PUSH, AppKind::Drum(drum));
+                }
                 for k in 0..8 {
                     s.app_control(reg, g, &format!("rekordcraft_pad_{}", k + 1), PUSH, AppKind::Pad(PadKind::Screen, k));
                     s.app_control(reg, g, &format!("rekordcraft_pad_{}_shift", k + 1), PUSH, AppKind::Pad(PadKind::ScreenShift, k));
@@ -413,6 +461,9 @@ pub fn register_lights(reg: &Registry, g: &str) {
         lit(&format!("rekordcraft_active_part_{k}_lit"));
         lit(&format!("rekordcraft_fx_part_{k}_lit"));
     }
+    for (item, _) in drum_controls() {
+        lit(&format!("{item}_lit"));
+    }
 }
 
 fn app_action(kind: AppKind, group: &str, v: f64) -> Option<AppAction> {
@@ -440,6 +491,7 @@ fn app_action(kind: AppKind, group: &str, v: f64) -> Option<AppAction> {
         AppKind::Clone if steps > 0 => AppAction::Clone { group: group.to_string(), from: steps.min(255) as u8 },
         AppKind::PadMode if (1..=15).contains(&steps) => AppAction::PadMode { group: group.to_string(), mode: steps as u8 },
         AppKind::Pad(kind, pad) => AppAction::Pad { group: group.to_string(), kind, pad, down: pressed },
+        AppKind::Drum(drum) => AppAction::Drum { group: group.to_string(), drum, down: pressed },
         AppKind::SequenceLoad if pressed => AppAction::SequenceLoad { group: group.to_string() },
         AppKind::SlicerCapture if pressed => AppAction::SlicerCapture { group: group.to_string() },
         AppKind::Sort if steps != 0 => AppAction::SortColumn(steps),

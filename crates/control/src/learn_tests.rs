@@ -1,7 +1,7 @@
 use crate::learn::*;
 use crate::rbcsv;
 use crate::session::Session;
-use crate::surface::{AppAction, PadKind, Surface};
+use crate::surface::{AppAction, Drum, PadKind, Surface};
 use rekordcraft_engine::control::Registry;
 use rekordcraft_engine::Engine;
 use std::collections::BTreeSet;
@@ -278,4 +278,38 @@ fn a_button_loads_the_sequence_to_its_deck() {
     r.send(0x9B33, 127);
     r.send(0x9B33, 0);
     assert_eq!(r.surface.take_app_actions(), [AppAction::SequenceLoad { group: "[Channel2]".into() }]);
+}
+
+/// GROOVE CIRCUIT's functions as rekordbox's file of a DDJ-GRV6 names them: held ones say when
+/// they are let go, and their lights follow.
+#[test]
+fn groove_circuit_on_the_pads() {
+    let mut r = rig(None);
+    let rows = [
+        ("DrumSwap1", 0x9000, Drum::Swap(0)),
+        ("DrumSwapBankB", 0x902D, Drum::Bank(true)),
+        ("DrumSwapMulti", 0x902F, Drum::Multi(true)),
+        ("DrumSwapCapture", 0x9008, Drum::Capture),
+        ("DrumSwapCaptureLength", 0x902B, Drum::CaptureLength),
+        ("DrumRoll1_8", 0x9004, Drum::Roll(1)),
+        ("DrumRoll3_4", 0x9005, Drum::Roll(4)),
+        ("DrumTrans16", 0x9033, Drum::Trans(9)),
+        ("DrumReleaseFx", 0x9024, Drum::Release),
+        ("DrumReleaseFxSelect", 0x9027, Drum::ReleaseNext),
+    ];
+    for (id, code, _) in rows {
+        r.put(id, 1, code);
+    }
+    for (id, code, drum) in rows {
+        r.surface.take_app_actions();
+        r.send(code, 127);
+        r.send(code, 0);
+        let act = |down| AppAction::Drum { group: "[Channel1]".into(), drum, down };
+        assert_eq!(r.surface.take_app_actions(), [act(true), act(false)], "{id}");
+    }
+    r.s.tick();
+    r.s.take_sent();
+    r.set("[Channel1]", "rekordcraft_drum_roll_1_8_lit", 1.0);
+    r.s.tick();
+    assert_eq!(r.s.take_sent(), [[0x90, 0x04, 0x7F]]);
 }

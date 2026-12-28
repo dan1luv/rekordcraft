@@ -6,6 +6,8 @@
 use super::{chevron, chevron_down, e, knob, padfx, DECK_BG, RELEASE_BEATS, RELEASE_FX};
 use crate::{theme, App};
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
+use rekordcraft_control::surface::Drum;
+use rekordcraft_engine::fx::BEATS;
 use rekordcraft_engine::stems::{Stems, DRUMS};
 use rekordcraft_engine::swap::{self, Loop, MAX_BEATS, SLOTS};
 use serde::{Deserialize, Serialize};
@@ -85,6 +87,15 @@ struct Slot {
     fitting: Option<Receiver<Loop>>,
 }
 
+/// An effect for the drums alone, while held.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum DrumFx {
+    Release,
+    /// With an index into `BEATS`.
+    Roll(u8),
+    Trans(u8),
+}
+
 /// DRUM CAPTURE is on: the deck and its range, in seconds.
 #[derive(Clone, Copy)]
 struct Capture {
@@ -99,11 +110,24 @@ pub struct Groove {
     /// The engine's controls have what the preferences say.
     live: bool,
     capture: Option<Capture>,
-    /// DRUM RELEASE FX is held: the deck, and STEM FX as it was.
-    held: Option<(usize, usize, [f64; 4])>,
+    /// The effects held on each deck, the last one pressed is on.
+    fx: [Vec<DrumFx>; 4],
+    /// What runs of them, and where.
+    running: [Option<(DrumFx, padfx::Place)>; 4],
+    /// STEM FX as it was before them.
+    stem_fx: Option<[f64; 4]>,
+    /// The deck whose DRUM RELEASE FX the mouse holds.
+    mouse: Option<usize>,
     /// Save as New Preset: the deck and the name.
     naming: Option<(usize, String)>,
     unsaved: bool,
+}
+
+impl Groove {
+    /// DRUM CAPTURE is on, on some deck.
+    pub(super) fn capturing(&self) -> bool {
+        self.capture.is_some()
+    }
 }
 
 /// The loop in a decoded file (stereo): a whole number of beats is a loop as it is; else it runs
@@ -235,10 +259,13 @@ impl App {
     /// Every frame of PERFORMANCE: the slots' files, fitted to the decks' tracks, to the engine.
     pub(super) fn groove_tick(&mut self, ctx: &egui::Context) {
         let on = self.groove_on();
-        if self.perf.groove.held.is_some() && (!on || !ctx.input(|i| i.pointer.primary_down())) {
-            self.drum_fx_off();
+        if !ctx.input(|i| i.pointer.primary_down()) {
+            if let Some(i) = self.perf.groove.mouse.take() {
+                self.drum_fx(i, DrumFx::Release, false);
+            }
         }
         if !on {
+            self.drum_fx_off();
             if self.perf.groove.live {
                 for d in &self.perf.decks {
                     (0..SLOTS).for_each(|k| d.player.set_swap(k, None));
@@ -447,42 +474,171 @@ impl App {
         p.rect_stroke(b, 1.5 * u, Stroke::new(1.0, Color32::from_gray(if resp.hovered() { 0xff } else { 0xa0 })), egui::StrokeKind::Inside);
         p.text(length, egui::Align2::CENTER_CENTER, beats.to_string(), theme::bold(7.0 * u), Color32::WHITE);
         if resp.on_hover_text("DRUM CAPTURE range, in beats").clicked() {
-            self.prefs.perf_groove.length = (self.prefs.perf_groove.length + 1) % LENGTHS.len();
-            self.capture_length();
-            self.save_prefs();
+            self.next_capture_length();
         }
     }
 
-    /// Hold DRUM RELEASE FX on deck `i`: the effects are for the drums alone meanwhile.
-    fn drum_fx_on(&mut self, i: usize) {
+    fn next_capture_length(&mut self) {
+        self.prefs.perf_groove.length = (self.prefs.perf_groove.length + 1) % LENGTHS.len();
+        self.capture_length();
+        self.save_prefs();
+    }
+
+    /// An effect on deck `i` pressed or let go: STEM FX is for the drums alone while one is held.
+    fn drum_fx(&mut self, i: usize, fx: DrumFx, down: bool) {
+        self.perf.groove.fx[i].retain(|f| *f != fx);
+        if down {
+            let c = self.perf.decks[i].c();
+            if !self.groove_on() || !c.track_loaded.get_bool() {
+                return;
+            }
+            if c.stem_count.get() == 0.0 {
+                // Without the parts it would take the whole track.
+                self.status = "DRUM FX: the drums are not separated yet".into();
+                return;
+            }
+            if fx == DrumFx::Release {
+                // It ends the others, which do not come back after it.
+                self.perf.groove.fx[i].clear();
+                self.padfx_off(i);
+            }
+            self.perf.groove.fx[i].push(fx);
+        }
+        self.drum_fx_run(i);
+    }
+
+    /// Run the last one held of deck `i`'s effects.
+    fn drum_fx_run(&mut self, i: usize) {
+        let g = &mut self.perf.groove;
+        let (want, was) = (g.fx[i].last().copied(), g.running[i]);
+        if want == was.map(|w| w.0) {
+            return;
+        }
         let c = self.perf.decks[i].c();
-        if self.perf.groove.held.is_some() || !c.track_loaded.get_bool() {
-            return;
-        }
-        if c.stem_count.get() == 0.0 {
-            // Without the parts it would take the whole track.
-            self.status = "DRUM RELEASE FX: the drums are not separated yet".into();
-            return;
-        }
         let m = &e().master;
-        let was = std::array::from_fn(|k| m.stem_fx[k].get());
-        for (k, c) in m.stem_fx.iter().enumerate() {
-            e().set(c, (k == DRUMS) as u8 as f64);
+        if want.is_some() && g.stem_fx.is_none() {
+            g.stem_fx = Some(std::array::from_fn(|k| m.stem_fx[k].get()));
+            for (k, c) in m.stem_fx.iter().enumerate() {
+                e().set(c, (k == DRUMS) as u8 as f64);
+            }
         }
-        e().set(&c.drum_fx, 1.0);
-        let p = &self.prefs.perf_groove.decks[i];
-        let fx = p.fx % RELEASE_FX.len();
-        padfx::set(i, c, &release_pad(fx, RELEASE_BEATS[p.beat % RELEASE_BEATS.len()]), true);
-        self.perf.groove.held = Some((i, fx, was));
+        let end = |place| padfx::stop(i, c, place);
+        let old = was.map(|w| w.1);
+        // The new one takes another slot, so that it starts anew.
+        g.running[i] = want.map(|fx| {
+            let place = match fx {
+                DrumFx::Roll(k) => padfx::start_beside(i, c, "ROLL", BEATS[usize::from(k)], old),
+                DrumFx::Trans(k) => padfx::start_beside(i, c, "TRANS", BEATS[usize::from(k)], old),
+                DrumFx::Release => {
+                    if let Some(place) = old {
+                        end(place);
+                    }
+                    let p = &self.prefs.perf_groove.decks[i];
+                    padfx::set(i, c, &release_pad(p.fx % RELEASE_FX.len(), RELEASE_BEATS[p.beat % RELEASE_BEATS.len()]), true);
+                    padfx::Place::Slot(0)
+                }
+            };
+            (fx, place)
+        });
+        if let Some(place) = old.filter(|p| want != Some(DrumFx::Release) && g.running[i].is_none_or(|r| r.1 != *p)) {
+            end(place);
+        }
+        e().set(&c.drum_fx, want.is_some() as u8 as f64);
+        if g.running.iter().all(|r| r.is_none()) {
+            for (c, v) in m.stem_fx.iter().zip(g.stem_fx.take().into_iter().flatten()) {
+                e().set(c, v);
+            }
+        }
     }
 
+    /// Every deck's drum effects off.
     pub(super) fn drum_fx_off(&mut self) {
-        let Some((i, fx, was)) = self.perf.groove.held.take() else { return };
+        self.perf.groove.mouse = None;
+        for i in 0..4 {
+            self.perf.groove.fx[i].clear();
+            self.drum_fx_run(i);
+        }
+    }
+
+    /// Whether slot `k` of deck `i` has a loop to play.
+    fn swap_ready(&self, i: usize, k: usize) -> bool {
+        let s = &self.perf.groove.slots[i][k];
+        s.raw.is_some() && s.fit.is_some() && s.fitting.is_none()
+    }
+
+    /// Slot `j` (0-3) of the bank on screen, as a controller has it.
+    fn swap_shown(&self, i: usize, j: u8) -> usize {
+        usize::from(self.prefs.perf_groove.decks[i].bank_b) * 4 + usize::from(j)
+    }
+
+    /// A function of GROOVE CIRCUIT from a controller or the keyboard.
+    pub(crate) fn drum_control(&mut self, n: u8, drum: Drum, down: bool) {
+        let i = usize::from(n).wrapping_sub(1);
+        if i >= self.perf.decks.len() {
+            return;
+        }
+        let held = match drum {
+            Drum::Release => Some(DrumFx::Release),
+            Drum::Roll(k) => Some(DrumFx::Roll(k)),
+            Drum::Trans(k) => Some(DrumFx::Trans(k)),
+            _ => None,
+        };
+        if let Some(fx) = held {
+            return self.drum_fx(i, fx, down);
+        }
+        if !down || !self.groove_on() {
+            return;
+        }
         let c = self.perf.decks[i].c();
-        padfx::set(i, c, &release_pad(fx, 0.5), false);
-        e().set(&c.drum_fx, 0.0);
-        for (c, v) in e().master.stem_fx.iter().zip(was) {
-            e().set(c, v);
+        match drum {
+            Drum::Swap(j) => {
+                let k = self.swap_shown(i, j);
+                let play = &c.swap[k][0];
+                if self.perf.groove.capture.is_some() {
+                    if self.swap_free(i, k) {
+                        self.capture_into(i, k);
+                    }
+                } else if play.get_bool() {
+                    e().set(play, 0.0);
+                } else if self.swap_ready(i, k) {
+                    e().set(play, 1.0);
+                }
+            }
+            Drum::Bank(b) => {
+                self.prefs.perf_groove.decks[i].bank_b = b;
+                self.save_prefs();
+            }
+            Drum::Multi(m) => {
+                if c.swap_multi.get_bool() != m {
+                    e().set(&c.swap_multi, m as u8 as f64);
+                }
+            }
+            Drum::Capture => self.capture_click(i),
+            Drum::CaptureLength => self.next_capture_length(),
+            Drum::ReleaseNext => {
+                let p = &mut self.prefs.perf_groove.decks[i];
+                p.fx = (p.fx + 1) % RELEASE_FX.len();
+                self.save_prefs();
+            }
+            Drum::Release | Drum::Roll(_) | Drum::Trans(_) => {}
+        }
+    }
+
+    /// Whether a function's light is on. During DRUM CAPTURE the slots blink; `blink` is the half
+    /// of a second they are on.
+    pub(super) fn drum_lit(&self, i: usize, drum: Drum, blink: bool) -> bool {
+        let g = &self.perf.groove;
+        let c = self.perf.decks[i].c();
+        let runs = |fx| g.running[i].is_some_and(|r| r.0 == fx);
+        self.groove_on() && match drum {
+            Drum::Swap(j) => c.swap[self.swap_shown(i, j)][0].get_bool() || (g.capture.is_some() && blink),
+            Drum::Bank(b) => self.prefs.perf_groove.decks[i].bank_b == b,
+            Drum::Multi(m) => c.swap_multi.get_bool() == m,
+            Drum::Capture => g.capture.is_some_and(|c| c.deck == i),
+            Drum::Release => runs(DrumFx::Release),
+            Drum::Roll(k) => runs(DrumFx::Roll(k)),
+            Drum::Trans(k) => runs(DrumFx::Trans(k)),
+            Drum::CaptureLength | Drum::ReleaseNext => false,
         }
     }
 
@@ -523,11 +679,12 @@ impl App {
         let (fx, beat) = (p.fx % RELEASE_FX.len(), p.beat % RELEASE_BEATS.len());
         let b = at(x, 28.0, 72.0, 18.0);
         let resp = ui.interact(b, ui.scope_id().with("drum-fx"), Sense::click_and_drag());
-        let held = self.perf.groove.held.is_some_and(|h| h.0 == i);
+        let held = self.perf.groove.running[i].is_some_and(|r| r.0 == DrumFx::Release);
         ui.painter().rect_filled(b, 2.0, if held { theme::ACCENT } else { Color32::from_gray(if resp.hovered() { 0x34 } else { 0x26 }) });
         ui.painter().text(b.center(), egui::Align2::CENTER_CENTER, RELEASE_FX[fx].0, theme::bold(7.5 * u), Color32::WHITE);
         if resp.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed()) {
-            self.drum_fx_on(i);
+            self.perf.groove.mouse = Some(i);
+            self.drum_fx(i, DrumFx::Release, true);
         }
         resp.on_hover_text("DRUM RELEASE FX: hold it to release the drums");
         let b = at(x + 73.0, 28.0, 15.0, 18.0);
@@ -575,7 +732,7 @@ impl App {
         let (mut play, mut eject) = (false, false);
         if tools {
             let y = b.center().y;
-            let usable = s.raw.is_some() && s.fit.is_some() && s.fitting.is_none();
+            let usable = self.swap_ready(i, k);
             let pb = Rect::from_center_size(Pos2::new(b.left() + 16.0 * u, y), Vec2::new(24.0, 14.0) * u);
             let eb = Rect::from_center_size(Pos2::new(b.left() + 38.0 * u, y), Vec2::new(16.0, 14.0) * u);
             let pr = ui.interact(pb, ui.scope_id().with(("swap-play", k)), Sense::click());
@@ -878,10 +1035,75 @@ fn a_slot_plays_and_the_release_fx_is_for_the_drums() {
     frame(&mut app, vec![button(fx, false)]);
     frame(&mut app, vec![]);
     assert!(now() == was && !c.drum_fx.get_bool() && !unit.enabled.get_bool());
-    // The function off: nothing is left in the slots.
+    // A controller's: ROLL and TRANS on the drums, the last one held.
+    let units = &e().fx.units[rekordcraft_engine::fx::UNITS].slots;
+    let runs = || -> Vec<&str> { units.iter().filter(|s| s.enabled.get_bool()).map(|s| rekordcraft_engine::fx::EFFECTS[s.loaded_effect.get() as usize - 1].name).collect() };
+    let lit = |app: &App, d| app.drum_lit(0, d, false);
+    let (roll, short, trans) = (Drum::Roll(3), Drum::Roll(1), Drum::Trans(9));
+    app.drum_control(1, roll, true);
+    assert!(runs() == ["Roll"] && now() == [0.0, 0.0, 0.0, 1.0] && lit(&app, roll));
+    app.drum_control(1, short, true);
+    assert!(runs() == ["Roll"] && lit(&app, short) && !lit(&app, roll));
+    app.drum_control(1, trans, true);
+    assert_eq!(runs(), ["Tremolo"]);
+    app.drum_control(1, short, false);
+    app.drum_control(1, trans, false);
+    assert!(runs() == ["Roll"] && lit(&app, roll), "back to the one still held");
+    // PAD FX in the other slots: the drums' effect gives its own place to the next.
+    let busy: Vec<_> = units.iter().filter(|s| !s.enabled.get_bool()).collect();
+    busy.iter().for_each(|s| e().set(&s.enabled, 1.0));
+    app.drum_control(1, trans, true);
+    assert_eq!(units.iter().filter(|s| s.enabled.get_bool()).count(), units.len());
+    app.drum_control(1, trans, false);
+    assert_eq!(units.iter().filter(|s| s.enabled.get_bool()).count(), units.len());
+    busy.iter().for_each(|s| e().set(&s.enabled, 0.0));
+    assert!(runs() == ["Roll"] && lit(&app, roll));
+    // DRUM RELEASE FX ends them for good; the mouse has no part in it.
+    app.drum_control(1, Drum::Release, true);
+    frame(&mut app, vec![]);
+    assert!(runs().len() == 1 && runs() != ["Roll"] && lit(&app, Drum::Release));
+    app.drum_control(1, Drum::Release, false);
+    assert!(runs().is_empty() && now() == was);
+    app.drum_control(1, roll, false);
+    assert!(runs().is_empty() && now() == was && !c.drum_fx.get_bool());
+    // The slots of the bank on screen, SINGLE / MULTI and the bank.
+    c.swap[1][0].publish(0.0);
+    let slot2 = Drum::Swap(1);
+    app.drum_control(1, slot2, true);
+    app.drum_control(1, slot2, false);
+    assert!(c.swap[1][0].get_bool() && lit(&app, slot2));
+    app.drum_control(1, Drum::Bank(true), true);
+    assert!(lit(&app, Drum::Bank(true)) && !lit(&app, Drum::Bank(false)) && !lit(&app, slot2));
+    app.drum_control(1, slot2, true);
+    assert!(c.swap[1][0].get_bool() && !c.swap[5][0].get_bool(), "bank B has nothing there");
+    app.drum_control(1, Drum::Bank(false), true);
+    app.drum_control(1, slot2, true);
+    assert!(!c.swap[1][0].get_bool());
+    app.drum_control(1, Drum::Multi(true), true);
+    app.drum_control(1, Drum::Multi(true), true);
+    assert!(c.swap_multi.get_bool() && lit(&app, Drum::Multi(true)));
+    app.drum_control(1, Drum::Multi(false), true);
+    assert!(!c.swap_multi.get_bool());
+    app.drum_control(1, Drum::ReleaseNext, true);
+    assert_eq!(app.prefs.perf_groove.decks[0].fx, 1);
+    let length = app.prefs.perf_groove.length;
+    app.drum_control(1, Drum::CaptureLength, true);
+    assert_eq!(app.prefs.perf_groove.length, length + 1);
+    // While a range is captured every slot blinks.
+    app.perf.groove.capture = Some(Capture { deck: 0, from: 0.0, to: 1.0 });
+    assert!(app.drum_lit(0, slot2, true) && !app.drum_lit(0, slot2, false) && app.drum_lit(1, slot2, true));
+    assert!(lit(&app, Drum::Capture) && !app.drum_lit(1, Drum::Capture, true));
+    app.drum_control(1, Drum::Capture, true);
+    assert!(app.perf.groove.capture.is_none());
+    // The function off: nothing is left in the slots, and a held effect ends.
+    app.drum_control(1, roll, true);
     app.prefs.settings.stems.groove = false;
     frame(&mut app, vec![]);
     assert!(app.perf.groove.slots[0][1].raw.is_none());
+    assert!(runs().is_empty() && now() == was);
+    app.drum_control(1, Drum::Swap(1), true);
+    app.drum_control(1, trans, true);
+    assert!(runs().is_empty() && !lit(&app, Drum::Bank(false)));
     m.stem_fx.iter().for_each(|c| e().set(c, 1.0));
     c.stem_count.publish(0.0);
     c.swap[1][0].publish(0.0);

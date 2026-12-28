@@ -294,6 +294,12 @@ impl App {
                     self.slicer_capture(n);
                 }
             }
+            AppAction::Drum { group, drum, down } => {
+                let n = group.strip_prefix("[Channel").and_then(|g| g.strip_suffix(']')).and_then(|n| n.parse::<u8>().ok());
+                if let Some(n) = n.filter(|_| self.performance()) {
+                    self.drum_control(n, drum, down);
+                }
+            }
             AppAction::SequenceLoad { group } => {
                 let n = group.strip_prefix("[Channel").and_then(|g| g.strip_suffix(']')).and_then(|n| n.parse::<u8>().ok());
                 if let Some(n) = n.filter(|_| self.performance()) {

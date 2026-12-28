@@ -8,6 +8,7 @@
 //! written for.
 
 use crate::mapping::{opt, Mapping};
+use crate::surface::Drum;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
@@ -410,12 +411,22 @@ fn deck_functions(l: &mut List) {
     l.button("SemitoneDown", "Semitone Down", "pitch_down", "", "Key down a semitone");
     l.button("KeyReset", "KeyReset", "reset_key", "", "KEY RESET");
     l.at(Tab::Deck, "STEMS");
-    l.button("DrumSwapMulti", "DRUM SWAP MULTI Mode", "drum_swap_multi", "drum_swap_multi", "DRUM SWAP MULTI/SINGLE");
+    drum(l, "DrumSwapSingle", "DRUM SWAP SINGLE Mode", "single", "A drum loop plays instead of the drums");
+    drum(l, "DrumSwapMulti", "DRUM SWAP MULTI Mode", "multi", "Drum loops play along with the drums");
+    drum(l, "DrumSwapBankA", "DRUM LOOP BANK A", "bank_a", "Show bank A");
+    drum(l, "DrumSwapBankB", "DRUM LOOP BANK B", "bank_b", "Show bank B");
     l.knob("DrumSwapGain", "DRUM SWAP Gain", (DECK, "drum_swap_gain"), "DRUM SWAP gain");
     for n in 1..=4 {
-        let item = format!("drum_swap_{n}_play");
-        l.button(&format!("DrumSwap{n}"), &format!("DRUM SWAP Slot {n} Play/Stop"), &item, &item, &format!("DRUM SWAP slot {n}"));
+        drum(l, &format!("DrumSwap{n}"), &format!("DRUM SWAP Slot {n} Play/Stop"), &format!("swap_{n}"), &format!("Slot {n} of the bank on screen; during DRUM CAPTURE, captures into it"));
     }
+    drum(l, "DrumSwapCapture", "DRUM CAPTURE On/Off", "capture", "DRUM CAPTURE On/Off");
+    l.button("DrumSwapCaptureLength", "DRUM CAPTURE Length", "rekordcraft_drum_capture_length", "", "4, 8, 16 or 32 beats");
+}
+
+/// A function of GROOVE CIRCUIT with a light.
+fn drum(l: &mut List, id: &str, label: &str, item: &str, about: &str) {
+    let item = format!("rekordcraft_drum_{item}");
+    l.button(id, label, &item, &format!("{item}_lit"), about);
 }
 
 /// The beat loops, 1/64 to 512: the size in the controls' names, and on the pads.
@@ -564,6 +575,18 @@ fn fx_functions(l: &mut List) {
     for ch in 1..=4 {
         l.knob(&format!("CFXParameterCH{ch}"), &format!("CFX ParameterCH{ch}"), (&format!("[QuickEffectRack1_[Channel{ch}]]"), "super1"), "Sound Color FX");
     }
+    l.at(Tab::Fx, "STEMS");
+    for (item, control) in crate::surface::drum_controls() {
+        let (id, name) = match control {
+            Drum::Roll(k) => ("DrumRoll", ("ROLL", k)),
+            Drum::Trans(k) => ("DrumTrans", ("TRANS", k)),
+            _ => continue,
+        };
+        let beat = rekordcraft_engine::fx::BEAT_LABELS[usize::from(name.1)];
+        l.button(&format!("{id}{}", beat.replace('/', "_")), &format!("DRUM {} {beat} On", name.0), &item, &format!("{item}_lit"), &format!("{} on the drums while held", name.0));
+    }
+    drum(l, "DrumReleaseFx", "DRUM RELEASE FX On", "release_fx", "DRUM RELEASE FX while held");
+    l.button("DrumReleaseFxSelect", "DRUM RELEASE FX Select", "rekordcraft_drum_release_fx_next", "", "Next DRUM RELEASE FX");
 }
 
 fn sampler_functions(l: &mut List) {

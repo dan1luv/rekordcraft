@@ -6,6 +6,7 @@
 
 use super::*;
 use egui::{Key, Modifiers};
+use rekordcraft_control::surface::Drum;
 use rekordcraft_core::analysis as an;
 use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;
@@ -493,6 +494,10 @@ fn deck_functions(n: u8) -> Vec<Function> {
     for (name, k) in [("INST", 2), ("VOCAL", 1), ("DRUMS", 4), ("BASS(4Stems)", 3)] {
         add(format!("Active Stem {name}"), format!("rekordcraft_active_part_{k}"));
     }
+    some(&mut add, &[("DRUM LOOP BANK A switching", "rekordcraft_drum_bank_a"), ("DRUM LOOP BANK B switching", "rekordcraft_drum_bank_b")]);
+    for k in 1..=4 {
+        add(format!("DRUM SWAP Slot {k} Play/Stop"), format!("rekordcraft_drum_swap_{k}"));
+    }
     out
 }
 
@@ -740,6 +745,8 @@ impl App {
                     an::set_section_bpm(s, k, t, bpm)
                 });
             }
+            "rekordcraft_drum_bank_a" => self.drum_control(n, Drum::Bank(false), true),
+            "rekordcraft_drum_bank_b" => self.drum_control(n, Drum::Bank(true), true),
             "rekordcraft_grid_panel" => self.perf.decks[i].grid_tab = true,
             "rekordcraft_pad_panel" => self.perf.decks[i].grid_tab = false,
             "rekordcraft_page_next" | "rekordcraft_page_back" => {
@@ -762,6 +769,8 @@ impl App {
                     }
                 } else if let Some(k) = numbered(item, "rekordcraft_memory_").filter(|k| (1..=4).contains(k)) {
                     self.memory_pad(i, k - 1);
+                } else if let Some(k) = numbered(item, "rekordcraft_drum_swap_").filter(|k| (1..=4).contains(k)) {
+                    self.drum_control(n, Drum::Swap(k - 1), true);
                 } else if let Some(k) = numbered(item, "rekordcraft_active_part_").filter(|k| (1..=4).contains(k)) {
                     self.stem_part(i, usize::from(k) - 1);
                 }
@@ -1197,6 +1206,9 @@ fn rekordbox_deck_command(id: u32) -> Option<String> {
         0xe6 => "rekordcraft_active_part_1",
         0xe7 => "rekordcraft_active_part_4",
         0xf2 => "rekordcraft_active_part_3",
+        0xec => "rekordcraft_drum_bank_a",
+        0xed => "rekordcraft_drum_bank_b",
+        0xee..=0xf1 => return Some(format!("rekordcraft_drum_swap_{}", id - 0xed)),
         _ => return None,
     };
     Some(item.into())
@@ -1420,6 +1432,25 @@ mod tests {
         write("Performance 2 (Preset)", "");
         assert!(import(&mut m, &file).contains("no keys into"));
         assert_eq!(m.current(), "Performance 1 (rekordbox)");
+    }
+
+    /// DRUM LOOP BANK and DRUM SWAP, by their numbers in rekordbox.
+    #[test]
+    fn keys_switch_the_drum_bank() {
+        assert_eq!(rekordbox_command(0x31f1), Some(("[Channel2]".into(), "rekordcraft_drum_swap_4".into())));
+        let _guard = crate::audio::ENGINE_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let mut app = App::test_app();
+        let run = |app: &mut App, id| {
+            let (group, item) = rekordbox_command(id).unwrap();
+            app.run_key(&group, &item);
+        };
+        run(&mut app, 0x31ed);
+        assert!(!app.prefs.perf_groove.decks[1].bank_b, "GROOVE CIRCUIT is off");
+        (app.prefs.settings.stems.enabled, app.prefs.settings.stems.groove) = (true, true);
+        run(&mut app, 0x31ed);
+        assert!(app.prefs.perf_groove.decks[1].bank_b && !app.prefs.perf_groove.decks[0].bank_b);
+        run(&mut app, 0x31ec);
+        assert!(!app.prefs.perf_groove.decks[1].bank_b);
     }
 
     /// Every number leads to a function of the list, or to none.
