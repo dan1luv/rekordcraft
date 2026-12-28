@@ -86,6 +86,31 @@ pub(crate) struct RelatedOptions {
     cached_base: Option<u32>,
 }
 
+/// LIST, MASTER and the decks: whose track the related ones are looked for.
+fn base_buttons(ui: &mut egui::Ui, base: &mut RelatedBase, list: bool, decks: &[&str]) {
+    ui.spacing_mut().interact_size.y = 16.0;
+    let decks = decks.iter().enumerate().map(|(n, name)| (RelatedBase::Deck(n), *name, 16.0));
+    for (b, text, width) in [(RelatedBase::List, "LIST", 60.0), (RelatedBase::Master, "MASTER", 60.0)].into_iter().filter(|b| list || b.0 != RelatedBase::List).chain(decks) {
+        let frame = if *base == b { theme::ACCENT } else { theme::DIM };
+        let button = egui::Button::new(RichText::new(text).size(10.0).strong()).stroke(egui::Stroke::new(1.0, frame));
+        if ui.add_sized([width, 16.0], button).clicked() {
+            *base = b;
+        }
+    }
+}
+
+fn gear_button(ui: &mut egui::Ui, width: f32) -> egui::Response {
+    let (r, gear) = ui.allocate_exact_size(egui::vec2(width, 24.0), Sense::click());
+    let c = r.center();
+    let color = if gear.hovered() { theme::ACCENT } else { theme::TEXT };
+    ui.painter().circle_stroke(c, 5.0, egui::Stroke::new(2.4, color));
+    for n in 0..8 {
+        let d = egui::Vec2::angled(n as f32 * std::f32::consts::FRAC_PI_4);
+        ui.painter().line_segment([c + d * 5.0, c + d * 7.5], egui::Stroke::new(2.4, color));
+    }
+    gear.on_hover_text("Change the criteria for \"Related tracks\"")
+}
+
 impl App {
     pub(crate) fn browser_strip(&mut self, ui: &mut egui::Ui) {
         egui::Panel::right("panels").exact_size(25.0).resizable(false).frame(theme::side_frame()).show(ui, |ui| self.panel_strip(ui));
@@ -208,7 +233,8 @@ impl App {
 
     /// Turn a condition list into a playlist: what it finds now for the track the panel goes by.
     pub(crate) fn related_to_playlist(&mut self, list: &RelatedList) {
-        let options = self.related_options[0].clone();
+        // As the list shown in the browser goes, or else as the panel does.
+        let options = if self.view == View::Related(list.id.clone()) { self.related_checked(&self.related_main[0]) } else { self.related_options[0].clone() };
         let base = if options.manual { options.cached_base } else { self.related_base(options.base) };
         let Some(base) = base.and_then(|id| self.lib.track(id)) else {
             self.status = "Load or select a track first: the playlist is made of the tracks related to it".into();
@@ -248,6 +274,99 @@ impl App {
         self.prefs.suggestion.rank(base, self.related_among(base, options), self.related_semitones(options.base, base.id))
     }
 
+    /// The options without a deck or playlist that is gone.
+    fn related_checked(&self, options: &RelatedOptions) -> RelatedOptions {
+        let mut options = options.clone();
+        if matches!(options.base, RelatedBase::Deck(n) if n >= self.related_decks().len()) {
+            options.base = RelatedBase::Deck(0);
+        }
+        if matches!(options.source, RelatedSource::Playlist(id) if self.lib.playlists.iter().all(|p| p.id != id)) {
+            options.source = RelatedSource::Collection;
+        }
+        options
+    }
+
+    /// Which of `related_main` the browser's list goes by.
+    fn ranked_kind(&self) -> usize {
+        usize::from(matches!(self.view, View::Suggestion(_)))
+    }
+
+    /// The tracks of the ranked list in the browser, best first.
+    pub(crate) fn ranked_ids(&self) -> Vec<u32> {
+        let options = self.related_checked(&self.related_main[self.ranked_kind()]);
+        let Some(base) = self.related_base(options.base).and_then(|id| self.lib.track(id)) else { return Vec::new() };
+        match &self.view {
+            View::Related(id) => self.related(id).map_or_else(Vec::new, |l| self.related_found(l, base, &options)),
+            View::Suggestion(mode) => mode.rank(base, self.related_among(base, &options), self.related_semitones(options.base, base.id)),
+            _ => Vec::new(),
+        }
+    }
+
+    /// In the browser's header, where the other lists have PLAYER A: the deck the ranked list
+    /// goes by, its track, and the gear.
+    pub(crate) fn ranked_controls(&mut self, ui: &mut egui::Ui) {
+        let kind = self.ranked_kind();
+        let mut options = self.related_checked(&self.related_main[kind]);
+        ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 26.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 5.0;
+            ui.add_space(8.0);
+            base_buttons(ui, &mut options.base, false, self.related_decks());
+            ui.add_space(8.0);
+            let title = self.related_base(options.base).and_then(|id| self.lib.track(id)).map(|t| t.display_title()).unwrap_or_default();
+            let gear = if kind == 0 { 30.0 } else { 0.0 };
+            ui.scope(|ui| {
+                ui.set_max_width((ui.available_width() - gear - 20.0).max(20.0));
+                ui.add(egui::Label::new(format!("♪ : {title}")).truncate());
+            });
+            if kind == 0 && gear_button(ui, 24.0).clicked() {
+                if let View::Related(id) = self.view.clone() {
+                    self.related_action(crate::related::RelatedTree::Edit(id));
+                }
+            }
+        });
+        self.related_main[kind] = options;
+    }
+
+    /// The row under the header of a ranked list: where it looks for tracks. A narrow browser
+    /// has the deck buttons here too.
+    pub(crate) fn ranked_bar(&mut self, ui: &mut egui::Ui) {
+        let kind = self.ranked_kind();
+        let mut options = self.related_checked(&self.related_main[kind]);
+        ui.horizontal(|ui| {
+            ui.set_height(24.0);
+            ui.add_space(10.0);
+            view_icon(ui, ViewIcon::List, false);
+            let narrow = self.in_sub || ui.max_rect().width() < 530.0;
+            // Room for the buttons: MASTER and up to four decks.
+            let room = if narrow { ui.available_width() - 190.0 } else { 200.0 };
+            self.source_combo(ui, "ranked_source", room.clamp(50.0, 200.0), &mut options.source, kind == 1, false);
+            if narrow {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                base_buttons(ui, &mut options.base, false, self.related_decks());
+            }
+            if self.related_base(options.base).is_none() {
+                ui.label(RichText::new("Load a track on the deck to see the tracks that go with it").color(theme::DIM));
+            }
+        });
+        self.related_main[kind] = options;
+    }
+
+    fn source_combo(&self, ui: &mut egui::Ui, id: &str, width: f32, source: &mut RelatedSource, mood: bool, current: bool) {
+        let chosen = match *source {
+            RelatedSource::Collection => "Collection",
+            RelatedSource::CurrentList => "Current list",
+            RelatedSource::Playlist(id) => self.lib.playlists.iter().find(|p| p.id == id).map_or("", |p| &p.name),
+        };
+        let combo = egui::ComboBox::from_id_salt(id).width(width).truncate().selected_text(chosen).show_ui(ui, |ui| {
+            ui.selectable_value(source, RelatedSource::Collection, "Collection");
+            if current {
+                ui.selectable_value(source, RelatedSource::CurrentList, "Current list");
+            }
+            self.related_sources(ui, source, 0, 0);
+        });
+        combo.response.on_hover_text(if mood { "Select a search target list for \"Track Suggestion\"" } else { "Select a search target list for \"Related tracks\"" });
+    }
+
     /// The tracks to look among.
     fn related_among(&self, base: &Track, options: &RelatedOptions) -> impl Iterator<Item = &Track> {
         let ids = match options.source {
@@ -285,15 +404,7 @@ impl App {
     /// The Related Tracks and Track Suggestion panels at the right.
     pub fn related_panel(&mut self, ui: &mut egui::Ui) {
         let mood = self.prefs.side == Some(Side::Sampler);
-        let mut options = self.related_options[usize::from(mood)].clone();
-        let decks = self.related_decks();
-        // The deck or playlist chosen may have gone.
-        if matches!(options.base, RelatedBase::Deck(n) if n >= decks.len()) {
-            options.base = RelatedBase::Deck(0);
-        }
-        if matches!(options.source, RelatedSource::Playlist(id) if self.lib.playlists.iter().all(|p| p.id != id)) {
-            options.source = RelatedSource::Collection;
-        }
+        let mut options = self.related_checked(&self.related_options[usize::from(mood)]);
         let previous_spacing = ui.spacing().item_spacing.y;
         let start = ui.cursor().top();
         ui.spacing_mut().item_spacing.y = 0.0;
@@ -323,15 +434,7 @@ impl App {
                 return;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let (r, gear) = ui.allocate_exact_size(egui::vec2(50.0, 24.0), Sense::click());
-                let c = r.center();
-                let color = if gear.hovered() { theme::ACCENT } else { theme::TEXT };
-                ui.painter().circle_stroke(c, 5.0, egui::Stroke::new(2.4, color));
-                for n in 0..8 {
-                    let d = egui::Vec2::angled(n as f32 * std::f32::consts::FRAC_PI_4);
-                    ui.painter().line_segment([c + d * 5.0, c + d * 7.5], egui::Stroke::new(2.4, color));
-                }
-                if gear.on_hover_text("Change the criteria for \"Related tracks\"").clicked() {
+                if gear_button(ui, 50.0).clicked() {
                     self.edit_related_list();
                 }
             });
@@ -340,15 +443,7 @@ impl App {
         ui.horizontal(|ui| {
             ui.set_height(27.0);
             ui.add_space(10.0);
-            ui.spacing_mut().interact_size.y = 16.0;
-            let decks = decks.iter().enumerate().map(|(n, name)| (RelatedBase::Deck(n), *name, 16.0));
-            for (base, text, width) in [(RelatedBase::List, "LIST", 60.0), (RelatedBase::Master, "MASTER", 60.0)].into_iter().chain(decks) {
-                let frame = if options.base == base { theme::ACCENT } else { theme::DIM };
-                let button = egui::Button::new(RichText::new(text).size(10.0).strong()).stroke(egui::Stroke::new(1.0, frame));
-                if ui.add_sized([width, 16.0], button).clicked() {
-                    options.base = base;
-                }
-            }
+            base_buttons(ui, &mut options.base, true, self.related_decks());
             if !options.manual || previous != options.base {
                 options.cached_base = self.related_base(options.base);
             }
@@ -360,17 +455,7 @@ impl App {
             ui.set_height(27.0);
             ui.add_space(10.0);
             view_icon(ui, ViewIcon::List, false);
-            let chosen = match options.source {
-                RelatedSource::Collection => "Collection",
-                RelatedSource::CurrentList => "Current list",
-                RelatedSource::Playlist(id) => self.lib.playlists.iter().find(|p| p.id == id).map_or("", |p| &p.name),
-            };
-            let combo = egui::ComboBox::from_id_salt("related_source").width(200.0).truncate().selected_text(chosen).show_ui(ui, |ui| {
-                ui.selectable_value(&mut options.source, RelatedSource::Collection, "Collection");
-                ui.selectable_value(&mut options.source, RelatedSource::CurrentList, "Current list");
-                self.related_sources(ui, &mut options.source, 0, 0);
-            });
-            combo.response.on_hover_text("Select a search target list for \"Related tracks\"");
+            self.source_combo(ui, "related_source", 200.0, &mut options.source, mood, true);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_space((ui.available_width() - 115.0).clamp(0.0, 115.0));
                 if ui.button(if options.manual { "Manual" } else { "Auto" }).clicked() {
@@ -699,6 +784,53 @@ fn related_tracks_go_by_any_deck_shown() {
     app.prefs.player_layout = crate::deck::PlayerLayout::Two;
     assert_eq!(app.related_decks(), ["A", "B"]);
     assert_eq!([0, 1].map(|n| app.related_base(RelatedBase::Deck(n))), [Some(3), Some(4)]);
+}
+
+#[test]
+fn ranked_lists_show_in_the_browser_with_their_ranks() {
+    let mut app = App::test_app();
+    let t = |id, bpm| Track { id, title: format!("Track {id}"), bpm, key: "8A".into(), ..Default::default() };
+    app.lib.tracks = vec![t(1, 120.0), t(2, 123.0), t(3, 120.5), t(4, 90.0), t(5, 121.0)];
+    app.sort = (Col::Title, false);
+    let id = app.prefs.related_lists[0].id.clone();
+    app.set_view(View::Related(id));
+    assert_eq!(app.sort, (Col::Index, true), "by rank, whatever the other lists are sorted by");
+    assert!(app.visible_tracks().is_empty(), "no deck has a track");
+    app.perf.decks[1].track = Some(1);
+    assert_eq!(app.visible_tracks(), [3, 5, 2]);
+    app.related_main[0].base = RelatedBase::Deck(0);
+    assert!(app.visible_tracks().is_empty());
+    app.related_main[0].base = RelatedBase::Deck(1);
+    let list = app.lib.create_playlist("Set");
+    app.lib.playlist_mut(list).unwrap().track_ids = vec![1, 2, 5];
+    app.related_main[0].source = RelatedSource::Playlist(list);
+    assert_eq!(app.visible_tracks(), [5, 2]);
+    // Sorted by title backwards the ranks stay with their tracks.
+    app.sort = (Col::Title, false);
+    let ctx = egui::Context::default();
+    theme::apply(&ctx);
+    let mut texts = Vec::new();
+    for _ in 0..3 {
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 300.0))), ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| app.browser(ui));
+        out.textures_delta.clear();
+        texts = out.shapes.iter().filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) => Some((t.galley.text().to_string(), t.visual_bounding_rect().center())),
+            _ => None,
+        }).collect();
+    }
+    let at = |s: &str| texts.iter().find(|t| t.0 == s).unwrap_or_else(|| panic!("no {s} in {texts:?}")).1;
+    let x = at("Rank").x;
+    let rank = |y: f32| texts.iter().find(|t| (t.1.y - y).abs() < 4.0 && (t.1.x - x).abs() < 20.0).unwrap().0.clone();
+    assert_eq!((rank(at("Track 5").y), rank(at("Track 2").y)), ("1".into(), "2".into()));
+    assert!(at("Track 5").y < at("Track 2").y);
+    assert!(texts.iter().any(|t| t.0 == "MASTER") && texts.iter().any(|t| t.0 == "Set") && texts.iter().any(|t| t.0 == "♪ : Track 1"));
+    // Track Suggestion ranks everything; back in the collection its own order is there again.
+    app.related_main[1].base = RelatedBase::Deck(1);
+    app.set_view(View::Suggestion(rekordcraft_core::suggestion::Mode::Mood));
+    assert_eq!(app.visible_tracks().len(), 4);
+    app.set_view(View::Collection);
+    assert_eq!(app.sort, (Col::Title, false));
 }
 
 #[test]

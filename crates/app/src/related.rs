@@ -8,7 +8,7 @@ use rekordcraft_core::suggestion::Mode;
 
 use crate::browser::{stars, Side};
 use crate::sidebar::{tree_row_ex, Action};
-use crate::{theme, App, Confirm};
+use crate::{theme, App, Confirm, View};
 
 /// rekordbox's modes that compare analysis data kept on its server.
 const RADARS: [&str; 2] = ["Collection Radar", "Streaming Radar"];
@@ -30,6 +30,8 @@ pub(crate) enum RelatedTree {
     /// Set the conditions of a new list in a folder.
     New(String),
     NewFolder(String),
+    /// Show what a list finds in the browser.
+    Open(String),
     /// Show a list in the panel.
     Show(String),
     Edit(String),
@@ -92,7 +94,7 @@ impl App {
         self.prefs.related_lists.get(self.related_index()).filter(|l| !l.folder)
     }
 
-    fn related(&self, id: &str) -> Option<&RelatedList> {
+    pub(crate) fn related(&self, id: &str) -> Option<&RelatedList> {
         self.prefs.related_lists.iter().find(|l| l.id == id)
     }
 
@@ -125,6 +127,7 @@ impl App {
         }
         let seen = std::mem::replace(&mut self.prefs.related_rekordbox, theirs.clone());
         self.change_related(|lists| *lists = related::take_over(lists, &seen, &theirs));
+        self.leave_lost_list();
     }
 
     /// OK in the conditions window.
@@ -138,9 +141,16 @@ impl App {
             let name = related::free_name(&self.prefs.related_lists, &list.name);
             self.open_related_folder(&list.parent);
             self.change_related(|lists| related::insert(lists, RelatedList { name, ..list }));
-            self.related_action(RelatedTree::Show(id));
+            self.related_action(RelatedTree::Open(id));
         }
         // Otherwise rekordbox deleted it while the window was open.
+    }
+
+    /// Go back to the collection when the list shown in the browser is no longer there.
+    fn leave_lost_list(&mut self) {
+        if matches!(&self.view, View::Related(id) if self.related(id).is_none()) {
+            self.set_view(View::Collection);
+        }
     }
 
     fn open_related_folder(&self, id: &str) {
@@ -166,6 +176,7 @@ impl App {
                 self.open_related_edit(copy);
             }
             RelatedTree::Edit(id) => self.open_related_edit(self.related(&id).cloned()),
+            RelatedTree::Open(id) => self.set_view(View::Related(id)),
             RelatedTree::Show(id) => {
                 self.show_related_list(&id);
                 let side = Some(Side::Related);
@@ -210,6 +221,7 @@ impl App {
         self.change_related(|lists| lists.retain(|l| !gone.contains(&l.id)));
         self.related_key = None;
         self.related_edit.take_if(|l| gone.contains(&l.id));
+        self.leave_lost_list();
     }
 
     /// The lists and folders in a folder, for the panel title's menu.
@@ -255,7 +267,6 @@ impl App {
 
     fn related_rows(&mut self, ui: &mut egui::Ui, parent: &str, depth: usize, actions: &mut Vec<Action>) {
         let rows: Vec<(String, String, bool)> = related::children(&self.prefs.related_lists, parent).map(|l| (l.id.clone(), l.name.clone(), l.folder)).collect();
-        let shown = self.related_list().map(|l| l.id.clone()).filter(|_| self.prefs.side == Some(Side::Related));
         for (id, name, folder) in rows {
             let mut act = |a| actions.push(Action::Related(a));
             if let Some((_, text)) = self.related_renaming.as_mut().filter(|(r, _)| *r == id) {
@@ -276,13 +287,13 @@ impl App {
             }
             let open = folder && ui.ctx().data_mut(|d| *d.get_persisted_mut_or(folder_open_id(&id), true));
             let label = if folder { format!("📁 {name}") } else { name };
-            let r = tree_row_ex(ui, depth, folder.then_some(open), &label, None, shown.as_ref() == Some(&id), Sense::click_and_drag());
+            let r = tree_row_ex(ui, depth, folder.then_some(open), &label, None, matches!(&self.view, View::Related(v) if *v == id), Sense::click_and_drag());
             if r.clicked() {
                 self.related_key = Some(id.clone());
                 if folder {
                     ui.ctx().data_mut(|d| d.insert_persisted(folder_open_id(&id), !open));
                 } else {
-                    act(RelatedTree::Show(id.clone()));
+                    act(RelatedTree::Open(id.clone()));
                 }
             }
             if r.drag_started() {
@@ -332,22 +343,28 @@ impl App {
         }
     }
 
-    /// The tree's Track Suggestion section: a click shows the mode in the panel.
+    /// The tree's Track Suggestion section: a click shows the list in the browser.
     pub(crate) fn suggestion_section(&mut self, ui: &mut egui::Ui) {
         ui.add_enabled_ui(false, |ui| {
             for name in RADARS {
                 tree_row_ex(ui, 0, None, name, None, false, Sense::click()).on_disabled_hover_text(RADAR_NOTE);
             }
         });
-        let side = Some(Side::Sampler);
         for mode in Mode::ALL {
-            let on = self.prefs.side == side && self.prefs.suggestion == mode;
-            if tree_row_ex(ui, 0, None, mode.name(), None, on, Sense::click()).clicked() {
-                self.show_suggestion(mode);
-                if self.prefs.side != side {
-                    self.toggle_side(side);
-                }
+            let r = tree_row_ex(ui, 0, None, mode.name(), None, self.view == View::Suggestion(mode), Sense::click());
+            if r.clicked() {
+                self.set_view(View::Suggestion(mode));
             }
+            r.context_menu(|ui| {
+                theme::rb_menu_style(ui);
+                if ui.button("Display on Subpanel").clicked() {
+                    self.show_suggestion(mode);
+                    if self.prefs.side != Some(Side::Sampler) {
+                        self.toggle_side(Some(Side::Sampler));
+                    }
+                    ui.close();
+                }
+            });
         }
     }
 
@@ -600,7 +617,11 @@ fn lists_and_folders_are_made_moved_and_deleted_in_the_tree() {
     assert_eq!((app.prefs.related_lists.len(), new.name.as_str()), (3, "All File Formats"));
     new.name = "Mine".into();
     app.set_related_list(new);
-    assert_eq!((app.related_list().unwrap().name.as_str(), app.prefs.side), ("Mine", Some(Side::Related)));
+    let shown = |app: &App| match &app.view {
+        View::Related(id) => app.related(id).unwrap().clone(),
+        _ => panic!("no list in the browser"),
+    };
+    assert_eq!((shown(&app).name.as_str(), app.prefs.side), ("Mine", None));
     // A folder, named at once.
     let title = at(&mut app, "Mine") - egui::vec2(0.0, 20.0);
     press(&mut app, title, right);
@@ -614,14 +635,17 @@ fn lists_and_folders_are_made_moved_and_deleted_in_the_tree() {
         frame(&mut app, events);
     }
     let folder = app.prefs.related_lists.iter().find(|l| l.folder).unwrap().id.clone();
-    let mine = app.related_list().unwrap().clone();
+    let mine = shown(&app);
     assert_eq!((mine.name.as_str(), &mine.parent), ("Mine", &folder), "dropped on the folder, still the one shown");
     // The copy gets a name of its own, in the same folder.
     click(&mut app, "Mine", right);
     click(&mut app, "Copy the criteria to create new \"Related Tracks\"", left);
     let copy = app.related_edit.take().unwrap();
     app.set_related_list(copy);
-    assert_eq!((app.related_list().unwrap().name.as_str(), &app.related_list().unwrap().parent), ("Mine (1)", &folder));
+    assert_eq!((shown(&app).name, shown(&app).parent), ("Mine (1)".to_string(), folder.clone()));
+    click(&mut app, "Mine (1)", right);
+    click(&mut app, "Display on Subpanel", left);
+    assert_eq!((app.related_list().unwrap().name.as_str(), app.prefs.side), ("Mine (1)", Some(Side::Related)));
     // Delete asks first and takes the folder with what is in it.
     click(&mut app, "📁 Night", left);
     frame(&mut app, vec![key(egui::Key::Delete)]);
@@ -629,6 +653,7 @@ fn lists_and_folders_are_made_moved_and_deleted_in_the_tree() {
     app.confirm = None;
     app.delete_related(&folder);
     assert_eq!(app.prefs.related_lists.len(), 3);
+    assert!(app.view == View::Collection);
     assert!(app.related_list().is_some(), "another list takes its place in the panel");
     // Clicked elsewhere, the key is the track list's again.
     click(&mut app, "Same artist", left);
@@ -747,6 +772,7 @@ fn track_suggestions_menu_and_tree_pick_a_mode_but_not_a_radar() {
     app.prefs.side = None;
     click(&mut app, true, "Streaming Radar");
     assert_eq!((app.prefs.side, app.prefs.suggestion), (None, Mode::Era));
+    assert!(app.view == View::Collection);
     click(&mut app, true, "Association");
-    assert_eq!((app.prefs.side, app.prefs.suggestion), (Some(Side::Sampler), Mode::Association));
+    assert!(app.view == View::Suggestion(Mode::Association) && app.prefs.side.is_none(), "the list, not the panel");
 }
