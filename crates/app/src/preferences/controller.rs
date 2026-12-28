@@ -614,6 +614,20 @@ impl App {
         }
     }
 
+    /// Deck `i`'s Auto Gain by a step of its knob, kept with the track.
+    pub(crate) fn auto_gain_step(&mut self, i: usize, by: f64) {
+        let d = &self.perf.decks[i];
+        let Some(id) = d.track.filter(|_| self.prefs.settings.controller.auto_gain && d.player.is_ready()) else { return };
+        let c = &d.c().auto_gain;
+        crate::audio::engine().controls.set_param(c, (c.get_param() + by).clamp(0.0, 1.0));
+        let now = (ratio2db(c.get()) as f32).clamp(-GAIN_DB, GAIN_DB);
+        if let Some(t) = self.lib.track_mut(id) {
+            t.auto_gain = Some(now);
+        }
+        self.perf.decks[i].gain_set = Some((id, now));
+        self.save();
+    }
+
     /// GRID EDIT's Auto Gain knob of the deck (index `i`): the gain is kept with the track.
     pub(crate) fn auto_gain_knob(&mut self, ui: &mut egui::Ui, i: usize, center: egui::Pos2, r: f32) {
         let on = self.prefs.settings.controller.auto_gain;

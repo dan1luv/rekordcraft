@@ -553,11 +553,7 @@ impl App {
             resp.on_hover_text(tip).clicked()
         };
         if !self.link_on() && text_btn(ui, mid - 60.0 * u, 30.0, "MASTER", self.prefs.perf_sampler_master.then_some(Color32::from_rgb(0xe0, 0x8a, 0x1e)), "Sets sampler deck as Sync Master to sync the sampler deck with a track in the deck.") {
-            self.prefs.perf_sampler_master ^= true;
-            if self.prefs.perf_sampler_master {
-                self.prefs.perf_sampler_sync = false;
-            }
-            self.save_prefs();
+            self.sampler_master();
         }
         // The sequencer: REC, play, SAVE, the pattern, its length, MUTE and ERASE.
         let q = &e().seq;
@@ -572,22 +568,13 @@ impl App {
             super::capture::drag_label(ui.ctx(), &format!("PATTERN {}", self.prefs.perf_sampler_pattern + 1));
         }
         if text_btn(ui, x0, 14.0, "●", recording.then_some(red), "Rec Sampler Sequence") {
-            e().set(&q.rec, if recording { 0.0 } else { 1.0 });
-            if !recording && !playing {
-                e().set(&q.play, 1.0);
-            }
+            self.record_sequence();
         }
         if text_btn(ui, x0 + 20.0 * u, 14.0, "▶", playing.then_some(theme::ACCENT), "Play Sampler sequence") {
             self.play_sequence();
         }
         if text_btn(ui, x0 + 60.0 * u, 26.0, "SAVE", None, "Save Sampler sequence") {
-            let n = usize::from(self.prefs.perf_sampler_pattern);
-            if self.prefs.perf_sampler_seqs.len() <= n {
-                self.prefs.perf_sampler_seqs.resize(n + 1, crate::SavedSeq::default());
-            }
-            self.prefs.perf_sampler_seqs[n] = crate::SavedSeq { bars: self.prefs.perf_sampler_bars, hits: self.perf.sampler.pattern.clone() };
-            self.perf.sampler.changed = false;
-            self.save_prefs();
+            self.save_sequence();
         }
         // The pattern's name: white when saved, grey when not, with a red dot when just recorded.
         {
@@ -609,13 +596,12 @@ impl App {
             // The saved sequence's ×, under the pointer.
             let over = self.saved_seq().is_some() && !egui::DragAndDrop::has_any_payload(ui.ctx()) && ui.rect_contains_pointer(area);
             let delete = over && text_btn(ui, x + 23.0 * u, 8.0, "×", None, "Delete the saved sequence");
-            if go.is_some() || delete {
+            if delete {
+                self.delete_sequence();
+            } else if let Some(to) = go {
                 if playing || recording {
                     self.status = "Invalid operation. Not available during sequencer playback/recording.".into();
-                } else if delete {
-                    self.prefs.perf_sampler_seqs[usize::from(n)] = crate::SavedSeq::default();
-                    self.load_pattern(n);
-                } else if let Some(to) = go {
+                } else {
                     self.load_pattern(to);
                 }
             }
@@ -918,6 +904,50 @@ impl App {
         if playing {
             e().set(&q.rec, 0.0);
         }
+    }
+
+    /// REC: record into the sequence, playing it, or stop recording.
+    pub(super) fn record_sequence(&mut self) {
+        let q = &e().seq;
+        let recording = q.rec.get_bool();
+        e().set(&q.rec, if recording { 0.0 } else { 1.0 });
+        if !recording && !q.play.get_bool() {
+            e().set(&q.play, 1.0);
+        }
+    }
+
+    pub(super) fn save_sequence(&mut self) {
+        let n = usize::from(self.prefs.perf_sampler_pattern);
+        if self.prefs.perf_sampler_seqs.len() <= n {
+            self.prefs.perf_sampler_seqs.resize(n + 1, crate::SavedSeq::default());
+        }
+        self.prefs.perf_sampler_seqs[n] = crate::SavedSeq { bars: self.prefs.perf_sampler_bars, hits: self.perf.sampler.pattern.clone() };
+        self.perf.sampler.changed = false;
+        self.save_prefs();
+    }
+
+    /// Delete the saved sequence on screen, not while one plays or is recorded.
+    pub(super) fn delete_sequence(&mut self) {
+        let q = &e().seq;
+        if self.saved_seq().is_none() {
+            return;
+        }
+        if q.play.get_bool() || q.rec.get_bool() {
+            self.status = "Invalid operation. Not available during sequencer playback/recording.".into();
+            return;
+        }
+        let n = self.prefs.perf_sampler_pattern;
+        self.prefs.perf_sampler_seqs[usize::from(n)] = crate::SavedSeq::default();
+        self.load_pattern(n);
+    }
+
+    /// MASTER: the sampler leads the tempo, and no longer follows one.
+    pub(super) fn sampler_master(&mut self) {
+        self.prefs.perf_sampler_master ^= true;
+        if self.prefs.perf_sampler_master {
+            self.prefs.perf_sampler_sync = false;
+        }
+        self.save_prefs();
     }
 
     /// The next or the previous pattern, not while one plays or is recorded.

@@ -578,7 +578,7 @@ impl App {
         });
     }
 
-    fn grid_undo(&mut self, redo: bool) {
+    pub(crate) fn grid_undo(&mut self, redo: bool) {
         let Some(id) = self.deck.track_id else { return };
         let Some(a) = self.analysis_for(id) else { return };
         let (from, to) = if redo { (&mut self.deck.redo, &mut self.deck.undo) } else { (&mut self.deck.undo, &mut self.deck.redo) };
@@ -592,7 +592,7 @@ impl App {
     }
 
     /// TAP.
-    fn tap(&mut self, now: f64, pos: f64) {
+    pub(crate) fn tap(&mut self, now: f64, pos: f64) {
         if let Some(bpm) = tap_tempo(&mut self.deck.taps, now) {
             self.grid_op(pos, |s, k, t| an::set_section_bpm(s, k, t, bpm as f32));
         }
