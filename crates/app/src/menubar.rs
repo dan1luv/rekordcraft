@@ -102,7 +102,7 @@ pub struct MenuBar {
     /// whenever those change (the key says what they were filled from).
     add_to: Submenu,
     export_to: Submenu,
-    filled: (Vec<(u32, String)>, Vec<std::path::PathBuf>),
+    filled: (Vec<(u32, String)>, Vec<(String, bool)>),
     /// Items that need a selected track, a playlist, or a device.
     track_items: Vec<MenuItem>,
     playlist_items: Vec<MenuItem>,
@@ -350,7 +350,7 @@ impl MenuBar {
     }
 
     /// Put the current playlists and devices into Add to Playlist and Export Track.
-    fn refill(&mut self, lists: Vec<(u32, String)>, devices: Vec<std::path::PathBuf>) {
+    fn refill(&mut self, lists: Vec<(u32, String)>, devices: Vec<(String, bool)>) {
         for sub in [&self.add_to, &self.export_to] {
             while sub.remove_at(0).is_some() {}
         }
@@ -360,9 +360,8 @@ impl MenuBar {
             self.items.push((i.id().0.clone(), Cmd::AddTo(*id)));
             let _ = self.add_to.append(&i);
         }
-        for (n, d) in devices.iter().enumerate() {
-            let name = d.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| d.display().to_string());
-            let i = MenuItem::new(name, true, None);
+        for (n, (name, enabled)) in devices.iter().enumerate() {
+            let i = MenuItem::new(name, *enabled, None);
             self.items.push((i.id().0.clone(), Cmd::ExportTo(n)));
             let _ = self.export_to.append(&i);
         }
@@ -404,7 +403,8 @@ impl App {
                 (p.id, path.join(" / "))
             })
             .collect();
-        let devices = self.devices.clone();
+        let devices: Vec<(String, bool)> = self.devices.iter().map(|d| (self.device_label(d), self.file_system(d).supported())).collect();
+        let can_export = self.devices.iter().any(|d| self.can_export(d));
         let (performance, split, pads) = (self.performance(), self.is_split(), self.pads_can_hide());
         let perf_layout = (!self.perf_browse()).then(|| (self.perf_four(), self.perf_vertical()));
         let Some(bar) = self.menubar.as_mut() else { return };
@@ -437,7 +437,7 @@ impl App {
             i.set_enabled(has_selection);
         }
         bar.add_to.set_enabled(has_selection);
-        bar.export_to.set_enabled(has_selection && self.devices.iter().any(|d| self.jobs.can_export(d)));
+        bar.export_to.set_enabled(has_selection && can_export);
         let has_playlist = matches!(self.view, View::Playlist(_));
         for i in &bar.playlist_items {
             i.set_enabled(has_playlist);

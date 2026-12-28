@@ -1440,6 +1440,63 @@ fn is_user_volume(path: &Path) -> bool {
     mounted_on.to_bytes() == path.as_os_str().as_bytes() && st.f_flags & libc::MNT_DONTBROWSE as u32 == 0
 }
 
+/// A drive's file system, as far as players and rekordbox tell them apart.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum FileSystem {
+    /// FAT, HFS+, or one that is not known: nothing speaks against it.
+    #[default]
+    Other,
+    /// Only newer players read it.
+    ExFat,
+    Ntfs,
+    Apfs,
+}
+
+impl FileSystem {
+    /// By the system's name for it, which drivers from others vary (`ufsd_NTFS`).
+    fn named(name: &str) -> Self {
+        let name = name.to_ascii_lowercase();
+        let is = |s: &str| name.contains(s);
+        if is("ntfs") {
+            Self::Ntfs
+        } else if is("apfs") {
+            Self::Apfs
+        } else if is("exfat") {
+            Self::ExFat
+        } else {
+            Self::Other
+        }
+    }
+
+    /// rekordbox refuses drives with NTFS and APFS, which no player reads.
+    pub fn supported(self) -> bool {
+        !matches!(self, Self::Ntfs | Self::Apfs)
+    }
+}
+
+/// The file system of the drive mounted at `root`.
+pub fn file_system(root: &Path) -> FileSystem {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let Ok(c_path) = std::ffi::CString::new(root.as_os_str().as_bytes()) else { return FileSystem::Other };
+        let mut st: libc::statfs = unsafe { std::mem::zeroed() };
+        if unsafe { libc::statfs(c_path.as_ptr(), &mut st) } != 0 {
+            return FileSystem::Other;
+        }
+        FileSystem::named(&unsafe { std::ffi::CStr::from_ptr(st.f_fstypename.as_ptr()) }.to_string_lossy())
+    }
+    #[cfg(windows)]
+    {
+        FileSystem::named(&crate::windrive::file_system(root))
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        let _ = root;
+        FileSystem::Other
+    }
+}
+
 /// Mounted removable volumes. macOS: the drives under `/Volumes` Finder shows, except the
 /// system disk.
 /// Windows: the external drives ([`crate::windrive::is_external`]), never the system drive.
@@ -1478,6 +1535,26 @@ pub fn list_devices() -> Vec<PathBuf> {
 #[cfg(test)]
 mod setting_tests {
     use super::*;
+
+    #[test]
+    fn file_systems_players_cannot_read_are_told_apart() {
+        for (name, fs, ok) in [
+            ("NTFS", FileSystem::Ntfs, false),
+            ("ufsd_NTFS", FileSystem::Ntfs, false),
+            ("apfs", FileSystem::Apfs, false),
+            ("exfat", FileSystem::ExFat, true),
+            ("exFAT", FileSystem::ExFat, true),
+            ("msdos", FileSystem::Other, true),
+            ("FAT32", FileSystem::Other, true),
+            ("hfs", FileSystem::Other, true),
+            ("", FileSystem::Other, true),
+        ] {
+            assert_eq!((FileSystem::named(name), fs.supported()), (fs, ok), "{name}");
+        }
+        assert_eq!(file_system(Path::new("/no such drive")), FileSystem::Other);
+        #[cfg(target_os = "macos")]
+        assert_eq!(file_system(Path::new("/")), FileSystem::Apfs);
+    }
 
     #[test]
     fn wav_bitrate_is_rounded_down_like_rekordbox() {

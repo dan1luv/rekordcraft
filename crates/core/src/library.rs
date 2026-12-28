@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use crate::analysis::Analysis;
 use crate::anlz::Cue;
 
-pub const AUDIO_EXTENSIONS: [&str; 7] = ["mp3", "m4a", "aac", "flac", "wav", "aif", "aiff"];
+pub const AUDIO_EXTENSIONS: [&str; 9] = ["mp3", "m4a", "mp4", "aac", "flac", "fla", "wav", "aif", "aiff"];
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Track {
@@ -110,8 +110,8 @@ impl Track {
     pub fn file_type_code(&self) -> u16 {
         match extension(&self.path).as_str() {
             "mp3" => 1,
-            "m4a" | "aac" => 4,
-            "flac" => 5,
+            "m4a" | "mp4" | "aac" => 4,
+            "flac" | "fla" => 5,
             "wav" => 11,
             "aif" | "aiff" => 12,
             _ => 0,
@@ -941,11 +941,19 @@ pub(crate) fn collect_audio(p: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// The file with its tags. The format goes by the extension, or by the contents where lofty
+/// does not know the extension (`.fla`).
+fn tagged_file(path: &Path) -> anyhow::Result<lofty::file::TaggedFile> {
+    let probe = lofty::probe::Probe::open(path)?;
+    let probe = if probe.file_type().is_some() { probe } else { probe.guess_file_type()? };
+    Ok(probe.read()?)
+}
+
 /// Raw bytes of the embedded cover picture (front cover preferred).
 pub fn extract_artwork(path: &Path) -> Option<Vec<u8>> {
     use lofty::picture::PictureType;
     use lofty::prelude::*;
-    let file = lofty::read_from_path(path).ok()?;
+    let file = tagged_file(path).ok()?;
     let mut best: Option<Vec<u8>> = None;
     for tag in file.tags() {
         for pic in tag.pictures() {
@@ -968,7 +976,7 @@ pub fn read_tags(path: &Path) -> Track {
         file_size: std::fs::metadata(path).map(|m| m.len()).unwrap_or(0),
         ..Default::default()
     };
-    let Ok(file) = lofty::read_from_path(path) else {
+    let Ok(file) = tagged_file(path) else {
         t.title = t.display_title();
         return t;
     };
@@ -1006,6 +1014,42 @@ pub fn read_tags(path: &Path) -> Track {
         t.title = t.display_title();
     }
     t
+}
+
+#[cfg(test)]
+mod format_tests {
+    use super::*;
+
+    /// rekordbox also takes FLAC as `.fla` and AAC as `.mp4`, here one with a video track.
+    #[test]
+    fn fla_and_mp4_files_are_read_tagged_and_decoded() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, bytes, code) in [("a.fla", &include_bytes!("testdata/tone.fla")[..], 5), ("b.MP4", &include_bytes!("testdata/video.mp4")[..], 4)] {
+            let path = dir.path().join(name);
+            std::fs::write(&path, bytes).unwrap();
+            assert!(is_audio(&path));
+            let mut t = read_tags(&path);
+            assert_eq!((t.title.as_str(), t.sample_rate, t.file_type_code()), ("Tone", 44_100, code), "{name}");
+            assert!((t.duration_s - 1.0).abs() < 0.1, "{name}: {}", t.duration_s);
+            t.title = "Other".into();
+            crate::tags::write(&t, &[crate::tags::Field::Title]).unwrap();
+            assert_eq!(read_tags(&path).title, "Other", "{name}");
+            let cover = {
+                let mut b = std::io::Cursor::new(Vec::new());
+                image::RgbImage::new(8, 8).write_to(&mut b, image::ImageFormat::Png).unwrap();
+                b.into_inner()
+            };
+            crate::tags::write_artwork(&path, Some(&cover)).unwrap();
+            assert_eq!(extract_artwork(&path), Some(cover), "{name}");
+            let (mut frames, mut peak) = (0, 0.0f32);
+            crate::analysis::decode_file(&path, |s, channels, _| {
+                frames += s.len() / channels;
+                peak = s.iter().fold(peak, |p, x| p.max(x.abs()));
+            })
+            .unwrap();
+            assert!((43_000..=47_000).contains(&frames) && peak > 0.05, "{name}: {frames} frames, peak {peak}");
+        }
+    }
 }
 
 #[cfg(test)]

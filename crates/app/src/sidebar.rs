@@ -493,6 +493,14 @@ fn draw_drive(p: &egui::Painter, c: egui::Pos2, col: egui::Color32) {
     p.circle_filled(c + egui::vec2(0.0, 3.0), 1.2, col);
 }
 
+/// A yellow triangle with "!" on the drive's icon: players cannot read its file system.
+fn draw_warning(p: &egui::Painter, c: egui::Pos2) {
+    let at = |x: f32, y: f32| c + egui::vec2(x, y);
+    p.add(egui::Shape::convex_polygon(vec![at(0.0, -5.5), at(6.0, 5.0), at(-6.0, 5.0)], egui::Color32::from_rgb(0xff, 0xc8, 0x1e), egui::Stroke::new(1.0, PANEL_BG)));
+    p.line_segment([at(0.0, -2.0), at(0.0, 1.5)], egui::Stroke::new(1.3, egui::Color32::BLACK));
+    p.circle_filled(at(0.0, 3.4), 0.8, egui::Color32::BLACK);
+}
+
 /// Tracks or a playlist dropped on a drive's row are exported there.
 fn drop_export(ui: &egui::Ui, r: &egui::Response, d: &std::path::Path, actions: &mut Vec<Action>) {
     use crate::applemusic::{AmTarget, DragAmNode, DragAmTracks};
@@ -1265,7 +1273,12 @@ impl App {
 
             // The drive's row: ▼ drive icon, name, then ⊖ to eject on the right.
             let r = tree_row_ex(ui, 0, Some(open), &format!("     {name}"), None, here && node == DevNode::Settings, Sense::click());
-            draw_drive(ui.painter(), egui::pos2(r.rect.left() + 21.0, r.rect.center().y), theme::TEXT);
+            let supported = self.file_system(&d).supported();
+            let icon = egui::pos2(r.rect.left() + 21.0, r.rect.center().y);
+            draw_drive(ui.painter(), icon, theme::TEXT);
+            if !supported {
+                draw_warning(ui.painter(), icon + egui::vec2(4.0, 3.0));
+            }
             let ej = egui::Rect::from_center_size(egui::pos2(r.rect.right() - 13.0, r.rect.center().y), egui::vec2(14.0, 14.0));
             let ej_resp = ui.interact(ej, ui.scope_id().with(("eject", &d)), Sense::click());
             let c = if ej_resp.hovered() { egui::Color32::WHITE } else { egui::Color32::from_gray(0xa0) };
@@ -1285,10 +1298,11 @@ impl App {
                 }
             }
             self.mark_cursor(ui, &r, TreeItem::DevToggle(k, open_key));
+            let r = if supported { r } else { r.on_hover_text(crate::drives::FORMATS) };
             drop_export(ui, &r, &d, actions);
             r.context_menu(|ui| {
                 theme::rb_menu_style(ui);
-                if ui.add_enabled(self.jobs.can_export(&d), egui::Button::new("Export Collection to Device")).clicked() {
+                if ui.add_enabled(self.can_export(&d), egui::Button::new("Export Collection to Device")).clicked() {
                     actions.push(Action::ExportCollection(d.clone()));
                     ui.close();
                 }
@@ -1313,7 +1327,7 @@ impl App {
                     ui.close();
                 }
                 if ui
-                    .add_enabled(self.jobs.can_export(&d), egui::Button::new("Sync with Playlists…"))
+                    .add_enabled(self.can_export(&d), egui::Button::new("Sync with Playlists…"))
                     .on_hover_text("Bring the playlists on the drive up to date with the collection: new tracks are copied, removed playlists and tracks no playlist needs are deleted from the drive. Asks first.")
                     .clicked()
                 {
@@ -1609,8 +1623,8 @@ impl App {
                     actions.push(Action::StartRename(node.id));
                     ui.close();
                 }
-                let can = self.target_device.as_ref().is_some_and(|d| self.jobs.can_export(d));
-                let dev = self.target_device.as_ref().and_then(|d| d.file_name()).map(|s| s.to_string_lossy().into_owned());
+                let can = self.target_device.as_ref().is_some_and(|d| self.can_export(d));
+                let dev = self.target_device.as_ref().map(|d| self.device_label(d));
                 if ui
                     .add_enabled(can, egui::Button::new(format!("Export to {}", dev.unwrap_or_else(|| "device".into()))))
                     .clicked()

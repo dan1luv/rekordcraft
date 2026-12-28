@@ -91,7 +91,7 @@ pub fn write_artwork(path: &Path, picture: Option<&[u8]>) -> Result<()> {
         }
         Ok(())
     };
-    if crate::library::extension(path) == "flac" {
+    if matches!(crate::library::extension(path).as_str(), "flac" | "fla") {
         change(path, &|_| (), &flac)
     } else {
         change(path, &tag, &|_| Ok(()))
@@ -112,7 +112,7 @@ fn change(path: &Path, fill: &dyn Fn(&mut Tag), flac: &dyn Fn(&mut lofty::flac::
             f.set_id3v2(tag);
             save(f, path)
         }
-        "flac" => {
+        "flac" | "fla" => {
             let mut f = lofty::flac::FlacFile::read_from(&mut file, opts)?;
             let tag = edited(f.remove_vorbis_comments(), fill);
             f.set_vorbis_comments(tag);

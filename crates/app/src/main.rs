@@ -479,6 +479,8 @@ pub struct Settings {
     // Analysis
     /// Track Analysis Mode: one tempo for the track, or one that follows it.
     pub analysis_mode: rekordcraft_core::dynamic::Mode,
+    /// Export to exFAT drives without the note about which players read them.
+    pub exfat_note_off: bool,
     pub bpm_lo: u16,
     pub bpm_hi: u16,
     /// Track Analysis Setting › BPM / Grid. Off: a track keeps the grid it has.
@@ -625,6 +627,7 @@ impl Default for Settings {
             preview_volume: 0.5,
             pc_master_out: false,
             analysis_mode: Default::default(),
+            exfat_note_off: false,
             bpm_lo: 70,
             bpm_hi: 180,
             analyze_grid: true,
@@ -1258,6 +1261,8 @@ pub enum Confirm {
     /// A recorded file, from the disk.
     RemoveRecording(PathBuf),
     RemoveFromDevice { root: PathBuf, tracks: Vec<String>, playlists: Vec<(Vec<String>, String)> },
+    /// Export to an exFAT drive, which not every player reads. `quiet`: do not ask again.
+    ExFat { root: PathBuf, req: ExportRequest, quiet: bool },
 }
 
 fn export_players() -> [audio::Player; 2] {
@@ -1823,8 +1828,12 @@ impl App {
             self.status = "Select a device first".into();
             return;
         };
-        if !self.jobs.can_export(&device) {
-            self.status = "Wait for the current job to finish".into();
+        if let Some(why) = self.export_refused(&device) {
+            self.status = why;
+            return;
+        }
+        if self.file_system(&device) == rekordcraft_core::export::FileSystem::ExFat && !self.prefs.settings.exfat_note_off {
+            self.confirm = Some(Confirm::ExFat { root: device, req, quiet: false });
             return;
         }
         self.jobs.export(self.lib.clone(), device, req);
@@ -2518,6 +2527,10 @@ impl App {
                 let known = if self.lib.tracks.iter().any(|t| t.path == *path) { " Its track stays in the collection without a file." } else { "" };
                 format!("Delete the recorded file \"{}\" from this computer? This cannot be undone.{known}", path.file_name().unwrap_or_default().to_string_lossy())
             }
+            Confirm::ExFat { root, .. } => format!(
+                "{} is formatted as exFAT. Of the players, only newer ones read it: CDJ-3000X, CDJ-1500X, XDJ-AZ, XDJ-AN, OPUS-QUAD, OMNIS-DUO. For any other, use a drive formatted as FAT32.",
+                device::device_name(root)
+            ),
             Confirm::RemoveFromDevice { tracks, playlists, .. } => format!(
                 "Remove {} track(s) and {} playlist(s) from the device? Their files on the drive are deleted{}.",
                 tracks.len(),
@@ -2530,8 +2543,11 @@ impl App {
             Confirm::Sync { .. } => "Sync",
             Confirm::SortItems(_) => "Sort",
             Confirm::RelocateMore(_) => "Relocate",
+            Confirm::ExFat { .. } => "Export",
             _ => "Remove",
         };
+        // Exporting takes nothing away.
+        let fill = if matches!(c, Confirm::ExFat { .. }) { theme::ACCENT } else { egui::Color32::from_rgb(0x8a, 0x22, 0x22) };
         let mut answer = None;
         egui::Window::new("Confirm")
             .collapsible(false)
@@ -2540,11 +2556,15 @@ impl App {
             .show(ctx, |ui| {
                 ui.label(text);
                 ui.add_space(8.0);
+                if let Some(Confirm::ExFat { quiet, .. }) = &mut self.confirm {
+                    ui.checkbox(quiet, "Don't ask me again");
+                    ui.add_space(8.0);
+                }
                 ui.horizontal(|ui| {
                     if ui.button("Cancel").clicked() {
                         answer = Some(false);
                     }
-                    if ui.add(egui::Button::new(action).fill(egui::Color32::from_rgb(0x8a, 0x22, 0x22))).clicked() {
+                    if ui.add(egui::Button::new(action).fill(fill)).clicked() {
                         answer = Some(true);
                     }
                 });
@@ -2581,11 +2601,22 @@ impl App {
                 Err(e) => self.status = format!("Could not restore: {e:#}"),
             },
             Confirm::Sync { root, plan } => {
-                if !self.jobs.can_export(&root) {
-                    self.status = "Wait for the current job to finish".into();
+                if let Some(why) = self.export_refused(&root) {
+                    self.status = why;
                 } else {
                     self.target_device = Some(root.clone());
                     self.jobs.sync(self.lib.clone(), root, plan, self.prefs.camelot);
+                }
+            }
+            Confirm::ExFat { root, req, quiet } => {
+                if quiet {
+                    self.prefs.settings.exfat_note_off = true;
+                    self.save_prefs();
+                }
+                if let Some(why) = self.export_refused(&root) {
+                    self.status = why;
+                } else {
+                    self.jobs.export(self.lib.clone(), root, req);
                 }
             }
             Confirm::RemoveRecording(path) => {

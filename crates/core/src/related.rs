@@ -42,7 +42,7 @@ pub enum KeyMatch {
 pub const FORMATS: [(&str, &[&str]); 6] = [
     ("WAV", &["wav"]),
     ("AIFF", &["aif", "aiff", "aifc"]),
-    ("FLAC", &["flac"]),
+    ("FLAC", &["flac", "fla"]),
     ("MP3", &["mp3"]),
     // The container alone does not tell them apart.
     ("AAC / ALAC", &["aac", "m4a", "mp4", "alac"]),

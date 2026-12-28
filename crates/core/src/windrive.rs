@@ -59,6 +59,7 @@ struct DeviceNumber {
 #[link(name = "kernel32")]
 extern "system" {
     fn GetDriveTypeW(root: *const u16) -> u32;
+    fn GetVolumeInformationW(root: *const u16, name: *mut u16, name_size: u32, serial: *mut u32, longest: *mut u32, flags: *mut u32, system: *mut u16, system_size: u32) -> i32;
     fn GetErrorMode() -> u32;
     fn SetErrorMode(mode: u32) -> u32;
     fn CreateFileW(name: *const u16, access: u32, share: u32, security: *mut c_void, disposition: u32, flags: u32, template: Handle) -> Handle;
@@ -82,6 +83,18 @@ extern "system" {
 
 fn wide(s: &str) -> Vec<u16> {
     std::ffi::OsStr::new(s).encode_wide().chain(Some(0)).collect()
+}
+
+/// The name of a drive's file system (`FAT32`, `NTFS`); empty when the drive does not say.
+pub(crate) fn file_system(root: &Path) -> String {
+    let root: Vec<u16> = root.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut name = [0u16; 64];
+    let none = std::ptr::null_mut();
+    let ok = unsafe { GetVolumeInformationW(root.as_ptr(), none, 0, none.cast(), none.cast(), none.cast(), name.as_mut_ptr(), name.len() as u32) };
+    if ok == 0 {
+        return String::new();
+    }
+    String::from_utf16_lossy(&name[..name.iter().position(|c| *c == 0).unwrap_or(name.len())])
 }
 
 /// An open device, closed when dropped.
