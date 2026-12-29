@@ -108,6 +108,11 @@ pub struct Node {
 /// What the two libraries last agreed on, by rekordbox's ids.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Base {
+    /// Tracks rekordbox has and this library does not, as their files were not found (a drive
+    /// that is not connected). They are left out of `playlists`, and stay where they are in
+    /// rekordbox's. `None` in snapshots from before this was kept.
+    #[serde(default)]
+    pub absent: Option<BTreeSet<String>>,
     /// Older snapshots must be read again before local tag values can be written.
     #[serde(default)]
     pub information_fields: bool,
@@ -332,6 +337,14 @@ impl Base {
         }
         walk(&rb.playlists, ROOT, &mut b.playlists);
         b
+    }
+
+    /// Note the tracks that did not come in here, and compare the playlists without them.
+    pub(crate) fn leave_out_absent(&mut self, here: impl Fn(&str) -> bool) {
+        for n in self.playlists.values_mut() {
+            n.tracks.retain(|t| here(t));
+        }
+        self.absent = Some(self.tracks.keys().filter(|t| !here(t)).cloned().collect());
     }
 }
 
@@ -804,6 +817,7 @@ pub(crate) fn apply(conn: &mut Connection, wanted: &Wanted, base: &Base, files: 
     // Not part of what is wanted: as agreed before, but for what is written below.
     state.grids = base.grids.clone();
     state.track_tags = base.track_tags.clone();
+    state.absent = base.absent.clone();
     for n in &wanted.new {
         let parent = match &n.parent {
             Ok(p) => p.clone(),
@@ -874,7 +888,8 @@ pub(crate) fn apply(conn: &mut Connection, wanted: &Wanted, base: &Base, files: 
         let mut st = tx.prepare("SELECT ID, ContentID, TrackNo FROM djmdSongPlaylist WHERE PlaylistID = ?1 AND rb_local_deleted = 0 ORDER BY TrackNo")?;
         let live: Vec<Member> = st.query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?;
         drop(st);
-        let mut free: Vec<Option<&Member>> = live.iter().map(Some).collect();
+        let absent = |r: &Member| base.absent.as_ref().is_some_and(|a| a.contains(&r.1));
+        let mut free: Vec<Option<&Member>> = live.iter().map(|r| (!absent(r)).then_some(r)).collect();
         let mut plan: Vec<(Option<&Member>, &String)> = Vec::new();
         let mut wanted_tracks = Vec::new();
         for c in &n.tracks {
@@ -885,6 +900,11 @@ pub(crate) fn apply(conn: &mut Connection, wanted: &Wanted, base: &Base, files: 
         for c in wanted_tracks {
             let hit = free.iter_mut().find(|r| r.is_some_and(|r| &r.1 == c)).and_then(Option::take);
             plan.push((hit, c));
+        }
+        // Tracks that are not here keep their place: behind the track they stood behind.
+        for (i, r) in live.iter().enumerate().filter(|(_, r)| absent(r)) {
+            let before = live[..i].iter().rev().find_map(|b| plan.iter().position(|(row, _)| row.is_some_and(|row| row.0 == b.0)));
+            plan.insert(before.map_or(0, |k| k + 1), (Some(r), &r.1));
         }
         for r in free.into_iter().flatten() {
             rows += tx.execute("UPDATE djmdSongPlaylist SET rb_local_deleted = 1, rb_local_usn = ?1, updated_at = ?2 WHERE ID = ?3", params![bump(&mut usn), now, r.0])?;
@@ -1242,10 +1262,15 @@ impl Library {
     }
 
     /// Whether what the two last agreed on predates the syncing of cues, grids or good matches,
-    /// or lost the tracks' My Tags (a write used to drop them, and the grids): rekordbox's
-    /// library should be read again before anything is written.
+    /// or lost the tracks' My Tags (a write used to drop them, and the grids), or does not say
+    /// which of rekordbox's tracks are not here: rekordbox's library should be read again before
+    /// anything is written.
     pub fn rekordbox_base_stale(&self) -> bool {
-        self.rekordbox_base.as_ref().is_some_and(|b| !b.tracks.is_empty() && (b.cues.is_empty() && b.grids.is_empty() || b.fields.is_empty() || !b.information_fields || b.matching.is_none() || b.track_tags.is_empty()))
+        self.rekordbox_base.as_ref().is_some_and(|b| {
+            let before_cues = b.cues.is_empty() && b.grids.is_empty();
+            let before_tags = b.fields.is_empty() || !b.information_fields || b.track_tags.is_empty();
+            !b.tracks.is_empty() && (before_cues || before_tags || b.matching.is_none() || b.absent.is_none())
+        })
     }
 
     /// What rekordbox should get from this library, when anything differs from what the two
@@ -1881,6 +1906,56 @@ mod tests {
         assert!(!lib.rekordbox_base_stale());
         assert_eq!(lib.track(id).unwrap().tags.len(), 2);
         assert!(lib.rekordbox_changes().is_some());
+    }
+
+    #[test]
+    fn a_track_whose_file_is_not_found_stays_in_rekordboxs_playlists() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = fixture(dir.path());
+        std::fs::write(dir.path().join("c.mp3"), b"").unwrap();
+        // Track 3's file is on a drive that is not connected.
+        for (id, path) in [("3", "/nowhere/x.mp3".to_owned()), ("4", dir.path().join("c.mp3").to_string_lossy().into_owned())] {
+            c.execute("insert into djmdContent (ID, FolderPath, Title, Rating, ColorID, Commnt, UUID, rb_local_deleted) values (?1, ?2, ?1, 0, '0', '', '', 0)", [id, path.as_str()]).unwrap();
+        }
+        c.execute_batch(
+            "delete from djmdSongPlaylist where PlaylistID = 'p1';
+             insert into djmdSongPlaylist (ID, PlaylistID, ContentID, TrackNo, rb_local_deleted) values ('a', 'p1', '1', 1, 0), ('b', 'p1', '3', 2, 0), ('c', 'p1', '2', 3, 0);",
+        )
+        .unwrap();
+        let members = |c: &Connection| -> Vec<(String, i64)> {
+            let mut st = c.prepare("select ContentID, TrackNo from djmdSongPlaylist where PlaylistID = 'p1' and rb_local_deleted = 0 order by TrackNo").unwrap();
+            let v = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
+            v
+        };
+        let mut lib = Library::open(&dir.path().join("lib")).unwrap();
+        lib.sync_rekordbox(&read(&c, dir.path()));
+        assert_eq!(lib.tracks.len(), 3);
+        assert!(lib.rekordbox_changes().is_none(), "nothing was changed here");
+        // The playlist is changed here: only what was changed changes there.
+        let id = |rb: &str| lib.tracks.iter().find(|t| t.rekordbox_id.as_deref() == Some(rb)).unwrap().id;
+        let (one, two, four) = (id("1"), id("2"), id("4"));
+        let list = lib.playlists.iter().find(|p| p.rekordbox_id.as_deref() == Some("p1")).unwrap().id;
+        let write = |lib: &mut Library, c: &mut Connection| {
+            let w = lib.rekordbox_changes().expect("there is something to write");
+            let written = apply(c, &w, lib.rekordbox_base.as_ref().unwrap(), None).unwrap();
+            lib.rekordbox_written(&written);
+            assert!(lib.rekordbox_changes().is_none());
+        };
+        lib.playlist_mut(list).unwrap().track_ids = vec![one, four, two];
+        write(&mut lib, &mut c);
+        let at = |v: &[(&str, i64)]| v.iter().map(|(a, b)| (a.to_string(), *b)).collect::<Vec<_>>();
+        assert_eq!(members(&c), at(&[("1", 1), ("3", 2), ("4", 3), ("2", 4)]));
+        lib.sync_rekordbox(&read(&c, dir.path()));
+        assert!(lib.rekordbox_changes().is_none());
+        lib.playlist_mut(list).unwrap().track_ids = vec![two];
+        write(&mut lib, &mut c);
+        assert_eq!(members(&c), at(&[("3", 1), ("2", 2)]));
+        // The drive is back: the track shows up in its place.
+        std::fs::write(dir.path().join("x.mp3"), b"").unwrap();
+        c.execute("update djmdContent set FolderPath = ?1 where ID = '3'", [dir.path().join("x.mp3").to_string_lossy()]).unwrap();
+        lib.sync_rekordbox(&read(&c, dir.path()));
+        assert_eq!(lib.playlist_mut(list).unwrap().track_ids.len(), 2);
+        assert!(lib.rekordbox_changes().is_none());
     }
 
     #[test]

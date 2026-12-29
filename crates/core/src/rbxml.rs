@@ -380,10 +380,11 @@ impl Library {
     /// made (the same playlists, from before) is replaced.
     pub fn sync_rekordbox(&mut self, rb: &RbCollection) -> ImportReport {
         let base = self.rekordbox_base.take();
-        let theirs = crate::rbsync::Base::from_rb(rb);
+        let mut theirs = crate::rbsync::Base::from_rb(rb);
         let mut report = ImportReport::default();
         let tag_map = self.sync_rb_my_tags(rb, &theirs, base.as_ref());
         let by_key = self.import_rb_tracks(rb, &mut report, true, base.as_ref());
+        theirs.leave_out_absent(|id| by_key.contains_key(id));
         // Each track's My Tags: rekordbox's when it changed them, else ours.
         let tags_lost = base.as_ref().is_some_and(|b| !b.fields.is_empty() && b.track_tags.is_empty());
         for x in &rb.tracks {
