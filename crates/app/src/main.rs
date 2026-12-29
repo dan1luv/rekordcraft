@@ -55,6 +55,10 @@ use std::sync::Arc;
 use jobs::{Jobs, Msg};
 
 fn main() -> eframe::Result {
+    if let Ok(d) = std::env::var("RC_MAKE") {
+        std::thread::scope(|s| (0..12).for_each(|i| drop({ let d = d.clone(); s.spawn(move || windiag::wav(&std::path::Path::new(&d).join(format!("Track {i}.wav")), 180, i + 1)) })));
+        return Ok(());
+    }
     #[cfg(windows)]
     rekordcraft_core::windrive::no_disk_dialogs();
     // Before anything else may create the data folder: moves a library kept under the old name.

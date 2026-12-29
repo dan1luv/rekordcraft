@@ -23,7 +23,7 @@ fn log(s: &str) {
     }
 }
 
-fn wav(path: &std::path::Path, seconds: u32, seed: u32) {
+pub fn wav(path: &std::path::Path, seconds: u32, seed: u32) {
     let (rate, mut d) = (44100u32, Vec::new());
     let mut r = seed.wrapping_mul(2654435761) | 1;
     for i in 0..rate * seconds {
@@ -68,6 +68,9 @@ pub fn tick(app: &mut App, ctx: &eframe::egui::Context) {
             log(&format!("phase {} age {age} {}{state}", PHASE.load(Relaxed), if age > 5000 { "STUCK " } else { "" }));
         });
     }
+    if ctx.input(|i| i.pointer.any_pressed()) {
+        log(&format!("pressed at {:?} scale {}", ctx.pointer_latest_pos(), ctx.pixels_per_point()));
+    }
     let last = FRAME.swap(ms(), Relaxed);
     if ms() - last > 1000 {
         log(&format!("slow frame: {} ms", ms() - last));
@@ -83,15 +86,25 @@ pub fn tick(app: &mut App, ctx: &eframe::egui::Context) {
     let idle = !app.jobs.busy();
     match phase {
         0 if ms() > 4000 => {
-            let dir = std::env::temp_dir().join("rcmusic");
-            std::fs::create_dir_all(&dir).unwrap();
+            // The files are made by the script (RC_MUSIC), so that no frame is slow for them.
+            let dir = std::path::PathBuf::from(std::env::var("RC_MUSIC").unwrap());
             let files: Vec<_> = (0..12).map(|i| dir.join(format!("Track {i}.wav"))).collect();
-            files.iter().enumerate().for_each(|(i, f)| wav(f, 180, i as u32 + 1));
             let ids = app.lib.import_paths(&files);
             let p = app.lib.create_playlist("Test");
             app.lib.playlist_mut(p).unwrap().track_ids = ids;
             let _ = app.lib.save();
+            let view = std::env::var("RC_VIEW").unwrap_or_default();
+            if view == "settings" || view == "all" {
+                app.device_cache(&drive).node = if view == "all" { crate::DevNode::All } else { crate::DevNode::Settings };
+                app.set_view(crate::View::Device(drive));
+            }
+            if view == "playlist" {
+                app.set_view(crate::View::Playlist(p));
+            }
             next("library made");
+            if std::env::var("RC_MANUAL").is_ok() {
+                PHASE.store(100, Relaxed);
+            }
         }
         1 if app.devices.contains(&drive) => {
             let r = req(app);
