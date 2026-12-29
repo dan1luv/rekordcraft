@@ -88,7 +88,7 @@ pub fn tick(app: &mut App, ctx: &eframe::egui::Context) {
         0 if ms() > 4000 => {
             // The files are made by the script (RC_MUSIC), so that no frame is slow for them.
             let dir = std::path::PathBuf::from(std::env::var("RC_MUSIC").unwrap());
-            let files: Vec<_> = (0..12).map(|i| dir.join(format!("Track {i}.wav"))).collect();
+            let files: Vec<_> = (0..12).map(|i| dir.join(format!("Дорожка №{i}.wav"))).collect();
             let ids = app.lib.import_paths(&files);
             let p = app.lib.create_playlist("Test");
             app.lib.playlist_mut(p).unwrap().track_ids = ids;
@@ -111,6 +111,7 @@ pub fn tick(app: &mut App, ctx: &eframe::egui::Context) {
             app.export_to(drive, r);
             next("export 1 (tracks not analysed)");
         }
+        2 | 4 if app.confirm.is_some() && ms() % 5000 < 4800 => {}
         2 | 4 if app.confirm.is_some() => {
             log("a question is open");
             let c = app.confirm.take().unwrap();
@@ -123,6 +124,11 @@ pub fn tick(app: &mut App, ctx: &eframe::egui::Context) {
             next("export 2 (all there already)");
         }
         4 if idle => next(&format!("export 2 done: {}", app.status)),
+        5 if std::env::var("RC_HANG").is_ok() => {
+            next("sleeping on purpose");
+            std::thread::sleep(std::time::Duration::from_secs(20));
+            log("FINISHED");
+        }
         5 => {
             app.target_device = Some(drive);
             app.ask_sync();

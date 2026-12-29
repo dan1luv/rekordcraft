@@ -30,12 +30,13 @@ $p = Start-Process $exe -PassThru -RedirectStandardError "$name.err"
 if ($script) { Start-Sleep 12; $p.Refresh(); [U]::SetForegroundWindow($p.MainWindowHandle) | Out-Null; Shot 0; . $script }
 for ($i = 0; $i -lt 300; $i++) {
   Start-Sleep 1
+  if ($i -eq 8) { Shot early }
   if ($p.HasExited) { "exited with $($p.ExitCode)"; break }
   $t = Get-Content $log -Tail 2 -ErrorAction SilentlyContinue
   if ($t -match 'FINISHED') { break }
   if ($script -and ($t -match 'Export to .* (finished|failed)|errors')) { break }
   if ($script -and $i -gt 90) { break }
-  if ($t -match 'STUCK') {
+  if (-not $env:RC_HANG -and $t -match 'STUCK') {
     Start-Sleep 15
     Shot stuck
     "set pagination off`nthread apply all bt 45" | Set-Content gdb.txt

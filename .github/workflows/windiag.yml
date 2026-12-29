@@ -42,10 +42,13 @@ jobs:
           New-Item -ItemType Directory music | Out-Null
           $env:RC_MAKE = "$PWD\music"; Start-Process $exe -Wait; Remove-Item Env:RC_MAKE
           (Get-ChildItem music).Count
-          .github/windiag/run.ps1 $exe plain
-          .github/windiag/run.ps1 $exe settings settings
-          .github/windiag/run.ps1 $exe all all
-          .github/windiag/run.ps1 $exe menu playlist .github/windiag/menu.ps1
+          $env:RC_HANG = '1'
+          .github/windiag/run.ps1 $exe hang
+          Remove-Item Env:RC_HANG
+          Format-Volume -DriveLetter R -FileSystem exFAT -NewFileSystemLabel USB -Force
+          .github/windiag/run.ps1 $exe exfat playlist
+          Copy-Item (Split-Path $exe)\rekordcraft-freeze.txt freeze.txt
+          Get-Content freeze.txt | Select-Object -First 60
       - if: always()
         uses: actions/upload-artifact@v4
         with:

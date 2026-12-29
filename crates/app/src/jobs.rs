@@ -415,6 +415,9 @@ impl Jobs {
         std::thread::spawn(move || {
             let r = guarded(|| {
                 work(&root, Some(cancel), &mut |done, total, text| {
+                    if done < 3 || done == total {
+                        crate::step(&format!("drive work {done}/{total}"));
+                    }
                     if let Some(d) = drives.lock().unwrap().iter_mut().find(|d| d.root == root) {
                         d.progress = Progress { done, total, text: format!("{verb} {text}") };
                     }

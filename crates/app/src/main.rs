@@ -41,6 +41,13 @@ mod update;
 mod wave;
 mod waveform;
 mod windiag;
+#[cfg(windows)]
+mod freeze;
+/// Diagnostic branch only: a step for the freeze log.
+pub(crate) fn step(_s: &str) {
+    #[cfg(windows)]
+    freeze::note(_s);
+}
 
 use eframe::egui;
 use rekordcraft_core::analysis::Analysis;
@@ -56,7 +63,7 @@ use jobs::{Jobs, Msg};
 
 fn main() -> eframe::Result {
     if let Ok(d) = std::env::var("RC_MAKE") {
-        std::thread::scope(|s| (0..12).for_each(|i| drop({ let d = d.clone(); s.spawn(move || windiag::wav(&std::path::Path::new(&d).join(format!("Track {i}.wav")), 180, i + 1)) })));
+        std::thread::scope(|s| (0..12).for_each(|i| drop({ let d = d.clone(); s.spawn(move || windiag::wav(&std::path::Path::new(&d).join(format!("Дорожка №{i}.wav")), 180, i + 1)) })));
         return Ok(());
     }
     #[cfg(windows)]
@@ -1638,7 +1645,9 @@ impl App {
             self.status = "Select a device first".into();
             return;
         };
+        step("sync asked");
         let plan = rekordcraft_core::export::sync_plan(&self.lib, &root, &[]);
+        step("sync planned");
         if plan.is_empty() {
             self.status = "Nothing to sync: no rekordcraft playlists on this drive. Export playlists to it first.".into();
             return;
@@ -1924,6 +1933,7 @@ impl App {
     }
 
     fn export(&mut self, mut req: ExportRequest) {
+        step(&format!("export asked: {} tracks, {} playlists, drive {:?}, view {}", req.track_ids.len(), req.playlist_ids.len(), self.target_device.as_ref().map(|d| (self.file_system(d), self.devices_cache.get(d).map(|c| (c.reading, c.manifest.tracks.len(), c.has_db)))), matches!(self.view, View::Device(_))));
         req.camelot_keys = self.prefs.camelot;
         let st = &self.prefs.settings;
         req.device_template.clone_from(&st.device_template);
@@ -1946,6 +1956,7 @@ impl App {
             return;
         }
         self.jobs.export(self.lib.clone(), device, req);
+        step("export started");
     }
 
     /// Take in the analysis of a track. Returns whether the library changed.
@@ -2004,6 +2015,7 @@ impl App {
                     self.status = format!("Analysis failed for {name}: {e}");
                 }
                 Msg::ExportDone(root, Ok(r)) => {
+                    step(&format!("export done, {} errors", r.errors.len()));
                     let c = &r.check;
                     let name = device::device_name(&root);
                     self.status = if r.cancelled {
@@ -2785,6 +2797,7 @@ impl App {
                     self.status = why;
                 } else {
                     self.jobs.export(self.lib.clone(), root, *req);
+                    step("export started after the exFAT note");
                 }
             }
             Confirm::RemoveRecording(path) => {
@@ -2893,6 +2906,8 @@ impl eframe::App for App {
 
     /// Before each frame, and in place of it while the window is covered or minimized.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        #[cfg(windows)]
+        freeze::frame();
         // With the browser in a window of its own, frames go on while either is seen.
         let hidden = ctx.input(|i| i.raw.viewports.values().all(|v| v.visible() == Some(false)));
         if self.continuous_hidden(hidden) {
@@ -2906,6 +2921,8 @@ impl eframe::App for App {
             self.flush_device_settings();
             self.close_split();
         }
+        #[cfg(windows)]
+        freeze::frame();
         windiag::tick(self, &ui.ctx().clone());
         self.handle_messages();
         if self.perf.recorder.as_ref().is_some_and(|r| !r.is_active()) {
