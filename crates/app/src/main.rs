@@ -40,6 +40,7 @@ mod thumbs;
 mod update;
 mod wave;
 mod waveform;
+mod windiag;
 
 use eframe::egui;
 use rekordcraft_core::analysis::Analysis;
@@ -2901,6 +2902,7 @@ impl eframe::App for App {
             self.flush_device_settings();
             self.close_split();
         }
+        windiag::tick(self, &ui.ctx().clone());
         self.handle_messages();
         if self.perf.recorder.as_ref().is_some_and(|r| !r.is_active()) {
             self.toggle_recording();

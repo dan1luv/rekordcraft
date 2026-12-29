@@ -1502,6 +1502,8 @@ pub fn file_system(root: &Path) -> FileSystem {
 /// Windows: the external drives ([`crate::windrive::is_external`]), never the system drive.
 pub fn list_devices() -> Vec<PathBuf> {
     let mut out = Vec::new();
+    // Diagnostic branch: a virtual disk is on no external bus.
+    out.extend(std::env::var("RC_DRIVE").map(PathBuf::from));
     #[cfg(windows)]
     {
         // The kind of drive first: a disconnected network drive answers `is_dir` after half a

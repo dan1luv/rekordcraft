@@ -1,0 +1,71 @@
+# Diagnostic branch only: run the Windows build on Windows and export to a FAT32 virtual disk.
+name: Windows diagnosis
+on:
+  push:
+    branches: [diag/windows-export-hang]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          rustup update stable --no-self-update && rustup default stable
+          rustup target add x86_64-pc-windows-gnu
+          sudo apt-get update
+          sudo apt-get install -y gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows
+          save-if: false
+      - run: |
+          sed -i '/mingw32-strip/d' scripts/release-windows.sh
+          CARGO_PROFILE_RELEASE_STRIP=none sh scripts/release-windows.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: exe
+          path: target/dist/*.zip
+  run:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: exe
+      - shell: pwsh
+        run: |
+          Expand-Archive *.zip out
+          $exe = (Get-ChildItem out -Recurse -Filter rekordcraft.exe).FullName
+          @"
+          create vdisk file="$env:RUNNER_TEMP\usb.vhd" maximum=3000 type=expandable
+          select vdisk file="$env:RUNNER_TEMP\usb.vhd"
+          attach vdisk
+          create partition primary
+          format fs=fat32 quick label=USB
+          assign letter=R
+          "@ | Set-Content dp.txt
+          diskpart /s dp.txt
+          $env:RC_DRIVE = 'R:\'
+          $env:RC_LOG = "$PWD\log.txt"
+          $p = Start-Process $exe -PassThru -RedirectStandardError err.txt
+          for ($i = 0; $i -lt 600; $i++) {
+            Start-Sleep 1
+            if ($p.HasExited) { "exited with $($p.ExitCode)"; break }
+            $p.Refresh()
+            if (-not $p.Responding) { "not responding at $i s" }
+            if (Test-Path log.txt) {
+              $t = Get-Content log.txt -Tail 3
+              if ($t -match 'FINISHED') { break }
+              if ($t -match 'STUCK') {
+                Start-Sleep 20
+                $gdb = (Get-ChildItem C:\mingw64\bin\gdb.exe, C:\msys64\mingw64\bin\gdb.exe -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
+                "gdb: $gdb"
+                & $gdb -p $p.Id -batch -ex 'set pagination off' -ex 'thread apply all bt 40' 2>&1
+                break
+              }
+            }
+          }
+          '--- log'; Get-Content log.txt
+          '--- stderr'; Get-Content err.txt
+          '--- drive'; Get-ChildItem R:\ -Recurse | Select-Object FullName, Length | Format-Table -AutoSize | Out-String -Width 200
+          if (-not $p.HasExited) { Stop-Process $p.Id -Force }
