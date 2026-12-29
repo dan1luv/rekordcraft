@@ -33,7 +33,7 @@ for ($i = 0; $i -lt 300; $i++) {
   if ($i -eq 8) { Shot early }
   if ($p.HasExited) { "exited with $($p.ExitCode)"; break }
   $t = Get-Content $log -Tail 2 -ErrorAction SilentlyContinue
-  if ($t -match 'FINISHED') { break }
+  if ($t -cmatch 'FINISHED') { break }
   if ($script -and ($t -match 'Export to .* (finished|failed)|errors')) { break }
   if ($script -and $i -gt 90) { break }
   if (-not $env:RC_HANG -and $t -match 'STUCK') {
