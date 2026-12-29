@@ -605,7 +605,14 @@ impl App {
 
     fn flatten(&self, ctx: &egui::Context, parent: u32, depth: usize, out: &mut Vec<Node>) {
         // In list order, as rekordbox shows its tree (its `Seq`): folders and playlists mixed.
-        let kids = self.lib.children(parent);
+        let mut kids = self.lib.children(parent);
+        // The CUE Analysis Playlist is first, or hidden.
+        if let Some(i) = self.lib.cue_playlist().and_then(|id| kids.iter().position(|p| p.id == id)) {
+            let p = kids.remove(i);
+            if self.cue_playlist().is_some() {
+                kids.insert(0, p);
+            }
+        }
         for p in kids {
             let open = ctx.data_mut(|d| *d.get_persisted_mut_or(open_id(p.id), true));
             let count = if p.is_folder { self.lib.children(p.id).len() } else { p.track_ids.len() };
@@ -991,6 +998,7 @@ impl App {
 
     /// Playlists: the Tree View / Column View tabs, All Tracks and the playlist tree.
     fn playlists_section(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        self.cue_playlist_tick();
         ui.add_space(4.0);
         let (row, _) = ui.allocate_exact_size(egui::vec2(ui.available_width() - 4.0, 20.0), Sense::hover());
         // The playlist search button, left of the tabs: a page with a magnifier (Preferences ›
@@ -1616,6 +1624,10 @@ impl App {
                 .on_hover_text(if node.is_folder { format!("{} items", node.count) } else { format!("{} tracks", node.count) });
             self.mark_cursor(ui, &resp, TreeItem::Node(node.id));
             reveal(&resp, selected);
+            let cues = self.cue_playlist() == Some(node.id);
+            if cues {
+                self.cue_start_button(ui, resp.rect, node.id);
+            }
             // The arrow of a folder opens and closes it.
             let arrow_x = resp.rect.left() + 12.0 + (node.depth + 1) as f32 * 14.0;
             if node.is_folder && resp.clicked() && resp.interact_pointer_pos().is_some_and(|p| p.x < arrow_x) {
@@ -1626,10 +1638,10 @@ impl App {
             if resp.clicked() {
                 actions.push(Action::Select(View::Playlist(node.id)));
             }
-            if resp.double_clicked() {
+            if resp.double_clicked() && !cues {
                 actions.push(Action::StartRename(node.id));
             }
-            if resp.drag_started() {
+            if resp.drag_started() && !cues {
                 resp.dnd_set_drag_payload(DragNode(node.id));
             }
             // Drop targets: tracks onto playlists, nodes onto folders.
@@ -1697,7 +1709,7 @@ impl App {
                     self.artwork_menu(ui, ListId::Playlist(node.id), actions);
                 }
                 self.shortcut_item(ui, Target::Playlist(node.id), actions);
-                if ui.button("Rename").clicked() {
+                if !cues && ui.button("Rename").clicked() {
                     actions.push(Action::StartRename(node.id));
                     ui.close();
                 }
@@ -1719,6 +1731,9 @@ impl App {
                         actions.push(Action::ExportFile(node.id, Format::M3u8));
                         ui.close();
                     }
+                }
+                if cues {
+                    return;
                 }
                 ui.separator();
                 if ui.button("Delete…").clicked() {
@@ -1773,6 +1788,10 @@ impl App {
             return;
         }
         match a {
+            // rekordbox knows it by what it is: it stays as it is, only hidden.
+            Action::StartRename(id) | Action::Delete(id) if self.lib.cue_playlist() == Some(id) => {
+                self.status = "The CUE Analysis Playlist cannot be renamed or deleted; Preferences › View › Layout hides it".into();
+            }
             Action::Select(v) => {
                 self.renaming = None;
                 self.set_view(v);

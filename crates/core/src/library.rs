@@ -162,6 +162,10 @@ pub struct Playlist {
     pub artwork_edited: bool,
 }
 
+/// The playlist whose cues Intelligent Cue learns from, and its id in rekordbox's library.
+pub const CUE_PLAYLIST: &str = "CUE Analysis Playlist";
+const CUE_PLAYLIST_ID: &str = "200000";
+
 impl Playlist {
     /// Tracks can be added, removed and reordered by hand: a plain playlist.
     pub fn editable(&self) -> bool {
@@ -571,6 +575,13 @@ impl Library {
             let _ = std::fs::remove_file(self.analysis_path(*id));
             let _ = std::fs::remove_file(self.artwork_path(*id));
         }
+    }
+
+    /// The CUE Analysis Playlist: rekordbox's, else one of that name.
+    pub fn cue_playlist(&self) -> Option<u32> {
+        let plain = || self.playlists.iter().filter(|p| p.editable());
+        let own = || plain().find(|p| p.rekordbox_id.is_none() && p.name == CUE_PLAYLIST);
+        plain().find(|p| p.rekordbox_id.as_deref() == Some(CUE_PLAYLIST_ID)).or_else(own).map(|p| p.id)
     }
 
     pub fn create_playlist(&mut self, name: &str) -> u32 {

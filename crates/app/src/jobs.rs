@@ -77,6 +77,8 @@ pub enum Msg {
     RekordboxWritten(Result<(rekordcraft_core::rbsync::Written, String), String>),
     /// Where the vocals of a track are ([`rekordcraft_core::vocal`]).
     Vocal(u32, Result<Vec<u8>, String>),
+    /// What the CUE Analysis Playlist's tracks taught.
+    CuesLearnt(Result<rekordcraft_core::intelligent_cue::Trend, String>),
 }
 
 #[derive(Clone, Default)]
@@ -347,6 +349,24 @@ impl Jobs {
         std::thread::spawn(move || {
             let r = guarded(|| rekordcraft_core::loudness::auto_gain(&path));
             let _ = tx.send(Msg::AutoGain(id, r));
+            ctx.request_repaint();
+        });
+    }
+
+    /// Learn where the user puts cues from these tracks.
+    pub fn learn_cues(&self, lib: Library, ids: Vec<u32>) {
+        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        std::thread::spawn(move || {
+            let r = guarded(|| {
+                let mut trend = rekordcraft_core::intelligent_cue::Trend::default();
+                for t in ids.iter().filter_map(|id| lib.track(*id)).filter(|t| !t.cues.is_empty()) {
+                    if let Some(a) = lib.load_analysis(t.id) {
+                        trend.learn(&a, &t.cues);
+                    }
+                }
+                Ok(trend)
+            });
+            let _ = tx.send(Msg::CuesLearnt(r));
             ctx.request_repaint();
         });
     }
