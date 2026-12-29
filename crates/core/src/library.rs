@@ -330,6 +330,12 @@ pub struct Library {
     /// there (see `rbsync`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rekordbox_base: Option<crate::rbsync::Base>,
+    /// rekordbox's ids of the tracks this library added to it (see `rbsync`).
+    #[serde(default, skip_serializing_if = "HashSet::is_empty")]
+    pub(crate) rekordbox_made: HashSet<String>,
+    /// Those of them removed here since: they stay in rekordbox and do not come back.
+    #[serde(default, skip_serializing_if = "HashSet::is_empty")]
+    pub(crate) rekordbox_left: HashSet<String>,
     /// When each linked track's analysis file was last looked at for a grid edited here.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub(crate) rekordbox_grid_seen: HashMap<u32, u64>,
@@ -567,6 +573,9 @@ impl Library {
         for b in &mut self.hot_cue_banks {
             b.entries.retain(|e| !ids.contains(&e.track_id));
         }
+        let left = self.tracks.iter().filter(|t| ids.contains(&t.id)).filter_map(|t| t.rekordbox_id.clone());
+        let left: Vec<String> = left.filter(|rb| self.rekordbox_made.contains(rb)).collect();
+        self.rekordbox_left.extend(left);
         self.tracks.retain(|t| !ids.contains(&t.id));
         for p in &mut self.playlists {
             p.track_ids.retain(|t| !ids.contains(t));

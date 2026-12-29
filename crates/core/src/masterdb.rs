@@ -339,7 +339,7 @@ pub(crate) fn read_conn(c: &rusqlite::Connection, share: &Path) -> Result<(RbCol
 type NodeRow = (String, String, i64, i64, String, Option<PathBuf>);
 
 /// The beat grid of a track's analysis file (`AnalysisDataPath` is under `share`).
-fn grid(share: &Path, rel: &str) -> Vec<crate::analysis::GridSection> {
+pub(crate) fn grid(share: &Path, rel: &str) -> Vec<crate::analysis::GridSection> {
     let dat = share.join(rel.trim_start_matches('/'));
     let Ok(bytes) = std::fs::read(&dat) else { return Vec::new() };
     let ext = std::fs::read(dat.with_extension("EXT")).unwrap_or_default();

@@ -27,7 +27,7 @@
 ## What it does
 
 - **Builds a library** from your files (mp3, m4a/mp4/aac, flac, wav, aiff) or from a rekordbox collection (xml): tags, artwork, playlists and folders, My Tag, ratings, colours.
-- **Shares one library with rekordbox**: shows rekordbox's own collection (master.db) without an XML export, and writes changes back to it while rekordbox is closed: ratings, colours, comments, tags and My Tags, cues, beat grids, good matches and the playlist tree. A backup of master.db is made before the first write.
+- **Shares one library with rekordbox**: shows rekordbox's own collection (master.db) without an XML export, and writes changes back to it while rekordbox is closed: new tracks with their analysis, ratings, colours, comments, tags and My Tags, cues, beat grids, good matches and the playlist tree. A backup of master.db is made before the first write.
 - **A browser like rekordbox's**: click a field of the selected track to edit it (BPM too), choose from rekordbox's columns, and use the side panels on the right for My Tag, Related Tracks (BPM + KEY, or the good matches you marked yourself) and track Information.
 - **Analyses tracks** on all cores: BPM and beat grid (the BPM agrees with rekordbox's on 91 % of 120 test tracks), key (Classic or Camelot), RGB / 3-band / blue waveforms and phrases (Intro, Up, Chorus …).
 - **Plays them** in a deck laid out like rekordbox's: hot cues A–H, memory cues, loops, quantize, beat jump, CDJ-style CUE, vinyl-style scrubbing. 2 PLAYER puts two tracks side by side with BEAT SYNC, and DUAL PLAYER adds gain, a 3-band EQ and key shift for trying out a mix.

@@ -1815,7 +1815,7 @@ impl App {
                     self.rekordbox_backed_up = true;
                 }
                 self.lib.rekordbox_written(&w);
-                self.lib.rekordbox_synced = Some(sig);
+                self.lib.rekordbox_synced = (!w.read_again).then_some(sig);
                 self.rekordbox_wait_said = false;
                 self.status = format!("Saved to rekordbox's library ({} changes)", w.rows);
                 self.save();
