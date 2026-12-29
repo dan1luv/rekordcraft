@@ -801,6 +801,9 @@ pub(crate) fn apply(conn: &mut Connection, wanted: &Wanted, base: &Base, files: 
     // Playlists and folders made here, parents first.
     let mut made: HashMap<u32, String> = HashMap::new();
     let mut state = wanted.state.clone();
+    // Not part of what is wanted: as agreed before, but for what is written below.
+    state.grids = base.grids.clone();
+    state.track_tags = base.track_tags.clone();
     for n in &wanted.new {
         let parent = match &n.parent {
             Ok(p) => p.clone(),
@@ -1238,10 +1241,11 @@ impl Library {
         self.rekordbox_base = Some(w.base.clone());
     }
 
-    /// Whether what the two last agreed on predates the syncing of cues, grids or good matches: rekordbox's
+    /// Whether what the two last agreed on predates the syncing of cues, grids or good matches,
+    /// or lost the tracks' My Tags (a write used to drop them, and the grids): rekordbox's
     /// library should be read again before anything is written.
     pub fn rekordbox_base_stale(&self) -> bool {
-        self.rekordbox_base.as_ref().is_some_and(|b| !b.tracks.is_empty() && (b.cues.is_empty() && b.grids.is_empty() || b.fields.is_empty() || !b.information_fields || b.matching.is_none()))
+        self.rekordbox_base.as_ref().is_some_and(|b| !b.tracks.is_empty() && (b.cues.is_empty() && b.grids.is_empty() || b.fields.is_empty() || !b.information_fields || b.matching.is_none() || b.track_tags.is_empty()))
     }
 
     /// What rekordbox should get from this library, when anything differs from what the two
@@ -1836,6 +1840,47 @@ mod tests {
         assert_eq!(lib.tag_name(acid), Some("Acid"));
         assert_eq!(lib.track(a).unwrap().year, 2024, "the year made here stays");
         assert_eq!(lib.rekordbox_changes().unwrap().state.fields["1"].year, 2024);
+    }
+
+    #[test]
+    fn edits_after_a_write_still_go_to_rekordbox() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = fixture(dir.path());
+        c.execute_batch(
+            "insert into djmdMyTag (ID, Seq, Name, Attribute, ParentID, rb_local_deleted) values ('1', 1, 'Genre', 1, 'root', 0), ('100', 1, 'Techno', 0, '1', 0), ('101', 2, 'House', 0, '1', 0);
+             insert into djmdSongMyTag (ID, MyTagID, ContentID, TrackNo, rb_local_deleted) values ('s', '100', '1', 1, 0);",
+        )
+        .unwrap();
+        let mut lib = Library::open(&dir.path().join("lib")).unwrap();
+        lib.sync_rekordbox(&read(&c, dir.path()));
+        let grid = vec![crate::analysis::GridSection { start_ms: 10.0, bpm: 120.0, number: 1 }];
+        lib.rekordbox_base.as_mut().unwrap().grids.insert("1".into(), grid.clone());
+        let id = lib.tracks.iter().find(|t| t.rekordbox_id.as_deref() == Some("1")).unwrap().id;
+        let house = lib.my_tags.iter().flat_map(|c| &c.tags).find(|t| t.name == "House").unwrap().id;
+        // Something else is written first.
+        lib.track_mut(id).unwrap().rating = 3;
+        let write = |lib: &mut Library, c: &mut Connection| {
+            let w = lib.rekordbox_changes().expect("there is something to write");
+            let written = apply(c, &w, lib.rekordbox_base.as_ref().unwrap(), None).unwrap();
+            lib.rekordbox_written(&written);
+        };
+        write(&mut lib, &mut c);
+        let base = lib.rekordbox_base.as_ref().unwrap();
+        assert_eq!(base.grids.get("1"), Some(&grid), "an edited grid is told by the one agreed on");
+        assert_eq!(base.track_tags.get("1"), Some(&vec!["100".to_owned()]));
+        lib.track_mut(id).unwrap().tags.push(house);
+        write(&mut lib, &mut c);
+        assert_eq!(read(&c, dir.path()).tracks.iter().find(|t| t.id == "1").unwrap().my_tags.len(), 2);
+
+        // A base that lost them (written before this was mended): read again, and tags given
+        // here in the meantime stay.
+        c.execute("update djmdSongMyTag set rb_local_deleted = 1 where MyTagID = '101'", []).unwrap();
+        lib.rekordbox_base.as_mut().unwrap().track_tags.clear();
+        assert!(lib.rekordbox_base_stale());
+        lib.sync_rekordbox(&read(&c, dir.path()));
+        assert!(!lib.rekordbox_base_stale());
+        assert_eq!(lib.track(id).unwrap().tags.len(), 2);
+        assert!(lib.rekordbox_changes().is_some());
     }
 
     #[test]

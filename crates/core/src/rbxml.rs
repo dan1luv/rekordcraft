@@ -385,6 +385,7 @@ impl Library {
         let tag_map = self.sync_rb_my_tags(rb, &theirs, base.as_ref());
         let by_key = self.import_rb_tracks(rb, &mut report, true, base.as_ref());
         // Each track's My Tags: rekordbox's when it changed them, else ours.
+        let tags_lost = base.as_ref().is_some_and(|b| !b.fields.is_empty() && b.track_tags.is_empty());
         for x in &rb.tracks {
             let mut theirs_tags = x.my_tags.clone();
             theirs_tags.sort();
@@ -394,9 +395,12 @@ impl Library {
             }
             let linked: HashSet<u32> = tag_map.values().copied().collect();
             if let Some(t) = self.track_mut(id) {
-                // Tags made here and not yet in rekordbox stay.
-                let mut tags: Vec<u32> = t.tags.iter().copied().filter(|x| !linked.contains(x)).collect();
+                // Tags made here and not yet in rekordbox stay; all of them when it is not known
+                // any more which ones the two agreed on.
+                let mut tags: Vec<u32> = t.tags.iter().copied().filter(|x| tags_lost || !linked.contains(x)).collect();
                 tags.extend(x.my_tags.iter().filter_map(|rb| tag_map.get(rb)));
+                let mut seen = HashSet::new();
+                tags.retain(|x| seen.insert(*x));
                 t.tags = tags;
             }
         }
