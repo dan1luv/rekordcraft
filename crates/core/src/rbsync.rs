@@ -42,6 +42,16 @@
 //! `modifyAnalysisUpdated` does) are set in the same transaction as the rest; if that fails,
 //! the files are put back.
 //!
+//! **A track added here** ([`add_tracks`]) gets a row of `djmdContent` once it is analysed: a
+//! decimal id below 2²⁸ (its `MasterSongID` too), the path with `/`, the file's facts, the
+//! library's and the computer's ids from `djmdProperty`, `HotCueAutoLoad` and
+//! `DeliveryControl` "on", `ExtInfo` "null". What can be edited (tags, rating, cues, My Tags,
+//! playlists) follows as edits of an empty track. Its analysis files go to
+//! `share/PIONEER/USBANLZ/<first 3 of its UUID>/<the rest>/`, without cues, with `Analysed`
+//! 105 and `ContentLink` 0x2C0600 as rbxport registers its own; the cover in three sizes to the
+//! same place under `share/PIONEER/Artwork`. The rows of `contentFile` and `contentCue` are
+//! left to rekordbox. A file its library already has is linked, and taken as it is there.
+//!
 //! **A playlist's picture** (read off a library where rekordbox 7 had set one): the picture at
 //! `share/PIONEER/Artwork/<first 3 of the playlist's UUID>/<the rest>/artwork.jpg` with an
 //! 80-pixel `artwork_s.jpg`, `djmdPlaylist.ImagePath`, and a row of `imageFile` whose id is
@@ -362,7 +372,7 @@ pub struct NewNode {
 }
 
 /// This library's side: what rekordbox should hold.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default)]
 pub struct Wanted {
     /// Linked tracks and playlists, as [`Base`] would hold them.
     pub state: Base,
@@ -377,7 +387,28 @@ pub struct Wanted {
     /// Pictures chosen or taken off here: (the playlist's id here, its rekordbox id if it has
     /// one, the JPEG, or none: taken off).
     pub artwork: Vec<(u32, Option<String>, Option<Vec<u8>>)>,
+    /// Tracks added here. The rest of `Wanted` calls one [`NewTrack::key`].
+    pub new_tracks: Vec<NewTrack>,
 }
+
+/// A track of this library that rekordbox's does not have.
+#[derive(Debug, Clone)]
+pub struct NewTrack {
+    pub track: crate::library::Track,
+    /// Its stored analysis, and when that was last changed (see [`Library::rekordbox_changes`]).
+    analysis: PathBuf,
+    seen: u64,
+}
+
+impl NewTrack {
+    /// What stands for its rekordbox id until it has one.
+    fn key(id: u32) -> String {
+        format!("new:{id}")
+    }
+}
+
+/// At most this many tracks are added in one go; the rest follow in the next ones.
+const NEW_TRACKS: usize = 100;
 
 impl Wanted {
     /// Good matches to add to rekordbox and to take off there. A pair with a track that is not
@@ -392,6 +423,7 @@ impl Wanted {
     /// Whether anything differs from `base`: there is something to write.
     pub fn differs(&self, base: &Base) -> bool {
         !self.new.is_empty()
+            || !self.new_tracks.is_empty()
             || !self.grids.is_empty()
             || !self.artwork.is_empty()
             || self.matching_changes(base) != Default::default()
@@ -412,12 +444,25 @@ pub fn wanted(lib: &Library) -> Wanted {
     let mut w = Wanted::default();
     w.state.information_fields = true;
     let mut content: HashMap<u32, String> = HashMap::new();
+    for t in lib.tracks.iter().filter(|t| t.rekordbox_id.is_none() && t.analyzed && !t.capture && t.file_type_code() != 0) {
+        if w.new_tracks.len() == NEW_TRACKS {
+            break;
+        }
+        let analysis = lib.analysis_path(t.id);
+        if let Some(seen) = modified_ms(&analysis).filter(|_| t.path.is_file()) {
+            content.insert(t.id, NewTrack::key(t.id));
+            w.new_tracks.push(NewTrack { track: t.clone(), analysis, seen });
+        }
+    }
     for t in &lib.tracks {
-        if let Some(rb) = &t.rekordbox_id {
-            content.insert(t.id, rb.clone());
+        if let Some(rb) = content.get(&t.id).or(t.rekordbox_id.as_ref()).cloned() {
             w.state.tracks.insert(rb.clone(), TrackFields { rating: t.rating, color: t.color, comment: t.comment.clone() });
             w.state.cues.insert(rb.clone(), cue_keys(&t.cues));
-            w.state.fields.insert(rb.clone(), TagFields::of_track(t));
+            let mut fields = TagFields::of_track(t);
+            // As rekordbox sets it for a track it adds.
+            fields.hot_cue_auto_load |= t.rekordbox_id.is_none();
+            w.state.fields.insert(rb.clone(), fields);
+            content.insert(t.id, rb);
         }
     }
     w.state.matching = Some(lib.matching.iter().filter_map(|(a, b)| Some(pair(content.get(a)?, content.get(b)?))).collect());
@@ -468,11 +513,17 @@ pub fn wanted(lib: &Library) -> Wanted {
         }
     }
     for t in &lib.tracks {
-        if let Some(rb) = &t.rekordbox_id {
+        if let Some(rb) = content.get(&t.id) {
             w.track_tags.insert(rb.clone(), t.tags.iter().filter_map(|id| tag_ref.get(id).cloned()).collect());
         }
     }
     w
+}
+
+/// When a file was last changed, in milliseconds since 1970.
+fn modified_ms(path: &Path) -> Option<u64> {
+    let m = std::fs::metadata(path).ok()?;
+    Some(m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as u64))
 }
 
 /// The rekordbox ids of a track's My Tags, sorted (ones not yet in rekordbox left out).
@@ -501,6 +552,21 @@ pub struct Written {
     pub created_tags: Vec<(u32, String)>,
     /// Playlists' pictures written: (id here, the picture's MD5, or none: taken off).
     pub artwork: Vec<(u32, Option<String>)>,
+    /// Tracks now in rekordbox.
+    pub tracks: Vec<LinkedTrack>,
+    /// rekordbox had some of the tracks already: its library should be read again.
+    pub read_again: bool,
+}
+
+/// A track of this library that rekordbox's now has, or had already.
+#[derive(Debug, Clone)]
+pub struct LinkedTrack {
+    /// Its id here and in rekordbox.
+    pub id: u32,
+    pub content: String,
+    /// Its row was made here.
+    pub made: bool,
+    seen: u64,
 }
 
 /// Whether rekordbox or its agent is running: while either is, rekordbox's library is left
@@ -753,6 +819,189 @@ fn write_artwork(tx: &Connection, files: &Files, id: &str, jpeg: Option<&[u8]>, 
     Ok(true)
 }
 
+/// A path as rekordbox keeps it: `/` between folders, and accented letters in one piece
+/// (macOS; NFC).
+fn stored_path(path: &Path) -> String {
+    let s = path.to_string_lossy();
+    #[cfg(target_os = "macos")]
+    let s = objc2_foundation::NSString::from_str(&s).precomposedStringWithCanonicalMapping().to_string();
+    #[cfg(windows)]
+    let s = {
+        let s = s.strip_prefix(r"\\?\UNC\").map(|r| format!(r"\\{r}")).unwrap_or_else(|| s.strip_prefix(r"\\?\").unwrap_or(&s).to_owned());
+        s.replace('\\', "/")
+    };
+    s.to_string()
+}
+
+/// `djmdContent.FileType`: as on drives, but for bare AAC and for Apple Lossless.
+fn file_type(t: &crate::library::Track) -> u16 {
+    use lofty::mp4::{Mp4Codec, Mp4File};
+    let lossless = || {
+        let mut f = std::fs::File::open(&t.path).ok()?;
+        let f = <Mp4File as lofty::file::AudioFile>::read_from(&mut f, lofty::config::ParseOptions::new().read_tags(false)).ok()?;
+        Some(lofty::file::AudioFile::properties(&f).codec() == Some(Mp4Codec::ALAC))
+    };
+    match crate::library::extension(&t.path).as_str() {
+        "aac" => 2,
+        "m4a" | "mp4" if lossless() == Some(true) => 6,
+        _ => t.file_type_code(),
+    }
+}
+
+/// The number the file system gives a file, by which rekordbox finds one that moved.
+fn file_number(path: &Path) -> Option<String> {
+    #[cfg(unix)]
+    return std::fs::metadata(path).ok().map(|m| (std::os::unix::fs::MetadataExt::ino(&m) as i64).to_string());
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+/// Make rows for the tracks added here, empty but for the file's facts, and put their ids for
+/// the [`NewTrack::key`]s in `wanted`. `base` gets them as empty tracks, so that everything
+/// else about them is written as edits. One rekordbox has already keeps its row, and nothing
+/// of ours is written to it but its places in playlists.
+fn add_tracks(tx: &Connection, wanted: &mut Wanted, base: &mut Base, rng: &mut Rng, now: &str, usn: &mut i64) -> Result<Vec<LinkedTrack>> {
+    let (library, device): (Option<String>, Option<String>) = tx.query_row("SELECT DBID, DeviceID FROM djmdProperty LIMIT 1", [], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    let mut ids: HashMap<String, String> = HashMap::new();
+    let mut linked = Vec::new();
+    for n in &wanted.new_tracks {
+        let (t, key) = (&n.track, NewTrack::key(n.track.id));
+        let path = stored_path(&t.path);
+        let there: Option<String> = tx
+            .query_row("SELECT ID FROM djmdContent WHERE FolderPath IN (?1, ?2) AND rb_local_deleted = 0 LIMIT 1", params![path, t.path.to_string_lossy()], |r| r.get(0))
+            .optional()?;
+        if let Some(id) = there {
+            for of in [&mut wanted.state, &mut *base] {
+                for k in [&key, &id] {
+                    of.tracks.remove(k);
+                    of.cues.remove(k);
+                    of.fields.remove(k);
+                    of.track_tags.remove(k);
+                }
+            }
+            wanted.track_tags.remove(&key);
+            linked.push(LinkedTrack { id: t.id, content: id.clone(), made: false, seen: n.seen });
+            ids.insert(key, id);
+            continue;
+        }
+        let id = loop {
+            let id = (rng.next() >> 36).max(1).to_string();
+            let taken: i64 = tx.query_row("SELECT COUNT(*) FROM djmdContent WHERE ID = ?1", [&id], |r| r.get(0))?;
+            if taken == 0 {
+                break id;
+            }
+        };
+        let name = path.rsplit('/').next().unwrap_or(&path);
+        tx.execute(
+            "INSERT INTO djmdContent (ID, MasterSongID, FolderPath, FileNameL, FileNameS, Title, BPM, Length, BitRate, BitDepth, SampleRate, FileSize, FileType,
+                 ISRC, StockDate, DateCreated, MasterDBID, DeviceID, rb_file_id, UUID, rb_local_usn, created_at, updated_at,
+                 Commnt, Rating, ColorID, DJPlayCount, ReleaseYear, TrackNo, DiscNo, HotCueAutoLoad, DeliveryControl, DeliveryComment, Subtitle, Lyricist, ReleaseDate,
+                 OrgFolderPath, ModifiedByRBM, Reserved1, ExtInfo, SamplerTrackInfo, SamplerPlayOffset, SamplerGain, VideoAssociate, LyricStatus, ServiceID,
+                 rb_data_status, rb_local_data_status, rb_local_deleted, rb_local_synced, usn)
+             VALUES (?1, ?1, ?2, ?3, '', ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?19,
+                 '', 0, '0', 0, 0, 0, 0, 'on', 'on', '', '', '', '', '', '', '', 'null', 0, 0, 0.0, '0', 0, 0, 0, 0, 0, 0, NULL)",
+            params![
+                id,
+                path,
+                name,
+                t.display_title(),
+                (f64::from(t.bpm) * 100.0).round() as i64,
+                t.duration_s.max(0.0) as i64,
+                t.bitrate,
+                if t.bit_depth == 0 { 16 } else { t.bit_depth },
+                t.sample_rate,
+                t.file_size as i64,
+                file_type(t),
+                t.isrc,
+                t.date_added,
+                library,
+                device,
+                file_number(&t.path),
+                rng.uuid4(),
+                *usn,
+                now
+            ],
+        )?;
+        *usn += 1;
+        base.tracks.insert(id.clone(), TrackFields::default());
+        base.cues.insert(id.clone(), Vec::new());
+        base.fields.insert(id.clone(), TagFields { hot_cue_auto_load: true, ..Default::default() });
+        base.track_tags.insert(id.clone(), Vec::new());
+        linked.push(LinkedTrack { id: t.id, content: id.clone(), made: true, seen: n.seen });
+        ids.insert(key, id);
+    }
+    fn put<V>(map: &mut BTreeMap<String, V>, ids: &HashMap<String, String>) {
+        for (key, id) in ids {
+            if let Some(v) = map.remove(key) {
+                map.insert(id.clone(), v);
+            }
+        }
+    }
+    put(&mut wanted.state.tracks, &ids);
+    put(&mut wanted.state.cues, &ids);
+    put(&mut wanted.state.fields, &ids);
+    put(&mut wanted.track_tags, &ids);
+    let real = |k: &String| ids.get(k).unwrap_or(k).clone();
+    for tracks in wanted.state.playlists.values_mut().map(|n| &mut n.tracks).chain(wanted.new.iter_mut().map(|n| &mut n.tracks)) {
+        for t in tracks {
+            *t = real(t);
+        }
+    }
+    wanted.state.matching = wanted.state.matching.take().map(|m| m.iter().map(|(a, b)| pair(&real(a), &real(b))).collect());
+    Ok(linked)
+}
+
+/// Write an added track's analysis files and cover, and register them on its row. Returns its
+/// grid as the files hold it.
+fn write_track_files(tx: &Connection, files: &Files, n: &NewTrack, content: &str, rewritten: &mut Vec<(PathBuf, PathBuf)>, now: &str, usn: &mut i64) -> Result<Vec<crate::analysis::GridSection>> {
+    let uuid: String = tx.query_row("SELECT UUID FROM djmdContent WHERE ID = ?1", [content], |r| r.get(0))?;
+    let mut write = |rel: &str, bytes: &[u8]| -> Result<()> {
+        let path = files.share.join(&rel[1..]);
+        std::fs::create_dir_all(path.parent().context("no folder for the file")?)?;
+        // Not there before: taken away again if the write fails.
+        rewritten.push((path.clone(), files.backup.join(format!("{content}-new"))));
+        write_file(&path, bytes)
+    };
+    let mut set = |column: &str, value: rusqlite::types::Value| -> Result<()> {
+        *usn += 1;
+        tx.execute(&format!("UPDATE djmdContent SET {column} = ?1, rb_local_usn = ?2, updated_at = ?3 WHERE ID = ?4"), params![value, *usn - 1, now, content])?;
+        Ok(())
+    };
+    let mut grid = Vec::new();
+    let analysis: Option<crate::analysis::Analysis> = std::fs::read(&n.analysis).ok().and_then(|b| serde_json::from_slice(&b).ok());
+    if let Some(mut a) = analysis.filter(|a| !a.beats.is_empty()) {
+        if a.timeline < crate::analysis::TIMELINE {
+            a.move_to_timeline(crate::analysis::timeline_lead_s(&n.track.path));
+        }
+        let rel = format!("/PIONEER/USBANLZ/{}/{}/ANLZ0000", &uuid[..3], &uuid[3..]);
+        let name = stored_path(&n.track.path);
+        let path = format!("?/{}", name.rsplit('/').next().unwrap_or_default());
+        let samples = crate::mp3::total_samples(&n.track.path).map_or(0, |l| l.vbr_samples as u32);
+        write(&format!("{rel}.DAT"), &crate::anlz::build_dat(&path, &a, &[], samples))?;
+        write(&format!("{rel}.EXT"), &crate::anlz::build_ext(&path, &a, &[]))?;
+        if !a.three_band.is_empty() {
+            write(&format!("{rel}.2EX"), &crate::anlz::build_2ex(&path, &a))?;
+        }
+        let dat = format!("{rel}.DAT");
+        grid = crate::masterdb::grid(&files.share, &dat);
+        set("AnalysisDataPath", dat.into())?;
+        set("Analysed", 105.into())?;
+        set("ContentLink", 0x2c_0600.into())?;
+        set("AnalysisUpdated", "1".to_owned().into())?;
+    }
+    if let Some(cover) = crate::library::extract_artwork(&n.track.path).and_then(|b| crate::artwork::whole_jpeg(&b, 800).ok()) {
+        let rel = format!("/PIONEER/Artwork/{}/{}/artwork", &uuid[..3], &uuid[3..]);
+        write(&format!("{rel}.jpg"), &cover)?;
+        write(&format!("{rel}_m.jpg"), &crate::artwork::boxed_jpeg(&cover, 240)?)?;
+        write(&format!("{rel}_s.jpg"), &crate::artwork::boxed_jpeg(&cover, 80)?)?;
+        set("ImagePath", format!("{rel}.jpg").into())?;
+    }
+    Ok(grid)
+}
+
 /// A live membership row: its id, the track's id, its `TrackNo`.
 type Member = (String, String, i64);
 
@@ -768,6 +1017,18 @@ pub(crate) fn apply(conn: &mut Connection, wanted: &Wanted, base: &Base, files: 
         let u = *usn;
         *usn += 1;
         u
+    };
+
+    // Tracks added here.
+    let (mut with_ids, mut with_new);
+    let mut linked = Vec::new();
+    let (wanted, base) = if wanted.new_tracks.is_empty() {
+        (wanted, base)
+    } else {
+        (with_ids, with_new) = (wanted.clone(), base.clone());
+        linked = add_tracks(&tx, &mut with_ids, &mut with_new, &mut rng, &now, &mut usn)?;
+        rows += linked.iter().filter(|l| l.made).count();
+        (&with_ids, &with_new)
     };
 
     // Tracks: rating, colour, comment changed here.
@@ -1189,6 +1450,13 @@ pub(crate) fn apply(conn: &mut Connection, wanted: &Wanted, base: &Base, files: 
             state.grids.insert(content.clone(), secs.clone());
             grids.push((content.clone(), secs));
         }
+        for (n, l) in wanted.new_tracks.iter().zip(&linked).filter(|(_, l)| l.made) {
+            let secs = write_track_files(&tx, files, n, &l.content, &mut rewritten, &now, &mut usn)?;
+            if !secs.is_empty() {
+                state.grids.insert(l.content.clone(), secs.clone());
+                grids.push((l.content.clone(), secs));
+            }
+        }
         Ok(())
     })();
     let result = result.and_then(|()| {
@@ -1228,13 +1496,23 @@ pub(crate) fn apply(conn: &mut Connection, wanted: &Wanted, base: &Base, files: 
         restore(&rewritten);
         return Err(e.into());
     }
-    Ok(Written { created: made.into_iter().collect(), base: state, rows, backup: None, grids, created_tags: made_tags.into_iter().collect(), artwork })
+    Ok(Written { created: made.into_iter().collect(), base: state, rows, backup: None, grids, created_tags: made_tags.into_iter().collect(), artwork, read_again: linked.iter().any(|l| !l.made), tracks: linked })
 }
 
 impl Library {
     /// After a [`write`]: the playlists made in rekordbox are linked to theirs, and what both
     /// now agree on is kept, grids written included.
     pub fn rekordbox_written(&mut self, w: &Written) {
+        for l in &w.tracks {
+            if let Some(t) = self.track_mut(l.id) {
+                t.rekordbox_id = Some(l.content.clone());
+                if l.made {
+                    t.hot_cue_auto_load = true;
+                    self.rekordbox_made.insert(l.content.clone());
+                    self.rekordbox_grid_seen.insert(l.id, l.seen);
+                }
+            }
+        }
         for (id, rb) in &w.created {
             if let Some(p) = self.playlist_mut(*id) {
                 p.rekordbox_id = Some(rb.clone());
@@ -1295,8 +1573,7 @@ impl Library {
         let linked: Vec<(u32, String)> = self.tracks.iter().filter_map(|t| t.rekordbox_id.clone().map(|rb| (t.id, rb))).collect();
         let mut seen = std::mem::take(&mut self.rekordbox_grid_seen);
         for (id, rb) in linked {
-            let Ok(m) = std::fs::metadata(self.analysis_path(id)) else { continue };
-            let mtime = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as u64);
+            let Some(mtime) = modified_ms(&self.analysis_path(id)) else { continue };
             match seen.insert(id, mtime) {
                 Some(old) if old != mtime => {}
                 _ => continue,
@@ -1326,7 +1603,11 @@ mod tests {
             "create table agentRegistry (registry_id, int_1, created_at, updated_at);
              insert into agentRegistry values ('localUpdateCount', 40, '', '');
              create table djmdContent (ID, FolderPath, Title, ArtistID, AlbumID, GenreID, LabelID, RemixerID, ComposerID, Commnt, KeyID,
-                 ReleaseYear, TrackNo, DiscNo, BPM, Length, Rating, ColorID, StockDate, AnalysisDataPath, AnalysisUpdated, ReleaseDate, OrgArtistID, Lyricist, Subtitle, DeliveryComment, DJPlayCount, HotCueAutoLoad, DeliveryControl, DateCreated, {sync});
+                 ReleaseYear, TrackNo, DiscNo, BPM, Length, Rating, ColorID, StockDate, AnalysisDataPath, AnalysisUpdated, ReleaseDate, OrgArtistID, Lyricist, Subtitle, DeliveryComment, DJPlayCount, HotCueAutoLoad, DeliveryControl, DateCreated,
+                 FileNameL, FileNameS, BitRate, BitDepth, SampleRate, FileSize, FileType, ISRC, MasterDBID, MasterSongID, DeviceID, rb_file_id, OrgFolderPath, ModifiedByRBM,
+                 Reserved1, ExtInfo, SamplerTrackInfo, SamplerPlayOffset, SamplerGain, VideoAssociate, LyricStatus, ServiceID, Analysed, ContentLink, ImagePath, {sync});
+             create table djmdProperty (DBID, DeviceID);
+             insert into djmdProperty values ('777', 'device');
              create table djmdArtist (ID, Name, {sync}); create table djmdAlbum (ID, Name, AlbumArtistID, {sync}); create table djmdGenre (ID, Name, {sync});
              create table djmdLabel (ID, Name, {sync}); create table djmdKey (ID, ScaleName, {sync}); create table djmdColor (ID, SortKey);
              create table djmdMyTag (ID, Seq, Name, Attribute, ParentID, {sync});
@@ -1956,6 +2237,134 @@ mod tests {
         lib.sync_rekordbox(&read(&c, dir.path()));
         assert_eq!(lib.playlist_mut(list).unwrap().track_ids.len(), 2);
         assert!(lib.rekordbox_changes().is_none());
+    }
+
+    /// Eight seconds of clicks, two a second, as a WAV file.
+    fn wav(path: &Path) {
+        let mut b = Vec::new();
+        let n = 44_100u32 * 8;
+        b.extend(b"RIFF");
+        b.extend((36 + n * 2).to_le_bytes());
+        b.extend(b"WAVEfmt ");
+        b.extend(16u32.to_le_bytes());
+        b.extend([1, 0, 1, 0]);
+        b.extend(44_100u32.to_le_bytes());
+        b.extend(88_200u32.to_le_bytes());
+        b.extend([2, 0, 16, 0]);
+        b.extend(b"data");
+        b.extend((n * 2).to_le_bytes());
+        for i in 0..n {
+            let v = if i % 22_050 < 400 { if i % 40 < 20 { 20_000i16 } else { -20_000 } } else { 0 };
+            b.extend(v.to_le_bytes());
+        }
+        std::fs::write(path, b).unwrap();
+    }
+
+    #[test]
+    fn a_track_added_here_goes_to_rekordbox() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = fixture(dir.path());
+        c.execute_batch("insert into djmdMyTag (ID, Seq, Name, Attribute, ParentID, rb_local_deleted) values ('1', 1, 'Genre', 1, 'root', 0), ('100', 1, 'Techno', 0, '1', 0);").unwrap();
+        let share = dir.path().join("share");
+        let files = Files { share: share.clone(), backup: dir.path().join("backup") };
+        let mut lib = Library::open(&dir.path().join("lib")).unwrap();
+        lib.sync_rekordbox(&read(&c, dir.path()));
+        // On disk with the accent apart.
+        let path = dir.path().join("Cafe\u{301}.wav");
+        wav(&path);
+        let id = lib.import_paths(std::slice::from_ref(&path))[0];
+        assert!(lib.rekordbox_changes().is_none(), "it waits for its analysis");
+        let mut a = crate::analysis::Analysis { bpm: 120.0, ..Default::default() };
+        a.set_sections(&[crate::analysis::GridSection { start_ms: 100.0, bpm: 120.0, number: 2 }]);
+        a.duration_s = 8.0;
+        a.set_sections(&[crate::analysis::GridSection { start_ms: 100.0, bpm: 120.0, number: 2 }]);
+        a.preview = vec![5; 400];
+        a.detail = vec![5; 1200];
+        lib.save_analysis_result(id, &mut a).unwrap();
+        let techno = lib.my_tags.iter().flat_map(|c| &c.tags).find(|t| t.name == "Techno").unwrap().id;
+        let other = lib.tracks.iter().find(|t| t.rekordbox_id.as_deref() == Some("2")).unwrap().id;
+        let t = lib.track_mut(id).unwrap();
+        (t.title, t.artist, t.key, t.rating, t.comment, t.tags) = ("Made".into(), "Someone".into(), "Am".into(), 4, "new".into(), vec![techno]);
+        t.cues = vec![crate::anlz::Cue::point(1, 600)];
+        lib.set_matched(id, other, true);
+        let first = lib.playlists.iter().find(|p| p.rekordbox_id.as_deref() == Some("p1")).unwrap().id;
+        lib.playlist_mut(first).unwrap().track_ids.insert(1, id);
+        let own = lib.new_node("Own", 0, false);
+        lib.playlist_mut(own).unwrap().track_ids = vec![id];
+        let write = |lib: &mut Library, c: &mut Connection| {
+            let w = lib.rekordbox_changes().expect("there is something to write");
+            let written = apply(c, &w, lib.rekordbox_base.as_ref().unwrap(), Some(&files)).unwrap();
+            lib.rekordbox_written(&written);
+            assert!(written.read_again || lib.rekordbox_changes().is_none());
+            written
+        };
+        assert!(!write(&mut lib, &mut c).read_again);
+
+        let rb = lib.track(id).unwrap().rekordbox_id.clone().unwrap();
+        assert!(rb.parse::<u32>().unwrap() < 1 << 28);
+        let theirs = read(&c, &share);
+        let x = theirs.tracks.iter().find(|t| t.id == rb).unwrap();
+        assert!(x.location.to_string_lossy().ends_with("Caf\u{e9}.wav") || !cfg!(target_os = "macos"));
+        assert_eq!((x.title.as_str(), x.artist.as_str(), x.key.as_str(), x.rating, x.comment.as_str(), x.my_tags.as_slice()), ("Made", "Someone", "Am", 4, "new", &["100".to_owned()][..]));
+        assert_eq!((x.cues.len(), x.cues[0].time_ms, x.bpm, x.hot_cue_auto_load), (1, 600, 120.0, true));
+        assert_eq!((x.grid.len(), x.grid[0].number, x.grid[0].start_ms.round()), (1, 2, 100.0));
+        assert_eq!(theirs.matching, [pair(&rb, "2")]);
+        let lists: Vec<Vec<String>> = theirs.playlists.iter().filter(|n| !n.folder).map(|n| n.keys.clone()).collect();
+        assert_eq!(lists, [vec![rb.clone()], vec!["1".into(), rb.clone(), "2".into()]]);
+        let row: (String, i64, i64, i64, String, String, i64, i64) = c
+            .query_row("select FileNameL, FileType, SampleRate, Length, MasterDBID, DeviceID, Analysed, ContentLink from djmdContent where ID = ?1 and MasterSongID = ID", [&rb], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?))
+            })
+            .unwrap();
+        assert_eq!((row.1, row.2, row.3, row.4.as_str(), row.5.as_str(), row.6, row.7), (11, 44_100, 8, "777", "device", 105, 0x2c_0600));
+        let (counter, top): (i64, i64) = c.query_row("select int_1, (select max(rb_local_usn) from (select rb_local_usn from djmdContent union all select rb_local_usn from djmdSongPlaylist)) from agentRegistry", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert!(counter >= top);
+
+        // Reading it back changes nothing on either side, and it is the same track.
+        let count = lib.tracks.len();
+        lib.sync_rekordbox(&theirs);
+        assert_eq!((lib.tracks.len(), lib.track(id).unwrap().rekordbox_id.as_deref()), (count, Some(rb.as_str())));
+        assert!(lib.rekordbox_changes().is_none());
+
+        // Removed here: it stays in rekordbox, and does not come back by itself.
+        lib.remove_tracks(&HashSet::from([id]));
+        lib.sync_rekordbox(&read(&c, &share));
+        assert_eq!(lib.tracks.len(), count - 1);
+        assert!(lib.rekordbox_changes().is_none());
+        // Added again: the same track of rekordbox, as it is there.
+        c.execute("update djmdContent set Rating = 5 where ID = ?1", [&rb]).unwrap();
+        let again = lib.import_paths(&[path])[0];
+        lib.save_analysis_result(again, &mut a).unwrap();
+        assert!(write(&mut lib, &mut c).read_again);
+        lib.sync_rekordbox(&read(&c, &share));
+        let t = lib.track(again).unwrap();
+        assert_eq!((t.rekordbox_id.as_deref(), t.rating, t.title.as_str(), t.cues.len()), (Some(rb.as_str()), 5, "Made", 1));
+        assert!(lib.rekordbox_changes().is_none());
+        assert_eq!(c.query_row("select count(*) from djmdContent", [], |r| r.get::<_, i64>(0)).unwrap(), 3);
+    }
+
+    #[test]
+    fn a_write_that_fails_leaves_no_files_of_a_new_track() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = fixture(dir.path());
+        let files = Files { share: dir.path().join("share"), backup: dir.path().join("backup") };
+        let mut lib = Library::open(&dir.path().join("lib")).unwrap();
+        lib.sync_rekordbox(&read(&c, dir.path()));
+        let path = dir.path().join("new.wav");
+        wav(&path);
+        let id = lib.import_paths(&[path])[0];
+        let mut a = crate::analysis::Analysis { bpm: 120.0, duration_s: 8.0, ..Default::default() };
+        a.set_sections(&[crate::analysis::GridSection { start_ms: 100.0, bpm: 120.0, number: 1 }]);
+        lib.save_analysis_result(id, &mut a).unwrap();
+        c.execute_batch("create trigger stop before update of int_1 on agentRegistry begin select raise(abort, 'no'); end;").unwrap();
+        let w = lib.rekordbox_changes().unwrap();
+        assert!(apply(&mut c, &w, lib.rekordbox_base.as_ref().unwrap(), Some(&files)).is_err());
+        fn count(dir: &Path) -> usize {
+            std::fs::read_dir(dir).map_or(0, |d| d.flatten().map(|e| if e.path().is_dir() { count(&e.path()) } else { 1 }).sum())
+        }
+        assert_eq!(count(&files.share), 0);
+        assert_eq!(c.query_row("select count(*) from djmdContent", [], |r| r.get::<_, i64>(0)).unwrap(), 2);
+        assert!(lib.track(id).unwrap().rekordbox_id.is_none());
     }
 
     #[test]

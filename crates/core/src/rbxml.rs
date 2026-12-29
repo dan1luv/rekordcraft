@@ -383,6 +383,12 @@ impl Library {
         let mut theirs = crate::rbsync::Base::from_rb(rb);
         let mut report = ImportReport::default();
         let tag_map = self.sync_rb_my_tags(rb, &theirs, base.as_ref());
+        // Tracks new here, and ones added here again: rekordbox's data for them is taken.
+        let linked: HashSet<u32> = {
+            let agreed = |rb: &String| base.as_ref().is_some_and(|b| b.tracks.contains_key(rb));
+            self.tracks.iter().filter(|t| t.rekordbox_id.as_ref().is_some_and(agreed)).map(|t| t.id).collect()
+        };
+        let fresh = |id: &u32| !linked.contains(id);
         let by_key = self.import_rb_tracks(rb, &mut report, true, base.as_ref());
         theirs.leave_out_absent(|id| by_key.contains_key(id));
         // Each track's My Tags: rekordbox's when it changed them, else ours.
@@ -391,7 +397,7 @@ impl Library {
             let mut theirs_tags = x.my_tags.clone();
             theirs_tags.sort();
             let Some(id) = by_key.get(&x.id).copied() else { continue };
-            if !report.added.contains(&id) && base.as_ref().and_then(|b| b.track_tags.get(&x.id)) == Some(&theirs_tags) {
+            if !fresh(&id) && base.as_ref().and_then(|b| b.track_tags.get(&x.id)) == Some(&theirs_tags) {
                 continue;
             }
             let linked: HashSet<u32> = tag_map.values().copied().collect();
@@ -413,7 +419,7 @@ impl Library {
             let (Some(x), Some(y)) = (by_key.get(a).copied(), by_key.get(b).copied()) else { continue };
             let pair = (a.clone(), b.clone());
             let on = now.contains(&pair);
-            if on != agreed.contains(&pair) || on && [x, y].iter().any(|id| report.added.contains(id)) {
+            if on != agreed.contains(&pair) || on && [x, y].iter().any(fresh) {
                 self.set_matched(x, y, on);
             }
         }
@@ -654,9 +660,15 @@ impl Library {
                     true
                 });
             }
+            if known.is_some() {
+                self.rekordbox_left.remove(&x.id);
+            } else if grids_once && self.rekordbox_left.contains(&x.id) {
+                continue;
+            }
             // A track that is new here has nothing edited here, even if both once agreed on it
             // (it was removed here since): rekordbox's data is taken, not overwritten.
-            let base = base.filter(|_| known.is_some());
+            // Nor does one that was added again and is not linked yet.
+            let base = base.filter(|_| known.and_then(|id| self.track(id)).is_some_and(|t| t.rekordbox_id.as_ref() == Some(&x.id)));
             let id = match known {
                 Some(id) => {
                     report.updated.push(id);
